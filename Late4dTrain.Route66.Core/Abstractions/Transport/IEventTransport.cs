@@ -4,5 +4,5 @@ namespace Late4dTrain.Route66.Abstractions.Transport;
 
 public interface IEventTransport
 {
-    Task PublishAsync(IEvent message, CancellationToken cancellationToken = default);
+    Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent;
 }

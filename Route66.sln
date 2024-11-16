@@ -4,6 +4,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Route66Console", "Route66Co
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.Core", "Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj", "{CDEFE38D-2A07-4056-AE77-A766DE5EE773}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.AzureServiceBus", "Late4dTrain.Route66.AzureServiceBus\Late4dTrain.Route66.AzureServiceBus.csproj", "{3694611E-FFF3-4CC8-8E0C-8285470D445C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection", "Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection.csproj", "{A96572D3-3A30-4D54-BCEA-EAE12D1B4524}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -18,5 +22,13 @@ Global
 		{CDEFE38D-2A07-4056-AE77-A766DE5EE773}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{CDEFE38D-2A07-4056-AE77-A766DE5EE773}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{CDEFE38D-2A07-4056-AE77-A766DE5EE773}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3694611E-FFF3-4CC8-8E0C-8285470D445C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3694611E-FFF3-4CC8-8E0C-8285470D445C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3694611E-FFF3-4CC8-8E0C-8285470D445C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3694611E-FFF3-4CC8-8E0C-8285470D445C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A96572D3-3A30-4D54-BCEA-EAE12D1B4524}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A96572D3-3A30-4D54-BCEA-EAE12D1B4524}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A96572D3-3A30-4D54-BCEA-EAE12D1B4524}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A96572D3-3A30-4D54-BCEA-EAE12D1B4524}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

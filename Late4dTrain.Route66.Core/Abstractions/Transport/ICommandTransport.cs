@@ -4,5 +4,5 @@ namespace Late4dTrain.Route66.Abstractions.Transport;
 
 public interface ICommandTransport
 {
-    Task SendAsync(ICommand message, CancellationToken cancellationToken = default);
+    Task SendAsync<T>(T message, CancellationToken cancellationToken = default) where T : ICommand;
 }
