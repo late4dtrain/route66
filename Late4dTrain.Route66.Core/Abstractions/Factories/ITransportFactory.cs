@@ -5,10 +5,10 @@ namespace Late4dTrain.Route66.Abstractions.Factories;
 
 public interface ICommandTransportFactory
 {
-    ICommandTransport Create(string connectionString, string queueName, string identifier, IMessageSerializer serializer);
+    ICommandTransport Create();
 }
 
 public interface IEventTransportFactory
 {
-    IEventTransport Create(string connectionString, string topicName, string identifier, IMessageSerializer serializer);
+    IEventTransport Create();
 }

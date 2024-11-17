@@ -1,16 +1,30 @@
 ﻿using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Route66Console.Commands;
+using Route66Console.Events;
 
 var builder = Host.CreateDefaultBuilder(args)
     .ConfigureServices((context, services) =>
     {
         services.AddRoute66(options =>
         {
-            options.UseAzureServiceBus("connectionString");
+            options.UseAzureServiceBus("connectionString", options =>
+            {
+                options.Direct<MakeDinner>()
+                    .To("make-dinner");
+
+                options.Direct<DinnerIsReady>()
+                     .To("dinner-is-ready");
+
+                options.Handle<MakeDinner>()
+                    .From("make-dinner");
+
+                options.Handle<DinnerIsReady>()
+                    .From("dinner-is-ready")
+                    .With("subscriberName");
+            });
         });
-        // Register your dependencies here
-        // services.AddTransient<IMyService, MyService>();
     });
 
 var host = builder.Build();

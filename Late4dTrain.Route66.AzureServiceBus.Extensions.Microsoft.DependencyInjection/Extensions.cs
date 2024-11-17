@@ -16,8 +16,14 @@ public static class Extensions
 
 public static class Route66OptionsExtensions
 {
-    public static void UseAzureServiceBus(this Route66Options options, string connectionString)
+    public static void UseAzureServiceBus(this Route66Options options, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
     {
+        var azureServiceBusOptions = new Route66AzureServiceBusOptions();
+        configureOptions(azureServiceBusOptions);
         options.ConnectionString = connectionString;
     }
+}
+
+public class Route66AzureServiceBusOptions
+{
 }

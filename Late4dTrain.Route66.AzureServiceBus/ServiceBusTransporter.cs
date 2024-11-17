@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,6 +8,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.Abstractions.Factories;
+using Late4dTrain.Route66.Abstractions.Routers;
 
 namespace Late4dTrain.Route66.AzureServiceBus;
 
@@ -78,20 +80,45 @@ public class ServiceBusEventTransport : IEventTransport
 
 public class ServiceBusCommandTransportFactory : ICommandTransportFactory
 {
-    public ICommandTransport Create(string connectionString, string queueName, string identifier, IMessageSerializer serializer)
+    private readonly string _connectionString;
+    private readonly string _queueName;
+    private readonly string _identifier;
+    private readonly IMessageSerializer _serializer;
+
+    public ServiceBusCommandTransportFactory(string connectionString, string queueName, string identifier, IMessageSerializer serializer)
     {
-        return new ServiceBusCommandTransport(connectionString, queueName, identifier, serializer);
+        _connectionString = connectionString;
+        _queueName = queueName;
+        _identifier = identifier;
+        _serializer = serializer;
+    }
+
+    public ICommandTransport Create()
+    {
+        return new ServiceBusCommandTransport(_connectionString, _queueName, _identifier, _serializer);
     }
 }
 
 public class ServiceBusEventTransportFactory : IEventTransportFactory
 {
-    public IEventTransport Create(string connectionString, string topicName, string identifier, IMessageSerializer serializer)
+    private readonly string _connectionString;
+    private readonly string _topicName;
+    private readonly string _identifier;
+    private readonly IMessageSerializer _serializer;
+
+    public ServiceBusEventTransportFactory(string connectionString, string topicName, string identifier, IMessageSerializer serializer)
     {
-        return new ServiceBusEventTransport(connectionString, topicName, identifier, serializer);
+        _connectionString = connectionString;
+        _topicName = topicName;
+        _identifier = identifier;
+        _serializer = serializer;
+    }
+
+    public IEventTransport Create()
+    {
+        return new ServiceBusEventTransport(_connectionString, _topicName, _identifier, _serializer);
     }
 }
-
 
 public static class ServiceBusTransportExtensions
 {
@@ -131,5 +158,53 @@ public class SystemTextJsonMessageSerializer : IMessageSerializer, IMessageDeser
         }
 
         return result;
+    }
+}
+
+public class ServiceBusRouter :
+    IEventRouter,
+    ICommandRouter
+{
+    private IDictionary<Type, ICommandTransportFactory> CommandRoutes { get; set; } = new Dictionary<Type, ICommandTransportFactory>();
+    private IDictionary<Type, IEventTransportFactory> EventRoutes { get; set; } = new Dictionary<Type, IEventTransportFactory>();
+
+    public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
+    {
+        var commandType = typeof(TCommand);
+        if (CommandRoutes.TryGetValue(commandType, out var transportFactory))
+        {
+            var transport = transportFactory.Create();
+            await transport.SendAsync(message, cancellationToken);
+        }
+        else
+        {
+            throw new InvalidOperationException($"No route found for command type {commandType.FullName}");
+        }
+    }
+
+    public void AddCommandRoute<TCommand>(ICommandTransportFactory transportFactory)
+        where TCommand : ICommand
+    {
+        CommandRoutes[typeof(TCommand)] = transportFactory;
+    }
+
+    public async Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
+    {
+        var eventType = typeof(TEvent);
+        if (EventRoutes.TryGetValue(eventType, out var transportFactory))
+        {
+            var transport = transportFactory.Create();
+            await transport.PublishAsync(message, cancellationToken);
+        }
+        else
+        {
+            throw new InvalidOperationException($"No route found for event type {eventType.FullName}");
+        }
+    }
+
+    public void AddEventRoute<TEvent>(IEventTransportFactory transportFactory)
+        where TEvent : IEvent
+    {
+        EventRoutes[typeof(TEvent)] = transportFactory;
     }
 }
