@@ -165,8 +165,18 @@ public class ServiceBusRouter :
     IEventRouter,
     ICommandRouter
 {
-    private IDictionary<Type, ICommandTransportFactory> CommandRoutes { get; set; } = new Dictionary<Type, ICommandTransportFactory>();
-    private IDictionary<Type, IEventTransportFactory> EventRoutes { get; set; } = new Dictionary<Type, IEventTransportFactory>();
+    private IDictionary<Type, ICommandTransportFactory> CommandRoutes { get; } = new Dictionary<Type, ICommandTransportFactory>();
+    private IDictionary<Type, IEventTransportFactory> EventRoutes { get; } = new Dictionary<Type, IEventTransportFactory>();
+
+    public void AddCommandRoute(Type commandType, ICommandTransportFactory transportFactory)
+    {
+        CommandRoutes[commandType] = transportFactory;
+    }
+
+    public void AddEventRoute(Type eventType, IEventTransportFactory transportFactory)
+    {
+        EventRoutes[eventType] = transportFactory;
+    }
 
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
