@@ -13,3 +13,7 @@ public interface ICommandRouter
     Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default)
         where TCommand : ICommand;
 }
+
+public interface IRouter : ICommandRouter, IEventRouter
+{
+}

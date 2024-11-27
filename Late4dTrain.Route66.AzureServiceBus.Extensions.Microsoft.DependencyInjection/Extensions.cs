@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Factories;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.AzureServiceBus;
+using Late4dTrain.Route66.DependencyInjection.Abstractions.Options;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -13,58 +14,75 @@ public static class Extensions
     public static IServiceCollection AddRoute66(this IServiceCollection services,
         Action<Route66Options> configureOptions)
     {
-        var options = new Route66Options();
+        var options = new Route66Options(
+            new Route66AzureServiceBusOptionsContext(services, new Route66AzureServiceBusOptions())
+        );
+
         configureOptions(options);
-
-        // Create and configure the ServiceBusRouter
-        var router = new ServiceBusRouter();
-
-        // Configure command routes
-        foreach (var commandRoute in options.AzureServiceBusOptions.CommandRoutes)
-        {
-            router.AddCommandRoute(commandRoute.CommandType, commandRoute.TransportFactory);
-        }
-
-        // Configure event routes
-        foreach (var eventRoute in options.AzureServiceBusOptions.EventRoutes)
-        {
-            router.AddEventRoute(eventRoute.EventType, eventRoute.TransportFactory);
-        }
-
-        // Register the router with the services
-        services.AddSingleton<ICommandRouter>(router);
-        services.AddSingleton<IEventRouter>(router);
 
         return services;
     }
 }
 
-public class Route66Options
+public class Route66AzureServiceBusOptionsContext : IRoute66OptionsContext
 {
-    public Route66AzureServiceBusOptions AzureServiceBusOptions { get; } = new();
+    public Route66AzureServiceBusOptionsContext(IServiceCollection services, Route66AzureServiceBusOptions options)
+    {
+        Services = services;
+        Options = options;
+    }
+
+    public IServiceCollection Services { get; set; }
+    public Route66AzureServiceBusOptions Options { get; set; }
 }
 
 public static class Route66OptionsExtensions
 {
     public static void UseAzureServiceBus(this Route66Options options, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
     {
-        options.AzureServiceBusOptions.ConnectionString = connectionString;
-        configureOptions(options.AzureServiceBusOptions);
+        var context = options.Context as Route66AzureServiceBusOptionsContext;
+        if (context is null)
+            throw new InvalidOperationException("Azure Service Bus options context is required.");
+
+        context.Options.ConnectionString = connectionString;
+
+        configureOptions(context.Options);
+        var router = new ServiceBusRouter();
+
+        // Configure command routes
+        foreach (var commandRoute in context.Options.CommandRoutes)
+        {
+            router.AddCommandRoute(commandRoute.CommandType, commandRoute.TransportFactory);
+        }
+
+        // Configure event routes
+        foreach (var eventRoute in context.Options.EventRoutes)
+        {
+            router.AddEventRoute(eventRoute.EventType, eventRoute.TransportFactory);
+        }
+
+        // Register the router with the services
+        context.Services.AddSingleton<ICommandRouter>(router);
+        context.Services.AddSingleton<IEventRouter>(router);
+        context.Services.AddSingleton<IRouter>(router);
+
+        context.Options.ConnectionString = connectionString;
+        configureOptions(context.Options);
     }
 }
 
 public class Route66AzureServiceBusOptions
 {
-    public string ConnectionString { get; set; }
+    public string ConnectionString { get; set; } = string.Empty;
     internal List<CommandRoute> CommandRoutes { get; } = new();
     internal List<EventRoute> EventRoutes { get; } = new();
 
-    public CommandRouteBuilder Direct<TCommand>() where TCommand : ICommand
+    public CommandRouteBuilder Send<TCommand>() where TCommand : ICommand
     {
         return new CommandRouteBuilder(typeof(TCommand), this);
     }
 
-    public EventRouteBuilder Handle<TEvent>() where TEvent : IEvent
+    public EventRouteBuilder Publish<TEvent>() where TEvent : IEvent
     {
         return new EventRouteBuilder(typeof(TEvent), this);
     }
@@ -109,31 +127,12 @@ public class EventRouteBuilder
         _options = options;
     }
 
-    public EventRouteFromBuilder From(string topicName)
-    {
-        return new EventRouteFromBuilder(_eventType, _options, topicName);
-    }
-}
-
-public class EventRouteFromBuilder
-{
-    private readonly Type _eventType;
-    private readonly Route66AzureServiceBusOptions _options;
-    private readonly string _topicName;
-
-    public EventRouteFromBuilder(Type eventType, Route66AzureServiceBusOptions options, string topicName)
-    {
-        _eventType = eventType;
-        _options = options;
-        _topicName = topicName;
-    }
-
-    public void With(string subscriberName)
+    public void To(string topicName)
     {
         var transportFactory = new ServiceBusEventTransportFactory(
             _options.ConnectionString,
-            _topicName,
-            subscriberName,
+            topicName,
+            _eventType.Name,
             new SystemTextJsonMessageSerializer());
 
         _options.EventRoutes.Add(new EventRoute
