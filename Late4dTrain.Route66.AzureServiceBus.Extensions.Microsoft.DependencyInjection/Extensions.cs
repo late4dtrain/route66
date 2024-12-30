@@ -11,6 +11,7 @@ namespace Late4dTrain.Route66.DependencyInjection;
 
 public static class Extensions
 {
+    [Obsolete]
     public static IServiceCollection AddRoute66(this IServiceCollection services,
         Action<Route66Options> configureOptions)
     {
