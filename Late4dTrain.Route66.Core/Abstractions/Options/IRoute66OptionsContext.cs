@@ -1,3 +1,3 @@
-﻿namespace Late4dTrain.Route66.DependencyInjection.Abstractions.Options;
+﻿namespace Late4dTrain.Route66.Abstractions.Options;
 
 public interface IRoute66OptionsContext {}

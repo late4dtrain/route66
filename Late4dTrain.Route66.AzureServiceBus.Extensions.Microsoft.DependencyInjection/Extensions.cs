@@ -4,60 +4,33 @@ using Late4dTrain.Route66.Abstractions.Factories;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.AzureServiceBus;
-using Late4dTrain.Route66.DependencyInjection.Abstractions.Options;
+using Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-public static class Extensions
-{
-    [Obsolete]
-    public static IServiceCollection AddRoute66(this IServiceCollection services,
-        Action<Route66Options> configureOptions)
-    {
-        var options = new Route66Options(
-            new Route66AzureServiceBusOptionsContext(services, new Route66AzureServiceBusOptions())
-        );
-
-        configureOptions(options);
-
-        return services;
-    }
-}
-
-public class Route66AzureServiceBusOptionsContext : IRoute66OptionsContext
-{
-    public Route66AzureServiceBusOptionsContext(IServiceCollection services, Route66AzureServiceBusOptions options)
-    {
-        Services = services;
-        Options = options;
-    }
-
-    public IServiceCollection Services { get; set; }
-    public Route66AzureServiceBusOptions Options { get; set; }
-}
-
 public static class Route66OptionsExtensions
 {
-    public static void UseAzureServiceBus(this Route66Options options, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
+    public static void UseAzureServiceBus(this Route66Options options, string connectionString,
+        Action<Route66AzureServiceBusOptions> configureOptions)
     {
-        var context = options.Context as Route66AzureServiceBusOptionsContext;
+        var context = options.Context as Route66DependencyInjectionContext;
         if (context is null)
             throw new InvalidOperationException("Azure Service Bus options context is required.");
 
-        context.Options.ConnectionString = connectionString;
+        var asbOptions = new Route66AzureServiceBusOptions(connectionString);
 
-        configureOptions(context.Options);
+        configureOptions(asbOptions);
         var router = new ServiceBusRouter();
 
         // Configure command routes
-        foreach (var commandRoute in context.Options.CommandRoutes)
+        foreach (var commandRoute in asbOptions.CommandRoutes)
         {
             router.AddCommandRoute(commandRoute.CommandType, commandRoute.TransportFactory);
         }
 
         // Configure event routes
-        foreach (var eventRoute in context.Options.EventRoutes)
+        foreach (var eventRoute in asbOptions.EventRoutes)
         {
             router.AddEventRoute(eventRoute.EventType, eventRoute.TransportFactory);
         }
@@ -66,15 +39,18 @@ public static class Route66OptionsExtensions
         context.Services.AddSingleton<ICommandRouter>(router);
         context.Services.AddSingleton<IEventRouter>(router);
         context.Services.AddSingleton<IRouter>(router);
-
-        context.Options.ConnectionString = connectionString;
-        configureOptions(context.Options);
     }
 }
 
 public class Route66AzureServiceBusOptions
 {
-    public string ConnectionString { get; set; } = string.Empty;
+    public string ConnectionString { get; }
+
+    public Route66AzureServiceBusOptions(string connectionString)
+    {
+        ConnectionString = connectionString;
+    }
+
     internal List<CommandRoute> CommandRoutes { get; } = new();
     internal List<EventRoute> EventRoutes { get; } = new();
 

@@ -15,6 +15,7 @@
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.AzureServiceBus\Late4dTrain.Route66.AzureServiceBus.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 
 </Project>
