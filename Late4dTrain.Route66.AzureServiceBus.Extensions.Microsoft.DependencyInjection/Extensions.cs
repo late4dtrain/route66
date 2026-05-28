@@ -15,13 +15,25 @@ public static class Extensions
         Action<Route66Options> configureOptions)
     {
         var options = new Route66Options(
-            new Route66AzureServiceBusOptionsContext(services, new Route66AzureServiceBusOptions())
+            new Route66OptionsContext(services)
         );
 
         configureOptions(options);
 
         return services;
     }
+}
+
+public class Route66OptionsContext : IRoute66OptionsContext
+{
+    public Route66OptionsContext(IServiceCollection services)
+    {
+        Services = services;
+        AzureServiceBusOptions = new Route66AzureServiceBusOptions();
+    }
+
+    public IServiceCollection Services { get; }
+    public Route66AzureServiceBusOptions AzureServiceBusOptions { get; }
 }
 
 public class Route66AzureServiceBusOptionsContext : IRoute66OptionsContext
@@ -40,23 +52,23 @@ public static class Route66OptionsExtensions
 {
     public static void UseAzureServiceBus(this Route66Options options, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
     {
-        var context = options.Context as Route66AzureServiceBusOptionsContext;
+        var context = options.Context as Route66OptionsContext;
         if (context is null)
             throw new InvalidOperationException("Azure Service Bus options context is required.");
 
-        context.Options.ConnectionString = connectionString;
+        context.AzureServiceBusOptions.ConnectionString = connectionString;
 
-        configureOptions(context.Options);
+        configureOptions(context.AzureServiceBusOptions);
         var router = new ServiceBusRouter();
 
         // Configure command routes
-        foreach (var commandRoute in context.Options.CommandRoutes)
+        foreach (var commandRoute in context.AzureServiceBusOptions.CommandRoutes)
         {
             router.AddCommandRoute(commandRoute.CommandType, commandRoute.TransportFactory);
         }
 
         // Configure event routes
-        foreach (var eventRoute in context.Options.EventRoutes)
+        foreach (var eventRoute in context.AzureServiceBusOptions.EventRoutes)
         {
             router.AddEventRoute(eventRoute.EventType, eventRoute.TransportFactory);
         }
@@ -66,9 +78,10 @@ public static class Route66OptionsExtensions
         context.Services.AddSingleton<IEventRouter>(router);
         context.Services.AddSingleton<IBrokeredRouter>(router);
 
-        context.Options.ConnectionString = connectionString;
-        configureOptions(context.Options);
+        context.AzureServiceBusOptions.ConnectionString = connectionString;
+        configureOptions(context.AzureServiceBusOptions);
     }
+
 }
 
 public class Route66AzureServiceBusOptions
@@ -108,11 +121,7 @@ public class CommandRouteBuilder
             _commandType.Name,
             new SystemTextJsonMessageSerializer());
 
-        _options.CommandRoutes.Add(new CommandRoute
-        {
-            CommandType = _commandType,
-            TransportFactory = transportFactory
-        });
+        _options.CommandRoutes.Add(new CommandRoute(_commandType, transportFactory));
     }
 }
 
@@ -135,23 +144,31 @@ public class EventRouteBuilder
             _eventType.Name,
             new SystemTextJsonMessageSerializer());
 
-        _options.EventRoutes.Add(new EventRoute
-        {
-            EventType = _eventType,
-            TransportFactory = transportFactory
-        });
+        _options.EventRoutes.Add(new EventRoute(_eventType, transportFactory));
     }
 }
 
 // Classes to represent routes
 public class CommandRoute
 {
-    public Type CommandType { get; set; }
-    public ICommandTransportFactory TransportFactory { get; set; }
+    public CommandRoute(Type commandType, ICommandTransportFactory transportFactory)
+    {
+        CommandType = commandType;
+        TransportFactory = transportFactory;
+    }
+
+    public Type CommandType { get; }
+    public ICommandTransportFactory TransportFactory { get; }
 }
 
 public class EventRoute
 {
-    public Type EventType { get; set; }
-    public IEventTransportFactory TransportFactory { get; set; }
+    public EventRoute(Type eventType, IEventTransportFactory transportFactory)
+    {
+        EventType = eventType;
+        TransportFactory = transportFactory;
+    }
+
+    public Type EventType { get; }
+    public IEventTransportFactory TransportFactory { get; }
 }
