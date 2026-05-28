@@ -7,22 +7,13 @@ using Route66Console.Events;
 var builder = Host.CreateDefaultBuilder(args)
     .ConfigureServices((context, services) =>
     {
-        services.AddRoute66(options =>
+        services.AddRoute66(route66Options =>
         {
-            options.UseAzureServiceBus("connectionString", options =>
+            route66Options.UseAzureServiceBus("connectionString", azureServiceBusOptions =>
             {
-                options.Direct<MakeDinner>()
-                    .To("make-dinner");
+                azureServiceBusOptions.Send<MakeDinner>().To("make-dinner");
 
-                options.Direct<DinnerIsReady>()
-                     .To("dinner-is-ready");
-
-                options.Handle<MakeDinner>()
-                    .From("make-dinner");
-
-                options.Handle<DinnerIsReady>()
-                    .From("dinner-is-ready")
-                    .With("subscriberName");
+                azureServiceBusOptions.Publish<DinnerIsReady>().To("dinner-is-ready");
             });
         });
     });
@@ -45,3 +36,5 @@ using var serviceScope = host.Services.CreateScope();
 }
 
 await host.RunAsync();
+
+
