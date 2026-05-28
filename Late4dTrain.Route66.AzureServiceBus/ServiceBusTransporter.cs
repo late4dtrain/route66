@@ -161,7 +161,7 @@ public class SystemTextJsonMessageSerializer : IMessageSerializer, IMessageDeser
     }
 }
 
-public class ServiceBusRouter : IRouter
+public class ServiceBusRouter : IBrokeredRouter
 {
     private IDictionary<Type, ICommandTransportFactory> CommandRoutes { get; } = new Dictionary<Type, ICommandTransportFactory>();
     private IDictionary<Type, IEventTransportFactory> EventRoutes { get; } = new Dictionary<Type, IEventTransportFactory>();
