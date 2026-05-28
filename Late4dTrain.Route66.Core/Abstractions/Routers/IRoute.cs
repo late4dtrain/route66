@@ -14,6 +14,12 @@ public interface ICommandRouter
         where TCommand : ICommand;
 }
 
-public interface IRouter : ICommandRouter, IEventRouter
+public interface IQueryRouter
+{
+    Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
+        where TQuery : IQuery<TResult>;
+}
+
+public interface IRouter : ICommandRouter, IEventRouter, IQueryRouter
 {
 }
