@@ -1,0 +1,38 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="AutoFixture" Version="4.18.1" />
+        <PackageReference Include="coverlet.collector" Version="6.0.4"/>
+        <PackageReference Include="FluentAssertions" Version="8.10.0" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1"/>
+        <PackageReference Include="TestStack.BDDfy" Version="10.0.4" />
+        <PackageReference Include="xunit" Version="2.9.3"/>
+        <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4"/>
+    </ItemGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.InProcess\Late4dTrain.Route66.InProcess.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit"/>
+    </ItemGroup>
+
+    <ItemGroup>
+      <Reference Include="AutoFixture.Xunit2">
+        <HintPath>C:\Users\gsoul\.nuget\packages\autofixture.xunit2\4.18.1\lib\netstandard2.0\AutoFixture.Xunit2.dll</HintPath>
+      </Reference>
+    </ItemGroup>
+
+</Project>

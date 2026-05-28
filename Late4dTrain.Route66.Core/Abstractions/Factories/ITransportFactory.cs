@@ -12,3 +12,8 @@ public interface IEventTransportFactory
 {
     IEventTransport Create();
 }
+
+public interface IQueryTransportFactory
+{
+    IQueryTransport Create();
+}
