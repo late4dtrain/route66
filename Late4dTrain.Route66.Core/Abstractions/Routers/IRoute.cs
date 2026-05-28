@@ -20,6 +20,11 @@ public interface IQueryRouter
         where TQuery : IQuery<TResult>;
 }
 
+public interface IBrokeredRouter : ICommandRouter, IEventRouter
+{
+
+}
+
 public interface IRouter : ICommandRouter, IEventRouter, IQueryRouter
 {
 }

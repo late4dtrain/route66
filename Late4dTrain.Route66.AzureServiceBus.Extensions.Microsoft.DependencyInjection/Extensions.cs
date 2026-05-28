@@ -64,7 +64,7 @@ public static class Route66OptionsExtensions
         // Register the router with the services
         context.Services.AddSingleton<ICommandRouter>(router);
         context.Services.AddSingleton<IEventRouter>(router);
-        context.Services.AddSingleton<IRouter>(router);
+        context.Services.AddSingleton<IBrokeredRouter>(router);
 
         context.Options.ConnectionString = connectionString;
         configureOptions(context.Options);
