@@ -1,167 +1,48 @@
-using FluentAssertions;
-using Late4dTrain.Route66.Abstractions.Handlers;
-using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.Abstractions.Routers;
-using Late4dTrain.Route66.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection;
+using AutoFixture.Xunit2;
+using Late4dTrain.Route66.InProcess.Tests.Fixtures;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.InProcess.Tests;
 
 public class InProcessCommandRegistrationTests
 {
-    [Fact]
-    public async Task SendAsync_WhenCommandIsRegistered_ResolvesAndExecutesMatchingHandler()
+    [Theory]
+    [AutoData]
+    public void SendAsync_WhenCommandIsRegistered_ResolvesAndExecutesMatchingHandler(InProcessCommandRegistrationFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddSingleton<CommandInvocationRecorder>();
-        services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
-
-        services.AddRoute66(route66Options =>
-        {
-            route66Options.UseInProcess(inProcessOptions =>
-            {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
-            });
-        });
-
-        using var serviceProvider = services.BuildServiceProvider();
-        var commandRouter = serviceProvider.GetRequiredService<ICommandRouter>();
-
-        var dinnerId = Guid.NewGuid();
-        var command = new CreateDinner(dinnerId);
-
-        await commandRouter.SendAsync(command);
-
-        var recorder = serviceProvider.GetRequiredService<CommandInvocationRecorder>();
-        recorder.WasInvoked.Should().BeTrue();
-        recorder.LastDinnerId.Should().Be(dinnerId);
-        recorder.LastCommand.Should().BeSameAs(command);
+        this.Given(_ => fixture.GivenCreateDinnerHandlerIsRegisteredForInProcess())
+            .When(_ => fixture.WhenSendingCreateDinnerCommand())
+            .Then(_ => fixture.ThenCreateDinnerHandlerShouldBeInvokedWithExpectedCommand())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task SendAsync_WhenOnlyCreateDinnerIsRegistered_DoesNotHandleCancelDinner()
+    [Theory]
+    [AutoData]
+    public void SendAsync_WhenOnlyCreateDinnerIsRegistered_DoesNotHandleCancelDinner(InProcessCommandRegistrationFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
-        services.AddTransient<ICommandHandler<CancelDinner, bool>, CancelDinnerHandler>();
-
-        services.AddRoute66(route66Options =>
-        {
-            route66Options.UseInProcess(inProcessOptions =>
-            {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
-            });
-        });
-
-        using var serviceProvider = services.BuildServiceProvider();
-        var commandRouter = serviceProvider.GetRequiredService<ICommandRouter>();
-
-        Func<Task> act = async () => await commandRouter.SendAsync(new CancelDinner(Guid.NewGuid()));
-
-        await act.Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for command type*");
+        this.Given(_ => fixture.GivenCreateAndCancelHandlersAreInContainerButOnlyCreateIsRegistered())
+            .When(_ => fixture.WhenSendingCancelDinnerCommand())
+            .Then(_ => fixture.ThenSendingCancelDinnerShouldThrowRouteNotFound())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task SendAsync_WhenCommandIsNotRegistered_ThrowsRouteNotFound()
+    [Theory]
+    [AutoData]
+    public void SendAsync_WhenCommandIsNotRegistered_ThrowsRouteNotFound(InProcessCommandRegistrationFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
-        services.AddTransient<ICommandHandler<CancelDinner, bool>, CancelDinnerHandler>();
-
-        services.AddRoute66(route66Options =>
-        {
-            route66Options.UseInProcess(inProcessOptions =>
-            {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
-            });
-        });
-
-        using var serviceProvider = services.BuildServiceProvider();
-        var commandRouter = serviceProvider.GetRequiredService<ICommandRouter>();
-
-        Func<Task> act = async () => await commandRouter.SendAsync(new CancelDinner(Guid.NewGuid()));
-
-        await act.Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for command type*");
+        this.Given(_ => fixture.GivenCreateAndCancelHandlersAreInContainerButOnlyCreateIsRegistered())
+            .When(_ => fixture.WhenSendingCancelDinnerCommand())
+            .Then(_ => fixture.ThenSendingCancelDinnerShouldThrowRouteNotFound())
+            .BDDfy();
     }
 
-    [Fact]
-    public void RegisterHandlersFor_WhenMultipleCommandHandlersAreRegistered_ThrowsExactlyOneRequired()
+    [Theory]
+    [AutoData]
+    public void RegisterHandlersFor_WhenMultipleCommandHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessCommandRegistrationFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
-        services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerSecondHandler>();
-
-        Action act = () =>
-            services.AddRoute66(route66Options =>
-            {
-                route66Options.UseInProcess(inProcessOptions =>
-                {
-                    inProcessOptions.RegisterHandlersFor<CreateDinner>();
-                });
-            });
-
-        act.Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("Multiple command handlers registered for command type*");
-    }
-
-    public sealed record CreateDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
-
-    public sealed record CancelDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
-
-    public sealed class CommandInvocationRecorder
-    {
-        public bool WasInvoked { get; private set; }
-        public Guid? LastDinnerId { get; private set; }
-        public CreateDinner? LastCommand { get; private set; }
-
-        public void Record(CreateDinner command)
-        {
-            WasInvoked = true;
-            LastDinnerId = command.DinnerId;
-            LastCommand = command;
-        }
-    }
-
-    public sealed class CreateDinnerHandler : ICommandHandler<CreateDinner, bool>
-    {
-        private readonly CommandInvocationRecorder _recorder;
-
-        public CreateDinnerHandler(CommandInvocationRecorder recorder)
-        {
-            _recorder = recorder;
-        }
-
-        public Task<bool> HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
-        {
-            _recorder.Record(command);
-            return Task.FromResult(true);
-        }
-    }
-
-    public sealed class CancelDinnerHandler : ICommandHandler<CancelDinner, bool>
-    {
-        public Task<bool> HandleAsync(CancelDinner command, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(true);
-        }
-    }
-
-    public sealed class CreateDinnerSecondHandler : ICommandHandler<CreateDinner, bool>
-    {
-        public Task<bool> HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(true);
-        }
+        this.Given(_ => fixture.GivenMultipleCreateDinnerHandlersAreRegisteredForInProcess())
+            .When(_ => fixture.WhenConfiguringInProcessWithDuplicateCommandHandlers())
+            .Then(_ => fixture.ThenConfigurationShouldFailWithMultipleCommandHandlerError())
+            .BDDfy();
     }
 }
