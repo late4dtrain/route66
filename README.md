@@ -139,19 +139,19 @@ await eventRouter.PublishAsync(new DinnerCreated(Guid.NewGuid()));
 
 ## Bulk registration via assembly scan
 
-To register every message type found in an assembly automatically:
+To route every message handled in an assembly automatically:
 
 ```csharp
 services.AddRoute66(options =>
 {
     options.UseInProcess(inProcess =>
     {
-        inProcess.RegisterHandlersFromAssembly(typeof(CreateDinner).Assembly);
+        inProcess.RegisterHandlersFromAssembly(typeof(CreateDinnerHandler).Assembly);
     });
 });
 ```
 
-`RegisterHandlersFromAssembly` scans for all concrete types that implement `ICommand`, `IEvent`, or `IQuery<TResult>` and registers a route for each.
+`RegisterHandlersFromAssembly` scans for concrete classes that implement `ICommandHandler<>`, `IQueryHandler<,>` or `IEventHandler<>`, and registers an in-process route for each message type they handle. Message types with no handler in the assembly, such as commands handled by another service over a broker, are left unrouted so another transport can route them. The handlers still need to be registered in the container, as described above.
 
 ---
 
@@ -236,11 +236,16 @@ Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
   Route66InProcessOptions.cs              RegisterHandlersFor, RegisterHandlersFromAssembly
 
 Late4dTrain.Route66.InProcess.Tests/
+  InProcessAssemblyScanTests.cs
   InProcessCommandRegistrationTests.cs
   InProcessEventRegistrationTests.cs
   InProcessQueryRegistrationTests.cs
   Fixtures/
+    InProcessAssemblyScanFixture.cs
     InProcessCommandRegistrationFixture.cs
     InProcessEventRegistrationFixture.cs
     InProcessQueryRegistrationFixture.cs
+
+Late4dTrain.Route66.InProcess.Tests.Scanning/
+  ScanTargets.cs              Messages and handlers in their own assembly for the assembly-scan tests
 ```

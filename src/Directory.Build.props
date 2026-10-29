@@ -4,8 +4,8 @@
         <Nullable>enable</Nullable>
     </PropertyGroup>
 
-    <!-- Shared by the Late4dTrain.Route66.* libraries; test projects and samples choose their own target framework. -->
-    <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Late4dTrain.Route66.')) And !$(MSBuildProjectName.EndsWith('.Tests'))">
+    <!-- Shared by the Late4dTrain.Route66.* libraries; test projects, test assets and samples choose their own target framework. -->
+    <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Late4dTrain.Route66.')) And !$(MSBuildProjectName.Contains('.Tests'))">
         <TargetFramework>netstandard2.1</TargetFramework>
         <LangVersion>10</LangVersion>
     </PropertyGroup>

@@ -10,6 +10,13 @@ namespace Late4dTrain.Route66.DependencyInjection;
 
 public class Route66InProcessOptions
 {
+    private static readonly Type[] HandlerInterfaces =
+    {
+        typeof(ICommandHandler<>),
+        typeof(IQueryHandler<,>),
+        typeof(IEventHandler<>)
+    };
+
     private readonly IServiceCollection _services;
     private readonly HashSet<Type> _registeredMessageTypes = new();
 
@@ -27,20 +34,20 @@ public class Route66InProcessOptions
         RegisterHandlersFor(typeof(TMessage));
     }
 
+    // Routes the messages handled by the assembly's handler classes. Messages without a handler there
+    // (for example commands handled by another service over a broker) are left for other transports.
     public void RegisterHandlersFromAssembly(Assembly assembly)
     {
         foreach (var type in assembly.GetTypes())
         {
-            if (!type.IsClass || type.IsAbstract)
+            if (!type.IsClass || type.IsAbstract || type.ContainsGenericParameters)
             {
                 continue;
             }
 
-            if (typeof(ICommand).IsAssignableFrom(type) ||
-                typeof(IEvent).IsAssignableFrom(type) ||
-                IsQueryType(type, out _))
+            foreach (var messageType in GetHandledMessageTypes(type))
             {
-                RegisterHandlersFor(type);
+                RegisterHandlersFor(messageType);
             }
         }
     }
@@ -84,6 +91,15 @@ public class Route66InProcessOptions
         {
             throw new InvalidOperationException($"Multiple {messageKind} handlers registered for {messageKind} type {messageType.FullName}. Exactly one handler is required.");
         }
+    }
+
+    private static IEnumerable<Type> GetHandledMessageTypes(Type handlerType)
+    {
+        return handlerType.GetInterfaces()
+            .Where(interfaceType =>
+                interfaceType.IsGenericType &&
+                HandlerInterfaces.Contains(interfaceType.GetGenericTypeDefinition()))
+            .Select(interfaceType => interfaceType.GetGenericArguments()[0]);
     }
 
     private static bool IsQueryType(Type type, out Type? resultType)
