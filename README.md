@@ -7,8 +7,9 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Package | Description |
 |---|---|
 | `Late4dTrain.Route66.Core` | Core abstractions: message interfaces, handler interfaces, router interfaces |
+| `Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection` | `AddRoute66` and the `Route66Builder` that each transport's `Use…` method extends |
 | `Late4dTrain.Route66.InProcess` | InProcess transport and router implementation |
-| `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `IServiceCollection` extension methods for wiring up InProcess routes |
+| `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `UseInProcess` for wiring up InProcess routes |
 
 ---
 
@@ -185,8 +186,14 @@ Late4dTrain.Route66.Core/
 Late4dTrain.Route66.InProcess/
   InProcessTransporter.cs     InProcessRouter + transport and factory implementations
 
+Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
+  Route66ServiceCollectionExtensions.cs   AddRoute66
+  Route66Builder.cs                       Extended by each transport's Use… method
+
 Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
-  Extensions.cs               UseInProcess, Route66InProcessOptions
+  InProcessRoute66BuilderExtensions.cs    UseInProcess
+  Route66InProcessOptions.cs              RegisterHandlersFor, RegisterHandlersFromAssembly
+  InProcess{Command,Query,Event}Route.cs  Internal route descriptions
 
 Late4dTrain.Route66.InProcess.Tests/
   InProcessCommandRegistrationTests.cs

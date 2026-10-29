@@ -20,7 +20,7 @@
 
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
-      <ProjectReference Include="..\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.InProcess\Late4dTrain.Route66.InProcess.csproj" />
     </ItemGroup>
