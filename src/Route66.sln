@@ -32,6 +32,12 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.Seriali
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.InProcess.Tests.Scanning", "Late4dTrain.Route66.InProcess.Tests.Scanning\Late4dTrain.Route66.InProcess.Tests.Scanning.csproj", "{5D2320D8-C725-424B-B099-0FF330F02E8B}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.RabbitMq", "Late4dTrain.Route66.RabbitMq\Late4dTrain.Route66.RabbitMq.csproj", "{FE3DEC20-005D-465A-93EF-1C03F691373D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection", "Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection.csproj", "{76E2CB2C-2711-4275-A85A-AE9ACB1A359A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.RabbitMq.Tests", "Late4dTrain.Route66.RabbitMq.Tests\Late4dTrain.Route66.RabbitMq.Tests.csproj", "{EE5386FB-2B1A-4E5E-BD4B-A85064041D11}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -82,6 +88,18 @@ Global
 		{5D2320D8-C725-424B-B099-0FF330F02E8B}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{5D2320D8-C725-424B-B099-0FF330F02E8B}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{5D2320D8-C725-424B-B099-0FF330F02E8B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FE3DEC20-005D-465A-93EF-1C03F691373D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FE3DEC20-005D-465A-93EF-1C03F691373D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FE3DEC20-005D-465A-93EF-1C03F691373D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FE3DEC20-005D-465A-93EF-1C03F691373D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{76E2CB2C-2711-4275-A85A-AE9ACB1A359A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{76E2CB2C-2711-4275-A85A-AE9ACB1A359A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{76E2CB2C-2711-4275-A85A-AE9ACB1A359A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{76E2CB2C-2711-4275-A85A-AE9ACB1A359A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EE5386FB-2B1A-4E5E-BD4B-A85064041D11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EE5386FB-2B1A-4E5E-BD4B-A85064041D11}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EE5386FB-2B1A-4E5E-BD4B-A85064041D11}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EE5386FB-2B1A-4E5E-BD4B-A85064041D11}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{3694611E-FFF3-4CC8-8E0C-8285470D445C} = {CCED7485-6033-4D70-9A3B-7710E94A0DDA}
@@ -94,5 +112,8 @@ Global
 		{E215DA3E-66AC-4FAA-B351-28A06C23F78E} = {F8E166AB-D01A-4BE0-9A69-21430C584574}
 		{6038382D-CF13-42C9-A289-3954E910C6BF} = {9EF05A89-1FB7-48EF-A611-1F729A7D9B01}
 		{5D2320D8-C725-424B-B099-0FF330F02E8B} = {F8E166AB-D01A-4BE0-9A69-21430C584574}
+		{FE3DEC20-005D-465A-93EF-1C03F691373D} = {CCED7485-6033-4D70-9A3B-7710E94A0DDA}
+		{76E2CB2C-2711-4275-A85A-AE9ACB1A359A} = {EC6B98CF-81A6-4AD2-82D6-6B03FB9818D4}
+		{EE5386FB-2B1A-4E5E-BD4B-A85064041D11} = {F8E166AB-D01A-4BE0-9A69-21430C584574}
 	EndGlobalSection
 EndGlobal

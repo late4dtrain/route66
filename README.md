@@ -11,6 +11,8 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | `Late4dTrain.Route66.InProcess` | InProcess transport implementation |
 | `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `UseInProcess` for wiring up InProcess routes |
 | `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer`, the default serializer for broker transports |
+| `Late4dTrain.Route66.RabbitMq` | RabbitMQ transport implementation |
+| `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq` for wiring up RabbitMQ routes |
 
 ---
 
@@ -178,6 +180,33 @@ services.AddRoute66(options =>
 Calling `AddRoute66` more than once adds to the same router. Each message type can be routed by exactly one transport. Transports are created once, the first time the router is resolved.
 
 Azure Service Bus serializes messages with System.Text.Json by default; set `serviceBus.Serializer` to use any other `IMessageSerializer`. The message type is sent in the `Route66MessageType` application property (`MessageTypeHeader` in Core).
+
+### RabbitMQ
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.UseRabbitMq("amqp://user:password@localhost:5672/", rabbitMq =>
+    {
+        rabbitMq.Send<MakeDinner>().To("make-dinner");                          // queue
+        rabbitMq.Publish<DinnerIsReady>().To("dinner-events", "dinner.ready");  // exchange, optional routing key
+    });
+});
+```
+
+- **Commands** are published through the default exchange straight to the named queue, as mandatory messages: if no queue receives the command, `SendAsync` throws `PublishException` (with `IsReturn` set) instead of the broker dropping it.
+- **Events** are published to the named exchange. They are not mandatory, because an event with no bound queue simply has no subscribers.
+- Publisher confirms are on, so `SendAsync`/`PublishAsync` complete only once the broker has accepted the message. Messages are persistent and carry the correlation ID in `correlation_id` and the message type in the `Route66MessageType` header.
+- The connection opens on the first send, one per connection string, and is closed when the container is disposed. Each publish uses its own channel.
+- Route66 does not declare queues, exchanges or bindings; create them as part of your infrastructure.
+- Set `rabbitMq.Serializer` to replace the default System.Text.Json serializer.
+
+The broker tests in `Late4dTrain.Route66.RabbitMq.Tests` are skipped unless `ROUTE66_RABBITMQ_CONNECTION_STRING` points at a broker, for example:
+
+```sh
+docker run -d --name route66-rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4-alpine
+ROUTE66_RABBITMQ_CONNECTION_STRING=amqp://route66:route66@localhost:5672/ dotnet test src/Route66.sln
+```
 
 ---
 
