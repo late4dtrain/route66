@@ -1,5 +1,6 @@
 using System;
 using Late4dTrain.Route66.AzureServiceBus;
+using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -25,6 +26,7 @@ public static class ServiceBusRoute66BuilderExtensions
                 new ServiceBusCommandTransport(
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
                         .CreateSender(options.ConnectionString, commandRoute.QueueName, commandRoute.CommandType.Name),
+                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
                     serializer));
         }
 
@@ -34,6 +36,7 @@ public static class ServiceBusRoute66BuilderExtensions
                 new ServiceBusEventTransport(
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
                         .CreateSender(options.ConnectionString, eventRoute.TopicName, eventRoute.EventType.Name),
+                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
                     serializer));
         }
     }

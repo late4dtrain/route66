@@ -4,6 +4,7 @@ using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -19,7 +20,10 @@ public class ServiceBusTransportFixture
     private ServiceProvider? _serviceProvider;
     private MakeDinner? _makeDinner;
     private DinnerIsReady? _dinnerIsReady;
+    private const string HandledMessageId = "handled-message-id";
+
     private Func<Task>? _dispatchAction;
+    private MessageEnvelope? _envelope;
     private ServiceBusMessage? _serviceBusMessage;
 
     public void GivenServiceBusRoutesUseAnInterceptingSerializer()
@@ -60,10 +64,19 @@ public class ServiceBusTransportFixture
 
     public void WhenCreatingTheServiceBusMessage()
     {
-        _serviceBusMessage = ServiceBusMessageFactory
-            .CreateAsync(_makeDinner!, new SystemTextJsonMessageSerializer(), CancellationToken.None)
+        _envelope = new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests"))
+            .CreateAsync(_makeDinner!, new SystemTextJsonMessageSerializer())
             .GetAwaiter()
             .GetResult();
+        _serviceBusMessage = ServiceBusMessageFactory.Create(_envelope);
+    }
+
+    public void WhenCreatingTheServiceBusMessageWhileHandlingAnotherMessage()
+    {
+        using (MessageContext.Begin(HandledMessageId))
+        {
+            WhenCreatingTheServiceBusMessage();
+        }
     }
 
     public void ThenTheConfiguredSerializerShouldReceiveTheCommand()
@@ -90,17 +103,49 @@ public class ServiceBusTransportFixture
             .Which.InterceptedMessage.Should().BeSameAs(_dinnerIsReady);
     }
 
-    public void ThenTheMessageShouldCarryTheCommandItsCorrelationIdAndItsType()
+    public void ThenTheBodyShouldBeTheCommandAndTheContentTypeItsMediaType()
     {
         _serviceBusMessage.Should().NotBeNull();
-        var makeDinner = _makeDinner!;
 
-        _serviceBusMessage!.CorrelationId.Should().Be(makeDinner.CorrelationId.ToString());
-        _serviceBusMessage.ApplicationProperties["Route66MessageType"].Should().Be(
-            "Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures.ServiceBusTransportFixture+MakeDinner, Late4dTrain.Route66.AzureServiceBus.Tests");
-        JsonSerializer.Deserialize<MakeDinner>(_serviceBusMessage.Body.ToString()).Should().Be(makeDinner);
+        JsonSerializer.Deserialize<MakeDinner>(_serviceBusMessage!.Body.ToString()).Should().Be(_makeDinner);
+        _serviceBusMessage.ContentType.Should().Be("application/json");
     }
 
+    public void ThenTheCloudEventAttributesShouldBePrefixedApplicationProperties()
+    {
+        _serviceBusMessage.Should().NotBeNull();
+        var envelope = _envelope!;
+
+        _serviceBusMessage!.ApplicationProperties.Should().BeEquivalentTo(new Dictionary<string, object>
+        {
+            ["cloudEvents_specversion"] = "1.0",
+            ["cloudEvents_id"] = envelope.Id,
+            ["cloudEvents_source"] = "https://late4dtrain.com/route66-tests",
+            ["cloudEvents_type"] = "com.late4dtrain.dinner.make.v1",
+            ["cloudEvents_time"] = envelope.Time.UtcDateTime,
+            ["cloudEvents_correlationid"] = _makeDinner!.CorrelationId.ToString()
+        });
+        _serviceBusMessage.ApplicationProperties["cloudEvents_time"].Should().BeOfType<DateTime>()
+            .Which.Kind.Should().Be(DateTimeKind.Utc);
+    }
+
+    public void ThenTheMessageIdAndCorrelationIdShouldMatchTheEnvelope()
+    {
+        _serviceBusMessage.Should().NotBeNull();
+
+        _serviceBusMessage!.MessageId.Should().Be(_envelope!.Id);
+        _serviceBusMessage.CorrelationId.Should().Be(_makeDinner!.CorrelationId.ToString());
+    }
+
+    public void ThenTheCausationIdShouldBeTheHandledMessageId()
+    {
+        _serviceBusMessage.Should().NotBeNull();
+
+        _serviceBusMessage!.ApplicationProperties.Should().ContainKey("cloudEvents_causationid")
+            .WhoseValue.Should().Be(HandledMessageId);
+    }
+
+    [MessageType("com.late4dtrain.dinner.make.v1")]
     public sealed record MakeDinner(Guid DinnerId) : ICommand
     {
         public Guid CorrelationId { get; set; } = Guid.NewGuid();

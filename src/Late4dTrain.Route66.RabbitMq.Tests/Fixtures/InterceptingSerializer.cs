@@ -5,6 +5,8 @@ namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 // Stops a send at serialization, before a connection is opened, and reports which message the transport was sending.
 public sealed class InterceptingSerializer : IMessageSerializer
 {
+    public string ContentType => "application/json";
+
     public Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken)
     {
         throw new MessageInterceptedException(message);

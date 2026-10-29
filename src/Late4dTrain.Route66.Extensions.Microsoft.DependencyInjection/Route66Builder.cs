@@ -16,6 +16,14 @@ public class Route66Builder
 
     public IServiceCollection Services { get; }
 
+    // Identifies this application as the sender of its messages (the CloudEvents source), e.g.
+    // new Uri("https://late4dtrain.com/dinners"). Defaults to the entry assembly's name. Shared by every AddRoute66 call.
+    public Uri? Source
+    {
+        get => _routes.Source;
+        set => _routes.Source = value;
+    }
+
     // Each transport factory runs once, when the router is first resolved.
     public void AddCommandRoute(Type commandType, Func<IServiceProvider, ICommandTransport> transportFactory)
     {

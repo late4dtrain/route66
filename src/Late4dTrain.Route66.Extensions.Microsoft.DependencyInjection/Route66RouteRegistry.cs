@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Routing;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -11,6 +13,8 @@ internal class Route66RouteRegistry
     private readonly Dictionary<Type, Func<IServiceProvider, ICommandTransport>> _commandRoutes = new();
     private readonly Dictionary<Type, Func<IServiceProvider, IEventTransport>> _eventRoutes = new();
     private readonly Dictionary<Type, Func<IServiceProvider, IQueryTransport>> _queryRoutes = new();
+
+    public Uri? Source { get; set; }
 
     public void AddCommandRoute(Type commandType, Func<IServiceProvider, ICommandTransport> transportFactory)
     {
@@ -33,6 +37,18 @@ internal class Route66RouteRegistry
             CreateTransports(_commandRoutes, serviceProvider),
             CreateTransports(_eventRoutes, serviceProvider),
             CreateTransports(_queryRoutes, serviceProvider));
+    }
+
+    public MessageEnvelopeFactory BuildEnvelopeFactory()
+    {
+        return new MessageEnvelopeFactory(Source ?? DefaultSource());
+    }
+
+    private static Uri DefaultSource()
+    {
+        var applicationName = Assembly.GetEntryAssembly()?.GetName().Name ?? AppDomain.CurrentDomain.FriendlyName;
+
+        return new Uri(Uri.EscapeDataString(applicationName), UriKind.Relative);
     }
 
     private static void AddRoute<TTransport>(

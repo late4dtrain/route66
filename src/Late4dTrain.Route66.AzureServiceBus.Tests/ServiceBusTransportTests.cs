@@ -28,11 +28,23 @@ public class ServiceBusTransportTests
 
     [Theory]
     [AutoData]
-    public void CreateAsync_WhenBuildingAServiceBusMessage_SetsTheCorrelationIdAndMessageTypeHeader(ServiceBusTransportFixture fixture)
+    public void Create_WhenBuildingAServiceBusMessage_WritesTheEnvelopeAsACloudEventInBinaryMode(ServiceBusTransportFixture fixture)
     {
         this.Given(_ => fixture.GivenMakeDinnerCommand())
             .When(_ => fixture.WhenCreatingTheServiceBusMessage())
-            .Then(_ => fixture.ThenTheMessageShouldCarryTheCommandItsCorrelationIdAndItsType())
+            .Then(_ => fixture.ThenTheBodyShouldBeTheCommandAndTheContentTypeItsMediaType())
+            .And(_ => fixture.ThenTheCloudEventAttributesShouldBePrefixedApplicationProperties())
+            .And(_ => fixture.ThenTheMessageIdAndCorrelationIdShouldMatchTheEnvelope())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void Create_WhenSentWhileHandlingAnotherMessage_WritesTheCausationId(ServiceBusTransportFixture fixture)
+    {
+        this.Given(_ => fixture.GivenMakeDinnerCommand())
+            .When(_ => fixture.WhenCreatingTheServiceBusMessageWhileHandlingAnotherMessage())
+            .Then(_ => fixture.ThenTheCausationIdShouldBeTheHandledMessageId())
             .BDDfy();
     }
 }

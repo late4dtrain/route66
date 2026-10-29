@@ -7,6 +7,8 @@ namespace Late4dTrain.Route66.Serialization.SystemTextJson;
 
 public class SystemTextJsonMessageSerializer : IMessageSerializer, IMessageDeserializer
 {
+    public string ContentType => "application/json";
+
     public async Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken)
     {
         using var stream = new MemoryStream();

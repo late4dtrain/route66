@@ -1,24 +1,35 @@
-using System.Threading;
-using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
-using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.AzureServiceBus;
 
+// Binary content mode of the CloudEvents AMQP binding: the body is the data, datacontenttype is the content type,
+// and every other attribute is an application property with the cloudEvents_ prefix. MessageId is set too, so
+// Service Bus duplicate detection works.
 internal static class ServiceBusMessageFactory
 {
-    public static async Task<ServiceBusMessage> CreateAsync<TMessage>(TMessage message, IMessageSerializer serializer, CancellationToken cancellationToken)
-        where TMessage : IMessage
+    public static ServiceBusMessage Create(MessageEnvelope envelope)
     {
-        var body = await serializer.SerializeAsync(message, cancellationToken);
-        var serviceBusMessage = new ServiceBusMessage(body)
+        var serviceBusMessage = new ServiceBusMessage(envelope.Data)
         {
-            CorrelationId = message.CorrelationId.ToString()
+            MessageId = envelope.Id,
+            CorrelationId = envelope.CorrelationId,
+            ContentType = envelope.DataContentType
         };
 
-        serviceBusMessage.ApplicationProperties[MessageTypeHeader.Name] = MessageTypeHeader.GetValue(typeof(TMessage));
+        var properties = serviceBusMessage.ApplicationProperties;
+        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.SpecVersion] = MessageEnvelope.SpecVersion;
+        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Id] = envelope.Id;
+        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Source] = envelope.Source;
+        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Type] = envelope.Type;
+        // A DateTime goes out as an AMQP timestamp, the binding's native type for time; a DateTimeOffset wouldn't.
+        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time] = envelope.Time.UtcDateTime;
+        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CorrelationId] = envelope.CorrelationId;
+
+        if (envelope.CausationId is not null)
+        {
+            properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CausationId] = envelope.CausationId;
+        }
 
         return serviceBusMessage;
     }

@@ -1,9 +1,11 @@
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -12,6 +14,8 @@ namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
 public class RabbitMqBrokerFixture
 {
+    private const string Source = "https://late4dtrain.com/route66-tests";
+
     // Test queues expire a minute after their last use, so the tests leave nothing behind on the broker.
     private static readonly IDictionary<string, object?> ExpiringQueueArguments = new Dictionary<string, object?>
     {
@@ -41,9 +45,27 @@ public class RabbitMqBrokerFixture
     {
         OpenTestChannel();
         DeclareQueue();
-        _testChannel!.ExchangeDeclareAsync(_exchangeName, ExchangeType.Fanout, durable: false, autoDelete: true).GetAwaiter().GetResult();
-        _testChannel.QueueBindAsync(_queueName, _exchangeName, string.Empty).GetAwaiter().GetResult();
+        DeclareExchangeBoundToTheQueue();
         BuildRoute66(rabbitMqOptions => rabbitMqOptions.Publish<DinnerIsReady>().To(_exchangeName));
+    }
+
+    public void GivenAnInProcessMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue()
+    {
+        OpenTestChannel();
+        DeclareQueue();
+        DeclareExchangeBoundToTheQueue();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<HandledMessageRecorder>();
+        services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
+        services.AddRoute66(route66Options =>
+        {
+            route66Options.Source = new Uri(Source);
+            route66Options.UseInProcess(inProcessOptions => inProcessOptions.RegisterHandlersFor<MakeDinner>());
+            route66Options.UseRabbitMq(_connectionString, rabbitMqOptions => rabbitMqOptions.Publish<DinnerIsReady>().To(_exchangeName));
+        });
+
+        _serviceProvider = services.BuildServiceProvider();
     }
 
     public void GivenMakeDinnerIsSentToAQueueThatDoesNotExist()
@@ -72,9 +94,9 @@ public class RabbitMqBrokerFixture
         var makeDinner = _makeDinner!;
 
         JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(makeDinner);
-        received.BasicProperties.CorrelationId.Should().Be(makeDinner.CorrelationId.ToString());
         received.BasicProperties.DeliveryMode.Should().Be(DeliveryModes.Persistent);
-        MessageTypeHeaderOf(received).Should().EndWith("+MakeDinner, Late4dTrain.Route66.RabbitMq.Tests");
+        ThenItShouldBeACloudEvent(received, "com.late4dtrain.dinner.make.v1", makeDinner.CorrelationId);
+        received.BasicProperties.Headers.Should().NotContainKey("cloudEvents_causationid");
     }
 
     public void ThenTheBoundQueueShouldReceiveTheEvent()
@@ -83,8 +105,19 @@ public class RabbitMqBrokerFixture
         var dinnerIsReady = _dinnerIsReady!;
 
         JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(dinnerIsReady);
-        received.BasicProperties.CorrelationId.Should().Be(dinnerIsReady.CorrelationId.ToString());
-        MessageTypeHeaderOf(received).Should().EndWith("+DinnerIsReady, Late4dTrain.Route66.RabbitMq.Tests");
+        ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, dinnerIsReady.CorrelationId);
+    }
+
+    public void ThenTheBoundQueueShouldReceiveAnEventCausedByTheHandledCommand()
+    {
+        var received = DispatchAndReceive();
+        var makeDinner = _makeDinner!;
+        var handledMessageId = _serviceProvider!.GetRequiredService<HandledMessageRecorder>().MessageId;
+
+        JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span))!.DinnerId.Should().Be(makeDinner.DinnerId);
+        ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, makeDinner.CorrelationId);
+        handledMessageId.Should().NotBeNullOrEmpty();
+        HeaderOf(received, "cloudEvents_causationid").Should().Be(handledMessageId);
     }
 
     public void ThenSendingShouldFailBecauseNoQueueReceivedTheCommand()
@@ -118,6 +151,12 @@ public class RabbitMqBrokerFixture
         _testChannel = _testConnection.CreateChannelAsync().GetAwaiter().GetResult();
     }
 
+    private void DeclareExchangeBoundToTheQueue()
+    {
+        _testChannel!.ExchangeDeclareAsync(_exchangeName, ExchangeType.Fanout, durable: false, autoDelete: true).GetAwaiter().GetResult();
+        _testChannel.QueueBindAsync(_queueName, _exchangeName, string.Empty).GetAwaiter().GetResult();
+    }
+
     // Durable because RabbitMQ 4 rejects transient non-exclusive queues; x-expires still removes it.
     private void DeclareQueue()
     {
@@ -132,6 +171,7 @@ public class RabbitMqBrokerFixture
         var services = new ServiceCollection();
         services.AddRoute66(route66Options =>
         {
+            route66Options.Source = new Uri(Source);
             route66Options.UseRabbitMq(_connectionString, configureRoutes);
         });
 
@@ -150,13 +190,30 @@ public class RabbitMqBrokerFixture
         return received!;
     }
 
-    private static string MessageTypeHeaderOf(BasicGetResult received)
+    private static void ThenItShouldBeACloudEvent(BasicGetResult received, string type, Guid correlationId)
     {
-        received.BasicProperties.Headers.Should().ContainKey("Route66MessageType");
+        var properties = received.BasicProperties;
 
-        return Encoding.UTF8.GetString((byte[])received.BasicProperties.Headers!["Route66MessageType"]!);
+        HeaderOf(received, "cloudEvents_specversion").Should().Be("1.0");
+        HeaderOf(received, "cloudEvents_id").Should().Be(properties.MessageId).And.NotBeNullOrEmpty();
+        HeaderOf(received, "cloudEvents_source").Should().Be(Source);
+        HeaderOf(received, "cloudEvents_type").Should().Be(type);
+        DateTimeOffset.Parse(HeaderOf(received, "cloudEvents_time")).Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+        HeaderOf(received, "cloudEvents_correlationid").Should().Be(correlationId.ToString());
+        properties.CorrelationId.Should().Be(correlationId.ToString());
+        properties.Type.Should().Be(type);
+        properties.ContentType.Should().Be("application/json");
     }
 
+    // RabbitMQ delivers string header values as UTF-8 bytes.
+    private static string HeaderOf(BasicGetResult received, string name)
+    {
+        received.BasicProperties.Headers.Should().ContainKey(name);
+
+        return Encoding.UTF8.GetString((byte[])received.BasicProperties.Headers![name]!);
+    }
+
+    [MessageType("com.late4dtrain.dinner.make.v1")]
     public sealed record MakeDinner(Guid DinnerId) : ICommand
     {
         public Guid CorrelationId { get; set; } = Guid.NewGuid();
@@ -165,5 +222,29 @@ public class RabbitMqBrokerFixture
     public sealed record DinnerIsReady(Guid DinnerId) : IEvent
     {
         public Guid CorrelationId { get; set; } = Guid.NewGuid();
+    }
+
+    public sealed class HandledMessageRecorder
+    {
+        public string? MessageId { get; set; }
+    }
+
+    public sealed class MakeDinnerHandler : ICommandHandler<MakeDinner>
+    {
+        private readonly IEventRouter _eventRouter;
+        private readonly HandledMessageRecorder _recorder;
+
+        public MakeDinnerHandler(IEventRouter eventRouter, HandledMessageRecorder recorder)
+        {
+            _eventRouter = eventRouter;
+            _recorder = recorder;
+        }
+
+        public async Task HandleAsync(MakeDinner command, CancellationToken cancellationToken = default)
+        {
+            _recorder.MessageId = MessageContext.Current?.MessageId;
+
+            await _eventRouter.PublishAsync(new DinnerIsReady(command.DinnerId) { CorrelationId = command.CorrelationId }, cancellationToken);
+        }
     }
 }

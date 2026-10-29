@@ -30,6 +30,17 @@ public class RabbitMqBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
+    public void PublishAsync_WhenAnInProcessCommandHandlerPublishes_RecordsTheCommandAsTheEventsCause(RabbitMqBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnInProcessMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue())
+            .When(_ => fixture.WhenSendingMakeDinnerCommand())
+            .Then(_ => fixture.ThenTheBoundQueueShouldReceiveAnEventCausedByTheHandledCommand())
+            .And(_ => fixture.ThenRoute66ShouldShutDownCleanly())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
     public void SendAsync_WhenTheQueueDoesNotExist_ThrowsBecauseTheCommandIsUnroutable(RabbitMqBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenMakeDinnerIsSentToAQueueThatDoesNotExist())

@@ -9,6 +9,8 @@ var builder = Host.CreateDefaultBuilder(args)
     {
         services.AddRoute66(route66Options =>
         {
+            route66Options.Source = new Uri("https://late4dtrain.com/route66-console");
+
             route66Options.UseAzureServiceBus("connectionString", azureServiceBusOptions =>
             {
                 azureServiceBusOptions.Send<MakeDinner>().To("make-dinner");

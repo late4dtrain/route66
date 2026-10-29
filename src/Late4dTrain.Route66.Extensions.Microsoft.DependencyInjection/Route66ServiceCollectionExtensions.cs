@@ -31,6 +31,7 @@ public static class Route66ServiceCollectionExtensions
 
         routes = new Route66RouteRegistry();
         services.AddSingleton(routes);
+        services.AddSingleton(_ => routes.BuildEnvelopeFactory());
         services.AddSingleton(serviceProvider => routes.BuildRouter(serviceProvider));
         services.AddSingleton<IRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

@@ -28,11 +28,23 @@ public class RabbitMqTransportTests
 
     [Theory]
     [AutoData]
-    public void CreateProperties_WhenBuildingARabbitMqMessage_SetsTheCorrelationIdPersistenceAndMessageTypeHeader(RabbitMqTransportFixture fixture)
+    public void CreateProperties_WhenBuildingARabbitMqMessage_WritesTheEnvelopeAsCloudEventHeaders(RabbitMqTransportFixture fixture)
     {
         this.Given(_ => fixture.GivenMakeDinnerCommand())
             .When(_ => fixture.WhenCreatingTheRabbitMqMessage())
-            .Then(_ => fixture.ThenTheMessageShouldCarryTheCommandItsCorrelationIdAndItsType())
+            .Then(_ => fixture.ThenTheBodyShouldBeTheCommandAndTheContentTypeItsMediaType())
+            .And(_ => fixture.ThenTheCloudEventAttributesShouldBePrefixedHeaders())
+            .And(_ => fixture.ThenTheNativePropertiesShouldMatchTheEnvelope())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void CreateProperties_WhenSentWhileHandlingAnotherMessage_WritesTheCausationId(RabbitMqTransportFixture fixture)
+    {
+        this.Given(_ => fixture.GivenMakeDinnerCommand())
+            .When(_ => fixture.WhenCreatingTheRabbitMqMessageWhileHandlingAnotherMessage())
+            .Then(_ => fixture.ThenTheCausationIdShouldBeTheHandledMessageId())
             .BDDfy();
     }
 }

@@ -18,7 +18,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 
 ## Message types
 
-All messages implement `IMessage`, which carries a `CorrelationId` for tracing. Broker transports also copy it to the broker's own correlation ID; on Azure Service Bus that is `ServiceBusMessage.CorrelationId`.
+All messages implement `IMessage`, which carries a `CorrelationId` for tracing. Broker transports send it as the CloudEvents `correlationid` and as the broker's own correlation ID; see [Message format](#message-format-cloudevents).
 
 | Interface | Purpose |
 |---|---|
@@ -32,6 +32,7 @@ public sealed record CreateDinner(Guid DinnerId) : ICommand
     public Guid CorrelationId { get; set; } = Guid.NewGuid();
 }
 
+[MessageType("com.late4dtrain.dinner.created.v1")]
 public sealed record DinnerCreated(Guid DinnerId) : IEvent
 {
     public Guid CorrelationId { get; set; } = Guid.NewGuid();
@@ -179,7 +180,7 @@ services.AddRoute66(options =>
 
 Calling `AddRoute66` more than once adds to the same router. Each message type can be routed by exactly one transport. Transports are created once, the first time the router is resolved.
 
-Azure Service Bus serializes messages with System.Text.Json by default; set `serviceBus.Serializer` to use any other `IMessageSerializer`. The message type is sent in the `Route66MessageType` application property (`MessageTypeHeader` in Core).
+Azure Service Bus serializes messages with System.Text.Json by default; set `serviceBus.Serializer` to use any other `IMessageSerializer`. Messages go out as CloudEvents; see [Message format](#message-format-cloudevents).
 
 ### RabbitMQ
 
@@ -196,7 +197,7 @@ services.AddRoute66(options =>
 
 - **Commands** are published through the default exchange straight to the named queue, as mandatory messages: if no queue receives the command, `SendAsync` throws `PublishException` (with `IsReturn` set) instead of the broker dropping it.
 - **Events** are published to the named exchange. They are not mandatory, because an event with no bound queue simply has no subscribers.
-- Publisher confirms are on, so `SendAsync`/`PublishAsync` complete only once the broker has accepted the message. Messages are persistent and carry the correlation ID in `correlation_id` and the message type in the `Route66MessageType` header.
+- Publisher confirms are on, so `SendAsync`/`PublishAsync` complete only once the broker has accepted the message. Messages are persistent and go out as CloudEvents; see [Message format](#message-format-cloudevents).
 - The connection opens on the first send, one per connection string, and is closed when the container is disposed. Each publish uses its own channel.
 - Route66 does not declare queues, exchanges or bindings; create them as part of your infrastructure.
 - Set `rabbitMq.Serializer` to replace the default System.Text.Json serializer.
@@ -207,6 +208,74 @@ The broker tests in `Late4dTrain.Route66.RabbitMq.Tests` are skipped unless `ROU
 docker run -d --name route66-rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4-alpine
 ROUTE66_RABBITMQ_CONNECTION_STRING=amqp://route66:route66@localhost:5672/ dotnet test src/Route66.sln
 ```
+
+---
+
+## Message format (CloudEvents)
+
+Broker transports send every message as a [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md) event in binary content mode: the body is the serialized message, and the event attributes travel as message properties. Consumers can read them with any CloudEvents library, in any language, without knowing Route66 or .NET type names.
+
+| Attribute | Value | Azure Service Bus | RabbitMQ |
+|---|---|---|---|
+| `specversion` | `1.0` | `cloudEvents_specversion` | `cloudEvents_specversion` |
+| `id` | A new GUID for every send | `cloudEvents_id` and `MessageId` | `cloudEvents_id` and `message_id` |
+| `source` | `Source`, see below | `cloudEvents_source` | `cloudEvents_source` |
+| `type` | The message type name, see below | `cloudEvents_type` | `cloudEvents_type` and `type` |
+| `time` | When the message was sent, in UTC | `cloudEvents_time`, an AMQP timestamp | `cloudEvents_time`, an RFC 3339 string; also `timestamp`, in whole seconds |
+| `datacontenttype` | The serializer's `ContentType`, e.g. `application/json` | `ContentType` | `content_type` |
+| `correlationid` | The message's `CorrelationId` | `cloudEvents_correlationid` and `CorrelationId` | `cloudEvents_correlationid` and `correlation_id` |
+| `causationid` | The id of the message being handled when this one was sent; left out otherwise | `cloudEvents_causationid` | `cloudEvents_causationid` |
+
+- On Service Bus, the `cloudEvents_` names are application properties, as the CloudEvents [AMQP binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) specifies. Setting `MessageId` too means [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) works on queues and topics that have it turned on.
+- RabbitMQ speaks AMQP 0-9-1, which has no CloudEvents binding, so it uses the same names as headers. RabbitMQ's own properties are set as well, for tools that read those.
+- `correlationid` and `causationid` come from the CloudEvents [Correlation extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/correlation.md).
+- Trace context isn't part of the envelope: the Service Bus and RabbitMQ client libraries already add W3C `traceparent` headers when tracing is enabled.
+
+### Naming message types
+
+The `type` attribute is the message's contract name, so it shouldn't change when a class is renamed or moved. Name each message type you send through a broker with `[MessageType]`:
+
+```csharp
+[MessageType("com.late4dtrain.dinner.ready.v1")]
+public sealed record DinnerIsReady(Guid DinnerId) : IEvent
+{
+    public Guid CorrelationId { get; set; } = Guid.NewGuid();
+}
+```
+
+CloudEvents recommends a reverse-DNS prefix, and a version suffix lets a new version of the contract live next to the old one. Without the attribute, the type's full .NET name is used, without the assembly name (for example `Dinners.Events.DinnerIsReady`). The attribute isn't inherited, because a derived message is a different message type.
+
+### Setting the source
+
+`source` identifies the application that sent a message; together with `id`, it identifies the message uniquely. Set it once, in any `AddRoute66` call:
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.Source = new Uri("https://late4dtrain.com/dinners");
+    // transports…
+});
+```
+
+Without it, the entry assembly's name is used as a relative URI. CloudEvents recommends an absolute URI, so set it for anything beyond local development.
+
+### Causation
+
+While a handler runs, `MessageContext.Current.MessageId` holds the id of the message it is handling. Anything sent through a broker from inside that handler records that id as its `causationid`, so a consumer can rebuild the chain of messages. In-process dispatch gives each message an id for this; those ids never leave the process, so they appear only as the cause of the broker messages they lead to.
+
+Correlation ids aren't copied automatically, because `CorrelationId` belongs to the message. To keep a flow together, copy it from the message being handled:
+
+```csharp
+public async Task HandleAsync(MakeDinner command, CancellationToken cancellationToken = default)
+{
+    // make dinner…
+    await _eventRouter.PublishAsync(new DinnerIsReady(command.DinnerId) { CorrelationId = command.CorrelationId }, cancellationToken);
+}
+```
+
+### Custom serializers
+
+`IMessageSerializer.ContentType` is sent as `datacontenttype`, so a custom serializer must return its media type there, for example `application/x-protobuf`.
 
 ---
 
@@ -245,7 +314,12 @@ Late4dTrain.Route66.Core/
     Serializer/   IMessageSerializer, IMessageDeserializer
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
   Messaging/
-    MessageTypeHeader.cs      Header name and value format that broker transports use for the message type
+    MessageEnvelope.cs          A message ready to send, described by its CloudEvents attributes
+    MessageEnvelopeFactory.cs   Builds the envelope: id, source, type, time, correlation and causation
+    CloudEventAttributes.cs     CloudEvents attribute names and the AMQP binding's cloudEvents_ prefix
+    MessageTypeAttribute.cs     [MessageType("…")], the stable name a message type is sent under
+    MessageTypeNames.cs         Resolves that name, falling back to the full .NET type name
+    MessageContext.cs           The message whose handler is running; the source of causationid
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
 
@@ -253,26 +327,35 @@ Late4dTrain.Route66.Serialization.SystemTextJson/
   SystemTextJsonMessageSerializer.cs   Default IMessageSerializer for broker transports
 
 Late4dTrain.Route66.InProcess/
-  InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch
+  InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch, inside a MessageContext
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
   Route66ServiceCollectionExtensions.cs   AddRoute66; registers the router once
-  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route
-  Route66RouteRegistry.cs                 Internal; collects routes and builds the router
+  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route; Source
+  Route66RouteRegistry.cs                 Internal; collects routes and the source, and builds the router
 
 Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
   InProcessRoute66BuilderExtensions.cs    UseInProcess
   Route66InProcessOptions.cs              RegisterHandlersFor, RegisterHandlersFromAssembly
 
+Late4dTrain.Route66.Core.Tests/
+  MessageContextTests.cs
+  MessageEnvelopeFactoryTests.cs
+  MessageTypeNamesTests.cs
+  Route66SourceTests.cs
+  Fixtures/
+
 Late4dTrain.Route66.InProcess.Tests/
   InProcessAssemblyScanTests.cs
   InProcessCommandRegistrationTests.cs
   InProcessEventRegistrationTests.cs
+  InProcessMessageContextTests.cs
   InProcessQueryRegistrationTests.cs
   Fixtures/
     InProcessAssemblyScanFixture.cs
     InProcessCommandRegistrationFixture.cs
     InProcessEventRegistrationFixture.cs
+    InProcessMessageContextFixture.cs
     InProcessQueryRegistrationFixture.cs
 
 Late4dTrain.Route66.InProcess.Tests.Scanning/

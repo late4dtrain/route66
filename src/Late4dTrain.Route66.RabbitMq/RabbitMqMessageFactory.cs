@@ -1,36 +1,42 @@
-using System;
 using System.Collections.Generic;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.Abstractions.Serializer;
+using System.Globalization;
 using Late4dTrain.Route66.Messaging;
 using RabbitMQ.Client;
 
 namespace Late4dTrain.Route66.RabbitMq;
 
+// CloudEvents has no binding for AMQP 0-9-1, so this follows the binary content mode of its AMQP 1.0 binding, with headers
+// in place of application properties: the body is the data, datacontenttype is content_type, and every other attribute is
+// a header with the cloudEvents_ prefix. message_id, correlation_id, type and timestamp are set too, for RabbitMQ tooling.
 internal static class RabbitMqMessageFactory
 {
-    public static async Task<ReadOnlyMemory<byte>> CreateBodyAsync<TMessage>(TMessage message, IMessageSerializer serializer, CancellationToken cancellationToken)
-        where TMessage : IMessage
+    public static BasicProperties CreateProperties(MessageEnvelope envelope)
     {
-        var body = await serializer.SerializeAsync(message, cancellationToken);
+        var headers = new Dictionary<string, object?>
+        {
+            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.SpecVersion] = MessageEnvelope.SpecVersion,
+            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Id] = envelope.Id,
+            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Source] = envelope.Source,
+            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Type] = envelope.Type,
+            // The binding's canonical RFC 3339 string, because AMQP 0-9-1 timestamps only have whole seconds.
+            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time] = envelope.Time.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CorrelationId] = envelope.CorrelationId
+        };
 
-        return Encoding.UTF8.GetBytes(body);
-    }
+        if (envelope.CausationId is not null)
+        {
+            headers[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CausationId] = envelope.CausationId;
+        }
 
-    public static BasicProperties CreateProperties<TMessage>(TMessage message)
-        where TMessage : IMessage
-    {
         return new BasicProperties
         {
-            CorrelationId = message.CorrelationId.ToString(),
+            MessageId = envelope.Id,
+            CorrelationId = envelope.CorrelationId,
+            Type = envelope.Type,
+            Timestamp = new AmqpTimestamp(envelope.Time.ToUnixTimeSeconds()),
+            ContentType = envelope.DataContentType,
             Persistent = true,
-            Headers = new Dictionary<string, object?>
-            {
-                [MessageTypeHeader.Name] = MessageTypeHeader.GetValue(typeof(TMessage))
-            }
+            Headers = headers
         };
     }
 }
