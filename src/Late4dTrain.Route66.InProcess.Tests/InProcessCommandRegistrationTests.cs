@@ -30,7 +30,7 @@ public class InProcessCommandRegistrationTests
     [AutoData]
     public void SendAsync_WhenCommandIsNotRegistered_ThrowsRouteNotFound(InProcessCommandRegistrationFixture fixture)
     {
-        this.Given(_ => fixture.GivenCreateAndCancelHandlersAreInContainerButOnlyCreateIsRegistered())
+        this.Given(_ => fixture.GivenCreateDinnerHandlerIsRegisteredForInProcess())
             .When(_ => fixture.WhenSendingCancelDinnerCommand())
             .Then(_ => fixture.ThenSendingCancelDinnerShouldThrowRouteNotFound())
             .BDDfy();
