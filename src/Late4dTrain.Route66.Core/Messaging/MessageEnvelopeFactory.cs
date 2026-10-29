@@ -8,6 +8,11 @@ namespace Late4dTrain.Route66.Messaging;
 public class MessageEnvelopeFactory
 {
     public MessageEnvelopeFactory(Uri source)
+        : this(source, new MessageTypeNames())
+    {
+    }
+
+    public MessageEnvelopeFactory(Uri source, MessageTypeNames typeNames)
     {
         if (source is null)
         {
@@ -20,9 +25,11 @@ public class MessageEnvelopeFactory
         }
 
         Source = source.OriginalString;
+        TypeNames = typeNames ?? throw new ArgumentNullException(nameof(typeNames));
     }
 
     public string Source { get; }
+    public MessageTypeNames TypeNames { get; }
 
     public async Task<MessageEnvelope> CreateAsync<TMessage>(
         TMessage message,
@@ -35,7 +42,7 @@ public class MessageEnvelopeFactory
         return new MessageEnvelope(
             Guid.NewGuid().ToString(),
             Source,
-            MessageTypeNames.Get(typeof(TMessage)),
+            TypeNames.Get(typeof(TMessage)),
             DateTimeOffset.UtcNow,
             serializer.ContentType,
             message.CorrelationId.ToString(),

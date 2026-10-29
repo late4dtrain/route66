@@ -1,5 +1,4 @@
 using System;
-using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.RabbitMq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -26,7 +25,7 @@ public static class RabbitMqRoute66BuilderExtensions
                 new RabbitMqCommandTransport(
                     serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
                     commandRoute.QueueName,
-                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
+                    serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer));
         }
 
@@ -37,7 +36,7 @@ public static class RabbitMqRoute66BuilderExtensions
                     serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
                     eventRoute.ExchangeName,
                     eventRoute.RoutingKey,
-                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
+                    serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer));
         }
     }

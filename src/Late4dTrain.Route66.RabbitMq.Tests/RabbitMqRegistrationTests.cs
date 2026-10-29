@@ -45,4 +45,24 @@ public class RabbitMqRegistrationTests
             .Then(_ => fixture.ThenPublishingShouldFailWithRouteNotFound())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void UseRabbitMq_WhenTwoRoutedMessageTypesWouldShareAName_FailsWhenTheRouterIsBuilt(RabbitMqRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTwoEventsWithTheSameClassNameArePublishedUnderAMessageTypePrefix())
+            .When(_ => fixture.WhenBuildingTheServiceProvider())
+            .Then(_ => fixture.ThenBuildingTheRouterShouldFailBecauseBothEventsAreNamedTheSame())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void UseRabbitMq_WhenAnInProcessMessageHasTheSameClassName_DoesNotClash(RabbitMqRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenOneEventIsPublishedToRabbitMqAndOneWithTheSameClassNameInProcess())
+            .When(_ => fixture.WhenBuildingTheServiceProvider())
+            .Then(_ => fixture.ThenTheRouterShouldBuild())
+            .BDDfy();
+    }
 }

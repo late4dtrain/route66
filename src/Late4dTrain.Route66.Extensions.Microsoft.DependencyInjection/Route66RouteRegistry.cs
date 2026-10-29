@@ -15,6 +15,7 @@ internal class Route66RouteRegistry
     private readonly Dictionary<Type, Func<IServiceProvider, IQueryTransport>> _queryRoutes = new();
 
     public Uri? Source { get; set; }
+    public string? MessageTypePrefix { get; set; }
 
     public void AddCommandRoute(Type commandType, Func<IServiceProvider, ICommandTransport> transportFactory)
     {
@@ -41,7 +42,7 @@ internal class Route66RouteRegistry
 
     public MessageEnvelopeFactory BuildEnvelopeFactory()
     {
-        return new MessageEnvelopeFactory(Source ?? DefaultSource());
+        return new MessageEnvelopeFactory(Source ?? DefaultSource(), new MessageTypeNames(MessageTypePrefix));
     }
 
     private static Uri DefaultSource()

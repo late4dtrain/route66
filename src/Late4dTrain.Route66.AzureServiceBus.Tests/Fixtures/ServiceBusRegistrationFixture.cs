@@ -32,6 +32,21 @@ public class ServiceBusRegistrationFixture
         });
     }
 
+    public void GivenTwoEventsWithTheSameClassNameArePublishedUnderAMessageTypePrefix()
+    {
+        _services = new ServiceCollection();
+
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.MessageTypePrefix = "com.late4dtrain";
+            route66Options.UseAzureServiceBus(ConnectionString, azureServiceBusOptions =>
+            {
+                azureServiceBusOptions.Publish<Orders.Created>().To("order-events");
+                azureServiceBusOptions.Publish<Invoices.Created>().To("invoice-events");
+            });
+        });
+    }
+
     public void WhenBuildingTheServiceProvider()
     {
         _serviceProvider = _services.BuildServiceProvider();
@@ -63,6 +78,15 @@ public class ServiceBusRegistrationFixture
         var eventRouter = serviceProvider.GetRequiredService<IEventRouter>();
 
         eventRouter.Should().BeSameAs(commandRouter);
+    }
+
+    public void ThenBuildingTheRouterShouldFailBecauseBothEventsAreNamedTheSame()
+    {
+        var serviceProvider = _serviceProvider!;
+        var resolveRouter = () => serviceProvider.GetRequiredService<IEventRouter>();
+
+        resolveRouter.Should().Throw<InvalidOperationException>()
+            .WithMessage("Message types *Orders+Created and *Invoices+Created are both named \"com.late4dtrain.created\"*");
     }
 
     public void ThenSendingShouldFailWithRouteNotFound()
@@ -107,5 +131,21 @@ public class ServiceBusRegistrationFixture
     public sealed record DinnerCancelled(Guid DinnerId) : IEvent
     {
         public Guid CorrelationId { get; set; } = Guid.NewGuid();
+    }
+
+    public static class Orders
+    {
+        public sealed record Created(Guid OrderId) : IEvent
+        {
+            public Guid CorrelationId { get; set; } = Guid.NewGuid();
+        }
+    }
+
+    public static class Invoices
+    {
+        public sealed record Created(Guid InvoiceId) : IEvent
+        {
+            public Guid CorrelationId { get; set; } = Guid.NewGuid();
+        }
     }
 }

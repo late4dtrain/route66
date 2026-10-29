@@ -233,7 +233,25 @@ Broker transports send every message as a [CloudEvents 1.0](https://github.com/c
 
 ### Naming message types
 
-The `type` attribute is the message's contract name, so it shouldn't change when a class is renamed or moved. Name each message type you send through a broker with `[MessageType]`:
+The `type` attribute is the message's contract name. CloudEvents recommends a reverse-DNS prefix, such as `com.late4dtrain.dinner_is_ready`. Each message type sent through a broker is named by the first of these that applies:
+
+| | Set with | `DinnerIsReady` is sent as |
+|---|---|---|
+| 1 | `[MessageType("…")]` on the message type | `com.late4dtrain.dinner.ready.v1` |
+| 2 | `MessageTypePrefix` in `AddRoute66`: the prefix, then the class name in snake_case | `com.late4dtrain.dinner_is_ready` |
+| 3 | Neither: the full .NET name, without the assembly | `Dinners.Events.DinnerIsReady` |
+
+Set the prefix once, like `Source`:
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.MessageTypePrefix = "com.late4dtrain";
+    // transports…
+});
+```
+
+The prefix names every message type without having to touch each class, but the name still follows the class: renaming `DinnerIsReady` changes what consumers receive. For contracts that must outlive refactoring, or that carry a version, name the type explicitly. The attribute overrides the prefix:
 
 ```csharp
 [MessageType("com.late4dtrain.dinner.ready.v1")]
@@ -243,7 +261,9 @@ public sealed record DinnerIsReady(Guid DinnerId) : IEvent
 }
 ```
 
-CloudEvents recommends a reverse-DNS prefix, and a version suffix lets a new version of the contract live next to the old one. Without the attribute, the type's full .NET name is used, without the assembly name (for example `Dinners.Events.DinnerIsReady`). The attribute isn't inherited, because a derived message is a different message type.
+- The class name loses its namespace, so `Orders.Created` and `Invoices.Created` would both be `com.late4dtrain.created`. Two message types sent through brokers can't share a name. Route66 checks this when the router is built, and asks you to name one of them with `[MessageType]`. In-process messages are never named, so they can't clash.
+- Acronyms and digits stay together: `HTTPDinnerRequested` becomes `http_dinner_requested`, and `DinnerIsReadyV2` becomes `dinner_is_ready_v2`.
+- The attribute isn't inherited, because a derived message is a different message type.
 
 ### Setting the source
 
@@ -289,6 +309,7 @@ public async Task HandleAsync(MakeDinner command, CancellationToken cancellation
 | Event with multiple registered handlers | All handlers are invoked sequentially |
 | Dispatching a message type with no registered **route** | `InvalidOperationException` thrown at dispatch time |
 | Same message type routed by more than one transport | `InvalidOperationException` thrown at `AddRoute66` time |
+| Two brokered message types with the same type name | `InvalidOperationException` thrown when the router is first resolved |
 
 Error messages follow the pattern:
 
@@ -298,6 +319,7 @@ No route found for query type <FullName>
 No route found for event type <FullName>
 Multiple command handlers registered for command type <FullName>. Exactly one handler is required.
 Multiple query handlers registered for query type <FullName>. Exactly one handler is required.
+Message types <FullName> and <FullName> are both named "<type name>". Give one of them its own name with [MessageType].
 Multiple routes registered for command type <FullName>. Exactly one route is required.
 ```
 
@@ -318,7 +340,7 @@ Late4dTrain.Route66.Core/
     MessageEnvelopeFactory.cs   Builds the envelope: id, source, type, time, correlation and causation
     CloudEventAttributes.cs     CloudEvents attribute names and the AMQP binding's cloudEvents_ prefix
     MessageTypeAttribute.cs     [MessageType("…")], the stable name a message type is sent under
-    MessageTypeNames.cs         Resolves that name, falling back to the full .NET type name
+    MessageTypeNames.cs         Resolves that name: the attribute, else prefix + snake_case class name, else the full .NET name
     MessageContext.cs           The message whose handler is running; the source of causationid
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
@@ -331,8 +353,9 @@ Late4dTrain.Route66.InProcess/
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
   Route66ServiceCollectionExtensions.cs   AddRoute66; registers the router once
-  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route; Source
-  Route66RouteRegistry.cs                 Internal; collects routes and the source, and builds the router
+  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route; Source; MessageTypePrefix
+  Route66RouteRegistry.cs                 Internal; collects routes, the source and the prefix, and builds the router
+  Route66ServiceProviderExtensions.cs     GetEnvelopeFactoryFor, which broker transports use to name their message types up front
 
 Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
   InProcessRoute66BuilderExtensions.cs    UseInProcess
@@ -342,7 +365,7 @@ Late4dTrain.Route66.Core.Tests/
   MessageContextTests.cs
   MessageEnvelopeFactoryTests.cs
   MessageTypeNamesTests.cs
-  Route66SourceTests.cs
+  Route66EnvelopeSettingsTests.cs
   Fixtures/
 
 Late4dTrain.Route66.InProcess.Tests/

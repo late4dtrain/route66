@@ -45,4 +45,14 @@ public class ServiceBusRegistrationTests
             .Then(_ => fixture.ThenPublishingShouldFailWithRouteNotFound())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void UseAzureServiceBus_WhenTwoRoutedMessageTypesWouldShareAName_FailsWhenTheRouterIsBuilt(ServiceBusRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTwoEventsWithTheSameClassNameArePublishedUnderAMessageTypePrefix())
+            .When(_ => fixture.WhenBuildingTheServiceProvider())
+            .Then(_ => fixture.ThenBuildingTheRouterShouldFailBecauseBothEventsAreNamedTheSame())
+            .BDDfy();
+    }
 }
