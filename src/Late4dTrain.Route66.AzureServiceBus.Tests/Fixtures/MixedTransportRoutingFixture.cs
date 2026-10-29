@@ -27,7 +27,7 @@ public class MixedTransportRoutingFixture
     {
         _services = new ServiceCollection();
         _services.AddSingleton<CookDinnerRecorder>();
-        _services.AddTransient<ICommandHandler<CookDinner, bool>, CookDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CookDinner>, CookDinnerHandler>();
 
         _services.AddRoute66(route66Options =>
         {
@@ -50,7 +50,7 @@ public class MixedTransportRoutingFixture
     {
         _services = new ServiceCollection();
         _services.AddSingleton<CookDinnerRecorder>();
-        _services.AddTransient<ICommandHandler<CookDinner, bool>, CookDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CookDinner>, CookDinnerHandler>();
 
         _services.AddRoute66(route66Options =>
         {
@@ -74,7 +74,7 @@ public class MixedTransportRoutingFixture
     public void GivenCookDinnerIsRoutedByBothTransports()
     {
         _services = new ServiceCollection();
-        _services.AddTransient<ICommandHandler<CookDinner, bool>, CookDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CookDinner>, CookDinnerHandler>();
 
         _configureAction = () =>
             _services.AddRoute66(route66Options =>
@@ -162,7 +162,7 @@ public class MixedTransportRoutingFixture
         }
     }
 
-    public sealed class CookDinnerHandler : ICommandHandler<CookDinner, bool>
+    public sealed class CookDinnerHandler : ICommandHandler<CookDinner>
     {
         private readonly CookDinnerRecorder _recorder;
 
@@ -171,10 +171,10 @@ public class MixedTransportRoutingFixture
             _recorder = recorder;
         }
 
-        public Task<bool> HandleAsync(CookDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(CookDinner command, CancellationToken cancellationToken = default)
         {
             _recorder.Record(command);
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
     }
 }

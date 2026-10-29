@@ -18,9 +18,9 @@ public class Route66InProcessOptions
         _services = services;
     }
 
-    internal List<InProcessCommandRoute> CommandRoutes { get; } = new();
-    internal List<InProcessQueryRoute> QueryRoutes { get; } = new();
-    internal List<InProcessEventRoute> EventRoutes { get; } = new();
+    internal List<Type> CommandTypes { get; } = new();
+    internal List<Type> QueryTypes { get; } = new();
+    internal List<Type> EventTypes { get; } = new();
 
     public void RegisterHandlersFor<TMessage>()
     {
@@ -54,69 +54,36 @@ public class Route66InProcessOptions
 
         if (typeof(ICommand).IsAssignableFrom(messageType))
         {
-            var commandHandlerServiceType = FindCommandHandlerServiceType(messageType);
-            CommandRoutes.Add(new InProcessCommandRoute(messageType, commandHandlerServiceType));
+            EnsureExactlyOneHandler(typeof(ICommandHandler<>).MakeGenericType(messageType), "command", messageType);
+            CommandTypes.Add(messageType);
         }
 
         if (IsQueryType(messageType, out var queryResultType) && queryResultType is not null)
         {
-            var queryHandlerServiceType = FindQueryHandlerServiceType(messageType, queryResultType);
-            QueryRoutes.Add(new InProcessQueryRoute(messageType, queryHandlerServiceType));
+            EnsureExactlyOneHandler(typeof(IQueryHandler<,>).MakeGenericType(messageType, queryResultType), "query", messageType);
+            QueryTypes.Add(messageType);
         }
 
+        // Event handlers are resolved when the event is published, so any number (including none) is fine.
         if (typeof(IEvent).IsAssignableFrom(messageType))
         {
-            var eventHandlerServiceType = typeof(IEventHandler<>).MakeGenericType(messageType);
-            var handlers = _services
-                .Where(serviceDescriptor => serviceDescriptor.ServiceType == eventHandlerServiceType)
-                .Select(serviceDescriptor => serviceDescriptor.ServiceType)
-                .Distinct()
-                .ToList();
-
-            EventRoutes.Add(new InProcessEventRoute(messageType, handlers));
+            EventTypes.Add(messageType);
         }
     }
 
-    private Type FindCommandHandlerServiceType(Type commandType)
+    private void EnsureExactlyOneHandler(Type handlerServiceType, string messageKind, Type messageType)
     {
-        var registrations = _services
-            .Where(serviceDescriptor =>
-                serviceDescriptor.ServiceType.IsGenericType &&
-                serviceDescriptor.ServiceType.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) &&
-                serviceDescriptor.ServiceType.GetGenericArguments()[0] == commandType)
-            .ToList();
+        var registrations = _services.Count(serviceDescriptor => serviceDescriptor.ServiceType == handlerServiceType);
 
-        if (registrations.Count == 0)
+        if (registrations == 0)
         {
-            throw new InvalidOperationException($"No command handler registered for command type {commandType.FullName}");
+            throw new InvalidOperationException($"No {messageKind} handler registered for {messageKind} type {messageType.FullName}");
         }
 
-        if (registrations.Count > 1)
+        if (registrations > 1)
         {
-            throw new InvalidOperationException($"Multiple command handlers registered for command type {commandType.FullName}. Exactly one handler is required.");
+            throw new InvalidOperationException($"Multiple {messageKind} handlers registered for {messageKind} type {messageType.FullName}. Exactly one handler is required.");
         }
-
-        return registrations[0].ServiceType;
-    }
-
-    private Type FindQueryHandlerServiceType(Type queryType, Type queryResultType)
-    {
-        var queryHandlerServiceType = typeof(IQueryHandler<,>).MakeGenericType(queryType, queryResultType);
-        var registrations = _services
-            .Where(serviceDescriptor => serviceDescriptor.ServiceType == queryHandlerServiceType)
-            .ToList();
-
-        if (registrations.Count == 0)
-        {
-            throw new InvalidOperationException($"No query handler registered for query type {queryType.FullName}");
-        }
-
-        if (registrations.Count > 1)
-        {
-            throw new InvalidOperationException($"Multiple query handlers registered for query type {queryType.FullName}. Exactly one handler is required.");
-        }
-
-        return queryHandlerServiceType;
     }
 
     private static bool IsQueryType(Type type, out Type? resultType)

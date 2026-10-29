@@ -45,4 +45,14 @@ public class InProcessEventRegistrationTests
             .Then(_ => fixture.ThenPublishingShouldCompleteWithoutThrowing())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void PublishAsync_WhenHandlerIsAddedAfterAddRoute66_ExecutesIt(InProcessEventRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenDinnerCreatedHandlerIsAddedToTheContainerAfterAddRoute66())
+            .When(_ => fixture.WhenPublishingDinnerCreatedEvent())
+            .Then(_ => fixture.ThenSingleHandlerShouldBeInvokedWithThePublishedEvent())
+            .BDDfy();
+    }
 }

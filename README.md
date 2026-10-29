@@ -46,17 +46,19 @@ public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerDetails>
 
 | Interface | Constraint |
 |---|---|
-| `ICommandHandler<TCommand, TResult>` | Exactly **one** per command type |
+| `ICommandHandler<TCommand>` | Exactly **one** per command type |
 | `IQueryHandler<TQuery, TResult>` | Exactly **one** per query type |
 | `IEventHandler<TEvent>` | Zero or more per event type |
 
+Commands don't return a result, which keeps their handlers the same whether a command is handled in-process or sent over a broker.
+
 ```csharp
-public class CreateDinnerHandler : ICommandHandler<CreateDinner, bool>
+public class CreateDinnerHandler : ICommandHandler<CreateDinner>
 {
-    public Task<bool> HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
+    public Task HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
     {
         // mutate state
-        return Task.FromResult(true);
+        return Task.CompletedTask;
     }
 }
 
@@ -84,11 +86,13 @@ public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 
 ### 1. Add handlers to the DI container
 
-Register your handlers before calling `AddRoute66`. Events support multiple handlers; commands and queries require exactly one.
+Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one. Event handlers are resolved when the event is published, so they can be registered at any point.
+
+Every dispatch resolves its handlers from a new DI scope, so scoped dependencies such as a `DbContext` work as expected.
 
 ```csharp
 // Commands — exactly one handler required
-services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
+services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
 
 // Queries — exactly one handler required
 services.AddTransient<IQueryHandler<GetDinner, DinnerDetails>, GetDinnerHandler>();
@@ -204,14 +208,14 @@ Multiple routes registered for command type <FullName>. Exactly one route is req
 Late4dTrain.Route66.Core/
   Abstractions/
     Messages/     ICommand, IEvent, IQuery<TResult>
-    Handlers/     ICommandHandler<,>, IEventHandler<>, IQueryHandler<,>
+    Handlers/     ICommandHandler<>, IEventHandler<>, IQueryHandler<,>
     Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRouter
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
 
 Late4dTrain.Route66.InProcess/
-  InProcess{Command,Query,Event}Transport.cs   Transport implementations
+  InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
   Route66ServiceCollectionExtensions.cs   AddRoute66; registers the router once
@@ -221,7 +225,6 @@ Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
 Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
   InProcessRoute66BuilderExtensions.cs    UseInProcess
   Route66InProcessOptions.cs              RegisterHandlersFor, RegisterHandlersFromAssembly
-  InProcess{Command,Query,Event}Route.cs  Internal route descriptions
 
 Late4dTrain.Route66.InProcess.Tests/
   InProcessCommandRegistrationTests.cs

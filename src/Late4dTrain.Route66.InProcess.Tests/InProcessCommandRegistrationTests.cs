@@ -48,6 +48,26 @@ public class InProcessCommandRegistrationTests
 
     [Theory]
     [AutoData]
+    public void SendAsync_WhenHandlerIsScoped_ResolvesItFromAScopePerDispatch(InProcessCommandRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenCreateDinnerHandlerIsScopedAndScopesAreValidated())
+            .When(_ => fixture.WhenSendingCreateDinnerCommand())
+            .Then(_ => fixture.ThenCreateDinnerHandlerShouldBeInvokedWithExpectedCommand())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void SendAsync_WhenHandlerThrowsSynchronously_PropagatesTheOriginalException(InProcessCommandRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenRejectDinnerHandlerThrowsSynchronously())
+            .When(_ => fixture.WhenSendingRejectDinnerCommand())
+            .Then(_ => fixture.ThenSendingRejectDinnerShouldFailWithTheHandlersOwnException())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void RegisterHandlersFor_WhenMultipleCommandHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessCommandRegistrationFixture fixture)
     {
         this.Given(_ => fixture.GivenMultipleCreateDinnerHandlersAreRegisteredForInProcess())

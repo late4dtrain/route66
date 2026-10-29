@@ -21,7 +21,7 @@ public class InProcessCommandRegistrationFixture
     {
         _services = new ServiceCollection();
         _services.AddSingleton<CommandInvocationRecorder>();
-        _services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
 
         _services.AddRoute66(route66Options =>
         {
@@ -38,8 +38,8 @@ public class InProcessCommandRegistrationFixture
     public void GivenCreateAndCancelHandlersAreInContainerButOnlyCreateIsRegistered()
     {
         _services = new ServiceCollection();
-        _services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
-        _services.AddTransient<ICommandHandler<CancelDinner, bool>, CancelDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CancelDinner>, CancelDinnerHandler>();
 
         _services.AddRoute66(route66Options =>
         {
@@ -57,7 +57,7 @@ public class InProcessCommandRegistrationFixture
     {
         _services = new ServiceCollection();
         _services.AddSingleton<CommandInvocationRecorder>();
-        _services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
 
         _services.AddRoute66(route66Options =>
         {
@@ -72,11 +72,46 @@ public class InProcessCommandRegistrationFixture
         _commandRouter = _serviceProvider.GetRequiredService<ICommandRouter>();
     }
 
+    public void GivenCreateDinnerHandlerIsScopedAndScopesAreValidated()
+    {
+        _services = new ServiceCollection();
+        _services.AddSingleton<CommandInvocationRecorder>();
+        _services.AddScoped<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
+
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.UseInProcess(inProcessOptions =>
+            {
+                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+            });
+        });
+
+        _serviceProvider = _services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        _commandRouter = _serviceProvider.GetRequiredService<ICommandRouter>();
+    }
+
+    public void GivenRejectDinnerHandlerThrowsSynchronously()
+    {
+        _services = new ServiceCollection();
+        _services.AddTransient<ICommandHandler<RejectDinner>, RejectDinnerHandler>();
+
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.UseInProcess(inProcessOptions =>
+            {
+                inProcessOptions.RegisterHandlersFor<RejectDinner>();
+            });
+        });
+
+        _serviceProvider = _services.BuildServiceProvider();
+        _commandRouter = _serviceProvider.GetRequiredService<ICommandRouter>();
+    }
+
     public void GivenMultipleCreateDinnerHandlersAreRegisteredForInProcess()
     {
         _services = new ServiceCollection();
-        _services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
-        _services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerSecondHandler>();
+        _services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
+        _services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerSecondHandler>();
 
         _configureAction = () =>
             _services.AddRoute66(route66Options =>
@@ -98,6 +133,11 @@ public class InProcessCommandRegistrationFixture
     public void WhenSendingCancelDinnerCommand()
     {
         _commandAction = async () => await _commandRouter!.SendAsync(new CancelDinner(Guid.NewGuid()));
+    }
+
+    public void WhenSendingRejectDinnerCommand()
+    {
+        _commandAction = async () => await _commandRouter!.SendAsync(new RejectDinner(Guid.NewGuid()));
     }
 
     public void WhenConfiguringInProcessWithDuplicateCommandHandlers()
@@ -126,6 +166,18 @@ public class InProcessCommandRegistrationFixture
             .GetResult();
     }
 
+    public void ThenSendingRejectDinnerShouldFailWithTheHandlersOwnException()
+    {
+        _commandAction.Should().NotBeNull();
+
+        _commandAction!
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithMessage("Dinner rejected")
+            .GetAwaiter()
+            .GetResult();
+    }
+
     public void ThenConfigurationShouldFailWithMultipleCommandHandlerError()
     {
         _configureAction.Should().NotBeNull();
@@ -146,6 +198,11 @@ public class InProcessCommandRegistrationFixture
         public Guid CorrelationId { get; set; } = Guid.NewGuid();
     }
 
+    public sealed record RejectDinner(Guid DinnerId) : ICommand
+    {
+        public Guid CorrelationId { get; set; } = Guid.NewGuid();
+    }
+
     public sealed class CommandInvocationRecorder
     {
         public bool WasInvoked { get; private set; }
@@ -160,7 +217,7 @@ public class InProcessCommandRegistrationFixture
         }
     }
 
-    public sealed class CreateDinnerHandler : ICommandHandler<CreateDinner, bool>
+    public sealed class CreateDinnerHandler : ICommandHandler<CreateDinner>
     {
         private readonly CommandInvocationRecorder _recorder;
 
@@ -169,26 +226,35 @@ public class InProcessCommandRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task<bool> HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
         {
             _recorder.Record(command);
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
     }
 
-    public sealed class CancelDinnerHandler : ICommandHandler<CancelDinner, bool>
+    public sealed class CancelDinnerHandler : ICommandHandler<CancelDinner>
     {
-        public Task<bool> HandleAsync(CancelDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(CancelDinner command, CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
     }
 
-    public sealed class CreateDinnerSecondHandler : ICommandHandler<CreateDinner, bool>
+    public sealed class CreateDinnerSecondHandler : ICommandHandler<CreateDinner>
     {
-        public Task<bool> HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(true);
+            return Task.CompletedTask;
+        }
+    }
+
+    // Not async on purpose: the exception is thrown before any Task exists.
+    public sealed class RejectDinnerHandler : ICommandHandler<RejectDinner>
+    {
+        public Task HandleAsync(RejectDinner command, CancellationToken cancellationToken = default)
+        {
+            throw new ArgumentException("Dinner rejected");
         }
     }
 }

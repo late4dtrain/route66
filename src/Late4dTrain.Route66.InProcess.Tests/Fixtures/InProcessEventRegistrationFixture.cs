@@ -85,6 +85,25 @@ public class InProcessEventRegistrationFixture
         _eventRouter = _serviceProvider.GetRequiredService<IEventRouter>();
     }
 
+    public void GivenDinnerCreatedHandlerIsAddedToTheContainerAfterAddRoute66()
+    {
+        _services = new ServiceCollection();
+
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.UseInProcess(inProcessOptions =>
+            {
+                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+            });
+        });
+
+        _services.AddSingleton<EventInvocationRecorder>();
+        _services.AddTransient<IEventHandler<DinnerCreated>, DinnerCreatedAuditHandler>();
+
+        _serviceProvider = _services.BuildServiceProvider();
+        _eventRouter = _serviceProvider.GetRequiredService<IEventRouter>();
+    }
+
     public void WhenPublishingDinnerCreatedEvent()
     {
         _dinnerCreated = new DinnerCreated(Guid.NewGuid());

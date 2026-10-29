@@ -1,22 +1,28 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.InProcess;
 
 public class InProcessEventTransport : IEventTransport
 {
-    private readonly Func<object, CancellationToken, Task> _invokeAll;
+    private readonly IServiceScopeFactory _scopeFactory;
 
-    public InProcessEventTransport(Func<object, CancellationToken, Task> invokeAll)
+    public InProcessEventTransport(IServiceScopeFactory scopeFactory)
     {
-        _invokeAll = invokeAll;
+        _scopeFactory = scopeFactory;
     }
 
     public async Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
-        await _invokeAll(message!, cancellationToken);
+        await using var scope = _scopeFactory.CreateAsyncScope();
+
+        foreach (var handler in scope.ServiceProvider.GetServices<IEventHandler<TEvent>>())
+        {
+            await handler.HandleAsync(message, cancellationToken);
+        }
     }
 }

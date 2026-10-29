@@ -1,22 +1,26 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.InProcess;
 
 public class InProcessCommandTransport : ICommandTransport
 {
-    private readonly Func<object, CancellationToken, Task> _invoke;
+    private readonly IServiceScopeFactory _scopeFactory;
 
-    public InProcessCommandTransport(Func<object, CancellationToken, Task> invoke)
+    public InProcessCommandTransport(IServiceScopeFactory scopeFactory)
     {
-        _invoke = invoke;
+        _scopeFactory = scopeFactory;
     }
 
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
-        await _invoke(message!, cancellationToken);
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
+
+        await handler.HandleAsync(message, cancellationToken);
     }
 }

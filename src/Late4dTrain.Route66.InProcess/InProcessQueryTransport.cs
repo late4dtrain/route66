@@ -1,30 +1,27 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.InProcess;
 
 public class InProcessQueryTransport : IQueryTransport
 {
-    private readonly Func<object, CancellationToken, Task<object?>> _invoke;
+    private readonly IServiceScopeFactory _scopeFactory;
 
-    public InProcessQueryTransport(Func<object, CancellationToken, Task<object?>> invoke)
+    public InProcessQueryTransport(IServiceScopeFactory scopeFactory)
     {
-        _invoke = invoke;
+        _scopeFactory = scopeFactory;
     }
 
     public async Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
         where TQuery : IQuery<TResult>
     {
-        var result = await _invoke(message!, cancellationToken);
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var handler = scope.ServiceProvider.GetRequiredService<IQueryHandler<TQuery, TResult>>();
 
-        if (result is TResult typedResult)
-        {
-            return typedResult;
-        }
-
-        throw new InvalidOperationException($"Query invocation did not return {typeof(TResult).FullName}.");
+        return await handler.HandleAsync(message, cancellationToken);
     }
 }
