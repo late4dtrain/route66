@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.InProcess;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,41 +15,26 @@ public static class InProcessRoute66BuilderExtensions
         var inProcessOptions = new Route66InProcessOptions(builder.Services);
         configureOptions(inProcessOptions);
 
-        builder.Services.AddSingleton<InProcessRouter>(serviceProvider =>
+        foreach (var commandRoute in inProcessOptions.CommandRoutes)
         {
-            var router = new InProcessRouter();
+            builder.AddCommandRoute(commandRoute.CommandType, serviceProvider =>
+                new InProcessCommandTransport((message, cancellationToken) =>
+                    InvokeSingleHandlerAsync(serviceProvider, commandRoute.HandlerServiceType, message, cancellationToken)));
+        }
 
-            foreach (var commandRoute in inProcessOptions.CommandRoutes)
-            {
-                router.AddCommandRoute(
-                    commandRoute.CommandType,
-                    new InProcessCommandTransportFactory((message, cancellationToken) =>
-                        InvokeSingleHandlerAsync(serviceProvider, commandRoute.HandlerServiceType, message, cancellationToken)));
-            }
+        foreach (var queryRoute in inProcessOptions.QueryRoutes)
+        {
+            builder.AddQueryRoute(queryRoute.QueryType, serviceProvider =>
+                new InProcessQueryTransport((message, cancellationToken) =>
+                    InvokeSingleHandlerAndGetResultAsync(serviceProvider, queryRoute.HandlerServiceType, message, cancellationToken)));
+        }
 
-            foreach (var queryRoute in inProcessOptions.QueryRoutes)
-            {
-                router.AddQueryRoute(
-                    queryRoute.QueryType,
-                    new InProcessQueryTransportFactory((message, cancellationToken) =>
-                        InvokeSingleHandlerAndGetResultAsync(serviceProvider, queryRoute.HandlerServiceType, message, cancellationToken)));
-            }
-
-            foreach (var eventRoute in inProcessOptions.EventRoutes)
-            {
-                router.AddEventRoute(
-                    eventRoute.EventType,
-                    new InProcessEventTransportFactory((message, cancellationToken) =>
-                        InvokeManyHandlersAsync(serviceProvider, eventRoute.HandlerServiceTypes, message, cancellationToken)));
-            }
-
-            return router;
-        });
-
-        builder.Services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<InProcessRouter>());
-        builder.Services.AddSingleton<IEventRouter>(serviceProvider => serviceProvider.GetRequiredService<InProcessRouter>());
-        builder.Services.AddSingleton<IQueryRouter>(serviceProvider => serviceProvider.GetRequiredService<InProcessRouter>());
-        builder.Services.AddSingleton<IRouter>(serviceProvider => serviceProvider.GetRequiredService<InProcessRouter>());
+        foreach (var eventRoute in inProcessOptions.EventRoutes)
+        {
+            builder.AddEventRoute(eventRoute.EventType, serviceProvider =>
+                new InProcessEventTransport((message, cancellationToken) =>
+                    InvokeManyHandlersAsync(serviceProvider, eventRoute.HandlerServiceTypes, message, cancellationToken)));
+        }
     }
 
     private static async Task InvokeSingleHandlerAsync(IServiceProvider serviceProvider, Type handlerServiceType, object message, CancellationToken cancellationToken)

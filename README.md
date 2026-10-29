@@ -6,9 +6,9 @@ Route66 is a message routing library for .NET that decouples message senders fro
 
 | Package | Description |
 |---|---|
-| `Late4dTrain.Route66.Core` | Core abstractions: message interfaces, handler interfaces, router interfaces |
+| `Late4dTrain.Route66.Core` | Core abstractions (message, handler, router and transport interfaces) and the `Route66Router` that every transport adds routes to |
 | `Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection` | `AddRoute66` and the `Route66Builder` that each transport's `Use…` method extends |
-| `Late4dTrain.Route66.InProcess` | InProcess transport and router implementation |
+| `Late4dTrain.Route66.InProcess` | InProcess transport implementation |
 | `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `UseInProcess` for wiring up InProcess routes |
 
 ---
@@ -150,6 +150,30 @@ services.AddRoute66(options =>
 
 ---
 
+## Combining transports
+
+Every transport adds its routes to one shared `Route66Router`, so transports can be mixed freely. `ICommandRouter`, `IEventRouter`, `IQueryRouter` and `IRouter` all resolve to that router, which dispatches each message type to the transport it was routed to:
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.UseInProcess(inProcess =>
+    {
+        inProcess.RegisterHandlersFor<CreateDinner>();
+    });
+
+    options.UseAzureServiceBus(connectionString, serviceBus =>
+    {
+        serviceBus.Send<MakeDinner>().To("make-dinner");
+        serviceBus.Publish<DinnerIsReady>().To("dinner-is-ready");
+    });
+});
+```
+
+Calling `AddRoute66` more than once adds to the same router. Each message type can be routed by exactly one transport. Transports are created once, the first time the router is resolved.
+
+---
+
 ## Routing constraints and error behaviour
 
 | Scenario | Result |
@@ -159,6 +183,7 @@ services.AddRoute66(options =>
 | Event with no registered handlers | Route is created; `PublishAsync` completes silently |
 | Event with multiple registered handlers | All handlers are invoked sequentially |
 | Dispatching a message type with no registered **route** | `InvalidOperationException` thrown at dispatch time |
+| Same message type routed by more than one transport | `InvalidOperationException` thrown at `AddRoute66` time |
 
 Error messages follow the pattern:
 
@@ -168,6 +193,7 @@ No route found for query type <FullName>
 No route found for event type <FullName>
 Multiple command handlers registered for command type <FullName>. Exactly one handler is required.
 Multiple query handlers registered for query type <FullName>. Exactly one handler is required.
+Multiple routes registered for command type <FullName>. Exactly one route is required.
 ```
 
 ---
@@ -180,15 +206,17 @@ Late4dTrain.Route66.Core/
     Messages/     ICommand, IEvent, IQuery<TResult>
     Handlers/     ICommandHandler<,>, IEventHandler<>, IQueryHandler<,>
     Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRouter
-    Factories/    ICommandTransportFactory, IEventTransportFactory, IQueryTransportFactory
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
+  Routing/
+    Route66Router.cs          The single router; dispatches each message type to its transport
 
 Late4dTrain.Route66.InProcess/
-  InProcessTransporter.cs     InProcessRouter + transport and factory implementations
+  InProcess{Command,Query,Event}Transport.cs   Transport implementations
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
-  Route66ServiceCollectionExtensions.cs   AddRoute66
-  Route66Builder.cs                       Extended by each transport's Use… method
+  Route66ServiceCollectionExtensions.cs   AddRoute66; registers the router once
+  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route
+  Route66RouteRegistry.cs                 Internal; collects routes and builds the router
 
 Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
   InProcessRoute66BuilderExtensions.cs    UseInProcess

@@ -1,4 +1,7 @@
 using System;
+using System.Linq;
+using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -7,8 +10,33 @@ public static class Route66ServiceCollectionExtensions
 {
     public static IServiceCollection AddRoute66(this IServiceCollection services, Action<Route66Builder> configure)
     {
-        configure(new Route66Builder(services));
+        configure(new Route66Builder(services, GetOrAddRouteRegistry(services)));
 
         return services;
+    }
+
+    // Every AddRoute66 call adds to the same registry, so all transports share a single router.
+    private static Route66RouteRegistry GetOrAddRouteRegistry(IServiceCollection services)
+    {
+        var routes = services
+            .Where(serviceDescriptor => serviceDescriptor.ServiceType == typeof(Route66RouteRegistry))
+            .Select(serviceDescriptor => serviceDescriptor.ImplementationInstance)
+            .OfType<Route66RouteRegistry>()
+            .FirstOrDefault();
+
+        if (routes is not null)
+        {
+            return routes;
+        }
+
+        routes = new Route66RouteRegistry();
+        services.AddSingleton(routes);
+        services.AddSingleton(serviceProvider => routes.BuildRouter(serviceProvider));
+        services.AddSingleton<IRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
+        services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
+        services.AddSingleton<IEventRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
+        services.AddSingleton<IQueryRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
+
+        return routes;
     }
 }

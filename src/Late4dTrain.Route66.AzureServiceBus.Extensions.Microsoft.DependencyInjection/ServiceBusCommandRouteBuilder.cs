@@ -1,5 +1,4 @@
 using System;
-using Late4dTrain.Route66.AzureServiceBus;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -16,12 +15,6 @@ public class ServiceBusCommandRouteBuilder
 
     public void To(string queueName)
     {
-        var transportFactory = new ServiceBusCommandTransportFactory(
-            _options.ConnectionString,
-            queueName,
-            _commandType.Name,
-            new SystemTextJsonMessageSerializer());
-
-        _options.CommandRoutes.Add(new ServiceBusCommandRoute(_commandType, transportFactory));
+        _options.CommandRoutes.Add(new ServiceBusCommandRoute(_commandType, queueName));
     }
 }

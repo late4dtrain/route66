@@ -1,16 +1,15 @@
 using System;
-using Late4dTrain.Route66.Abstractions.Factories;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
 internal class ServiceBusEventRoute
 {
-    public ServiceBusEventRoute(Type eventType, IEventTransportFactory transportFactory)
+    public ServiceBusEventRoute(Type eventType, string topicName)
     {
         EventType = eventType;
-        TransportFactory = transportFactory;
+        TopicName = topicName;
     }
 
     public Type EventType { get; }
-    public IEventTransportFactory TransportFactory { get; }
+    public string TopicName { get; }
 }

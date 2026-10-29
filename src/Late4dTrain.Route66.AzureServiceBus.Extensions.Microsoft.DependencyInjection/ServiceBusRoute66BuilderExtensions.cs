@@ -1,7 +1,7 @@
 using System;
-using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.AzureServiceBus;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -15,23 +15,26 @@ public static class ServiceBusRoute66BuilderExtensions
         };
 
         configureOptions(options);
-        var router = new ServiceBusRouter();
 
-        // Configure command routes
+        var serializer = new SystemTextJsonMessageSerializer();
+        builder.Services.TryAddSingleton<ServiceBusClientCache>();
+
         foreach (var commandRoute in options.CommandRoutes)
         {
-            router.AddCommandRoute(commandRoute.CommandType, commandRoute.TransportFactory);
+            builder.AddCommandRoute(commandRoute.CommandType, serviceProvider =>
+                new ServiceBusCommandTransport(
+                    serviceProvider.GetRequiredService<ServiceBusClientCache>()
+                        .CreateSender(options.ConnectionString, commandRoute.QueueName, commandRoute.CommandType.Name),
+                    serializer));
         }
 
-        // Configure event routes
         foreach (var eventRoute in options.EventRoutes)
         {
-            router.AddEventRoute(eventRoute.EventType, eventRoute.TransportFactory);
+            builder.AddEventRoute(eventRoute.EventType, serviceProvider =>
+                new ServiceBusEventTransport(
+                    serviceProvider.GetRequiredService<ServiceBusClientCache>()
+                        .CreateSender(options.ConnectionString, eventRoute.TopicName, eventRoute.EventType.Name),
+                    serializer));
         }
-
-        // Register the router with the services
-        builder.Services.AddSingleton<ICommandRouter>(router);
-        builder.Services.AddSingleton<IEventRouter>(router);
-        builder.Services.AddSingleton<IBrokeredRouter>(router);
     }
 }

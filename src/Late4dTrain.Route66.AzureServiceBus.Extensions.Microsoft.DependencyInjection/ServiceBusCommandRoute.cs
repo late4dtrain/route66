@@ -1,16 +1,15 @@
 using System;
-using Late4dTrain.Route66.Abstractions.Factories;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
 internal class ServiceBusCommandRoute
 {
-    public ServiceBusCommandRoute(Type commandType, ICommandTransportFactory transportFactory)
+    public ServiceBusCommandRoute(Type commandType, string queueName)
     {
         CommandType = commandType;
-        TransportFactory = transportFactory;
+        QueueName = queueName;
     }
 
     public Type CommandType { get; }
-    public ICommandTransportFactory TransportFactory { get; }
+    public string QueueName { get; }
 }

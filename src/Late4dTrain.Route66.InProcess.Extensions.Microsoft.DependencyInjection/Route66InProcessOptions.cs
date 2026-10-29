@@ -11,6 +11,7 @@ namespace Late4dTrain.Route66.DependencyInjection;
 public class Route66InProcessOptions
 {
     private readonly IServiceCollection _services;
+    private readonly HashSet<Type> _registeredMessageTypes = new();
 
     public Route66InProcessOptions(IServiceCollection services)
     {
@@ -46,6 +47,11 @@ public class Route66InProcessOptions
 
     private void RegisterHandlersFor(Type messageType)
     {
+        if (!_registeredMessageTypes.Add(messageType))
+        {
+            return;
+        }
+
         if (typeof(ICommand).IsAssignableFrom(messageType))
         {
             var commandHandlerServiceType = FindCommandHandlerServiceType(messageType);

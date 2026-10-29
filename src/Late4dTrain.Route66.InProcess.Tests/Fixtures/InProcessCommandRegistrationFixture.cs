@@ -53,6 +53,25 @@ public class InProcessCommandRegistrationFixture
         _commandRouter = _serviceProvider.GetRequiredService<ICommandRouter>();
     }
 
+    public void GivenCreateDinnerIsRegisteredTwiceForInProcess()
+    {
+        _services = new ServiceCollection();
+        _services.AddSingleton<CommandInvocationRecorder>();
+        _services.AddTransient<ICommandHandler<CreateDinner, bool>, CreateDinnerHandler>();
+
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.UseInProcess(inProcessOptions =>
+            {
+                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+            });
+        });
+
+        _serviceProvider = _services.BuildServiceProvider();
+        _commandRouter = _serviceProvider.GetRequiredService<ICommandRouter>();
+    }
+
     public void GivenMultipleCreateDinnerHandlersAreRegisteredForInProcess()
     {
         _services = new ServiceCollection();
