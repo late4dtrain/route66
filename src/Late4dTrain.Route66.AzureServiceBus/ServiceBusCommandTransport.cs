@@ -20,9 +20,7 @@ public class ServiceBusCommandTransport : ICommandTransport
 
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
-        var body = await _serializer.SerializeAsync(message, cancellationToken);
-        var serviceBusMessage = new ServiceBusMessage(body);
-        serviceBusMessage.SetTransportTypeProperty<TCommand>();
+        var serviceBusMessage = await ServiceBusMessageFactory.CreateAsync(message, _serializer, cancellationToken);
 
         await _sender.SendMessageAsync(serviceBusMessage, cancellationToken);
     }

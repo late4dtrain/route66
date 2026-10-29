@@ -16,7 +16,7 @@ public static class ServiceBusRoute66BuilderExtensions
 
         configureOptions(options);
 
-        var serializer = new SystemTextJsonMessageSerializer();
+        var serializer = options.Serializer;
         builder.Services.TryAddSingleton<ServiceBusClientCache>();
 
         foreach (var commandRoute in options.CommandRoutes)

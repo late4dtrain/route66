@@ -18,6 +18,16 @@ public class MixedTransportRoutingTests
 
     [Theory]
     [AutoData]
+    public void SendAsync_WhenInProcessAndServiceBusAreBothConfigured_SendsServiceBusCommandThroughServiceBus(MixedTransportRoutingFixture fixture)
+    {
+        this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToServiceBus())
+            .When(_ => fixture.WhenSendingMakeDinnerCommand())
+            .Then(_ => fixture.ThenMakeDinnerShouldReachTheServiceBusTransport())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void AddRoute66_WhenInProcessAndServiceBusAreBothConfigured_RegistersOneRouter(MixedTransportRoutingFixture fixture)
     {
         this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToServiceBus())

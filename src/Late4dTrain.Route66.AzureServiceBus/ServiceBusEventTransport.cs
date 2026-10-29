@@ -20,9 +20,7 @@ public class ServiceBusEventTransport : IEventTransport
 
     public async Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
-        var body = await _serializer.SerializeAsync(message, cancellationToken);
-        var serviceBusMessage = new ServiceBusMessage(body);
-        serviceBusMessage.SetTransportTypeProperty<TEvent>();
+        var serviceBusMessage = await ServiceBusMessageFactory.CreateAsync(message, _serializer, cancellationToken);
 
         await _sender.SendMessageAsync(serviceBusMessage, cancellationToken);
     }

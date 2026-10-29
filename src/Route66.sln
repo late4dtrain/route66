@@ -26,6 +26,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.Extensi
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.AzureServiceBus.Tests", "Late4dTrain.Route66.AzureServiceBus.Tests\Late4dTrain.Route66.AzureServiceBus.Tests.csproj", "{E215DA3E-66AC-4FAA-B351-28A06C23F78E}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Serialization", "Serialization", "{9EF05A89-1FB7-48EF-A611-1F729A7D9B01}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Late4dTrain.Route66.Serialization.SystemTextJson", "Late4dTrain.Route66.Serialization.SystemTextJson\Late4dTrain.Route66.Serialization.SystemTextJson.csproj", "{6038382D-CF13-42C9-A289-3954E910C6BF}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -68,6 +72,10 @@ Global
 		{E215DA3E-66AC-4FAA-B351-28A06C23F78E}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E215DA3E-66AC-4FAA-B351-28A06C23F78E}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E215DA3E-66AC-4FAA-B351-28A06C23F78E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6038382D-CF13-42C9-A289-3954E910C6BF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6038382D-CF13-42C9-A289-3954E910C6BF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6038382D-CF13-42C9-A289-3954E910C6BF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6038382D-CF13-42C9-A289-3954E910C6BF}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{3694611E-FFF3-4CC8-8E0C-8285470D445C} = {CCED7485-6033-4D70-9A3B-7710E94A0DDA}
@@ -78,5 +86,6 @@ Global
 		{5465F24D-9C8F-4A0E-9753-3F13EAF2CA3B} = {F8E166AB-D01A-4BE0-9A69-21430C584574}
 		{2F209ACB-4C10-4FEB-8786-FE31BC0F5F93} = {EC6B98CF-81A6-4AD2-82D6-6B03FB9818D4}
 		{E215DA3E-66AC-4FAA-B351-28A06C23F78E} = {F8E166AB-D01A-4BE0-9A69-21430C584574}
+		{6038382D-CF13-42C9-A289-3954E910C6BF} = {9EF05A89-1FB7-48EF-A611-1F729A7D9B01}
 	EndGlobalSection
 EndGlobal

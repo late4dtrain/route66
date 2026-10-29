@@ -10,12 +10,13 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | `Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection` | `AddRoute66` and the `Route66Builder` that each transport's `Use…` method extends |
 | `Late4dTrain.Route66.InProcess` | InProcess transport implementation |
 | `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `UseInProcess` for wiring up InProcess routes |
+| `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer`, the default serializer for broker transports |
 
 ---
 
 ## Message types
 
-All messages carry a `CorrelationId` for tracing.
+All messages implement `IMessage`, which carries a `CorrelationId` for tracing. Broker transports also copy it to the broker's own correlation ID; on Azure Service Bus that is `ServiceBusMessage.CorrelationId`.
 
 | Interface | Purpose |
 |---|---|
@@ -176,6 +177,8 @@ services.AddRoute66(options =>
 
 Calling `AddRoute66` more than once adds to the same router. Each message type can be routed by exactly one transport. Transports are created once, the first time the router is resolved.
 
+Azure Service Bus serializes messages with System.Text.Json by default; set `serviceBus.Serializer` to use any other `IMessageSerializer`. The message type is sent in the `Route66MessageType` application property (`MessageTypeHeader` in Core).
+
 ---
 
 ## Routing constraints and error behaviour
@@ -207,12 +210,18 @@ Multiple routes registered for command type <FullName>. Exactly one route is req
 ```
 Late4dTrain.Route66.Core/
   Abstractions/
-    Messages/     ICommand, IEvent, IQuery<TResult>
+    Messages/     IMessage, ICommand, IEvent, IQuery<TResult>
     Handlers/     ICommandHandler<>, IEventHandler<>, IQueryHandler<,>
     Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRouter
+    Serializer/   IMessageSerializer, IMessageDeserializer
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
+  Messaging/
+    MessageTypeHeader.cs      Header name and value format that broker transports use for the message type
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
+
+Late4dTrain.Route66.Serialization.SystemTextJson/
+  SystemTextJsonMessageSerializer.cs   Default IMessageSerializer for broker transports
 
 Late4dTrain.Route66.InProcess/
   InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch

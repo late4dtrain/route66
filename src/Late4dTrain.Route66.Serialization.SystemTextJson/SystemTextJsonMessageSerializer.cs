@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Serializer;
 
-namespace Late4dTrain.Route66.AzureServiceBus;
+namespace Late4dTrain.Route66.Serialization.SystemTextJson;
 
 public class SystemTextJsonMessageSerializer : IMessageSerializer, IMessageDeserializer
 {

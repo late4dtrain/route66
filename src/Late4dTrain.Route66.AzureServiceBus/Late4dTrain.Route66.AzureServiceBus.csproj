@@ -2,10 +2,15 @@
 
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Serialization.SystemTextJson\Late4dTrain.Route66.Serialization.SystemTextJson.csproj" />
     </ItemGroup>
 
     <ItemGroup>
       <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.18.2" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Tests" />
     </ItemGroup>
 
 </Project>

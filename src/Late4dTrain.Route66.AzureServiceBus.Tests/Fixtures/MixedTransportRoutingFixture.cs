@@ -16,6 +16,8 @@ public class MixedTransportRoutingFixture
     private IServiceCollection _services = new ServiceCollection();
     private ServiceProvider? _serviceProvider;
     private Guid _dinnerId;
+    private MakeDinner? _makeDinner;
+    private Func<Task>? _dispatchAction;
     private Action? _configureAction;
     private IRouter? _router;
     private ICommandRouter? _commandRouter;
@@ -38,6 +40,7 @@ public class MixedTransportRoutingFixture
 
             route66Options.UseAzureServiceBus(ConnectionString, azureServiceBusOptions =>
             {
+                azureServiceBusOptions.Serializer = new InterceptingSerializer();
                 azureServiceBusOptions.Send<MakeDinner>().To("make-dinner");
                 azureServiceBusOptions.Publish<DinnerIsReady>().To("dinner-is-ready");
             });
@@ -98,6 +101,13 @@ public class MixedTransportRoutingFixture
         commandRouter.SendAsync(new CookDinner(_dinnerId)).GetAwaiter().GetResult();
     }
 
+    public void WhenSendingMakeDinnerCommand()
+    {
+        _makeDinner = new MakeDinner(Guid.NewGuid());
+        var commandRouter = _serviceProvider!.GetRequiredService<ICommandRouter>();
+        _dispatchAction = async () => await commandRouter.SendAsync(_makeDinner);
+    }
+
     public void WhenResolvingEveryRouterInterface()
     {
         var serviceProvider = _serviceProvider!;
@@ -117,6 +127,18 @@ public class MixedTransportRoutingFixture
         var recorder = _serviceProvider!.GetRequiredService<CookDinnerRecorder>();
 
         recorder.LastDinnerId.Should().Be(_dinnerId);
+    }
+
+    public void ThenMakeDinnerShouldReachTheServiceBusTransport()
+    {
+        _dispatchAction.Should().NotBeNull();
+
+        _dispatchAction!
+            .Should()
+            .ThrowExactlyAsync<MessageInterceptedException>()
+            .GetAwaiter()
+            .GetResult()
+            .Which.InterceptedMessage.Should().BeSameAs(_makeDinner);
     }
 
     public void ThenEveryRouterInterfaceShouldResolveToTheSameRouter()
