@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "core" packages, by a tag core/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>core</Route66Component>
+        <Description>AddRoute66 for Microsoft.Extensions.DependencyInjection: the router, settings from configuration, and skipping redelivered messages.</Description>
+        <PackageTags>route66;messaging;dependency-injection;configuration</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.DependencyInjection</RootNamespace>
     </PropertyGroup>

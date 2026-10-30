@@ -1,5 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "core" packages, by a tag core/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>core</Route66Component>
+        <Description>Route66's core: the message, handler and router abstractions, CloudEvents envelopes, correlation, receiving, logging, tracing and metrics that every transport shares.</Description>
+        <PackageTags>route66;messaging;cloudevents;cqrs;commands;events;queries</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>Late4dTrain.Route66</RootNamespace>

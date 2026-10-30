@@ -1,0 +1,100 @@
+name: Release
+
+# Releases one component's packages to nuget.org when a release tag is pushed: <component>/v<semantic version>, such
+# as core/v1.2.0 or sagas-sqlserver/v1.0.0-rc.1. It checks the release can go out, runs every test against real
+# services with the Integration tests workflow, and only then packs and publishes. See Releasing in the README.
+on:
+  push:
+    tags:
+      - "*/v*"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      component: ${{ steps.plan.outputs.component }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the release tags, and main
+
+      - name: Check the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME isn't on main. Releases are tagged on main, so that they contain reviewed code only."
+            exit 1
+          fi
+
+      # Fails before anything costs money if a component this one depends on is unreleased, or has changed since its release.
+      - name: Plan the release
+        id: plan
+        run: python3 build/release.py plan "$GITHUB_REF_NAME"
+
+  test:
+    needs: plan
+    uses: ./.github/workflows/integration-tests.yml
+    permissions:
+      contents: read
+      id-token: write # Terraform signs in to Azure with the workflow's OIDC token
+    with:
+      azure: true
+      # Running the SQL Server tests accepts its container's licence terms, so it's the repository's choice to make.
+      sql_server: ${{ vars.ROUTE66_RELEASE_SQL_SERVER == 'true' }}
+    secrets: inherit
+
+  publish:
+    needs: [plan, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # nuget.org's Trusted Publishing policy can require this environment, which can also require a reviewer's approval.
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write # Trusted Publishing exchanges the workflow's OIDC token for a one-hour nuget.org API key
+    env:
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # release.py reads the release tags
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # The plan again, on this runner: its versions decide each package's version and its dependencies' versions.
+      - name: Pack
+        run: |
+          python3 build/release.py plan "$GITHUB_REF_NAME" > plan.txt || { cat plan.txt; exit 1; }
+          versions="$(sed -n 's/^versions=//p' plan.txt)"
+          read -ra projects <<<"$(sed -n 's/^projects=//p' plan.txt)"
+          for project in "${projects[@]}"; do
+            dotnet pack "$project" --configuration Release -p:Route66Versions="$versions" --output artifacts/packages
+          done
+
+      - name: Check the packages
+        run: python3 build/release.py verify "$GITHUB_REF_NAME" artifacts/packages --online
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ needs.plan.outputs.component }}-${{ needs.plan.outputs.version }}
+          path: artifacts/packages
+
+      # Requested just before pushing: the key it returns is valid for an hour.
+      - name: Sign in to nuget.org
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # Symbol packages (.snupkg) go with their packages. A package already published, as when re-running after a
+      # partial failure, is skipped.
+      - name: Publish
+        env:
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/packages/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate

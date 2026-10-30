@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "sagas-postgresql" packages, by a tag sagas-postgresql/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>sagas-postgresql</Route66Component>
+        <Description>A Route66 saga store that keeps saga state in a PostgreSQL table.</Description>
+        <PackageTags>route66;messaging;saga;postgresql</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.Sagas.PostgreSql</RootNamespace>
     </PropertyGroup>

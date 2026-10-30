@@ -1,5 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "servicebus" packages, by a tag servicebus/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>servicebus</Route66Component>
+        <Description>Route66's Azure Service Bus transport: commands to queues and events to topics as CloudEvents, receiving, scheduling and creating entities.</Description>
+        <PackageTags>route66;messaging;cloudevents;azure;servicebus</PackageTags>
+    </PropertyGroup>
+
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Serialization.SystemTextJson\Late4dTrain.Route66.Serialization.SystemTextJson.csproj" />

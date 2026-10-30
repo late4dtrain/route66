@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "sagas-sqlserver" packages, by a tag sagas-sqlserver/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>sagas-sqlserver</Route66Component>
+        <Description>A Route66 saga store that keeps saga state in a SQL Server table.</Description>
+        <PackageTags>route66;messaging;saga;sqlserver</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.Sagas.SqlServer</RootNamespace>
     </PropertyGroup>

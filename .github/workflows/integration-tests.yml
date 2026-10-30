@@ -2,8 +2,9 @@ name: Integration tests
 
 # Runs every test, including the ones skipped without real services: RabbitMQ, PostgreSQL, MongoDB and, if chosen,
 # SQL Server in containers on the runner, and an Azure Service Bus namespace and storage account that Terraform creates
-# for the run (deploy/azure/terraform) and destroys afterwards. Started by hand only, because the Azure resources cost
-# money while they exist. See deploy/azure/terraform/README.md for the Azure sign-in it needs.
+# for the run (deploy/azure/terraform) and destroys afterwards. Started by hand, or by the Release workflow before it
+# publishes, because the Azure resources cost money while they exist. See deploy/azure/terraform/README.md for the
+# Azure sign-in it needs.
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +14,21 @@ on:
         default: true
       sql_server:
         description: Run the SQL Server saga store tests. Starting the SQL Server container accepts its licence terms (https://go.microsoft.com/fwlink/?linkid=857698)
+        type: boolean
+        default: false
+      location:
+        description: Azure region for the resources
+        type: string
+        default: westeurope
+  # The Release workflow runs these same tests, and publishes only if they pass.
+  workflow_call:
+    inputs:
+      azure:
+        description: Create a Service Bus namespace and storage account in Azure for the run
+        type: boolean
+        default: true
+      sql_server:
+        description: Run the SQL Server saga store tests, which accepts the SQL Server container's licence terms
         type: boolean
         default: false
       location:

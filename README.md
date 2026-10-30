@@ -829,6 +829,71 @@ The **Integration tests** GitHub workflow runs all of them.
 - **Azure:** [Terraform](deploy/azure/terraform/README.md) creates a Service Bus namespace and storage account for the run, and destroys them afterwards.
 - **Starting it:** it's started by hand from the Actions tab, and needs a one-off Azure sign-in setup, described with the Terraform.
 
+## Releasing
+
+Each component is released on its own, with its own [semantic version](https://semver.org), by pushing a tag `<component>/v<version>` on `main`:
+
+```sh
+git tag rabbitmq/v1.4.0
+git push origin rabbitmq/v1.4.0
+```
+
+| Component | Packages | Depends on |
+|---|---|---|
+| `core` | `Late4dTrain.Route66.Core`, `.Serialization.SystemTextJson`, `.Extensions.Microsoft.DependencyInjection` | |
+| `inprocess` | `Late4dTrain.Route66.InProcess`, `.InProcess.Extensions.Microsoft.DependencyInjection` | `core` |
+| `servicebus` | `Late4dTrain.Route66.AzureServiceBus`, `.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `core` |
+| `rabbitmq` | `Late4dTrain.Route66.RabbitMq`, `.RabbitMq.Extensions.Microsoft.DependencyInjection` | `core` |
+| `sagas` | `Late4dTrain.Route66.Sagas`, `.Sagas.Extensions.Microsoft.DependencyInjection` | `core` |
+| `sagas-sqlserver`, `sagas-postgresql`, `sagas-mongodb`, `sagas-azuretables` | `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | `sagas`, `core` |
+
+A prerelease is tagged the same way, such as `core/v1.3.0-beta.1`. Each project names its component in its project file (`<Route66Component>`), and the release reads the table above from there.
+
+**What the Release workflow does** (`.github/workflows/release.yml`):
+
+1. **Plans** the release with `build/release.py`. It stops before anything costs money if:
+   - the tag isn't on `main`;
+   - a component this one depends on has never been released;
+   - such a component has changed since its last release (README changes aside);
+   - this is a stable release but a component it depends on was last released as a prerelease.
+2. **Tests** everything against real services, with the [Integration tests workflow](#running-the-tests). Nothing is published unless every test passes.
+3. **Packs** the component's packages at the tag's version, each with:
+   - its README and description;
+   - Source Link and a symbols package (`.snupkg`);
+   - the components it depends on at their latest released versions.
+
+   The packed versions are then checked, and so is that those dependency versions are already on nuget.org.
+4. **Publishes** to nuget.org with [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing): the workflow's OIDC token is exchanged for an API key valid for one hour, so no key is stored anywhere. Re-running it skips packages that are already published.
+
+**When a dependency has changed:** release it first. If a change to `core` is needed by `rabbitmq`, tag `core/v1.3.0`, wait for it to publish, then tag `rabbitmq/v1.4.0`, whose packages then depend on core 1.3.0. Releasing `rabbitmq` while `core` has unreleased changes fails at the plan, because its packages would otherwise depend on a `core` that doesn't contain what they need.
+
+**Trying it locally:**
+
+```sh
+python3 build/release.py plan rabbitmq/v1.4.0      # what would be released, with which versions
+dotnet pack src/Late4dTrain.Route66.RabbitMq -c Release -p:Route66Versions="core=1.2.0 rabbitmq=1.4.0" -o artifacts
+python3 build/release.py verify rabbitmq/v1.4.0 artifacts
+```
+
+### One-time setup
+
+1. **On nuget.org:** open your user menu, choose Trusted Publishing, and add a policy with:
+   - Repository Owner: `late4dtrain`;
+   - Repository: `route66`;
+   - Workflow File: `release.yml`;
+   - Environment: `nuget`.
+
+   The policy's owner (you or an organisation) is the owner of the packages. You can also reserve the `Late4dTrain.Route66` ID prefix, so nobody else can publish under it.
+2. **In GitHub:**
+   - **Environment:** create the environment `nuget`. Give it required reviewers if a person should approve each publish.
+   - **Secret:** add `NUGET_USER`, the nuget.org profile name (not the email address) that owns the policy.
+3. **Azure:** the test step needs the same Azure secrets as the Integration tests workflow; see [deploy/azure/terraform](deploy/azure/terraform/README.md#setting-up-the-workflow).
+4. **SQL Server tests (optional):** set the repository variable `ROUTE66_RELEASE_SQL_SERVER` to `true` to run them before each release. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
+
+**Licence:** the repository has no licence yet, so the packages would be published without one, and nobody could legally use them. The package check warns about this on every release. Choose a licence, then either:
+- set `<PackageLicenseExpression>`, such as `MIT`, in `src/Directory.Build.props`; or
+- add a `LICENSE` file and point `<PackageLicenseFile>` at it.
+
 ## Project structure
 
 ```
@@ -929,4 +994,13 @@ Late4dTrain.Route66.Sagas.{SqlServer,PostgreSql,MongoDb,AzureTableStorage}/
 
 Late4dTrain.Route66.InProcess.Tests.Scanning/
   ScanTargets.cs              Messages and handlers in their own assembly for the assembly-scan tests
+```
+
+Outside `src`:
+
+```
+build/release.py                          Plans and checks a release from its tag; see Releasing
+.github/workflows/integration-tests.yml   Every test against real services, by hand or before a release
+.github/workflows/release.yml             Releases a component's packages to nuget.org from a <component>/v<version> tag
+deploy/azure/terraform/                   The Azure resources the integration tests use
 ```

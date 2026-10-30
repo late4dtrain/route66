@@ -1,5 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "servicebus" packages, by a tag servicebus/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>servicebus</Route66Component>
+        <Description>UseAzureServiceBus for AddRoute66: routes, receiving and EnsureCreated for Azure Service Bus, in code or from configuration.</Description>
+        <PackageTags>route66;messaging;azure;servicebus;dependency-injection</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.DependencyInjection</RootNamespace>
     </PropertyGroup>

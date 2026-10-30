@@ -7,6 +7,8 @@ This Terraform configuration creates what Route66's tests need in Azure:
 
 The [Integration tests workflow](../../../.github/workflows/integration-tests.yml) creates them for each run and destroys them afterwards. You can also run the configuration yourself.
 
+The [Release workflow](../../../.github/workflows/release.yml) runs the Integration tests workflow before it publishes, so the setup below serves both.
+
 It is test infrastructure only. Applications create their own production resources.
 
 ## What it creates

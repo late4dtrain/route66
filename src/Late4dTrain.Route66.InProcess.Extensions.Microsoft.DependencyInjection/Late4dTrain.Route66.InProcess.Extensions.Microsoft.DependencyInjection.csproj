@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "inprocess" packages, by a tag inprocess/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>inprocess</Route66Component>
+        <Description>UseInProcess for AddRoute66: routes messages to handlers in the same process.</Description>
+        <PackageTags>route66;messaging;in-process;dependency-injection</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.DependencyInjection</RootNamespace>
     </PropertyGroup>

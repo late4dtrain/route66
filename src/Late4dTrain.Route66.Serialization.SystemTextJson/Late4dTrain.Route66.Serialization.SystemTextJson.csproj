@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "core" packages, by a tag core/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>core</Route66Component>
+        <Description>Route66's default message serializer, built on System.Text.Json.</Description>
+        <PackageTags>route66;messaging;serialization;json</PackageTags>
+    </PropertyGroup>
+
     <ItemGroup>
       <PackageReference Include="System.Text.Json" Version="8.0.5" />
     </ItemGroup>

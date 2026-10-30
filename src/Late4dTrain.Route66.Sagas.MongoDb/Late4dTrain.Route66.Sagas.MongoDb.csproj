@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "sagas-mongodb" packages, by a tag sagas-mongodb/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>sagas-mongodb</Route66Component>
+        <Description>A Route66 saga store that keeps saga state in a MongoDB collection.</Description>
+        <PackageTags>route66;messaging;saga;mongodb</PackageTags>
+    </PropertyGroup>
+
     <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.Sagas.MongoDb</RootNamespace>
     </PropertyGroup>
