@@ -37,6 +37,14 @@ public class RabbitMqConnection : IAsyncDisposable, IDisposable
         await channel.BasicPublishAsync(exchangeName, routingKey, mandatory, properties, body, cancellationToken);
     }
 
+    // For receiving: a long-lived channel the caller owns and closes.
+    public async Task<IChannel> CreateChannelAsync(CreateChannelOptions options, CancellationToken cancellationToken = default)
+    {
+        var connection = await GetConnectionAsync(cancellationToken);
+
+        return await connection.CreateChannelAsync(options, cancellationToken);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _connectionLock.WaitAsync();

@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -5,7 +6,7 @@ using Late4dTrain.Route66.Abstractions.Serializer;
 
 namespace Late4dTrain.Route66.Serialization.SystemTextJson;
 
-public class SystemTextJsonMessageSerializer : IMessageSerializer, IMessageDeserializer
+public class SystemTextJsonMessageSerializer : IMessageSerializer
 {
     public string ContentType => "application/json";
 
@@ -18,17 +19,11 @@ public class SystemTextJsonMessageSerializer : IMessageSerializer, IMessageDeser
         return await reader.ReadToEndAsync();
     }
 
-    public async Task<T> DeserializeAsync<T>(string message, CancellationToken cancellationToken)
+    public Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken)
     {
-        var bytes = System.Text.Encoding.UTF8.GetBytes(message);
-        using var stream = new MemoryStream(bytes);
-        var result = await System.Text.Json.JsonSerializer.DeserializeAsync<T>(stream, cancellationToken: cancellationToken);
+        var message = System.Text.Json.JsonSerializer.Deserialize(data.Span, messageType)
+            ?? throw new System.Text.Json.JsonException($"The data is null, not a {messageType.FullName}.");
 
-        if (result == null)
-        {
-            throw new System.Text.Json.JsonException("Deserialization failed");
-        }
-
-        return result;
+        return Task.FromResult(message);
     }
 }

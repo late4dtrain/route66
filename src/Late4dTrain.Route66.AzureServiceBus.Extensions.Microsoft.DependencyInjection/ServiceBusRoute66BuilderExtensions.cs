@@ -1,7 +1,14 @@
 using System;
+using System.Linq;
+using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus;
+using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -38,5 +45,35 @@ public static class ServiceBusRoute66BuilderExtensions
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer));
         }
+
+        AddReceiveLoops(builder, options);
+    }
+
+    // One receive loop per queue or subscription, started and stopped with the host.
+    private static void AddReceiveLoops(Route66Builder builder, Route66AzureServiceBusOptions options)
+    {
+        if (options.ReceiveRoutes.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var commandType in options.ReceiveRoutes.Select(route => route.MessageType).Where(typeof(ICommand).IsAssignableFrom).Distinct())
+        {
+            HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType);
+        }
+
+        var serializer = options.Serializer;
+        var maxConcurrentMessages = options.MaxConcurrentMessages;
+        foreach (var entity in options.ReceiveRoutes.GroupBy(route => (route.QueueOrTopicName, route.SubscriptionName)))
+        {
+            var messageTypes = entity.Select(route => route.MessageType).Distinct().ToList();
+            builder.Services.AddSingleton(serviceProvider => new ServiceBusReceiveLoop(
+                serviceProvider.GetRequiredService<ServiceBusClientCache>()
+                    .CreateProcessor(options.ConnectionString, entity.Key.QueueOrTopicName, entity.Key.SubscriptionName, maxConcurrentMessages),
+                new ReceivedMessageProcessor(serviceProvider.GetMessageTypesByName(messageTypes), serializer, serviceProvider.GetRequiredService<HandlerRunner>()),
+                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance));
+        }
+
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceBusReceiveHostedService>());
     }
 }

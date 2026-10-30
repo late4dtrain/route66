@@ -290,6 +290,44 @@ public async Task HandleAsync(IMessageContext<SendReminder> context, Cancellatio
 
 ---
 
+## Receiving from brokers
+
+An application handles messages that arrive on a queue (or Service Bus subscription) with the same handlers it uses in-process. Each broker transport configures them alongside sending:
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.UseRabbitMq(connectionString, rabbitMq =>
+    {
+        rabbitMq.Receive<MakeDinner>().From("make-dinner");               // a command, from its queue
+        rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");  // an event, from a queue bound to its exchange
+    });
+
+    options.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
+    {
+        serviceBus.Receive<GuestArrived>().From("guest-arrived", "kitchen");   // an event, from a topic subscription
+    });
+});
+```
+
+- **Handlers:** a received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. A received event goes to all of its `IEventHandler`s. Queries can't be received.
+- **Same path as in-process:** received messages run through the same handler pipeline as in-process dispatch: a DI scope per message, an `IMessageContext`, and the same conversation rules. A handler's context carries the message's own `id`, `correlationid` and `causationid` from the CloudEvent, so a conversation continues across the broker, and anything the handler sends carries it on.
+- **Type names:** each message's CloudEvents `type` picks the .NET type, using the same naming rules as sending (see [Naming message types](#naming-message-types)). A queue only accepts the types configured to be received from it.
+- **Hosting:** a hosted service starts receiving when the host starts and stops when it stops, after the messages being handled have finished. Run the application on the .NET Generic Host (or ASP.NET Core) to receive.
+- **Concurrency:** each queue or subscription handles one message at a time unless `MaxConcurrentMessages` is raised on the transport's options.
+
+What happens to each message:
+
+| Outcome | Azure Service Bus | RabbitMQ |
+|---|---|---|
+| Handled | Completed | Acknowledged |
+| Can never be handled: not a CloudEvent, an unknown type, a different content type, or data that can't be read | Dead-lettered, reason `Route66.Rejected`, with the cause as its description | Rejected without requeue: dead-lettered if the queue has a dead-letter exchange, dropped otherwise |
+| A handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
+
+A message that fails partway can be handled again, so handlers should be safe to run twice for the same message; Route66 will help with that in a later version.
+
+---
+
 ## Message format (CloudEvents)
 
 Broker transports send every message as a [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md) event in binary content mode: the body is the serialized message, and the event attributes travel as message properties. Consumers can read them with any CloudEvents library, in any language, without knowing Route66 or .NET type names.
@@ -308,6 +346,7 @@ Broker transports send every message as a [CloudEvents 1.0](https://github.com/c
 - On Service Bus, the `cloudEvents_` names are application properties, as the CloudEvents [AMQP binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) specifies. Setting `MessageId` too means [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) works on queues and topics that have it turned on.
 - RabbitMQ speaks AMQP 0-9-1, which has no CloudEvents binding, so it uses the same names as headers. RabbitMQ's own properties are set as well, for tools that read those.
 - `correlationid` and `causationid` come from the CloudEvents [Correlation extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/correlation.md).
+- When receiving, both prefixes the AMQP binding allows are read, `cloudEvents_` and `cloudEvents:`, so CloudEvents from other producers can be received too. A message without `correlationid` starts its own conversation.
 - Trace context isn't part of the envelope: the Service Bus and RabbitMQ client libraries already add W3C `traceparent` headers when tracing is enabled.
 
 ### Naming message types
@@ -393,7 +432,7 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 
 ### Custom serializers
 
-`IMessageSerializer.ContentType` is sent as `datacontenttype`, so a custom serializer must return its media type there, for example `application/x-protobuf`.
+`IMessageSerializer.ContentType` is sent as `datacontenttype`, so a custom serializer must return its media type there, for example `application/x-protobuf`. Receiving uses its `DeserializeAsync`, and rejects a message whose `datacontenttype` is a different media type.
 
 ---
 
@@ -434,7 +473,7 @@ Late4dTrain.Route66.Core/
     Messages/     IMessage, ICommand, IEvent, IQuery<TResult>
     Handlers/     ICommandHandler<>, IEventHandler<>, IQueryHandler<,>, IMessageContext<>, IQueryContext<>
     Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRouter
-    Serializer/   IMessageSerializer, IMessageDeserializer
+    Serializer/   IMessageSerializer
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
   Messaging/
     MessageEnvelope.cs          A message ready to send, described by its CloudEvents attributes
@@ -447,6 +486,12 @@ Late4dTrain.Route66.Core/
     MessageMetadata.cs          A message's ID, correlation ID and causation ID, and the rules for a new message's
     MessageScope.cs             The current conversation, flowing with async calls; BeginConversation for entry points
     ScheduledMessage.cs         What scheduling returns: the ID to cancel with, and the delivery time
+    AmqpCloudEventReader.cs     Reads a CloudEvent back from AMQP-style properties, with either binding prefix
+  Handling/
+    HandlerRunner.cs            Runs a message's handlers in a DI scope with a context; shared by in-process and receiving
+  Receiving/
+    ReceivedMessageProcessor.cs Turns a received CloudEvent back into a message and runs its handlers
+    ReceiveResult.cs            Handled, or rejected with a reason
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
 

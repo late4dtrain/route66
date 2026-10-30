@@ -1,0 +1,115 @@
+using System;
+using System.Collections.Concurrent;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Receiving;
+using Microsoft.Extensions.Logging;
+using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
+
+namespace Late4dTrain.Route66.RabbitMq;
+
+// Consumes one queue on its own channel and settles each message by what happened to it: acknowledged when handled,
+// rejected when it can never be handled (dead-lettered if the queue has a dead-letter exchange), and returned to the
+// queue for redelivery when a handler throws. Quorum queues dead-letter or drop a message once it reaches the queue's
+// delivery limit.
+public class RabbitMqReceiveLoop : IAsyncDisposable
+{
+    private readonly RabbitMqConnection _connection;
+    private readonly string _queueName;
+    private readonly ushort _maxConcurrentMessages;
+    private readonly ReceivedMessageProcessor _messages;
+    private readonly ILogger _logger;
+    private readonly ConcurrentDictionary<Task, byte> _messagesBeingHandled = new();
+    private IChannel? _channel;
+    private string? _consumerTag;
+
+    public RabbitMqReceiveLoop(RabbitMqConnection connection, string queueName, ushort maxConcurrentMessages, ReceivedMessageProcessor messages, ILogger logger)
+    {
+        _connection = connection;
+        _queueName = queueName;
+        _maxConcurrentMessages = maxConcurrentMessages;
+        _messages = messages;
+        _logger = logger;
+    }
+
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        var channel = await _connection.CreateChannelAsync(
+            new CreateChannelOptions(false, false, consumerDispatchConcurrency: _maxConcurrentMessages),
+            cancellationToken);
+        await channel.BasicQosAsync(0, _maxConcurrentMessages, false, cancellationToken);
+
+        var consumer = new AsyncEventingBasicConsumer(channel);
+        consumer.ReceivedAsync += (_, delivery) => Track(HandleAsync(channel, delivery));
+
+        _channel = channel;
+        _consumerTag = await channel.BasicConsumeAsync(_queueName, autoAck: false, consumer, cancellationToken);
+    }
+
+    // Stops new deliveries, waits for the messages being handled to finish, then closes the channel.
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        var channel = _channel;
+        if (channel is null)
+        {
+            return;
+        }
+
+        _channel = null;
+        if (_consumerTag is not null && channel.IsOpen)
+        {
+            await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
+        }
+
+        await Task.WhenAll(_messagesBeingHandled.Keys);
+        await channel.CloseAsync(cancellationToken);
+        await channel.DisposeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync();
+    }
+
+    internal async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery)
+    {
+        var envelope = RabbitMqMessageReader.TryRead(delivery.BasicProperties, delivery.Body, out var unreadableReason);
+
+        ReceiveResult result;
+        try
+        {
+            result = envelope is null
+                ? ReceiveResult.Rejected(unreadableReason!)
+                : await _messages.ProcessAsync(envelope, delivery.CancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Handling message {MessageId} from {QueueName} failed; it goes back to the queue.", delivery.BasicProperties.MessageId, _queueName);
+            await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true);
+            return;
+        }
+
+        if (result.IsHandled)
+        {
+            await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false);
+            return;
+        }
+
+        _logger.LogWarning("Rejecting message {MessageId} from {QueueName}: {Reason}", delivery.BasicProperties.MessageId, _queueName, result.RejectionReason);
+        await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false);
+    }
+
+    private Task Track(Task messageBeingHandled)
+    {
+        _messagesBeingHandled.TryAdd(messageBeingHandled, 0);
+        messageBeingHandled.ContinueWith(
+            handled => _messagesBeingHandled.TryRemove(handled, out _),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        return messageBeingHandled;
+    }
+}

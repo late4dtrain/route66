@@ -6,4 +6,7 @@ public interface IMessageSerializer
     string ContentType { get; }
 
     Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken);
+
+    // Reads a received message's data as messageType.
+    Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken);
 }

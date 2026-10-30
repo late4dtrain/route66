@@ -9,20 +9,32 @@ namespace Late4dTrain.Route66.DependencyInjection;
 // One RabbitMqConnection (one AMQP connection, opened on first use) per connection string, owned by the container.
 internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 {
-    private readonly Dictionary<string, RabbitMqConnection> _connections = new();
+    private readonly Dictionary<(string ConnectionString, bool Receiving), RabbitMqConnection> _connections = new();
 
     public RabbitMqConnection GetConnection(string connectionString)
     {
+        return GetConnection(connectionString, receiving: false);
+    }
+
+    // A separate connection for consuming, as RabbitMQ recommends: flow control that blocks a publishing connection
+    // then can't hold up consumers too.
+    public RabbitMqConnection GetReceivingConnection(string connectionString)
+    {
+        return GetConnection(connectionString, receiving: true);
+    }
+
+    private RabbitMqConnection GetConnection(string connectionString, bool receiving)
+    {
         lock (_connections)
         {
-            if (!_connections.TryGetValue(connectionString, out var connection))
+            if (!_connections.TryGetValue((connectionString, receiving), out var connection))
             {
                 connection = new RabbitMqConnection(new ConnectionFactory
                 {
                     Uri = new Uri(connectionString),
-                    ClientProvidedName = "Route66"
+                    ClientProvidedName = receiving ? "Route66 (receiving)" : "Route66"
                 });
-                _connections.Add(connectionString, connection);
+                _connections.Add((connectionString, receiving), connection);
             }
 
             return connection;

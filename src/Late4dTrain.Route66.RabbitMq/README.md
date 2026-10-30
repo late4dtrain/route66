@@ -1,6 +1,6 @@
 # Route66 RabbitMQ transport
 
-Sends commands to RabbitMQ queues and publishes events to exchanges, as [CloudEvents](../../README.md#message-format-cloudevents). It only sends. Route66 doesn't consume from RabbitMQ yet, and queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
+Sends commands to RabbitMQ queues and publishes events to exchanges, as [CloudEvents](../../README.md#message-format-cloudevents), and receives them from queues. Queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
 
 | Package | Contains |
 |---|---|
@@ -41,6 +41,8 @@ Runs `configure` once and adds a route for every `Send` and `Publish` in it. To 
 | `Serializer` | `SystemTextJsonMessageSerializer` | Serializes the message into the body. Its `ContentType` becomes the message's `content_type`. Applies to the routes in this `UseRabbitMq` call. |
 | `Send<TCommand>().To(string queueName)` | | Sends `TCommand` straight to the queue, through the default exchange |
 | `Publish<TEvent>().To(string exchangeName, string routingKey = "")` | | Publishes `TEvent` to the exchange with the routing key. Every queue bound to it for that key gets a copy. |
+| `Receive<TMessage>().From(string queueName)` | | Handles `TMessage` when it arrives on the queue; see [Receiving](#receiving) |
+| `MaxConcurrentMessages` | `1` | How many received messages each queue handles at once, and how many unacknowledged messages it prefetches |
 
 **Connection string:** an [AMQP URI](https://www.rabbitmq.com/docs/uri-spec):
 
@@ -115,6 +117,23 @@ await channel.QueueDeclareAsync("send-reminder", durable: true, exclusive: false
 
 Route66 doesn't use the `rabbitmq_delayed_message_exchange` plugin. Team RabbitMQ no longer maintains it, the repository was archived in September 2026, and its README points to quorum queues instead.
 
+## Receiving
+
+```csharp
+options.UseRabbitMq(connectionString, rabbitMq =>
+{
+    rabbitMq.MaxConcurrentMessages = 4;
+    rabbitMq.Receive<MakeDinner>().From("make-dinner");               // the command's queue
+    rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");  // a queue this application bound to the event's exchange
+});
+```
+
+- **Consuming:** each queue is consumed on its own channel, with prefetch and dispatch concurrency set to `MaxConcurrentMessages`. Receiving uses its own connection, named `Route66 (receiving)`, as RabbitMQ recommends, so flow control on publishing can't hold up consumers. A hosted service starts consuming when the host starts, failing the start if the broker can't be reached, and stops when the host stops, after the messages being handled have finished.
+- **Handled:** the message is acknowledged.
+- **Can never be handled:** the message is rejected without requeue. With a dead-letter exchange on the queue it is dead-lettered; otherwise it is dropped. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
+- **A handler throws:** the message is returned to the queue and delivered again. Quorum queues dead-letter or drop a message once it reaches the queue's delivery limit. Classic queues have no limit, so a message that always fails is retried forever. Use quorum queues with a dead-letter exchange.
+- **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+
 ## What a message looks like
 
 AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the [AMQP 1.0 binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) to headers. It also fills in RabbitMQ's own properties, for tools that read those:
@@ -147,8 +166,8 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 
 ## Not supported yet
 
-- Consuming messages
 - Queries
+- Retrying a failed message after a delay rather than straight away
 - Declaring queues, exchanges or bindings; create them as part of your infrastructure
 - `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval
 - Per-message settings: expiration, priority, `reply_to`
@@ -165,4 +184,6 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | A command's queue doesn't exist | At send | `PublishReturnException` (a `PublishException` with `IsReturn` set): `312 NO_ROUTE` |
 | An event's exchange doesn't exist | At send | `AlreadyClosedException`: `404 NOT_FOUND - no exchange '<name>'` |
 | Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
-| The broker is unreachable | At the first send | `BrokerUnreachableException` |
+| The broker is unreachable | At the first send, or when receiving starts | `BrokerUnreachableException` |
+| A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
+| Receiving a query | During `AddRoute66` | `InvalidOperationException`: `Only commands and events can be received; <FullName> is neither.` |

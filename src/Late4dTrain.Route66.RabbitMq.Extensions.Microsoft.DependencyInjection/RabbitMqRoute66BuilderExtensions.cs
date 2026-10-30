@@ -1,7 +1,14 @@
 using System;
+using System.Linq;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.RabbitMq;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -39,5 +46,36 @@ public static class RabbitMqRoute66BuilderExtensions
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer));
         }
+
+        AddReceiveLoops(builder, options);
+    }
+
+    // One receive loop per queue, started and stopped with the host.
+    private static void AddReceiveLoops(Route66Builder builder, Route66RabbitMqOptions options)
+    {
+        if (options.ReceiveRoutes.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var commandType in options.ReceiveRoutes.Select(route => route.MessageType).Where(typeof(ICommand).IsAssignableFrom).Distinct())
+        {
+            HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType);
+        }
+
+        var serializer = options.Serializer;
+        var maxConcurrentMessages = options.MaxConcurrentMessages;
+        foreach (var queue in options.ReceiveRoutes.GroupBy(route => route.QueueName))
+        {
+            var messageTypes = queue.Select(route => route.MessageType).Distinct().ToList();
+            builder.Services.AddSingleton(serviceProvider => new RabbitMqReceiveLoop(
+                serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),
+                queue.Key,
+                maxConcurrentMessages,
+                new ReceivedMessageProcessor(serviceProvider.GetMessageTypesByName(messageTypes), serializer, serviceProvider.GetRequiredService<HandlerRunner>()),
+                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance));
+        }
+
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RabbitMqReceiveHostedService>());
     }
 }

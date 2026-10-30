@@ -1,4 +1,5 @@
 using System;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.InProcess;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -23,21 +24,21 @@ public static class InProcessRoute66BuilderExtensions
         {
             builder.AddCommandRoute(commandType, serviceProvider =>
                 new InProcessCommandTransport(
-                    serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                    serviceProvider.GetRequiredService<HandlerRunner>(),
                     serviceProvider.GetRequiredService<InProcessScheduler>()));
         }
 
         foreach (var queryType in inProcessOptions.QueryTypes)
         {
             builder.AddQueryRoute(queryType, serviceProvider =>
-                new InProcessQueryTransport(serviceProvider.GetRequiredService<IServiceScopeFactory>()));
+                new InProcessQueryTransport(serviceProvider.GetRequiredService<HandlerRunner>()));
         }
 
         foreach (var eventType in inProcessOptions.EventTypes)
         {
             builder.AddEventRoute(eventType, serviceProvider =>
                 new InProcessEventTransport(
-                    serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                    serviceProvider.GetRequiredService<HandlerRunner>(),
                     serviceProvider.GetRequiredService<InProcessScheduler>()));
         }
     }

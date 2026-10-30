@@ -13,19 +13,26 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
 
     public ServiceBusSender CreateSender(string connectionString, string queueOrTopicName, string identifier)
     {
-        lock (_clients)
+        return GetClient(connectionString).CreateSender(queueOrTopicName, new ServiceBusSenderOptions
         {
-            if (!_clients.TryGetValue(connectionString, out var client))
-            {
-                client = new ServiceBusClient(connectionString);
-                _clients.Add(connectionString, client);
-            }
+            Identifier = identifier
+        });
+    }
 
-            return client.CreateSender(queueOrTopicName, new ServiceBusSenderOptions
-            {
-                Identifier = identifier
-            });
-        }
+    // subscriptionName is null for a queue. The processor settles messages itself, so it doesn't complete them automatically.
+    public ServiceBusProcessor CreateProcessor(string connectionString, string queueOrTopicName, string? subscriptionName, int maxConcurrentMessages)
+    {
+        var processorOptions = new ServiceBusProcessorOptions
+        {
+            AutoCompleteMessages = false,
+            MaxConcurrentCalls = maxConcurrentMessages
+        };
+
+        var client = GetClient(connectionString);
+
+        return subscriptionName is null
+            ? client.CreateProcessor(queueOrTopicName, processorOptions)
+            : client.CreateProcessor(queueOrTopicName, subscriptionName, processorOptions);
     }
 
     public async ValueTask DisposeAsync()
@@ -41,6 +48,20 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
         foreach (var client in clients)
         {
             await client.DisposeAsync();
+        }
+    }
+
+    private ServiceBusClient GetClient(string connectionString)
+    {
+        lock (_clients)
+        {
+            if (!_clients.TryGetValue(connectionString, out var client))
+            {
+                client = new ServiceBusClient(connectionString);
+                _clients.Add(connectionString, client);
+            }
+
+            return client;
         }
     }
 

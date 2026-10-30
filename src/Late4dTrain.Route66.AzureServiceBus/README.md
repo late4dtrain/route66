@@ -1,6 +1,6 @@
 # Route66 Azure Service Bus transport
 
-Sends commands to Azure Service Bus queues and publishes events to topics, as [CloudEvents](../../README.md#message-format-cloudevents). It only sends. Route66 doesn't receive from Service Bus yet, and queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
+Sends commands to Azure Service Bus queues and publishes events to topics, as [CloudEvents](../../README.md#message-format-cloudevents), and receives them from queues and subscriptions. Queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
 
 | Package | Contains |
 |---|---|
@@ -41,6 +41,9 @@ Runs `configure` once and adds a route for every `Send` and `Publish` in it. To 
 | `Serializer` | `SystemTextJsonMessageSerializer` | Serializes the message into the body. Its `ContentType` becomes the message's content type. Applies to the routes in this `UseAzureServiceBus` call. |
 | `Send<TCommand>().To(string queueName)` | | Sends `TCommand` to the queue, where one consumer receives it |
 | `Publish<TEvent>().To(string topicName)` | | Publishes `TEvent` to the topic, where every subscription gets a copy |
+| `Receive<TMessage>().From(string queueName)` | | Handles `TMessage` when it arrives on the queue; see [Receiving](#receiving) |
+| `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage` when it arrives on the topic's subscription |
+| `MaxConcurrentMessages` | `1` | How many received messages each queue or subscription handles at once |
 
 **Connection string:** use a namespace-level connection string:
 
@@ -48,7 +51,7 @@ Runs `configure` once and adds a route for every `Send` and `Publish` in it. To 
 Endpoint=sb://<namespace>.servicebus.windows.net/;SharedAccessKeyName=<policy>;SharedAccessKey=<key>
 ```
 
-Leave out `EntityPath`. Route66 creates a sender for each queue or topic, and the Service Bus client rejects any queue or topic name that doesn't match the connection string's `EntityPath`. The shared access policy needs the Send claim.
+Leave out `EntityPath`. Route66 creates a sender for each queue or topic, and the Service Bus client rejects any queue or topic name that doesn't match the connection string's `EntityPath`. The shared access policy needs the Send claim, and the Listen claim to receive.
 
 **Serializer:** the default uses System.Text.Json with its default settings, so properties keep their .NET names (`DinnerId`, not `dinnerId`). To change that, or to use another format, assign any `IMessageSerializer`:
 
@@ -96,6 +99,24 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 - **ID:** the `ScheduledMessage.Id` is the message's Service Bus sequence number. It only means something on the queue or topic that scheduled it, which is where cancelling sends it.
 - **Withdrawing:** `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` cancel by sequence number and return `true`. They return `false` if Service Bus no longer has the message (already enqueued or already cancelled), or if the ID isn't a sequence number. Service Bus warns that a cancel arriving while the message is being enqueued may not stop it, so handlers should still check that their work is needed. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
 
+## Receiving
+
+```csharp
+options.UseAzureServiceBus(connectionString, serviceBus =>
+{
+    serviceBus.MaxConcurrentMessages = 4;
+    serviceBus.Receive<MakeDinner>().From("make-dinner");                  // queue
+    serviceBus.Receive<DinnerIsReady>().From("dinner-is-ready", "kitchen"); // topic subscription
+});
+```
+
+- **Processing:** each queue or subscription gets a `ServiceBusProcessor`, started and stopped by a hosted service, with `MaxConcurrentMessages` as its `MaxConcurrentCalls`. Messages are received in peek-lock mode and settled by Route66.
+- **Handled:** the message is completed.
+- **Can never be handled:** the message is dead-lettered with the reason `Route66.Rejected` and the cause as its description. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
+- **A handler throws:** the message is abandoned and delivered again. After the queue's or subscription's `MaxDeliveryCount`, Service Bus dead-letters it itself.
+- **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+- **Hosting:** run the application on the .NET Generic Host or ASP.NET Core, whose hosted services start the processors.
+
 ## Connections and lifetime
 
 - **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. It's created when the router is first resolved, so a malformed connection string fails then, and it connects on the first send.
@@ -106,8 +127,8 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 
 ## Not supported yet
 
-- Receiving messages from queues or subscriptions
 - Queries
+- Sessions, and receiving messages that were deferred
 - Creating queues, topics or subscriptions; create them as part of your infrastructure
 - Microsoft Entra ID (`TokenCredential`, managed identity) and custom `ServiceBusClientOptions`, such as AMQP over WebSockets or a different retry policy
 - Per-message settings: `SessionId`, `PartitionKey`, `TimeToLive`, `Subject`
@@ -125,3 +146,5 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 | Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
 | The queue or topic name doesn't match `EntityPath` in the connection string | When the router is first resolved | `ArgumentException` from the Service Bus client |
 | The connection string can't be parsed | When the router is first resolved | `FormatException` from the Service Bus client |
+| A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
+| Receiving a query | During `AddRoute66` | `InvalidOperationException`: `Only commands and events can be received; <FullName> is neither.` |

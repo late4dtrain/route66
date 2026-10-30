@@ -11,4 +11,9 @@ public sealed class InterceptingSerializer : IMessageSerializer
     {
         throw new MessageInterceptedException(message);
     }
+
+    public Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("This serializer only intercepts sends.");
+    }
 }

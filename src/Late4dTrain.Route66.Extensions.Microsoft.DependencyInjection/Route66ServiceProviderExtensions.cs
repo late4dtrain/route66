@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -15,5 +17,13 @@ public static class Route66ServiceProviderExtensions
         envelopeFactory.TypeNames.Get(messageType);
 
         return envelopeFactory;
+    }
+
+    // For broker transports, building what a receive loop accepts: each message type by its name on the wire.
+    public static IReadOnlyDictionary<string, Type> GetMessageTypesByName(this IServiceProvider serviceProvider, IEnumerable<Type> messageTypes)
+    {
+        var envelopeFactory = serviceProvider.GetRequiredService<MessageEnvelopeFactory>();
+
+        return messageTypes.ToDictionary(messageType => envelopeFactory.TypeNames.Get(messageType));
     }
 }

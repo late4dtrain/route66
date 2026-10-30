@@ -61,13 +61,13 @@ public class Route66InProcessOptions
 
         if (typeof(ICommand).IsAssignableFrom(messageType))
         {
-            EnsureExactlyOneHandler(typeof(ICommandHandler<>).MakeGenericType(messageType), "command", messageType);
+            HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(_services, messageType);
             CommandTypes.Add(messageType);
         }
 
         if (IsQueryType(messageType, out var queryResultType) && queryResultType is not null)
         {
-            EnsureExactlyOneHandler(typeof(IQueryHandler<,>).MakeGenericType(messageType, queryResultType), "query", messageType);
+            HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(_services, messageType, queryResultType);
             QueryTypes.Add(messageType);
         }
 
@@ -75,21 +75,6 @@ public class Route66InProcessOptions
         if (typeof(IEvent).IsAssignableFrom(messageType))
         {
             EventTypes.Add(messageType);
-        }
-    }
-
-    private void EnsureExactlyOneHandler(Type handlerServiceType, string messageKind, Type messageType)
-    {
-        var registrations = _services.Count(serviceDescriptor => serviceDescriptor.ServiceType == handlerServiceType);
-
-        if (registrations == 0)
-        {
-            throw new InvalidOperationException($"No {messageKind} handler registered for {messageKind} type {messageType.FullName}");
-        }
-
-        if (registrations > 1)
-        {
-            throw new InvalidOperationException($"Multiple {messageKind} handlers registered for {messageKind} type {messageType.FullName}. Exactly one handler is required.");
         }
     }
 
