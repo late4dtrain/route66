@@ -100,46 +100,25 @@ public class MessageTypeNamesFixture
     }
 
     [MessageType("com.late4dtrain.dinner.ready.v1")]
-    public record DinnerIsReady(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public record DinnerIsReady(Guid DinnerId) : IEvent;
 
     public sealed record DinnerIsReadyLate(Guid DinnerId) : DinnerIsReady(DinnerId);
 
-    public sealed record DinnerIsReadyV2(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerIsReadyV2(Guid DinnerId) : IEvent;
 
-    public sealed record DinnerCancelled(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerCancelled(Guid DinnerId) : IEvent;
 
-    public sealed record HTTPDinnerRequested(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record HTTPDinnerRequested(Guid DinnerId) : ICommand;
 
-    public sealed record Envelope<TMessage>(TMessage Message) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record Envelope<TMessage>(TMessage Message) : IEvent;
 
     public static class Orders
     {
-        public sealed record Created(Guid OrderId) : IEvent
-        {
-            public Guid CorrelationId { get; set; } = Guid.NewGuid();
-        }
+        public sealed record Created(Guid OrderId) : IEvent;
     }
 
     public static class Invoices
     {
-        public sealed record Created(Guid InvoiceId) : IEvent
-        {
-            public Guid CorrelationId { get; set; } = Guid.NewGuid();
-        }
+        public sealed record Created(Guid InvoiceId) : IEvent;
     }
 }

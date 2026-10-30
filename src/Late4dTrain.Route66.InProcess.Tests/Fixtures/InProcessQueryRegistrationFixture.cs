@@ -158,20 +158,11 @@ public class InProcessQueryRegistrationFixture
             .WithMessage("Multiple query handlers registered for query type*");
     }
 
-    public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerDetails>
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerDetails>;
 
-    public sealed record GetDinnerStatus(Guid DinnerId) : IQuery<DinnerStatus>
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record GetDinnerStatus(Guid DinnerId) : IQuery<DinnerStatus>;
 
-    public sealed record FindDinner(Guid DinnerId) : IQuery<DinnerDetails?>
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record FindDinner(Guid DinnerId) : IQuery<DinnerDetails?>;
 
     public sealed record DinnerDetails(Guid DinnerId, string Source);
     public sealed record DinnerStatus(Guid DinnerId, string Status);
@@ -199,24 +190,24 @@ public class InProcessQueryRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task<DinnerDetails> HandleAsync(GetDinner query, CancellationToken cancellationToken = default)
+        public Task<DinnerDetails> HandleAsync(IQueryContext<GetDinner> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(query);
-            return Task.FromResult(new DinnerDetails(query.DinnerId, "in-process"));
+            _recorder.Record(context.Query);
+            return Task.FromResult(new DinnerDetails(context.Query.DinnerId, "in-process"));
         }
     }
 
     public sealed class GetDinnerSecondHandler : IQueryHandler<GetDinner, DinnerDetails>
     {
-        public Task<DinnerDetails> HandleAsync(GetDinner query, CancellationToken cancellationToken = default)
+        public Task<DinnerDetails> HandleAsync(IQueryContext<GetDinner> context, CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(new DinnerDetails(query.DinnerId, "second-handler"));
+            return Task.FromResult(new DinnerDetails(context.Query.DinnerId, "second-handler"));
         }
     }
 
     public sealed class FindDinnerHandler : IQueryHandler<FindDinner, DinnerDetails?>
     {
-        public Task<DinnerDetails?> HandleAsync(FindDinner query, CancellationToken cancellationToken = default)
+        public Task<DinnerDetails?> HandleAsync(IQueryContext<FindDinner> context, CancellationToken cancellationToken = default)
         {
             return Task.FromResult<DinnerDetails?>(null);
         }

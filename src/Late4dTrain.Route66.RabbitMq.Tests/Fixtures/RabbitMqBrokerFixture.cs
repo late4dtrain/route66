@@ -123,7 +123,7 @@ public class RabbitMqBrokerFixture
 
         JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(makeDinner);
         received.BasicProperties.DeliveryMode.Should().Be(DeliveryModes.Persistent);
-        ThenItShouldBeACloudEvent(received, "com.late4dtrain.dinner.make.v1", makeDinner.CorrelationId);
+        ThenItShouldBeACloudEventStartingItsOwnConversation(received, "com.late4dtrain.dinner.make.v1");
         received.BasicProperties.Headers.Should().NotContainKey("cloudEvents_causationid");
     }
 
@@ -133,19 +133,19 @@ public class RabbitMqBrokerFixture
         var dinnerIsReady = _dinnerIsReady!;
 
         JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(dinnerIsReady);
-        ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, dinnerIsReady.CorrelationId);
+        ThenItShouldBeACloudEventStartingItsOwnConversation(received, typeof(DinnerIsReady).FullName!);
     }
 
-    public void ThenTheBoundQueueShouldReceiveAnEventCausedByTheHandledCommand()
+    public void ThenTheBoundQueueShouldReceiveTheEventInTheCommandsConversation()
     {
         var received = DispatchAndReceive();
         var makeDinner = _makeDinner!;
-        var handledMessageId = _serviceProvider!.GetRequiredService<HandledMessageRecorder>().MessageId;
+        var handledCommand = _serviceProvider!.GetRequiredService<HandledMessageRecorder>();
 
         JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span))!.DinnerId.Should().Be(makeDinner.DinnerId);
-        ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, makeDinner.CorrelationId);
-        handledMessageId.Should().NotBeNullOrEmpty();
-        HeaderOf(received, "cloudEvents_causationid").Should().Be(handledMessageId);
+        handledCommand.MessageId.Should().NotBeNullOrEmpty();
+        ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, handledCommand.CorrelationId!);
+        HeaderOf(received, "cloudEvents_causationid").Should().Be(handledCommand.MessageId);
     }
 
     public void ThenTheQueueShouldReceiveTheCommandOnlyOnceTheDelayHasPassed()
@@ -159,7 +159,7 @@ public class RabbitMqBrokerFixture
         JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(makeDinner);
         received.BasicProperties.Headers.Should().ContainKey("x-opt-delivery-time").WhoseValue.Should().BeOfType<long>();
         _scheduled!.Id.Should().Be(received.BasicProperties.MessageId);
-        ThenItShouldBeACloudEvent(received, "com.late4dtrain.dinner.make.v1", makeDinner.CorrelationId);
+        ThenItShouldBeACloudEventStartingItsOwnConversation(received, "com.late4dtrain.dinner.make.v1");
     }
 
     public void ThenSendingShouldFailBecauseNoQueueReceivedTheCommand()
@@ -240,7 +240,13 @@ public class RabbitMqBrokerFixture
         return received!;
     }
 
-    private static void ThenItShouldBeACloudEvent(BasicGetResult received, string type, Guid correlationId)
+    // Sent outside any handler, so its correlation id is its own id.
+    private static void ThenItShouldBeACloudEventStartingItsOwnConversation(BasicGetResult received, string type)
+    {
+        ThenItShouldBeACloudEvent(received, type, received.BasicProperties.MessageId!);
+    }
+
+    private static void ThenItShouldBeACloudEvent(BasicGetResult received, string type, string correlationId)
     {
         var properties = received.BasicProperties;
 
@@ -249,8 +255,8 @@ public class RabbitMqBrokerFixture
         HeaderOf(received, "cloudEvents_source").Should().Be(Source);
         HeaderOf(received, "cloudEvents_type").Should().Be(type);
         DateTimeOffset.Parse(HeaderOf(received, "cloudEvents_time")).Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
-        HeaderOf(received, "cloudEvents_correlationid").Should().Be(correlationId.ToString());
-        properties.CorrelationId.Should().Be(correlationId.ToString());
+        HeaderOf(received, "cloudEvents_correlationid").Should().Be(correlationId);
+        properties.CorrelationId.Should().Be(correlationId);
         properties.Type.Should().Be(type);
         properties.ContentType.Should().Be("application/json");
     }
@@ -264,19 +270,14 @@ public class RabbitMqBrokerFixture
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]
-    public sealed record MakeDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record MakeDinner(Guid DinnerId) : ICommand;
 
-    public sealed record DinnerIsReady(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 
     public sealed class HandledMessageRecorder
     {
         public string? MessageId { get; set; }
+        public string? CorrelationId { get; set; }
     }
 
     public sealed class MakeDinnerHandler : ICommandHandler<MakeDinner>
@@ -290,11 +291,13 @@ public class RabbitMqBrokerFixture
             _recorder = recorder;
         }
 
-        public async Task HandleAsync(MakeDinner command, CancellationToken cancellationToken = default)
+        // Publishes through the injected router, not the context: the conversation still carries on to RabbitMQ.
+        public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
         {
-            _recorder.MessageId = MessageContext.Current?.MessageId;
+            _recorder.MessageId = context.MessageId;
+            _recorder.CorrelationId = context.CorrelationId;
 
-            await _eventRouter.PublishAsync(new DinnerIsReady(command.DinnerId) { CorrelationId = command.CorrelationId }, cancellationToken);
+            await _eventRouter.PublishAsync(new DinnerIsReady(context.Message.DinnerId), cancellationToken);
         }
     }
 }

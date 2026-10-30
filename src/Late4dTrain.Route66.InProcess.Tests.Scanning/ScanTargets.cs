@@ -6,31 +6,16 @@ namespace Late4dTrain.Route66.InProcess.Tests.Scanning;
 // Everything RegisterHandlersFromAssembly finds when it scans this assembly.
 public static class ScanTargets
 {
-    public sealed record LocalCommand(Guid Id) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record LocalCommand(Guid Id) : ICommand;
 
-    public sealed record LocalQuery(Guid Id) : IQuery<string>
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record LocalQuery(Guid Id) : IQuery<string>;
 
-    public sealed record LocalEvent(Guid Id) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record LocalEvent(Guid Id) : IEvent;
 
     // Handled by another service over a broker, so this assembly has no handlers for them.
-    public sealed record RemoteCommand(Guid Id) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record RemoteCommand(Guid Id) : ICommand;
 
-    public sealed record RemoteEvent(Guid Id) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record RemoteEvent(Guid Id) : IEvent;
 
     public sealed class HandledMessages
     {
@@ -46,9 +31,9 @@ public static class ScanTargets
             _handledMessages = handledMessages;
         }
 
-        public Task HandleAsync(LocalCommand command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<LocalCommand> context, CancellationToken cancellationToken = default)
         {
-            _handledMessages.Messages.Add(command);
+            _handledMessages.Messages.Add(context.Message);
             return Task.CompletedTask;
         }
     }
@@ -62,9 +47,9 @@ public static class ScanTargets
             _handledMessages = handledMessages;
         }
 
-        public Task<string> HandleAsync(LocalQuery query, CancellationToken cancellationToken = default)
+        public Task<string> HandleAsync(IQueryContext<LocalQuery> context, CancellationToken cancellationToken = default)
         {
-            _handledMessages.Messages.Add(query);
+            _handledMessages.Messages.Add(context.Query);
             return Task.FromResult("local");
         }
     }
@@ -78,9 +63,9 @@ public static class ScanTargets
             _handledMessages = handledMessages;
         }
 
-        public Task HandleAsync(LocalEvent @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<LocalEvent> context, CancellationToken cancellationToken = default)
         {
-            _handledMessages.Messages.Add(@event);
+            _handledMessages.Messages.Add(context.Message);
             return Task.CompletedTask;
         }
     }

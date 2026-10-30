@@ -22,6 +22,7 @@ public class RabbitMqTransportFixture
     private MakeDinner? _makeDinner;
     private DinnerIsReady? _dinnerIsReady;
     private const string HandledMessageId = "handled-message-id";
+    private const string ConversationId = "conversation-id";
     private static readonly DateTimeOffset TomorrowEvening = new(2026, 10, 31, 19, 0, 0, TimeSpan.FromHours(1));
 
     private Func<Task>? _dispatchAction;
@@ -95,7 +96,7 @@ public class RabbitMqTransportFixture
 
     public void WhenCreatingTheRabbitMqMessageWhileHandlingAnotherMessage()
     {
-        using (MessageContext.Begin(HandledMessageId))
+        using (MessageScope.BeginHandling(new MessageMetadata(HandledMessageId, ConversationId, null)))
         {
             WhenCreatingTheRabbitMqMessage();
         }
@@ -145,7 +146,8 @@ public class RabbitMqTransportFixture
             ["cloudEvents_source"] = "https://late4dtrain.com/route66-tests",
             ["cloudEvents_type"] = "com.late4dtrain.dinner.make.v1",
             ["cloudEvents_time"] = envelope.Time.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-            ["cloudEvents_correlationid"] = _makeDinner!.CorrelationId.ToString()
+            // Sent outside any handler, so it starts its own conversation.
+            ["cloudEvents_correlationid"] = envelope.Id
         });
     }
 
@@ -156,7 +158,7 @@ public class RabbitMqTransportFixture
         var envelope = _envelope!;
 
         properties.MessageId.Should().Be(envelope.Id);
-        properties.CorrelationId.Should().Be(_makeDinner!.CorrelationId.ToString());
+        properties.CorrelationId.Should().Be(envelope.Id);
         properties.Type.Should().Be("com.late4dtrain.dinner.make.v1");
         properties.Timestamp.UnixTime.Should().Be(envelope.Time.ToUnixTimeSeconds());
         properties.Persistent.Should().BeTrue();
@@ -175,22 +177,19 @@ public class RabbitMqTransportFixture
             .WhoseValue.Should().BeOfType<long>().Which.Should().Be(TomorrowEvening.ToUnixTimeMilliseconds());
     }
 
-    public void ThenTheCausationIdShouldBeTheHandledMessageId()
+    public void ThenItShouldContinueTheHandledMessagesConversation()
     {
         _properties.Should().NotBeNull();
 
         _properties!.Headers.Should().ContainKey("cloudEvents_causationid")
             .WhoseValue.Should().Be(HandledMessageId);
+        _properties.Headers.Should().ContainKey("cloudEvents_correlationid")
+            .WhoseValue.Should().Be(ConversationId);
+        _properties.CorrelationId.Should().Be(ConversationId);
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]
-    public sealed record MakeDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record MakeDinner(Guid DinnerId) : ICommand;
 
-    public sealed record DinnerIsReady(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 }

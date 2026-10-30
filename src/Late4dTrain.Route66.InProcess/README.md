@@ -81,7 +81,7 @@ options.UseInProcess(inProcess =>
 - **Exceptions:** an exception from a handler reaches the caller unchanged.
 - **Events:** event handlers run one after another, in the order they were registered. If one throws, the remaining handlers don't run and the exception reaches the publisher.
 - **Queries:** a query handler may return `null`.
-- **Message context:** while a handler runs, `MessageContext.Current.MessageId` holds a new ID for the message being handled. Messages the handler sends through a broker record that ID as their CloudEvents `causationid`; see [Causation](../../README.md#causation). One ID is shared by all handlers of the same publish.
+- **Context:** each handler receives an `IMessageContext<T>` (an `IQueryContext<T>` for a query) holding the message, a new message ID, and its correlation and causation IDs. All handlers of one publish share the same context. Messages sent while a handler runs continue its conversation, through the context or through any router; see [Correlation and causation](../../README.md#correlation-and-causation).
 
 ## Scheduling
 

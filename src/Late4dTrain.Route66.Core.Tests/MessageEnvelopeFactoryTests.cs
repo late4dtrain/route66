@@ -29,11 +29,21 @@ public class MessageEnvelopeFactoryTests
 
     [Theory]
     [AutoData]
-    public void CreateAsync_WhileAHandlerIsRunning_RecordsTheHandledMessageAsTheCause(MessageEnvelopeFactoryFixture fixture)
+    public void CreateAsync_WhileAHandlerIsRunning_ContinuesTheHandledMessagesConversation(MessageEnvelopeFactoryFixture fixture)
     {
         this.Given(_ => fixture.GivenAFactoryForThisApplication())
             .When(_ => fixture.WhenCreatingAnEnvelopeForMakeDinnerWhileHandlingAnotherMessage())
-            .Then(_ => fixture.ThenTheCausationIdShouldBeTheHandledMessageId())
+            .Then(_ => fixture.ThenItShouldContinueTheHandledMessagesConversation())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void CreateAsync_InAConversationBegunAtAnEntryPoint_JoinsItWithoutACause(MessageEnvelopeFactoryFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAFactoryForThisApplication())
+            .When(_ => fixture.WhenCreatingAnEnvelopeForMakeDinnerInAConversationBegunAtAnEntryPoint())
+            .Then(_ => fixture.ThenItShouldJoinTheConversationWithoutACause())
             .BDDfy();
     }
 

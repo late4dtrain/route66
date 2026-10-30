@@ -124,7 +124,7 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | Body | The serialized message |
 | `content_type` | The serializer's `ContentType`, e.g. `application/json` |
 | `message_id` | A new GUID for every send; the same value as `cloudEvents_id` |
-| `correlation_id` | The message's `CorrelationId` |
+| `correlation_id` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `type` | The message type name |
 | `timestamp` | When it was sent, in whole seconds |
 | `delivery_mode` | 2 (persistent) |
@@ -133,7 +133,7 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `cloudEvents_source` header | `Source` |
 | `cloudEvents_type` header | The message type name |
 | `cloudEvents_time` header | When it was sent, as an RFC 3339 string in UTC, with fractional seconds |
-| `cloudEvents_correlationid` header | The message's `CorrelationId` |
+| `cloudEvents_correlationid` header | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `cloudEvents_causationid` header | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
 | `x-opt-delivery-time` header | For a scheduled message, the delivery time in Unix milliseconds, as a long |
 

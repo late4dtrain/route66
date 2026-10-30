@@ -40,11 +40,11 @@ public class ServiceBusTransportTests
 
     [Theory]
     [AutoData]
-    public void Create_WhenSentWhileHandlingAnotherMessage_WritesTheCausationId(ServiceBusTransportFixture fixture)
+    public void Create_WhenSentWhileHandlingAnotherMessage_ContinuesItsConversation(ServiceBusTransportFixture fixture)
     {
         this.Given(_ => fixture.GivenMakeDinnerCommand())
             .When(_ => fixture.WhenCreatingTheServiceBusMessageWhileHandlingAnotherMessage())
-            .Then(_ => fixture.ThenTheCausationIdShouldBeTheHandledMessageId())
+            .Then(_ => fixture.ThenItShouldContinueTheHandledMessagesConversation())
             .BDDfy();
     }
 

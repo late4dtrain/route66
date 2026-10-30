@@ -74,13 +74,13 @@ Messages follow the CloudEvents [AMQP binding](https://github.com/cloudevents/sp
 | `Body` | The serialized message |
 | `ContentType` | The serializer's `ContentType`, e.g. `application/json` |
 | `MessageId` | A new GUID for every send; the same value as `cloudEvents_id` |
-| `CorrelationId` | The message's `CorrelationId` |
+| `CorrelationId` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `ApplicationProperties["cloudEvents_specversion"]` | `1.0` |
 | `ApplicationProperties["cloudEvents_id"]` | The message ID |
 | `ApplicationProperties["cloudEvents_source"]` | `Source` |
 | `ApplicationProperties["cloudEvents_type"]` | The message type name |
 | `ApplicationProperties["cloudEvents_time"]` | When it was sent, as a UTC `DateTime` (an AMQP timestamp) |
-| `ApplicationProperties["cloudEvents_correlationid"]` | The message's `CorrelationId` |
+| `ApplicationProperties["cloudEvents_correlationid"]` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `ApplicationProperties["cloudEvents_causationid"]` | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
 
 Since `MessageId` is unique per send, [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) on a queue or topic discards copies of the same send, but not separate sends of an equal message.

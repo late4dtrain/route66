@@ -26,7 +26,7 @@ Each transport has its own guide, listing all of its options:
 
 ## Message types
 
-All messages implement `IMessage`, which carries a `CorrelationId` for tracing. Broker transports send it as the CloudEvents `correlationid` and as the broker's own correlation ID; see [Message format](#message-format-cloudevents).
+All messages implement `IMessage`, an empty marker interface: a message carries only its own data. Its ID, correlation ID and causation ID travel alongside it. In-process they are on the handler's context; on a broker they are CloudEvents attributes. See [Correlation and causation](#correlation-and-causation).
 
 | Interface | Purpose |
 |---|---|
@@ -35,58 +35,56 @@ All messages implement `IMessage`, which carries a `CorrelationId` for tracing. 
 | `IQuery<TResult>` | A read request that returns a typed result |
 
 ```csharp
-public sealed record CreateDinner(Guid DinnerId) : ICommand
-{
-    public Guid CorrelationId { get; set; } = Guid.NewGuid();
-}
+public sealed record CreateDinner(Guid DinnerId) : ICommand;
 
 [MessageType("com.late4dtrain.dinner.created.v1")]
-public sealed record DinnerCreated(Guid DinnerId) : IEvent
-{
-    public Guid CorrelationId { get; set; } = Guid.NewGuid();
-}
+public sealed record DinnerCreated(Guid DinnerId) : IEvent;
 
-public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerDetails>
-{
-    public Guid CorrelationId { get; set; } = Guid.NewGuid();
-}
+public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerDetails>;
 ```
 
 ---
 
 ## Handlers
 
-| Interface | Constraint |
-|---|---|
-| `ICommandHandler<TCommand>` | Exactly **one** per command type |
-| `IQueryHandler<TQuery, TResult>` | Exactly **one** per query type |
-| `IEventHandler<TEvent>` | Zero or more per event type |
+| Interface | Receives | Constraint |
+|---|---|---|
+| `ICommandHandler<TCommand>` | `IMessageContext<TCommand>` | Exactly **one** per command type |
+| `IQueryHandler<TQuery, TResult>` | `IQueryContext<TQuery>` | Exactly **one** per query type |
+| `IEventHandler<TEvent>` | `IMessageContext<TEvent>` | Zero or more per event type |
+
+A handler receives a context rather than just the message:
+
+- `context.Message` is the message (`context.Query` for a query).
+- `context.MessageId`, `context.CorrelationId` and `context.CausationId` say where the message sits in its conversation; see [Correlation and causation](#correlation-and-causation).
+- `IMessageContext` is also an `IRouter`. A command or event handler can send, publish, query, schedule and cancel through it without injecting a router. Each message still goes to the transport its type is routed to, so in-process, Azure Service Bus and RabbitMQ routes can be mixed freely.
+- `IQueryContext` can only run other queries, because answering a query shouldn't change anything.
 
 Commands don't return a result, which keeps their handlers the same whether a command is handled in-process or sent over a broker.
 
 ```csharp
 public class CreateDinnerHandler : ICommandHandler<CreateDinner>
 {
-    public Task HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
+    public async Task HandleAsync(IMessageContext<CreateDinner> context, CancellationToken cancellationToken = default)
     {
-        // mutate state
-        return Task.CompletedTask;
+        // create the dinner…
+        await context.PublishAsync(new DinnerCreated(context.Message.DinnerId), cancellationToken);
     }
 }
 
 public class GetDinnerHandler : IQueryHandler<GetDinner, DinnerDetails>
 {
-    public Task<DinnerDetails> HandleAsync(GetDinner query, CancellationToken cancellationToken = default)
+    public Task<DinnerDetails> HandleAsync(IQueryContext<GetDinner> context, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(new DinnerDetails(query.DinnerId, "in-process"));
+        return Task.FromResult(new DinnerDetails(context.Query.DinnerId, "in-process"));
     }
 }
 
 public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 {
-    public Task HandleAsync(DinnerCreated @event, CancellationToken cancellationToken = default)
+    public Task HandleAsync(IMessageContext<DinnerCreated> context, CancellationToken cancellationToken = default)
     {
-        // audit log
+        // audit log, keyed by context.CorrelationId
         return Task.CompletedTask;
     }
 }
@@ -278,9 +276,9 @@ Cancelling is best effort. It returns `true` if the message was withdrawn before
 So a handler for a scheduled message should check the current state when it runs, and do nothing if the work is no longer needed:
 
 ```csharp
-public async Task HandleAsync(SendReminder command, CancellationToken cancellationToken = default)
+public async Task HandleAsync(IMessageContext<SendReminder> context, CancellationToken cancellationToken = default)
 {
-    var reservation = await _reservations.FindAsync(command.ReservationId, cancellationToken);
+    var reservation = await _reservations.FindAsync(context.Message.ReservationId, cancellationToken);
     if (reservation is null || reservation.IsCancelled)
     {
         return;   // no longer needed; nothing to do
@@ -304,7 +302,7 @@ Broker transports send every message as a [CloudEvents 1.0](https://github.com/c
 | `type` | The message type name, see below | `cloudEvents_type` | `cloudEvents_type` and `type` |
 | `time` | When the message was sent, in UTC | `cloudEvents_time`, an AMQP timestamp | `cloudEvents_time`, an RFC 3339 string; also `timestamp`, in whole seconds |
 | `datacontenttype` | The serializer's `ContentType`, e.g. `application/json` | `ContentType` | `content_type` |
-| `correlationid` | The message's `CorrelationId` | `cloudEvents_correlationid` and `CorrelationId` | `cloudEvents_correlationid` and `correlation_id` |
+| `correlationid` | The conversation's correlation ID; see [Correlation and causation](#correlation-and-causation) | `cloudEvents_correlationid` and `CorrelationId` | `cloudEvents_correlationid` and `correlation_id` |
 | `causationid` | The id of the message being handled when this one was sent; left out otherwise | `cloudEvents_causationid` | `cloudEvents_causationid` |
 
 - On Service Bus, the `cloudEvents_` names are application properties, as the CloudEvents [AMQP binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) specifies. Setting `MessageId` too means [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) works on queues and topics that have it turned on.
@@ -336,10 +334,7 @@ The prefix names every message type without having to touch each class, but the 
 
 ```csharp
 [MessageType("com.late4dtrain.dinner.ready.v1")]
-public sealed record DinnerIsReady(Guid DinnerId) : IEvent
-{
-    public Guid CorrelationId { get; set; } = Guid.NewGuid();
-}
+public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 ```
 
 - The class name loses its namespace, so `Orders.Created` and `Invoices.Created` would both be `com.late4dtrain.created`. Two message types sent through brokers can't share a name. Route66 checks this when the router is built, and asks you to name one of them with `[MessageType]`. In-process messages are never named, so they can't clash.
@@ -360,19 +355,41 @@ services.AddRoute66(options =>
 
 Without it, the entry assembly's name is used as a relative URI. CloudEvents recommends an absolute URI, so set it for anything beyond local development.
 
-### Causation
+### Correlation and causation
 
-While a handler runs, `MessageContext.Current.MessageId` holds the id of the message it is handling. Anything sent through a broker from inside that handler records that id as its `causationid`, so a consumer can rebuild the chain of messages. In-process dispatch gives each message an id for this; those ids never leave the process, so they appear only as the cause of the broker messages they lead to.
+Every message has three IDs, all set by Route66 rather than declared on the message type:
+- an ID of its own;
+- a correlation ID shared by every message in one conversation;
+- a causation ID naming the message that led to it.
 
-Correlation ids aren't copied automatically, because `CorrelationId` belongs to the message. To keep a flow together, copy it from the message being handled:
+| A message sent | `correlationid` | `causationid` |
+|---|---|---|
+| While a handler runs | The handled message's correlation ID | The handled message's ID |
+| Inside `MessageScope.BeginConversation(id)` | `id` | None |
+| Anywhere else | Its own ID: it starts a new conversation | None |
+
+Continuing the conversation needs no explicit action. It works however the handler sends: through its context, through an injected `IEventRouter`, or from a service several calls deeper:
 
 ```csharp
-public async Task HandleAsync(MakeDinner command, CancellationToken cancellationToken = default)
+public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
 {
     // make dinner…
-    await _eventRouter.PublishAsync(new DinnerIsReady(command.DinnerId) { CorrelationId = command.CorrelationId }, cancellationToken);
+    await context.PublishAsync(new DinnerIsReady(context.Message.DinnerId), cancellationToken);
+    // DinnerIsReady carries MakeDinner's correlation ID, and MakeDinner's ID as its causation ID.
 }
 ```
+
+- **How:** while a handler runs, its message is the current `MessageScope`, which flows through `await`. `MessageScope.Current` lets code that isn't a handler read the conversation, for example to add it to log entries.
+- **Where it doesn't flow:** the scope doesn't reach work started elsewhere, such as a background queue drained by a hosted service. Send through the handler's context instead, because the context restores the conversation itself.
+- **Entry points:** to join a conversation that started outside the application, for example one named by an incoming HTTP header, begin it explicitly:
+  ```csharp
+  using (MessageScope.BeginConversation(correlationIdFromRequest))
+  {
+      await commandRouter.SendAsync(new MakeDinner(dinnerId));
+  }
+  ```
+- **Scheduled messages** join the conversation they were scheduled from, not the one current when they're delivered.
+- **In-process IDs:** in-process messages get IDs too. They never leave the process, so outside it they appear only as the cause of the broker messages they lead to.
 
 ### Custom serializers
 
@@ -415,7 +432,7 @@ Multiple routes registered for command type <FullName>. Exactly one route is req
 Late4dTrain.Route66.Core/
   Abstractions/
     Messages/     IMessage, ICommand, IEvent, IQuery<TResult>
-    Handlers/     ICommandHandler<>, IEventHandler<>, IQueryHandler<,>
+    Handlers/     ICommandHandler<>, IEventHandler<>, IQueryHandler<,>, IMessageContext<>, IQueryContext<>
     Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRouter
     Serializer/   IMessageSerializer, IMessageDeserializer
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
@@ -425,7 +442,11 @@ Late4dTrain.Route66.Core/
     CloudEventAttributes.cs     CloudEvents attribute names and the AMQP binding's cloudEvents_ prefix
     MessageTypeAttribute.cs     [MessageType("…")], the stable name a message type is sent under
     MessageTypeNames.cs         Resolves that name: the attribute, else prefix + snake_case class name, else the full .NET name
-    MessageContext.cs           The message whose handler is running; the source of causationid
+    MessageContext.cs           IMessageContext<T>: the message, its IDs, and routing that continues the conversation
+    QueryContext.cs             IQueryContext<T>: the query, its IDs, and further queries
+    MessageMetadata.cs          A message's ID, correlation ID and causation ID, and the rules for a new message's
+    MessageScope.cs             The current conversation, flowing with async calls; BeginConversation for entry points
+    ScheduledMessage.cs         What scheduling returns: the ID to cancel with, and the delivery time
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
 
@@ -433,7 +454,7 @@ Late4dTrain.Route66.Serialization.SystemTextJson/
   SystemTextJsonMessageSerializer.cs   Default IMessageSerializer for broker transports
 
 Late4dTrain.Route66.InProcess/
-  InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch, inside a MessageContext
+  InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch and hand them a context, inside the message's scope
   InProcessScheduler.cs                        Holds scheduled messages in memory and dispatches them when they're due
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
@@ -448,6 +469,7 @@ Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
 
 Late4dTrain.Route66.Core.Tests/
   MessageContextTests.cs
+  MessageScopeTests.cs
   MessageEnvelopeFactoryTests.cs
   MessageTypeNamesTests.cs
   Route66EnvelopeSettingsTests.cs

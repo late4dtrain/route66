@@ -30,11 +30,11 @@ public class RabbitMqBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
-    public void PublishAsync_WhenAnInProcessCommandHandlerPublishes_RecordsTheCommandAsTheEventsCause(RabbitMqBrokerFixture fixture)
+    public void PublishAsync_WhenAnInProcessCommandHandlerPublishesThroughAnInjectedRouter_ContinuesTheCommandsConversation(RabbitMqBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenAnInProcessMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue())
             .When(_ => fixture.WhenSendingMakeDinnerCommand())
-            .Then(_ => fixture.ThenTheBoundQueueShouldReceiveAnEventCausedByTheHandledCommand())
+            .Then(_ => fixture.ThenTheBoundQueueShouldReceiveTheEventInTheCommandsConversation())
             .And(_ => fixture.ThenRoute66ShouldShutDownCleanly())
             .BDDfy();
     }

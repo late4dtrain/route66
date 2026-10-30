@@ -74,8 +74,5 @@ public class Route66EnvelopeSettingsFixture
         _envelopeFactory!.TypeNames.Get(typeof(DinnerIsReady)).Should().Be(expectedName);
     }
 
-    public sealed record DinnerIsReady(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 }

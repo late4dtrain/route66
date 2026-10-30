@@ -1,41 +1,99 @@
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+
 namespace Late4dTrain.Route66.Messaging;
 
-// The message whose handler is running. Messages sent while it runs record its id as their causation id.
-public class MessageContext
+// Transports create one per message they dispatch. Each send goes through the router, so it reaches whichever transport
+// routes that message type, inside this message's scope, so it continues the conversation even where the scope didn't
+// flow, such as work the handler handed to a background queue.
+public class MessageContext<TMessage> : IMessageContext<TMessage>
 {
-    private static readonly AsyncLocal<MessageContext?> CurrentContext = new();
+    private readonly MessageMetadata _metadata;
+    private readonly IRouter _router;
 
-    private MessageContext(string messageId)
+    public MessageContext(TMessage message, MessageMetadata metadata, IRouter router)
     {
-        MessageId = messageId;
+        Message = message;
+        _metadata = metadata;
+        _router = router;
     }
 
-    // Null outside a handler.
-    public static MessageContext? Current => CurrentContext.Value;
+    public TMessage Message { get; }
+    public string MessageId => _metadata.MessageId;
+    public string CorrelationId => _metadata.CorrelationId;
+    public string? CausationId => _metadata.CausationId;
 
-    public string MessageId { get; }
-
-    // Transports call this around a handler. Disposing the result restores the context that was current before.
-    public static IDisposable Begin(string messageId)
+    public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
-        var scope = new Scope(CurrentContext.Value);
-        CurrentContext.Value = new MessageContext(messageId);
-
-        return scope;
-    }
-
-    private sealed class Scope : IDisposable
-    {
-        private readonly MessageContext? _previous;
-
-        public Scope(MessageContext? previous)
+        using (MessageScope.BeginHandling(_metadata))
         {
-            _previous = previous;
+            await _router.SendAsync(message, cancellationToken);
         }
+    }
 
-        public void Dispose()
+    public async Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default)
+        where TCommand : ICommand
+    {
+        using (MessageScope.BeginHandling(_metadata))
         {
-            CurrentContext.Value = _previous;
+            return await _router.ScheduleSendAsync(message, deliverAt, cancellationToken);
+        }
+    }
+
+    public async Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, TimeSpan delay, CancellationToken cancellationToken = default)
+        where TCommand : ICommand
+    {
+        using (MessageScope.BeginHandling(_metadata))
+        {
+            return await _router.ScheduleSendAsync(message, delay, cancellationToken);
+        }
+    }
+
+    public Task<bool> CancelScheduledSendAsync<TCommand>(string scheduledMessageId, CancellationToken cancellationToken = default)
+        where TCommand : ICommand
+    {
+        return _router.CancelScheduledSendAsync<TCommand>(scheduledMessageId, cancellationToken);
+    }
+
+    public async Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
+    {
+        using (MessageScope.BeginHandling(_metadata))
+        {
+            await _router.PublishAsync(message, cancellationToken);
+        }
+    }
+
+    public async Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default)
+        where TEvent : IEvent
+    {
+        using (MessageScope.BeginHandling(_metadata))
+        {
+            return await _router.SchedulePublishAsync(message, deliverAt, cancellationToken);
+        }
+    }
+
+    public async Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, TimeSpan delay, CancellationToken cancellationToken = default)
+        where TEvent : IEvent
+    {
+        using (MessageScope.BeginHandling(_metadata))
+        {
+            return await _router.SchedulePublishAsync(message, delay, cancellationToken);
+        }
+    }
+
+    public Task<bool> CancelScheduledPublishAsync<TEvent>(string scheduledMessageId, CancellationToken cancellationToken = default)
+        where TEvent : IEvent
+    {
+        return _router.CancelScheduledPublishAsync<TEvent>(scheduledMessageId, cancellationToken);
+    }
+
+    public async Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
+        where TQuery : IQuery<TResult>
+    {
+        using (MessageScope.BeginHandling(_metadata))
+        {
+            return await _router.QueryAsync<TQuery, TResult>(message, cancellationToken);
         }
     }
 }

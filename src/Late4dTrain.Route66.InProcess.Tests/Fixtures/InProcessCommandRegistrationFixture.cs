@@ -188,20 +188,11 @@ public class InProcessCommandRegistrationFixture
             .WithMessage("Multiple command handlers registered for command type*");
     }
 
-    public sealed record CreateDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record CreateDinner(Guid DinnerId) : ICommand;
 
-    public sealed record CancelDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record CancelDinner(Guid DinnerId) : ICommand;
 
-    public sealed record RejectDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record RejectDinner(Guid DinnerId) : ICommand;
 
     public sealed class CommandInvocationRecorder
     {
@@ -226,16 +217,16 @@ public class InProcessCommandRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<CreateDinner> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(command);
+            _recorder.Record(context.Message);
             return Task.CompletedTask;
         }
     }
 
     public sealed class CancelDinnerHandler : ICommandHandler<CancelDinner>
     {
-        public Task HandleAsync(CancelDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<CancelDinner> context, CancellationToken cancellationToken = default)
         {
             return Task.CompletedTask;
         }
@@ -243,7 +234,7 @@ public class InProcessCommandRegistrationFixture
 
     public sealed class CreateDinnerSecondHandler : ICommandHandler<CreateDinner>
     {
-        public Task HandleAsync(CreateDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<CreateDinner> context, CancellationToken cancellationToken = default)
         {
             return Task.CompletedTask;
         }
@@ -252,7 +243,7 @@ public class InProcessCommandRegistrationFixture
     // Not async on purpose: the exception is thrown before any Task exists.
     public sealed class RejectDinnerHandler : ICommandHandler<RejectDinner>
     {
-        public Task HandleAsync(RejectDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<RejectDinner> context, CancellationToken cancellationToken = default)
         {
             throw new ArgumentException("Dinner rejected");
         }

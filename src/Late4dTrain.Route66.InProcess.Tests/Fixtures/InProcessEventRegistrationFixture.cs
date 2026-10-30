@@ -157,15 +157,9 @@ public class InProcessEventRegistrationFixture
             .GetResult();
     }
 
-    public sealed record DinnerCreated(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerCreated(Guid DinnerId) : IEvent;
 
-    public sealed record DinnerCancelled(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerCancelled(Guid DinnerId) : IEvent;
 
     public sealed class EventInvocationRecorder
     {
@@ -188,9 +182,9 @@ public class InProcessEventRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task HandleAsync(DinnerCreated @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<DinnerCreated> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(nameof(DinnerCreatedAuditHandler), @event);
+            _recorder.Record(nameof(DinnerCreatedAuditHandler), context.Message);
             return Task.CompletedTask;
         }
     }
@@ -204,9 +198,9 @@ public class InProcessEventRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task HandleAsync(DinnerCreated @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<DinnerCreated> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(nameof(DinnerCreatedProjectionHandler), @event);
+            _recorder.Record(nameof(DinnerCreatedProjectionHandler), context.Message);
             return Task.CompletedTask;
         }
     }

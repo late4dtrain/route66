@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,21 +21,18 @@ public class InProcessCommandTransport : ICommandTransport
         _scheduler = scheduler;
     }
 
-    public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
+    public Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        // Messages sent by the handler record this dispatch as their cause.
-        using var context = MessageContext.Begin(Guid.NewGuid().ToString());
-        var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
-
-        await handler.HandleAsync(message, cancellationToken);
+        return DispatchAsync(message, MessageMetadata.ForNewMessage(), cancellationToken);
     }
 
     // The handler runs later, in the background, with a token that is cancelled at shutdown rather than cancellationToken.
+    // The command joins the conversation it was scheduled from.
     public Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var id = _scheduler.Schedule(deliverAt, typeof(TCommand), shutdownToken => SendAsync(message, shutdownToken));
+        var metadata = MessageMetadata.ForNewMessage();
+        var id = _scheduler.Schedule(deliverAt, typeof(TCommand), shutdownToken => DispatchAsync(message, metadata, shutdownToken));
 
         return Task.FromResult(new ScheduledMessage(id, deliverAt));
     }
@@ -43,5 +41,16 @@ public class InProcessCommandTransport : ICommandTransport
     public Task<bool> CancelScheduledSendAsync<TCommand>(string scheduledMessageId, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
         return Task.FromResult(_scheduler.Cancel(scheduledMessageId, typeof(TCommand)));
+    }
+
+    // Messages sent while the handler runs continue this command's conversation, through any router.
+    private async Task DispatchAsync<TCommand>(TCommand message, MessageMetadata metadata, CancellationToken cancellationToken) where TCommand : ICommand
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        using var messageScope = MessageScope.BeginHandling(metadata);
+        var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
+        var context = new MessageContext<TCommand>(message, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
+
+        await handler.HandleAsync(context, cancellationToken);
     }
 }

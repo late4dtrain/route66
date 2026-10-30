@@ -222,4 +222,15 @@ public class InProcessSchedulingTests
             .Then(_ => fixture.ThenTheDroppedMessageShouldBeLogged())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void ScheduleSendAsync_WhenScheduledInAConversation_HandlesTheCommandInThatConversationLater(InProcessSchedulingFixture fixture)
+    {
+        this.Given(_ => fixture.GivenScheduledHandlersAreRegisteredWithAControllableClock())
+            .When(_ => fixture.WhenSchedulingSendReminderInAConversation(TimeSpan.FromMinutes(10)))
+            .And(_ => fixture.AndTheClockMovesOn(TimeSpan.FromMinutes(10)))
+            .Then(_ => fixture.ThenTheReminderShouldBeHandledInTheConversationItWasScheduledFrom())
+            .BDDfy();
+    }
 }

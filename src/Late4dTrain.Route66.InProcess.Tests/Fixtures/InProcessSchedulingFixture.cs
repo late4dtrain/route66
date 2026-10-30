@@ -58,6 +58,14 @@ public class InProcessSchedulingFixture
         _scheduled = Router.ScheduleSendAsync(new SendReminder(Guid.NewGuid()), delay).GetAwaiter().GetResult();
     }
 
+    public void WhenSchedulingSendReminderInAConversation(TimeSpan delay)
+    {
+        using (MessageScope.BeginConversation("conversation-from-request"))
+        {
+            WhenSchedulingSendReminderIn(delay);
+        }
+    }
+
     public void WhenSchedulingSendReminderForAMinuteAgo()
     {
         Router.ScheduleSendAsync(new SendReminder(Guid.NewGuid()), _clock.GetUtcNow().AddMinutes(-1)).GetAwaiter().GetResult();
@@ -172,6 +180,13 @@ public class InProcessSchedulingFixture
         handled.MessageId.Should().NotBeNullOrEmpty();
     }
 
+    public void ThenTheReminderShouldBeHandledInTheConversationItWasScheduledFrom()
+    {
+        WaitUntil(() => Handled.Count >= 1);
+
+        Handled.Should().ContainSingle().Which.CorrelationId.Should().Be("conversation-from-request");
+    }
+
     public void ThenBothEventHandlersShouldHaveRun()
     {
         WaitUntil(() => Handled.Count >= 2);
@@ -228,27 +243,15 @@ public class InProcessSchedulingFixture
         }
     }
 
-    public sealed record SendReminder(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record SendReminder(Guid DinnerId) : ICommand;
 
-    public sealed record BurnDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record BurnDinner(Guid DinnerId) : ICommand;
 
-    public sealed record CancelDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record CancelDinner(Guid DinnerId) : ICommand;
 
-    public sealed record DinnerIsReady(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 
-    public sealed record HandledMessage(string HandlerName, string? MessageId);
+    public sealed record HandledMessage(string HandlerName, string MessageId, string CorrelationId);
 
     public sealed class HandledMessages
     {
@@ -256,9 +259,9 @@ public class InProcessSchedulingFixture
 
         public IReadOnlyCollection<HandledMessage> Messages => _messages;
 
-        public void Record(string handlerName)
+        public void Record(string handlerName, IMessageContext<object> context)
         {
-            _messages.Enqueue(new HandledMessage(handlerName, MessageContext.Current?.MessageId));
+            _messages.Enqueue(new HandledMessage(handlerName, context.MessageId, context.CorrelationId));
         }
     }
 
@@ -271,16 +274,16 @@ public class InProcessSchedulingFixture
             _handled = handled;
         }
 
-        public Task HandleAsync(SendReminder command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<SendReminder> context, CancellationToken cancellationToken = default)
         {
-            _handled.Record(nameof(SendReminderHandler));
+            _handled.Record(nameof(SendReminderHandler), context);
             return Task.CompletedTask;
         }
     }
 
     public sealed class BurnDinnerHandler : ICommandHandler<BurnDinner>
     {
-        public Task HandleAsync(BurnDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<BurnDinner> context, CancellationToken cancellationToken = default)
         {
             throw new InvalidOperationException("The dinner burnt.");
         }
@@ -295,9 +298,9 @@ public class InProcessSchedulingFixture
             _handled = handled;
         }
 
-        public Task HandleAsync(DinnerIsReady @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<DinnerIsReady> context, CancellationToken cancellationToken = default)
         {
-            _handled.Record(nameof(DinnerIsReadyAuditHandler));
+            _handled.Record(nameof(DinnerIsReadyAuditHandler), context);
             return Task.CompletedTask;
         }
     }
@@ -311,9 +314,9 @@ public class InProcessSchedulingFixture
             _handled = handled;
         }
 
-        public Task HandleAsync(DinnerIsReady @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<DinnerIsReady> context, CancellationToken cancellationToken = default)
         {
-            _handled.Record(nameof(DinnerIsReadyProjectionHandler));
+            _handled.Record(nameof(DinnerIsReadyProjectionHandler), context);
             return Task.CompletedTask;
         }
     }

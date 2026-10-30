@@ -10,6 +10,8 @@ namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 public class MessageEnvelopeFactoryFixture
 {
     private const string HandledMessageId = "handled-message-id";
+    private const string ConversationId = "conversation-id";
+    private const string ConversationFromRequest = "conversation-from-request";
 
     private readonly List<MessageEnvelope> _envelopes = new();
     private MessageEnvelopeFactory? _factory;
@@ -36,7 +38,15 @@ public class MessageEnvelopeFactoryFixture
 
     public void WhenCreatingAnEnvelopeForMakeDinnerWhileHandlingAnotherMessage()
     {
-        using (MessageContext.Begin(HandledMessageId))
+        using (MessageScope.BeginHandling(new MessageMetadata(HandledMessageId, ConversationId, null)))
+        {
+            WhenCreatingAnEnvelopeForMakeDinner();
+        }
+    }
+
+    public void WhenCreatingAnEnvelopeForMakeDinnerInAConversationBegunAtAnEntryPoint()
+    {
+        using (MessageScope.BeginConversation(ConversationFromRequest))
         {
             WhenCreatingAnEnvelopeForMakeDinner();
         }
@@ -58,7 +68,8 @@ public class MessageEnvelopeFactoryFixture
         envelope.Time.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
         envelope.Time.Offset.Should().Be(TimeSpan.Zero);
         envelope.DataContentType.Should().Be("application/json");
-        envelope.CorrelationId.Should().Be(makeDinner.CorrelationId.ToString());
+        // Sent outside any handler, so it starts its own conversation.
+        envelope.CorrelationId.Should().Be(envelope.Id);
         JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(envelope.Data.Span)).Should().Be(makeDinner);
     }
 
@@ -73,9 +84,20 @@ public class MessageEnvelopeFactoryFixture
         _envelopes.Select(envelope => envelope.Id).Should().OnlyHaveUniqueItems();
     }
 
-    public void ThenTheCausationIdShouldBeTheHandledMessageId()
+    public void ThenItShouldContinueTheHandledMessagesConversation()
     {
-        _envelopes.Should().ContainSingle().Which.CausationId.Should().Be(HandledMessageId);
+        var envelope = _envelopes.Should().ContainSingle().Subject;
+
+        envelope.CausationId.Should().Be(HandledMessageId);
+        envelope.CorrelationId.Should().Be(ConversationId);
+    }
+
+    public void ThenItShouldJoinTheConversationWithoutACause()
+    {
+        var envelope = _envelopes.Should().ContainSingle().Subject;
+
+        envelope.CorrelationId.Should().Be(ConversationFromRequest);
+        envelope.CausationId.Should().BeNull();
     }
 
     public void ThenCreatingTheFactoryShouldFailBecauseTheSourceIsEmpty()
@@ -94,8 +116,5 @@ public class MessageEnvelopeFactoryFixture
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]
-    public sealed record MakeDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record MakeDinner(Guid DinnerId) : ICommand;
 }

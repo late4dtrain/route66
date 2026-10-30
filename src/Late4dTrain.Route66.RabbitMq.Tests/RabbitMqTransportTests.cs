@@ -40,11 +40,11 @@ public class RabbitMqTransportTests
 
     [Theory]
     [AutoData]
-    public void CreateProperties_WhenSentWhileHandlingAnotherMessage_WritesTheCausationId(RabbitMqTransportFixture fixture)
+    public void CreateProperties_WhenSentWhileHandlingAnotherMessage_ContinuesItsConversation(RabbitMqTransportFixture fixture)
     {
         this.Given(_ => fixture.GivenMakeDinnerCommand())
             .When(_ => fixture.WhenCreatingTheRabbitMqMessageWhileHandlingAnotherMessage())
-            .Then(_ => fixture.ThenTheCausationIdShouldBeTheHandledMessageId())
+            .Then(_ => fixture.ThenItShouldContinueTheHandledMessagesConversation())
             .BDDfy();
     }
 

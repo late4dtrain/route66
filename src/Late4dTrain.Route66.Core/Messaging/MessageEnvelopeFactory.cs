@@ -38,15 +38,16 @@ public class MessageEnvelopeFactory
         where TMessage : IMessage
     {
         var data = await serializer.SerializeAsync(message, cancellationToken);
+        var metadata = MessageMetadata.ForNewMessage();
 
         return new MessageEnvelope(
-            Guid.NewGuid().ToString(),
+            metadata.MessageId,
             Source,
             TypeNames.Get(typeof(TMessage)),
             DateTimeOffset.UtcNow,
             serializer.ContentType,
-            message.CorrelationId.ToString(),
-            MessageContext.Current?.MessageId,
+            metadata.CorrelationId,
+            metadata.CausationId,
             Encoding.UTF8.GetBytes(data));
     }
 }

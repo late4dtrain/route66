@@ -110,15 +110,9 @@ public class MixedTransportRoutingFixture
             .WithMessage("Multiple routes registered for command type*CookDinner. Exactly one route is required.");
     }
 
-    public sealed record CookDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record CookDinner(Guid DinnerId) : ICommand;
 
-    public sealed record MakeDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record MakeDinner(Guid DinnerId) : ICommand;
 
     public sealed class CookDinnerRecorder
     {
@@ -139,9 +133,9 @@ public class MixedTransportRoutingFixture
             _recorder = recorder;
         }
 
-        public Task HandleAsync(CookDinner command, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<CookDinner> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(command);
+            _recorder.Record(context.Message);
             return Task.CompletedTask;
         }
     }

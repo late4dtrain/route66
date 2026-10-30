@@ -113,39 +113,21 @@ public class ServiceBusRegistrationFixture
             .GetResult();
     }
 
-    public sealed record MakeDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record MakeDinner(Guid DinnerId) : ICommand;
 
-    public sealed record CancelDinner(Guid DinnerId) : ICommand
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record CancelDinner(Guid DinnerId) : ICommand;
 
-    public sealed record DinnerIsReady(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 
-    public sealed record DinnerCancelled(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerCancelled(Guid DinnerId) : IEvent;
 
     public static class Orders
     {
-        public sealed record Created(Guid OrderId) : IEvent
-        {
-            public Guid CorrelationId { get; set; } = Guid.NewGuid();
-        }
+        public sealed record Created(Guid OrderId) : IEvent;
     }
 
     public static class Invoices
     {
-        public sealed record Created(Guid InvoiceId) : IEvent
-        {
-            public Guid CorrelationId { get; set; } = Guid.NewGuid();
-        }
+        public sealed record Created(Guid InvoiceId) : IEvent;
     }
 }
