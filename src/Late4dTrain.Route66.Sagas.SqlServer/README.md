@@ -2,7 +2,7 @@
 
 Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a SQL Server table: one row per saga, keyed by saga name and saga key. The state and the messages a step sent but hasn't sent yet, and the IDs of the messages it handled recently, are JSON columns in the same row, so they are written together: a transactional outbox without a separate table. Every update and delete checks a version counter, so two messages for the same saga can't overwrite each other.
 
-Built on `Microsoft.Data.SqlClient` 5.2, the newest line that still supports .NET Standard 2.1.
+Built on `Microsoft.Data.SqlClient` 5.2.3, the newest line that still supports .NET Standard 2.1. SqlClient 5 encrypts by default, so a development server with a self-signed certificate needs `TrustServerCertificate=true` (or `Encrypt=false`) in the connection string — the most common first-run failure.
 
 ## Usage
 
@@ -33,7 +33,9 @@ The table has to exist before the application handles messages. Either:
 - call `EnsureCreated()` as above, and the store creates the schema (if it isn't `dbo` and is missing), the table and its index when the application starts. The application's login needs permission to create them; or
 - create them in your migrations: `SqlServerSagaStateStore.GetCreateTableScript(options)` returns the idempotent script `EnsureCreated()` runs (`IF SCHEMA_ID … IS NULL`, `IF OBJECT_ID … IS NULL CREATE TABLE …`, `IF NOT EXISTS … CREATE INDEX …`).
 
-The table and its index:
+Both names come from `TableName`, not from the schema: with `TableName = "Sagas"` they are `PK_Sagas` and `IX_Sagas_Unsent`.
+
+The table and its index, with the defaults:
 
 ```sql
 CREATE TABLE [dbo].[Route66Sagas] (
@@ -56,12 +58,47 @@ The filtered index keeps the resender's search for unsent messages cheap: it onl
 
 | Limit | Why | If exceeded |
 |---|---|---|
-| Saga names up to 200 characters | Together with keys, the primary key stays within SQL Server's 900-byte limit for a clustered index | SQL Server rejects the insert with a truncation error |
-| Saga keys up to 250 characters | As above | As above |
-| State up to 2 GB, and the same for a step's unsent messages | `NVARCHAR(MAX)` | SQL Server rejects the write |
+| Saga names up to 200 characters | Together with keys, the primary key stays within SQL Server's 900-byte limit for a clustered index | **Silently truncated** — see below |
+| Saga keys up to 250 characters | As above | **Silently truncated** — see below |
+| State, unsent messages and handled IDs up to 2 GB each | `NVARCHAR(MAX)` | SQL Server rejects the write |
 | The resender compares against the database server's clock | `UpdatedAt` is set with `SYSUTCDATETIME()` | Clock differences up to `UnsentMessageResendInterval` only delay a resend |
 
-The store opens a connection per operation and relies on SqlClient's connection pooling.
+**Over-long names and keys are truncated, not rejected.** The parameters are sized to the columns, and SqlClient truncates a longer string to fit rather than failing. A saga key of 260 characters is stored as its first 250, and looked up by its first 250 — so two sagas whose keys differ only after 250 characters are one row, and the second one's step reads and overwrites the first one's state. Nothing is logged. If keys come from anywhere you don't control, hash or shorten them to fit before using them as saga keys.
+
+## Consistency
+
+Each call opens its own connection, runs one statement, and closes it; SqlClient's pooling makes that cheap. There is no transaction across calls and none is needed, because a saga's state, its unsent messages and its handled IDs are columns of one row, written by one statement.
+
+- **Isolation:** the connection's default, read committed. Nothing is held between calls.
+- **Conflicts:** an update or delete whose `WHERE … AND [Version] = @Version` matches no row raises `SagaConflictException`; so does an insert that hits the primary key (errors 2627 and 2601), and a version column that can't be parsed.
+- **Ambient transactions:** a `TransactionScope` around a dispatch enlists these connections like any others. Route66 neither opens nor suppresses one.
+- **Timestamps:** `CreatedAt` and `UpdatedAt` come from `SYSUTCDATETIME()` on the server, so application clock skew doesn't affect the resender.
+
+## Operating it
+
+The resender's query, and the reason for the filtered index, is:
+
+```sql
+SELECT TOP (100) [SagaName], [SagaKey] FROM [dbo].[Route66Sagas]
+WHERE [UnsentMessages] IS NOT NULL AND [UpdatedAt] < @ChangedBefore ORDER BY [UpdatedAt];
+```
+
+Useful by hand:
+
+```sql
+-- One saga.
+SELECT * FROM [dbo].[Route66Sagas] WHERE [SagaName] = 'checkout' AND [SagaKey] = '<key>';
+
+-- Sagas whose messages haven't gone out: should be empty or briefly non-empty.
+SELECT [SagaName], [SagaKey], [UpdatedAt] FROM [dbo].[Route66Sagas] WHERE [UnsentMessages] IS NOT NULL ORDER BY [UpdatedAt];
+
+-- How many of each saga are running, and the oldest.
+SELECT [SagaName], COUNT(*) AS Running, MIN([CreatedAt]) AS Oldest FROM [dbo].[Route66Sagas] GROUP BY [SagaName];
+```
+
+Deleting a row ends that saga: later messages for it are ignored as "no saga running", and any unsent messages in the row are lost. A row whose `UnsentMessages` never clears is usually a message type that was renamed or moved — see [Consistency](../Late4dTrain.Route66.Sagas/README.md#consistency).
+
+**Permissions.** `EnsureCreated()` runs one batch that may `CREATE SCHEMA`, `CREATE TABLE` and `CREATE INDEX`, so its login needs those rights. Afterwards the application only needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table, which is what a production login should have.
 
 ## Testing
 

@@ -17,3 +17,5 @@ Four runnable demos of the same restaurant: one for each transport, and one that
 **References:** the demos use the libraries as projects in this repository, so they always run the code here. An application of your own would reference the `Late4dTrain.Route66.*` packages instead.
 
 **Routers:** each endpoint injects the router for what it does: `ICommandRouter`, `IQueryRouter` or `IEventRouter`. `IRoute66Router` combines all three.
+
+**The guides:** the demos show the shapes; the [main README](../README.md) explains them, and each transport has its own guide — [InProcess](../src/Late4dTrain.Route66.InProcess/README.md), [Azure Service Bus](../src/Late4dTrain.Route66.AzureServiceBus/README.md), [RabbitMQ](../src/Late4dTrain.Route66.RabbitMq/README.md) and [sagas](../src/Late4dTrain.Route66.Sagas/README.md).

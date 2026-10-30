@@ -1,6 +1,6 @@
 # Route66 InProcess transport
 
-Dispatches commands, queries and events to handlers in the same process, through the .NET dependency injection container. Messages aren't serialized and never leave the process. It's the only Route66 transport that handles queries.
+Dispatches commands, queries and events to handlers in the same process, through the .NET dependency injection container. Messages aren't serialized and never leave the process, so there's nothing to name on the wire and nothing to configure on a broker.
 
 | Package | Contains |
 |---|---|
@@ -40,12 +40,16 @@ await eventRouter.PublishAsync(new DinnerCreated(dinnerId), cancellationToken);
 
 `UseInProcess(Action<Route66InProcessOptions> configure)` runs `configure` once, then adds an in-process route for every message type it registered.
 
+When `AddRoute66` was given configuration, the routes are added only once the whole `AddRoute66` callback has finished, so that configured routes can name message types by their wire names. That's when a clash with another transport's route for the same type is reported, rather than at the `UseInProcess` call itself.
+
 | `Route66InProcessOptions` member | What it does |
 |---|---|
 | `RegisterHandlersFor<TMessage>()` | Routes one message type in-process |
 | `RegisterHandlersFromAssembly(Assembly assembly)` | Routes every message type that a handler class in `assembly` handles |
 
-The two can be combined. Within one `UseInProcess` call, registering a message type again is ignored.
+The two can be combined. Within one `UseInProcess` call, registering a message type again is ignored — but only within that call. A second `UseInProcess`, or a second `AddRoute66`, adds to the same router, so registering the same type there is a second route for it, and fails with `Multiple routes registered for…`.
+
+A type that implements two message interfaces, say `ICommand` and `IEvent`, is routed as both, because each is checked on its own. That's rarely what's wanted: pick one.
 
 ### `RegisterHandlersFor<TMessage>()`
 
@@ -60,6 +64,7 @@ What it checks depends on the kind of message:
 - The check counts registrations of the handler interface. `services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>()` counts; `services.AddTransient<CreateDinnerHandler>()` doesn't.
 - Any lifetime works: transient, scoped or singleton.
 - A type that isn't a command, query or event adds no route.
+- Event handlers run in the order the container enumerates them, which is registration order for ordinary registrations. Decorators or open-generic registrations can change it, so don't depend on the order for correctness.
 
 ### `RegisterHandlersFromAssembly(Assembly assembly)`
 
@@ -72,6 +77,7 @@ options.UseInProcess(inProcess =>
 
 - Finds every concrete, non-generic class in `assembly` that implements `ICommandHandler<>`, `IQueryHandler<,>` or `IEventHandler<>`. It then calls `RegisterHandlersFor` for each message type those classes handle, so the same checks apply.
 - It only adds routes. The handlers must still be registered in the container, by hand or with a scanning library. A handler class that's in the assembly but not in the container fails the check for commands and queries.
+- It reflects over every type in the assembly, so an assembly with types it can't load throws `ReflectionTypeLoadException` here rather than at first use.
 - Message types with no handler class in the assembly aren't routed. That leaves them free for a broker transport, for example commands that another service handles.
 
 ### From configuration
@@ -81,6 +87,8 @@ When `AddRoute66` was given configuration, `UseInProcess()` also reads its `InPr
 ```json
 "InProcess": { "MessageTypes": [ "com.late4dtrain.get_menu", "com.late4dtrain.dinner_is_ready" ] }
 ```
+
+`MessageTypes` is the only key this section takes; any other stops the application at startup, naming its path. So does a name that matches no message type, or more than one.
 
 See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for how names are found.
 
@@ -102,7 +110,9 @@ See [Configuration](../../README.md#configuration-appsettingsjson-and-environmen
 - **Withdrawing:** `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` withdraw the message and return `true` until its handlers start. After that, or for an ID that isn't known or belongs to another message type, they return `false`. IDs are GUIDs that only the running application knows, but in-process messages don't outlive it anyway. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
 - **Handler cancellation token:** the handler gets a token that is cancelled when the application shuts down. The token passed to `ScheduleSendAsync` only cancels the scheduling itself.
 - **Shutdown:** disposing the service provider drops the waiting messages and waits for the scheduled handlers that are already running. Messages that were withdrawn aren't counted as dropped.
-- **Clock:** delays are measured with the `TimeProvider` registered in the container, if there is one. Delays longer than a timer allows (about 49 days) are fine; the scheduler waits in steps.
+- **Clock:** delays are measured with the `TimeProvider` registered in the container, if there is one, which is also what a test can replace with a `FakeTimeProvider` to move time forward. Long delays are fine: the scheduler waits in steps of at most 30 days.
+- **A time already past** isn't an error. `ScheduleSendAsync(message, deliverAt)` with a `deliverAt` that has gone dispatches at once, on a background task — so, like any scheduled message, its handler's exception is logged rather than thrown to the caller. Only the `TimeSpan` overload rejects a negative delay.
+- **After shutdown:** scheduling once the scheduler has been disposed throws `ObjectDisposedException`. A handler still running during shutdown can see this.
 
 `UseInProcess` registers the scheduler, `InProcessScheduler`, as a singleton.
 
@@ -146,4 +156,12 @@ Each message's handlers run inside a `handle {message type}` span, which is a ch
 | The same message type routed twice, by any transports | During `AddRoute66` | `Multiple routes registered for command type <FullName>. Exactly one route is required.` |
 | Sending, querying or publishing a type with no route | At dispatch | `No route found for command type <FullName>` (or `query`, `event`) |
 
-All of these are `InvalidOperationException`. Scheduling with a negative delay throws `ArgumentOutOfRangeException`: `A delay can't be negative.`
+All of these are `InvalidOperationException`.
+
+| Situation | Thrown | Exception |
+|---|---|---|
+| Scheduling with a negative `TimeSpan` | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` The `DateTimeOffset` overload doesn't check, and a past time delivers at once. |
+| Scheduling after the scheduler is disposed | When scheduling | `ObjectDisposedException` |
+| A key under `InProcess` other than `MessageTypes` | During `AddRoute66` | `InvalidOperationException` naming the setting's path |
+| A `MessageTypes` name matching no type, or several | During `AddRoute66` | `InvalidOperationException` naming the setting and the names it matched |
+| `RegisterHandlersFromAssembly` on an assembly with unloadable types | During `AddRoute66` | `ReflectionTypeLoadException` |

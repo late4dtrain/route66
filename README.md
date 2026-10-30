@@ -12,6 +12,16 @@ Each transport has its own guide, listing all of its options:
 
 **Demos:** [demo/](demo/README.md) has a runnable demo for each transport (in-process, Azure Service Bus and RabbitMQ), and one that uses all three at once, covering commands, queries, events, scheduling and sagas.
 
+**On this page**
+
+| | |
+|---|---|
+| **Getting started** | [Packages](#packages) · [Installing](#installing) · [Message types](#message-types) · [Handlers](#handlers) · [Registration](#registration) · [Bulk registration via assembly scan](#bulk-registration-via-assembly-scan) |
+| **Sending and receiving** | [Combining transports](#combining-transports) · [Scheduling](#scheduling) · [Receiving from brokers](#receiving-from-brokers) · [Queries over brokers](#queries-over-brokers) · [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
+| **Settings** | [Configuration: appsettings.json and environment variables](#configuration-appsettingsjson-and-environment-variables) |
+| **Operating it** | [Logging](#logging) · [Tracing and metrics](#tracing-and-metrics) · [Message format (CloudEvents)](#message-format-cloudevents) · [Routing constraints and error behaviour](#routing-constraints-and-error-behaviour) |
+| **Working on it** | [Testing your handlers](#testing-your-handlers) · [Running the tests](#running-the-tests) · [Releasing](#releasing) · [Project structure](#project-structure) |
+
 ## Packages
 
 | Package | Description |
@@ -28,6 +38,72 @@ Each transport has its own guide, listing all of its options:
 | `Late4dTrain.Route66.Sagas` | Sagas: steps, the engine, the state store contract and an in-memory store ([guide](src/Late4dTrain.Route66.Sagas/README.md)) |
 | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas` for registering sagas and their store |
 | `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | Durable saga stores: `UseSqlServerStore`, `UsePostgreSqlStore`, `UseMongoDbStore`, `UseAzureTableStore`; each has a guide with its limits ([SQL Server](src/Late4dTrain.Route66.Sagas.SqlServer/README.md), [PostgreSQL](src/Late4dTrain.Route66.Sagas.PostgreSql/README.md), [MongoDB](src/Late4dTrain.Route66.Sagas.MongoDb/README.md), [Azure Tables](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md)) |
+
+## Installing
+
+> **Not on nuget.org yet.** The packages below are what the [release](#releasing) pipeline publishes, and nothing has been released so far. Until the first release, reference the projects directly, as the [demos](demo/README.md) do:
+>
+> ```xml
+> <ProjectReference Include="…/src/Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection.csproj" />
+> ```
+
+Install one package for each thing you want. Each one brings the rest it needs, so an application that routes in-process and sends to RabbitMQ installs two:
+
+```sh
+dotnet add package Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection
+dotnet add package Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection
+```
+
+| To | Install | It brings |
+|---|---|---|
+| Handle messages in the same process | `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `.InProcess`, `.Core`, `.Extensions.Microsoft.DependencyInjection` |
+| Send and receive over Azure Service Bus | `Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `.AzureServiceBus`, `.Serialization.SystemTextJson`, and the core packages |
+| Send and receive over RabbitMQ | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `.RabbitMq`, `.Serialization.SystemTextJson`, and the core packages |
+| Run sagas, with state in memory | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `.Sagas` and the core packages |
+| Keep saga state in a database | `Late4dTrain.Route66.Sagas.SqlServer`, `.Sagas.PostgreSql`, `.Sagas.MongoDb` or `.Sagas.AzureTableStorage` | the sagas packages, and the store's driver |
+
+The `.Extensions.Microsoft.DependencyInjection` packages hold the `AddRoute66` and `Use…` methods. The packages beneath them — `Late4dTrain.Route66.Core`, `.InProcess`, `.AzureServiceBus`, `.RabbitMq`, `.Sagas` — are the transports and abstractions themselves, for referencing from a project that shouldn't depend on a container, such as one that only defines messages and handlers.
+
+**Which .NET:** the libraries target `netstandard2.1`, so they run on .NET Core 3.0 and later, including .NET 5 through .NET 10, and on Mono 6.4 and later. They don't run on .NET Framework, which never supported .NET Standard 2.1.
+
+**What they depend on:** the `Microsoft.Extensions.*` abstractions at 8.0.x, so an application on .NET 8 or later uses its own versions without being held back. Besides those:
+
+| Package | Also depends on |
+|---|---|
+| `Late4dTrain.Route66.Core` | `System.Diagnostics.DiagnosticSource` 9.0.x, `Microsoft.Bcl.TimeProvider` |
+| `Late4dTrain.Route66.Serialization.SystemTextJson`, `.Sagas` | `System.Text.Json` 8.0.x |
+| `Late4dTrain.Route66.AzureServiceBus` | `Azure.Messaging.ServiceBus` 7.18.x |
+| `Late4dTrain.Route66.RabbitMq` | `RabbitMQ.Client` 7.2.x |
+| `Late4dTrain.Route66.Sagas.SqlServer` | `Microsoft.Data.SqlClient` 5.2.x |
+| `Late4dTrain.Route66.Sagas.PostgreSql` | `Npgsql` 8.0.x |
+| `Late4dTrain.Route66.Sagas.MongoDb` | `MongoDB.Driver` 3.13.x |
+| `Late4dTrain.Route66.Sagas.AzureTableStorage` | `Azure.Data.Tables` 12.13.x |
+
+**Versions:** each component is versioned on its own, so `Late4dTrain.Route66.RabbitMq` and `Late4dTrain.Route66.Core` don't share a version number. A transport package depends on the `core` version it was built against, and NuGet resolves that for you. See [Releasing](#releasing) for which packages make up each component.
+
+**A container is required.** Route66 resolves handlers through `IServiceScopeFactory`, so it needs `Microsoft.Extensions.DependencyInjection` or another container that implements those abstractions. Receiving from a broker also needs the .NET Generic Host, or ASP.NET Core, to start and stop the receive loops; without one, see the per-transport guides for the `Ensure…CreatedAsync` and receive-loop methods you can call yourself.
+
+### Namespaces
+
+Route66's types sit under `Late4dTrain.Route66`, not under `Microsoft.Extensions.*`, so `AddRoute66` needs a `using` of its own:
+
+```csharp
+using Late4dTrain.Route66.DependencyInjection;   // AddRoute66, UseInProcess, UseAzureServiceBus, UseRabbitMq, UseSagas
+using Late4dTrain.Route66.Abstractions.Messages; // ICommand, IEvent, IQuery<TResult>, IMessage
+using Late4dTrain.Route66.Abstractions.Handlers; // ICommandHandler<>, IEventHandler<>, IQueryHandler<,>, IMessageContext<>, IQueryContext<>
+using Late4dTrain.Route66.Abstractions.Routers;  // ICommandRouter, IEventRouter, IQueryRouter, IRoute66Router
+```
+
+And, where you need them:
+
+| Namespace | Holds |
+|---|---|
+| `Late4dTrain.Route66.Messaging` | `MessageScope`, `ScheduledMessage`, `[MessageType]`, `MessageContext<>`, `MessageMetadata` |
+| `Late4dTrain.Route66.Querying` | `QueryTimeoutException`, `QueryFailedException`, `QueryFailure` |
+| `Late4dTrain.Route66.Receiving` | `IHandledMessageStore` |
+| `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, for the `ActivitySource` and `Meter` names |
+| `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>`, `ISagaContext<,>`, `ISagaStateStore` |
+| `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer` |
 
 ---
 
@@ -69,6 +145,8 @@ A handler receives a context rather than just the message:
 
 Commands don't return a result, which keeps their handlers the same whether a command is handled in-process or sent over a broker.
 
+**Cancellation.** The token you pass to `SendAsync`, `PublishAsync` or `QueryAsync` reaches the handler unchanged, so in-process a caller that gives up cancels the handler. A message received from a broker is given the receive loop's token instead, which is cancelled when the host stops. Cancelling a `QueryAsync` sent over a broker throws `OperationCanceledException`, not `QueryTimeoutException`, and the query stops waiting for its answer.
+
 ```csharp
 public class CreateDinnerHandler : ICommandHandler<CreateDinner>
 {
@@ -105,7 +183,17 @@ public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 
 Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one once its configuration has finished, so the order of the `Use…` calls inside it doesn't matter. Event handlers are resolved when the event is published, so they can be registered at any point.
 
-Every dispatch resolves its handlers from a new DI scope, so scoped dependencies such as a `DbContext` work as expected.
+Every dispatch resolves its handlers from a new DI scope, so scoped dependencies such as a `DbContext` work as expected. The scope is per *message*, not per handler: an event's handlers all run in one scope and share one `DbContext`, and one `IMessageContext` instance.
+
+**What counts as a handler.** The check looks for registrations whose service type is exactly the closed handler interface, so a few otherwise reasonable registrations don't count:
+
+| Registration | Counts | What happens |
+|---|---|---|
+| `AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>()` | Yes | The normal case; any lifetime works |
+| `AddTransient<CreateDinnerHandler>()` | No | `No command handler registered for command type …` at `AddRoute66` |
+| `AddTransient(typeof(ICommandHandler<>), typeof(Handler<>))` | No | Open generics aren't matched: same error |
+| The same handler registered twice | Counts twice | `Multiple command handlers registered…` at `AddRoute66`. For an *event*, nothing complains and the handler runs twice per publish. |
+| `AddKeyedTransient<ICommandHandler<CreateDinner>, …>("k")` | Yes | Passes the check, then fails at the first dispatch with `No service for type ICommandHandler\`1[…] has been registered`, because handlers are resolved without a key |
 
 ```csharp
 // Commands — exactly one handler required
@@ -150,6 +238,21 @@ await eventRouter.PublishAsync(new DinnerCreated(Guid.NewGuid()));
 ```
 
 `IRoute66Router` combines all three interfaces and can be injected when a single dependency is preferred.
+
+### What `AddRoute66` registers
+
+| Service | Lifetime | Notes |
+|---|---|---|
+| `IRoute66Router`, `ICommandRouter`, `IEventRouter`, `IQueryRouter` | Singleton | All four resolve to the same `Route66Router` |
+| `HandlerRunner` | Singleton | Runs a message's handlers in a scope of their own |
+| `MessageEnvelopeFactory` | Singleton | Builds the CloudEvent for broker transports |
+| `Route66Metrics` | Singleton | One set of instruments per service provider |
+| Each transport's connections, senders and receive loops | Singleton | See the transport guides |
+| Your handlers and sagas | Whatever you registered | Resolved per message, from a new scope |
+
+The routers are safe to use from several threads at once, and can be injected into singletons and hosted services. The routes are fixed when the router is first resolved, so nothing is added after startup.
+
+**Calling `AddRoute66` more than once** adds to the same router rather than replacing it, which is how a transport in one module and a transport in another end up on one router. Each message type must still be routed exactly once across all of them.
 
 ---
 
@@ -327,6 +430,8 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 
 **Mistakes fail at startup:** a misspelt or missing setting stops the application, naming the setting's path, such as `Route66:AzureServiceBus:Sned isn't a setting Route66 knows`.
 
+**One mistake that doesn't:** a misspelt *section* is ignored rather than reported. `Route66:AzureServiceBuss` or `Route66:RabbitMQ` holds no value of its own, so the check at the `Route66` level skips it, and `UseAzureServiceBus()` then reads an empty section and adds no routes. The application starts and routes nothing, and the first send fails with `No route found for…`. Only the settings directly under `Route66` are checked by name; inside a transport's section, every key is.
+
 **What stays in code:** handlers, saga definitions, serializers, and stores of your own.
 
 **When values are read:** once, at startup. Editing `appsettings.json` while the application runs changes nothing until it restarts.
@@ -459,7 +564,7 @@ services.AddRoute66(options =>
 - **Any `IDistributedCache`:** Redis (`AddStackExchangeRedisCache`), SQL Server (`AddDistributedSqlServerCache`), Cosmos DB, or `AddDistributedMemoryCache()` for a single instance.
 - **Shared between instances:** every instance of the application sees the same remembered IDs.
 - **Shared between applications:** keys include the application's CloudEvents [source](#setting-the-source), so applications sharing a cache never skip each other's messages. Give each application its own `Source`.
-- **Missing cache:** without an `IDistributedCache` registered, the application fails at startup with a message saying so.
+- **Missing cache:** without an `IDistributedCache` registered, the first thing to resolve the store fails with a message saying so. That's a broker receive loop, so it happens when the host starts, not during `AddRoute66`. An application that calls `RememberHandledMessages` but receives from no broker never resolves it, and so never fails.
 
 **How long:** longer than the broker would take to deliver a message again. One hour comfortably covers the usual cases.
 
@@ -467,9 +572,11 @@ services.AddRoute66(options =>
 
 **What it doesn't catch:** two deliveries of the same message handled at the very same moment, by different instances, both run, because the ID is only remembered once the handlers finish. That's rare, but a handler whose effects mustn't happen twice should still check, for example by recording `context.MessageId` in the same database transaction as its change.
 
+**Queries aren't checked either.** A query delivered again is handled and answered again, because the application that asked is waiting for an answer and a skipped query would never get one.
+
 **In-process messages** are never delivered twice, so they aren't checked.
 
-To keep the IDs somewhere else, register your own `IHandledMessageStore` in place of `RememberHandledMessages`.
+To keep the IDs somewhere else, register your own `IHandledMessageStore` in place of `RememberHandledMessages`. Don't do both: `RememberHandledMessages` removes any `IHandledMessageStore` already registered, and it runs from configuration (`RememberHandledMessagesFor`) before the `AddRoute66` callback, so a store registered before `AddRoute66` is dropped without a word. Register yours inside the callback, after any configuration has been applied.
 
 ## Queries over brokers
 
@@ -513,6 +620,8 @@ IReadOnlyList<Drink> drinks = await queryRouter.QueryAsync<GetDrinks, IReadOnlyL
 - `causationid`: the query's ID, which is how the asking application matches the answer to the caller waiting for it;
 - `correlationid`: the query's conversation, which the answering handler runs in, as any received message's handler does;
 - the data: the result, serialized with the answering application's serializer, or nothing for a null result. A failure's data is a `QueryFailure`: `ErrorType` and `Message`.
+
+**A null result comes back as null**, and `QueryAsync` returns it rather than throwing, even where `TResult` isn't nullable. The answering handler's `null` and an answer whose data is empty are the same thing on the wire, so declare the result nullable, `IQuery<DinnerDetails?>`, when the handler can return none.
 
 **Not skipped:** `RememberHandledMessages` never skips a query. One delivered again is answered again.
 
@@ -590,7 +699,7 @@ Route66 logs through `Microsoft.Extensions.Logging`, the same `ILogger` the rest
 
 An exception that reaches your own code, such as a handler's exception thrown from an in-process `SendAsync`, is yours to log; Route66 doesn't log it as well.
 
-**Without dependency injection:** `HandlerRunner`, the transports, receive loops, entity creators and the scheduler take an `ILogger` in their constructors.
+**Without dependency injection:** `HandlerRunner`, the transports, receive loops, entity creators and the scheduler take a logger in their constructors. Most want the closed generic for their own category, such as `ILogger<HandlerRunner>`, which `ILoggerFactory.CreateLogger<T>()` returns; a plain `ILogger` won't compile for those.
 
 ### Log events
 
@@ -678,7 +787,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `send {queue or topic}`, `schedule {queue or topic}` | Producer | A Service Bus send or schedule, including a query and its answer |
 | `publish {destination}` | Producer | A RabbitMQ publish, immediate or scheduled, including a query and its answer |
 | `process {destination}` | Consumer | A received message, from its arrival until it's settled |
-| `handle {message type}` | Internal | A message's handlers running, whether the message arrived in-process or from a broker |
+| `handle {message type}` | Internal | A message's handlers running, whether the message arrived in-process or from a broker. The name uses the short type name, `handle MakeDinner`; the full name is on the `route66.message.type` attribute. |
 
 **Across the broker:**
 - **Carried in the message:** the send span's W3C trace context travels in the message as the CloudEvents `traceparent` and `tracestate` attributes; see [Message format](#message-format-cloudevents).
@@ -766,6 +875,19 @@ Broker transports send every message as a [CloudEvents 1.0](https://github.com/c
 - When receiving, both prefixes the AMQP binding allows are read, `cloudEvents_` and `cloudEvents:`, so CloudEvents from other producers can be received too. A message without `correlationid` starts its own conversation.
 - `traceparent` and `tracestate` come from the CloudEvents [Distributed Tracing extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/distributed-tracing.md). They let the receiver continue the sender's trace, whatever sent the message; see [Tracing and metrics](#tracing-and-metrics). The Service Bus and RabbitMQ client libraries add trace headers of their own when their tracing is on, and those are left alone.
 
+**Reading a CloudEvent from another producer** is deliberately forgiving, since Route66 isn't always the sender:
+
+| Attribute | Missing | Wrong |
+|---|---|---|
+| `type` | Rejected: there's no way to tell what it is | — |
+| `id` | The broker's own message ID is used; rejected only if that's missing too | — |
+| `specversion` | Accepted | Anything but `1.0` is rejected |
+| `correlationid` | The message's own ID, so it starts its own conversation | — |
+| `time` | The time it was received | Unparseable values are treated as missing |
+| `datacontenttype` | Accepted | A different media type is rejected |
+
+Both prefixes the AMQP binding allows are read, `cloudEvents_` and `cloudEvents:`, though Route66 sends the first.
+
 ### Naming message types
 
 The `type` attribute is the message's contract name. CloudEvents recommends a reverse-DNS prefix, such as `com.late4dtrain.dinner_is_ready`. Each message type sent through a broker is named by the first of these that applies:
@@ -809,7 +931,9 @@ services.AddRoute66(options =>
 });
 ```
 
-Without it, the entry assembly's name is used as a relative URI. CloudEvents recommends an absolute URI, so set it for anything beyond local development.
+Without it, the entry assembly's name is used as a relative URI, URL-escaped; where there's no entry assembly, such as under a test runner, the app domain's friendly name is used instead. CloudEvents recommends an absolute URI, so set it for anything beyond local development.
+
+Set it explicitly if you use [`RememberHandledMessages`](#messages-delivered-more-than-once): its cache keys contain the source, so a source that changes between hosts — `dotnet run` and `dotnet test` differ — quietly empties the window of remembered messages.
 
 ### Correlation and causation
 
@@ -837,6 +961,7 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 
 - **How:** while a handler runs, its message is the current `MessageScope`, which flows through `await`. `MessageScope.Current` lets code that isn't a handler read the conversation, for example to add it to log entries.
 - **Where it doesn't flow:** the scope doesn't reach work started elsewhere, such as a background queue drained by a hosted service. Send through the handler's context instead, because the context restores the conversation itself.
+- **The context outlives the handler.** It holds the message's IDs and the router, both of which stay valid after `HandleAsync` returns and after the message's DI scope is disposed. So a handler can hand its context to a background task, and messages sent from there still continue the conversation. Anything else it resolved from the scope is disposed, so capture the context, not the scoped services. The two `CancelScheduled…` methods are the exception: they don't open the conversation, having nothing to send.
 - **Entry points:** to join a conversation that started outside the application, for example one named by an incoming HTTP header, begin it explicitly:
   ```csharp
   using (MessageScope.BeginConversation(correlationIdFromRequest))
@@ -847,9 +972,33 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 - **Scheduled messages** join the conversation they were scheduled from, not the one current when they're delivered.
 - **In-process IDs:** in-process messages get IDs too. They never leave the process, so outside it they appear only as the cause of the broker messages they lead to.
 
-### Custom serializers
+### Serialization
 
-`IMessageSerializer.ContentType` is sent as `datacontenttype`, so a custom serializer must return its media type there, for example `application/x-protobuf`. Receiving uses its `DeserializeAsync`, and rejects a message whose `datacontenttype` is a different media type.
+Broker transports serialize a message's body with `SystemTextJsonMessageSerializer` unless you replace it. It uses System.Text.Json with its **default** options, which is not what an ASP.NET Core application's JSON looks like:
+
+| | What goes on the wire |
+|---|---|
+| Property names | The .NET names, unchanged: `{"DinnerId":"…","Dish":"Risotto"}`, not `dinnerId` |
+| Reading them back | Case-sensitive. A `dish` property doesn't fill `Dish`; the property keeps its default, and nothing is thrown. |
+| Enums | Numbers, so `Spice.Hot` is `1`. Renumbering an enum changes the meaning of messages already in a queue. |
+| `null` | Written |
+
+There is no overload that takes `JsonSerializerOptions`: to change any of this, implement `IMessageSerializer`. The options you registered for ASP.NET Core don't apply here, and neither does `[JsonPropertyName]`'s absence — attributes on the message type do apply, since they're part of the type.
+
+**Serialize the message's own type, not an interface.** The serializer works from the static type it's called with, which is the type you pass to `SendAsync`, `PublishAsync` or `QueryAsync`:
+
+```csharp
+await router.SendAsync(new MakeDinner(id, "Risotto"));   // {"DinnerId":"…","Dish":"Risotto"}
+
+ICommand command = new MakeDinner(id, "Risotto");
+await router.SendAsync(command);                          // {} — and typed "…Abstractions.Messages.ICommand"
+```
+
+The second sends an empty body under the interface's name, and no route matches it either. Dispatching from a `List<ICommand>`, or from a variable the compiler widened, does this silently. Keep the concrete type, or call through a generic method that preserves it.
+
+**A custom serializer:** `IMessageSerializer.ContentType` is sent as `datacontenttype`, so return the media type there, for example `application/x-protobuf`. Receiving uses `DeserializeAsync`, and rejects a message whose `datacontenttype` is a different media type. A message that carries no `datacontenttype` at all is accepted, and parameters are ignored, so `application/json; charset=utf-8` matches `application/json`.
+
+Set `Serializer` inside each transport's callback; it applies to that `UseAzureServiceBus` or `UseRabbitMq` call's routes. In-process messages are never serialized, so no serializer is involved.
 
 ---
 
@@ -860,7 +1009,7 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 | Command or query with no registered handler | `InvalidOperationException` thrown at `AddRoute66` time |
 | Command or query with more than one registered handler | `InvalidOperationException` thrown at `AddRoute66` time |
 | Event with no registered handlers | Route is created; `PublishAsync` completes silently |
-| Event with multiple registered handlers | All handlers are invoked sequentially |
+| Event with multiple registered handlers | Each is invoked in turn, until one throws |
 | Dispatching a message type with no registered **route** | `InvalidOperationException` thrown at dispatch time |
 | Scheduling with a negative delay | `ArgumentOutOfRangeException` thrown when scheduling |
 | Cancelling with a `null` ID | `ArgumentNullException` thrown when cancelling |
@@ -877,11 +1026,91 @@ Error messages follow the pattern:
 No route found for command type <FullName>
 No route found for query type <FullName>
 No route found for event type <FullName>
+No command handler registered for command type <FullName>
+No query handler registered for query type <FullName>
 Multiple command handlers registered for command type <FullName>. Exactly one handler is required.
 Multiple query handlers registered for query type <FullName>. Exactly one handler is required.
 Message types <FullName> and <FullName> are both named "<type name>". Give one of them its own name with [MessageType].
 Multiple routes registered for command type <FullName>. Exactly one route is required.
 ```
+
+These throw `InvalidOperationException`. A few arguments are checked separately, and throw `ArgumentException` or `ArgumentOutOfRangeException` where they're passed:
+
+| Argument | Rejected when |
+|---|---|
+| `RememberHandledMessages(window)` | `window` isn't positive |
+| `ScheduleSendAsync`/`SchedulePublishAsync(message, delay)` | `delay` is negative. The `DateTimeOffset` overload has no such check: a time in the past delivers at once. |
+| `CancelScheduledSendAsync`/`CancelScheduledPublishAsync(id)` | `id` is null |
+| `MessageScope.BeginConversation(correlationId)` | `correlationId` is empty or whitespace |
+| `[MessageType("")]` | the name is empty |
+
+## Testing your handlers
+
+A handler is an ordinary class that takes a context, so there's nothing to mock away and no test host to start. There are three ways in, depending on how much of Route66 you want in the test.
+
+**One handler, on its own.** Build the context yourself. `MessageMetadata` gives the handler its IDs, and the router you pass records what the handler sends:
+
+```csharp
+var sent = new List<ICommand>();
+var context = new MessageContext<OrderDinner>(
+    new OrderDinner(dinnerId, "Risotto"),
+    new MessageMetadata("message-1", "conversation-1", causationId: null),
+    new RecordingRouter(sent));
+
+await new OrderDinnerHandler().HandleAsync(context);
+
+sent.Should().ContainSingle().Which.Should().BeOfType<CookDinner>();
+```
+
+`RecordingRouter` is yours: implement `IRoute66Router` and record the calls you assert on, throwing `NotSupportedException` from the rest. For a query handler, build a `QueryContext<TQuery>` the same way; it only needs an `IQueryRouter`.
+
+**A chain of handlers, through the container.** Register the handlers, route them in-process, and dispatch. Each message reaches its handler exactly as it would in production, including the conversation:
+
+```csharp
+var services = new ServiceCollection();
+services.AddSingleton<Board>();
+services.AddTransient<ICommandHandler<OrderDinner>, OrderDinnerHandler>();
+services.AddTransient<ICommandHandler<CookDinner>, CookDinnerHandler>();
+services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
+{
+    inProcess.RegisterHandlersFor<OrderDinner>();
+    inProcess.RegisterHandlersFor<CookDinner>();
+}));
+
+await using var provider = services.BuildServiceProvider();
+
+using (MessageScope.BeginConversation("table-12"))
+{
+    await provider.GetRequiredService<ICommandRouter>().SendAsync(new OrderDinner(dinnerId, "Risotto"));
+}
+```
+
+`OrderDinnerHandler` sends `CookDinner` through its context, so the second handler runs inside the first, and both see `CorrelationId` `table-12`. This is also how to test that your `AddRoute66` wiring is right: a missing handler or a message type routed twice throws here, at registration, exactly as it would at startup.
+
+**A message type a broker would carry** can be routed in-process in the test instead, so one test covers the handler without a broker. The handler can't tell the difference: the same `HandlerRunner` runs it either way. What that doesn't cover is the broker itself — serialization, settlement, redelivery — so keep a few tests against a real broker for those; see [Running the tests](#running-the-tests).
+
+**A saga** needs a store. The in-memory one is enough, and `ISagaStateStore` reads the state back:
+
+```csharp
+services.AddRoute66(route66 =>
+{
+    route66.UseInProcess(inProcess => inProcess.RegisterHandlersFor<DinnerOrdered>());
+    route66.UseSagas(sagas =>
+    {
+        sagas.UseInMemoryStore();
+        sagas.Add<DinnerSaga, DinnerState>().Named("dinner").StartsWith<DinnerOrdered>(message => message.DinnerId);
+    });
+});
+
+await provider.GetRequiredService<IEventRouter>().PublishAsync(new DinnerOrdered(dinnerId, "Ramen"));
+
+var stored = await provider.GetRequiredService<ISagaStateStore>().FindAsync("dinner", dinnerId.ToString());
+stored!.State.Should().Be("""{"Dish":"Ramen"}""");
+```
+
+The state comes back as the JSON it's stored as, so deserialize it to assert on properties rather than on the string. A saga that has finished is deleted, so `FindAsync` then returns `null`.
+
+**Time** comes from the `TimeProvider` in the container, both for a delay's due time and for the in-process scheduler's wait. Register `Microsoft.Extensions.TimeProvider.Testing`'s `FakeTimeProvider` as `TimeProvider` and a test can `Advance` past a scheduled message's delay instead of waiting for it. That's how this repository's own scheduling tests run.
 
 ---
 

@@ -4,7 +4,7 @@ Sends commands and queries to Azure Service Bus queues and publishes events to t
 
 | Package | Contains |
 |---|---|
-| `Late4dTrain.Route66.AzureServiceBus` | `ServiceBusCommandTransport`, `ServiceBusEventTransport`, `ServiceBusQueryTransport`, `ServiceBusAnswerReceiver` |
+| `Late4dTrain.Route66.AzureServiceBus` | `ServiceBusCommandTransport`, `ServiceBusEventTransport`, `ServiceBusQueryTransport`, `ServiceBusAnswerReceiver`, `ServiceBusReceiveLoop`, `ServiceBusEntityCreator` |
 | `Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `UseAzureServiceBus`, `Route66AzureServiceBusOptions` and the route builders |
 
 Built on `Azure.Messaging.ServiceBus` 7.18.2.
@@ -139,7 +139,7 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 - Service Bus stores scheduled messages, so they survive restarts of the application.
 - The message is the same as an immediate one. Its CloudEvents `time` is when it was scheduled, not when it's delivered.
 - A missing queue or topic fails when scheduling, as it does for an immediate send.
-- **Size limit:** a scheduled message can be at most 1 MB, because `ScheduleMessageAsync` can't schedule anything larger. This only matters on the Premium tier, where immediate messages can be bigger. Keep scheduled messages small: carry IDs, and keep large data in storage that the message points to.
+- **Size limit:** a message's body is capped by the tier — 256 KB on Standard, 100 MB on Premium — and a scheduled message can be at most 1 MB, because `ScheduleMessageAsync` can't schedule anything larger. This only matters on the Premium tier, where immediate messages can be bigger. Keep scheduled messages small: carry IDs, and keep large data in storage that the message points to.
 - **ID:** the `ScheduledMessage.Id` is the message's Service Bus sequence number. It only means something on the queue or topic that scheduled it, which is where cancelling sends it.
 - **Withdrawing:** `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` cancel by sequence number and return `true`. They return `false` if Service Bus no longer has the message (already enqueued or already cancelled), or if the ID isn't a sequence number. Service Bus warns that a cancel arriving while the message is being enqueued may not stop it, so handlers should still check that their work is needed. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
 
@@ -155,13 +155,19 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 ```
 
 - **Processing:** each queue or subscription gets a `ServiceBusProcessor`, started and stopped by a hosted service, with `MaxConcurrentMessages` as its `MaxConcurrentCalls`. Messages are received in peek-lock mode and settled by Route66.
+- **Concurrency and ordering:** above 1, a queue's handlers run concurrently and its messages are no longer handled in order. The setting applies to every queue and subscription in the same `UseAzureServiceBus` call, and to each instance of the application separately. Prefetch is left at the client's default.
+- **Several instances** on one queue share it: each message goes to one of them. On a topic, each *subscription* gets a copy, so two instances sharing a subscription split its messages, while two instances with a subscription each both see every event.
 - **Handled:** the message is completed.
-- **Can never be handled:** the message is dead-lettered with the reason `Route66.Rejected` and the cause as its description. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
+- **Can never be handled:** the message is dead-lettered with the reason `Route66.Rejected` and the cause as its description. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read. If it carries a `ReplyTo`, a failure answer is sent there first, so a caller waiting on it fails at once instead of timing out.
 - **Already handled:** with [`RememberHandledMessages`](../../README.md#messages-delivered-more-than-once), a message this application has already handled is completed without running its handlers again.
-- **A handler throws:** the message is abandoned and delivered again. After the queue's or subscription's `MaxDeliveryCount`, Service Bus dead-letters it itself.
+- **A command's or event's handler throws:** the message is abandoned and delivered again, immediately and with no back-off, so a message that always fails spins at full rate until the queue's or subscription's `MaxDeliveryCount` is reached and Service Bus dead-letters it itself.
+- **A query's handler throws:** the failure goes back to the caller and the message is completed. It isn't delivered again: it has been answered.
+- **Anything else in the receive path throws** — including a failure to send a query's answer — and the message is abandoned, so a query whose answer couldn't be published is handled again on redelivery.
+- **The lock can lapse:** a handler that runs longer than the message's lock loses it, and completing then fails with `MessageLockLost`; the message is delivered again. Settling can fail for other reasons too, in which case the error is logged (event 3014) and the broker redelivers once the lock expires.
+- **Already handled** applies to commands and events only. A query is never skipped, even with `RememberHandledMessages` on, because the caller is waiting for an answer.
 - **Handlers:** a received command or query needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
 - **Queries:** answered to the query's `ReplyTo` queue, in the session its `ReplyToSessionId` names, then completed. A failing handler's error is sent back instead, and the query is completed: it has been answered. See [Queries](#queries).
-- **Hosting:** run the application on the .NET Generic Host or ASP.NET Core, whose hosted services start the processors.
+- **Hosting:** run the application on the .NET Generic Host or ASP.NET Core, whose hosted services start the processors. Without a host, resolve the `ServiceBusReceiveLoop` singletons and call `StartAsync`/`StopAsync` yourself, as the tests do.
 
 ## Queries
 
@@ -182,8 +188,13 @@ options.UseAzureServiceBus(connectionString, serviceBus => serviceBus.Receive<Ge
 - **Receiving answers:** a `ServiceBusSessionProcessor` limited to the instance's session, in `ReceiveAndDelete` mode, started on the first query and closed with the service provider.
 - **Lifetimes:** the query's time to live is `QueryTimeout`, so it isn't answered after nobody is waiting, and the answer gets the query's time to live too.
 - **Failures and timeouts:** `QueryAsync` throws `QueryFailedException` when the answering handler threw, and `QueryTimeoutException` when no answer came within `QueryTimeout`. See [Queries over brokers](../../README.md#queries-over-brokers).
+- **What an answer looks like** on the answer queue, for anyone debugging one: an ordinary CloudEvent whose `cloudEvents_type` is the query's type plus `.answered` or `.failed`, whose `cloudEvents_causationid` is the query's ID, and whose `SessionId` is the asking instance's. A failed answer's body is a `QueryFailure`: `ErrorType` and `Message`.
+- **Not retried:** a query is sent once, and an answer is sent once. An answer that arrives for a query that has stopped waiting is dropped. `EnsureCreated()` runs once at startup, and the answer receiver is started once per query — if its session is lost while the application runs, it isn't re-armed.
 - **Queues only:** a query is received from a queue, never from a topic subscription, where every subscription would answer.
-- **Several namespaces:** each `UseAzureServiceBus` call with query routes needs its own `AnswerQueue` on its namespace.
+- **Several namespaces:** the answer receiver is shared per connection string and queue name, so two `UseAzureServiceBus` calls against the same namespace can name the same `AnswerQueue` and share one session. A second *namespace* needs its own answer queue on it.
+- **Both sides share a namespace:** the answer is sent to the query's `ReplyTo` on the answering application's own namespace. An asker on one namespace querying an answerer on another never gets its answer; it times out.
+- **Several instances** share the answer queue, each receiving its own session under an ID generated when it first queries. After a restart an instance takes a new session, so answers to queries it sent before are delivered into a session nobody is listening on and sit until they expire — which is at most `QueryTimeout`, since the answer inherits the query's time to live. In-flight queries are lost at a restart either way: the caller is gone.
+- **Shutdown:** the receive loops stop with the host and wait for the messages in hand, but the answer receiver is closed only when the container is disposed, so a `QueryAsync` in flight during shutdown ends in a timeout rather than a clean cancellation.
 
 ## Creating queues, topics and subscriptions
 
@@ -210,7 +221,7 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 - **When:** a hosted service creates them as the host starts, before any other hosted service, so before anything is received. If it fails, the host doesn't start. Without the Generic Host, call `await serviceProvider.EnsureServiceBusEntitiesCreatedAsync()`.
 - **Permissions:** the connection string needs the Manage claim.
 - **Settings:** new queues, topics and subscriptions get Service Bus's defaults, such as a `MaxDeliveryCount` of 10. Topics need the Standard tier or above.
-- **Subscription rules:** a new subscription only receives the types its routes receive. It doesn't get the default rule, which selects every message. Instead it gets one correlation filter rule per type, matching the `cloudEvents_type` application property. Other events published to the topic are never copied to it, so they aren't dead-lettered as types it doesn't receive. Each rule is named after the type name if that's a valid rule name (at most 50 letters, digits, `.`, `-` and `_`). Otherwise it's named after the end of the type name, followed by a hash.
+- **Subscription rules:** a new subscription only receives the types its routes receive. It doesn't get the default rule, which selects every message. Instead it gets one correlation filter rule per type, matching the `cloudEvents_type` application property. Other events published to the topic are never copied to it, so they aren't dead-lettered as types it doesn't receive. Each rule is named after the type name where that's a valid rule name: at most 50 letters, digits, `.`, `-` and `_`, beginning and ending with a letter or digit. Otherwise it keeps as much of the end of the name as fits, followed by `-` and eight hex characters of its hash; if nothing of the name survives, the rule is named `route66-<hash>`.
 - **What exists is left alone:** queues, topics and subscriptions that exist keep their settings and rules. One exception: a subscription whose rules are all type rules like these, as when `EnsureCreated()` created it, gets a rule for each type that's newly received from it. A subscription with the default rule, or with any rule of your own, is never changed.
 - **Removing a route** removes nothing. A type rule that's no longer needed stays, and messages of that type are dead-lettered as `Route66.Rejected`.
 - **Several instances** can start at once: an entity that another instance creates in the meantime counts as created.
@@ -235,7 +246,7 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 
 ## Connections and lifetime
 
-- **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. It's created when the router is first resolved, so a malformed connection string fails then, and it connects on the first send.
+- **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. A sending application creates it when the router is first resolved, so a malformed connection string fails then; an application that only receives creates it when the host starts the receive loops, and fails there instead. Either way it connects on first use.
 - **Senders:** one `ServiceBusSender` per route. Its identifier is the message type's class name, which shows up in Service Bus SDK logs. Answers go out through one sender per answer queue, identified as `answers`.
 - **Answer receivers:** one per answer queue, started on the first query.
 - **Disposal:** the DI container owns clients and senders, and closes them when the service provider is disposed, synchronously or asynchronously.
@@ -262,9 +273,12 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 | Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
 | The queue or topic name doesn't match `EntityPath` in the connection string | When the router is first resolved | `ArgumentException` from the Service Bus client |
 | The connection string can't be parsed | When the router is first resolved | `FormatException` from the Service Bus client |
-| A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
-| A received query has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No query handler registered for query type <FullName>` |
-| Receiving a query from a topic subscription | During `AddRoute66` | `InvalidOperationException`: `<FullName> is a query, which is received from a queue, not from a topic subscription.` |
+| A received command or query has no handler | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` (or `query`) |
+| It has more than one | During `AddRoute66` | `InvalidOperationException`: `Multiple command handlers registered for command type <FullName>. Exactly one handler is required.` (or `query`) |
+| Receiving a query from a topic subscription, in code | During `AddRoute66` | `InvalidOperationException`: `<FullName> is a query, which is received from a queue, not from a topic subscription.` |
+| The same, from configuration | During `AddRoute66` | `InvalidOperationException`: `<path> receives <FullName>, a query, which comes from a queue: give it a Queue, and no Topic.` |
+| `QueryTimeout` isn't positive, with query routes | During `AddRoute66` | `InvalidOperationException`: `QueryTimeout is <value>; it must be positive.` |
+| `Query<T>()` for a type that isn't an `IQuery<TResult>` | During `AddRoute66` | `InvalidOperationException`: `Query<T>() has to be a query, an IQuery<TResult>; <FullName> isn't.` |
 | Receiving a type that's no command, event or query | During `AddRoute66` | `InvalidOperationException`: `Only commands, events and queries can be received; <FullName> is none of them.` |
 | A query route without an `AnswerQueue` | During `AddRoute66` | `InvalidOperationException`: `<FullName> is sent as a query over Service Bus, which needs an AnswerQueue: …` |
 | No answer within `QueryTimeout` | From `QueryAsync` | `QueryTimeoutException`, a `TimeoutException` |

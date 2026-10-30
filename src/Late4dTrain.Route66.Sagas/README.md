@@ -81,10 +81,27 @@ A saga is a class implementing `ISagaHandler<TState, TMessage>` once for each me
 | `SagaKey` | The key this saga instance is found by |
 | `IsNew` | `true` when this message started the saga |
 | `Finish()` | The saga is done: its state is deleted once the step finishes |
+| `IsFinished` | Whether this step has called `Finish()` |
 | `Message`, `MessageId`, `CorrelationId`, `CausationId` | As on any handler's context |
 | `SendAsync`, `PublishAsync`, `ScheduleSendAsync`, `QueryAsync`, … | As on any handler's context; see [Consistency](#consistency) for when they happen |
 
-State is stored as JSON with System.Text.Json's default settings, so it needs a parameterless constructor and public settable properties.
+A saga is created per step, as a transient, so it has nowhere to keep anything between steps: that's what `State` is for. (Registering `TSaga` yourself with another lifetime wins, which defeats this — don't.)
+
+### State
+
+State is stored as JSON, serialized with System.Text.Json's **default** settings. That isn't the serializer you may have chosen for messages, and it can't be configured. `TState` needs a parameterless constructor — the type constraint requires one — and public settable properties.
+
+What that means as a saga's state changes over releases:
+
+| Change | What happens to a saga already running |
+|---|---|
+| A property added | It takes its `new TState()` value, not `null`, when the old JSON is read |
+| A property removed | Its stored value is dropped at the next save |
+| A property renamed | The old value is lost, silently; the new property takes its default |
+| A property's type changed | Reading throws, and the step fails |
+| An enum's numbers changed | Enums are stored as numbers, so the meaning of stored values changes |
+
+Matching is case-sensitive, and the state is serialized as the declared `TState`, so a derived state's extra properties are never written. For a long-running saga, treat its state like any other stored schema: add properties, don't rename or repurpose them, and give the saga an explicit `Named(…)` so the class can be moved.
 
 ## Registration
 
@@ -106,8 +123,9 @@ State is stored as JSON with System.Text.Json's default settings, so it needs a 
 | `ContinuesWith<TMessage>(message => key)` | `TMessage` continues a running saga. If none is running for its key, the message is logged and ignored. |
 | `Named(string)` | The saga's name in the store. Set it so that renaming the class doesn't orphan stored sagas. Defaults to the class's full name. |
 
-- **Keys:** a key can be any value. A `Guid`, number or date is stored in the invariant culture, and anything else by its `ToString()`. Each message type maps to a saga once.
-- **Requirements:** a saga needs at least one `StartsWith`, and its class must implement `ISagaHandler` for every message it maps.
+- **Keys:** a key can be any value. A `Guid`, number or date is stored in the invariant culture, and anything else by its `ToString()`. Each message type maps to a saga once. A mapping that returns `null` throws when the message arrives, so map to something every message of that type has.
+- **Requirements:** a saga needs at least one `StartsWith`, and its class must implement `ISagaHandler` for every message it maps. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
+- **Once each:** register a saga with `Add<TSaga, TState>()` once. Adding the same saga twice registers its handlers twice, which then fails as "multiple handlers" for any command it maps.
 - **Messages and handlers:** a saga can handle commands and events, but not queries. It handles them as their ordinary handler, so a command a saga maps can't also have an `ICommandHandler`. An event can still have other handlers, including other sagas.
 - **Routes:** the saga runs for its messages however they arrive, in-process or received from a broker. They still need routes.
 
@@ -122,15 +140,25 @@ State is stored as JSON with System.Text.Json's default settings, so it needs a 
 
 ## Consistency
 
-**Concurrent messages.** Two messages for the same saga can be handled at once, by parallel consumers or several instances. Every save is conditional on the version the step loaded. If another message saved first, the save fails with `SagaConflictException`, and the step runs again on the newer state, up to five times in all. The same happens when two starting messages race: the second runs again as a continuation of the saga the first one created. After five attempts the exception reaches the transport, which delivers the message again.
+**Concurrent messages.** Two messages for the same saga can be handled at once, by parallel consumers or several instances. Every save is conditional on the version the step loaded. If another message saved first, the save fails with `SagaConflictException`, and the step runs again on the newer state. The same happens when two starting messages race: the second runs again as a continuation of the saga the first one created.
+
+A step gets five attempts in all, and sending a previous step's leftover messages uses one of them, so a step that finds leftovers has four attempts left for conflicts. After the last one the `SagaConflictException` leaves the handler. What happens then depends on how the message arrived: a broker delivers it again, and in-process it reaches whoever called `SendAsync` or `PublishAsync`, because the saga is an ordinary handler there and nothing redelivers it.
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
 **Sending after the save.** Once saved, the messages are sent and then cleared from the saga. If sending fails, the step still counts as done, and the message that triggered it isn't delivered again. The messages stay stored and go out either with the saga's next step, before it runs, or through the resender.
 
-**The resender.** A hosted service started by `UseSagas` looks for sagas whose messages have been unsent for longer than `UnsentMessageResendInterval`, every `UnsentMessageResendInterval`, and sends them. That covers a failed send and an application that stopped between saving and sending. Run the application on the .NET Generic Host or ASP.NET Core for it to run.
+**The resender.** A hosted service started by `UseSagas` looks for sagas whose messages have been unsent for longer than `UnsentMessageResendInterval`, and sends them. That covers a failed send and an application that stopped between saving and sending. Run the application on the .NET Generic Host or ASP.NET Core for it to run.
 
-**At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat.
+- **When it runs:** it waits one interval before its first sweep, then waits again after each one, so the gap between sweeps is the interval plus however long the sweep took.
+- **How much it takes:** 100 sagas per sweep, which isn't configurable. A backlog larger than that drains at 100 per interval.
+- **Which clock decides "unsent for longer than":** the store's. SQL Server and PostgreSQL stamp the row on the database server; MongoDB uses the clock of whichever application wrote it; Azure Tables uses the service's timestamp. With the first two, clock skew between application hosts doesn't matter; with MongoDB it does.
+
+**At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
+
+**Don't rename or move a message class while any are stored unsent.** A stored message keeps its .NET type name and assembly, and is resolved by that name when it's sent. If the type can no longer be found, the saga can never get past sending its leftovers: every later step fails first, and the resender logs a failure each sweep, forever. Before renaming or moving a message type, or retiring its assembly, let the stored messages drain — and remember that a saga waiting on a reminder may hold them for as long as that reminder.
+
+**If a step throws** — anything other than a conflict — nothing is saved: not the state, not the messages it sent, not the message's ID. The exception leaves the handler, so a broker delivers the message again and the whole step runs again from the state it had before.
 
 **What isn't held.** Scheduling, cancelling a scheduled message, and queries happen straight away. A step that runs again because of a conflict schedules its message again, so a reminder may arrive twice. Steps that handle reminders should check the state, as with any [scheduled message](../../README.md#cancelling-a-scheduled-message):
 
@@ -293,7 +321,7 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 **Metrics:**
 - **Conflicts:** `route66.saga.conflicts` counts steps run again because another message changed the saga first.
 - **Skipped messages:** `route66.saga.skipped_messages` counts messages skipped as already handled, or because no saga was running for them.
-- **Attributes:** both carry the saga's name. Its key isn't an attribute: keys would make too many distinct values.
+- **Attributes:** both carry the saga's name as `route66.saga.name`. `route66.saga.skipped_messages` also carries `route66.saga.skip_reason`, either `already_handled` or `not_running`. The saga's key isn't an attribute: keys would make too many distinct values.
 - **Spans:** a saga step runs inside its message's `handle` span. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
 ## Errors
@@ -308,6 +336,9 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 | A command handled by both a saga and an `ICommandHandler` | During `AddRoute66` | `Multiple command handlers registered for command type <FullName>. Exactly one handler is required.` |
 | Five saves in a row lost a race | When handling | `SagaConflictException` |
 | `EnsureCreated()` or `EnsureSagaStoreCreatedAsync()` for a store that doesn't implement `ISagaStoreSchema` | At startup | `InvalidOperationException`: `The saga store <Type> can't create its own schema: …` |
-| An Azure Table store's state, or its unsent messages, over 32,768 characters | When saving | `InvalidOperationException` |
+| A message gives no saga key | When handling | `InvalidOperationException`: `A message for <Saga> gave no saga key.` |
+| An Azure Table store's state, unsent messages or handled IDs over 32,768 characters | When saving | `InvalidOperationException` |
+| `HandledMessageIdsToKeep` below 1 | During `AddRoute66` | `ArgumentOutOfRangeException` |
+| `Named("")`, or whitespace | During `AddRoute66` | `ArgumentException` |
 
-All but the last are `InvalidOperationException`.
+All but the last three are `InvalidOperationException`; `SagaConflictException` carries the saga's `SagaName` and `SagaKey`.
