@@ -22,6 +22,7 @@ public class AzureTableSagaStateStore : ISagaStateStore
 
     private const string StateProperty = "State";
     private const string UnsentMessagesProperty = "UnsentMessages";
+    private const string HandledMessageIdsProperty = "HandledMessageIds";
 
     private readonly TableClient _table;
 
@@ -41,7 +42,7 @@ public class AzureTableSagaStateStore : ISagaStateStore
         var saga = await _table.GetEntityIfExistsAsync<TableEntity>(Escape(sagaName), Escape(sagaKey), cancellationToken: cancellationToken);
 
         return saga.HasValue && saga.Value is { } entity
-            ? new StoredSagaState(entity.GetString(StateProperty), entity.GetString(UnsentMessagesProperty), entity.ETag.ToString())
+            ? new StoredSagaState(entity.GetString(StateProperty), entity.GetString(UnsentMessagesProperty), entity.GetString(HandledMessageIdsProperty), entity.ETag.ToString())
             : null;
     }
 
@@ -116,6 +117,7 @@ public class AzureTableSagaStateStore : ISagaStateStore
     {
         EnsureFits(sagaName, "Its state", record.State);
         EnsureFits(sagaName, "Its unsent messages", record.UnsentMessages);
+        EnsureFits(sagaName, "Its handled message IDs", record.HandledMessageIds);
 
         var entity = new TableEntity(Escape(sagaName), Escape(sagaKey)) { ["HasUnsentMessages"] = record.UnsentMessages is not null };
         if (record.State is not null)
@@ -126,6 +128,11 @@ public class AzureTableSagaStateStore : ISagaStateStore
         if (record.UnsentMessages is not null)
         {
             entity[UnsentMessagesProperty] = record.UnsentMessages;
+        }
+
+        if (record.HandledMessageIds is not null)
+        {
+            entity[HandledMessageIdsProperty] = record.HandledMessageIds;
         }
 
         return entity;

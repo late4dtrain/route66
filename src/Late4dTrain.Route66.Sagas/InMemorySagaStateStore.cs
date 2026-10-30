@@ -18,7 +18,7 @@ public class InMemorySagaStateStore : ISagaStateStore
         lock (_sagas)
         {
             return Task.FromResult(_sagas.TryGetValue((sagaName, sagaKey), out var saga)
-                ? new StoredSagaState(saga.Record.State, saga.Record.UnsentMessages, VersionText(saga.Version))
+                ? new StoredSagaState(saga.Record.State, saga.Record.UnsentMessages, saga.Record.HandledMessageIds, VersionText(saga.Version))
                 : null);
         }
     }

@@ -329,7 +329,7 @@ What happens to each message:
 | Can never be handled: not a CloudEvent, an unknown type, a different content type, or data that can't be read | Dead-lettered, reason `Route66.Rejected`, with the cause as its description | Rejected without requeue: dead-lettered if the queue has a dead-letter exchange, dropped otherwise |
 | A handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
 
-A message that fails partway can be handled again, so handlers should be safe to run twice for the same message; Route66 will help with that in a later version.
+A broker can deliver a message more than once, under the same message ID. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#consistency) recognise and skip a message they have already handled. Ordinary handlers run again, so make them safe to repeat, for example by recording `context.MessageId` with the change they make.
 
 ---
 

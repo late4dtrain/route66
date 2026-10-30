@@ -8,8 +8,8 @@ using Microsoft.Data.SqlClient;
 
 namespace Late4dTrain.Route66.Sagas.SqlServer;
 
-// Keeps saga records in one SQL Server table, one row per saga: the state and the unsent messages in one row, so they are
-// written together, with a version counter that every update and delete checks.
+// Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
+// in one row, so they are written together, with a version counter that every update and delete checks.
 public class SqlServerSagaStateStore : ISagaStateStore
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
@@ -42,6 +42,7 @@ CREATE TABLE {table} (
     [SagaKey] NVARCHAR({SagaKeyLength}) NOT NULL,
     [State] NVARCHAR(MAX) NULL,
     [UnsentMessages] NVARCHAR(MAX) NULL,
+    [HandledMessageIds] NVARCHAR(MAX) NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
@@ -54,14 +55,15 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [Version] FROM {_table} WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey", sagaName, sagaKey);
+        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version] FROM {_table} WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey", sagaName, sagaKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         return await reader.ReadAsync(cancellationToken)
             ? new StoredSagaState(
                 reader.IsDBNull(0) ? null : reader.GetString(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
-                VersionText(reader.GetInt64(2)))
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                VersionText(reader.GetInt64(3)))
             : null;
     }
 
@@ -70,7 +72,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"INSERT INTO {_table} ([SagaName], [SagaKey], [State], [UnsentMessages], [Version], [CreatedAt], [UpdatedAt]) VALUES (@SagaName, @SagaKey, @State, @UnsentMessages, 1, SYSUTCDATETIME(), SYSUTCDATETIME())",
+            $"INSERT INTO {_table} ([SagaName], [SagaKey], [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt]) VALUES (@SagaName, @SagaKey, @State, @UnsentMessages, @HandledMessageIds, 1, SYSUTCDATETIME(), SYSUTCDATETIME())",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -93,7 +95,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey AND [Version] = @Version",
+            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [HandledMessageIds] = @HandledMessageIds, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey AND [Version] = @Version",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -157,6 +159,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
     {
         command.Parameters.Add("@State", SqlDbType.NVarChar, -1).Value = (object?)record.State ?? DBNull.Value;
         command.Parameters.Add("@UnsentMessages", SqlDbType.NVarChar, -1).Value = (object?)record.UnsentMessages ?? DBNull.Value;
+        command.Parameters.Add("@HandledMessageIds", SqlDbType.NVarChar, -1).Value = (object?)record.HandledMessageIds ?? DBNull.Value;
     }
 
     private static string VersionText(long version)

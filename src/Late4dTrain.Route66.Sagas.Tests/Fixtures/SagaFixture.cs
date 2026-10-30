@@ -6,6 +6,8 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -37,6 +39,11 @@ public class SagaFixture
         Build(new RacingSagaStateStore(new InMemorySagaStateStore(), RacingSagaStateStore.Race.Insert));
     }
 
+    public void GivenTheCheckoutSagaRememberingOnlyTheLastTwoMessages()
+    {
+        Build(new InMemorySagaStateStore(), handledMessageIdsToKeep: 2);
+    }
+
     public void GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime()
     {
         _recorder.OrderCancelledFailuresToGo = 1;
@@ -63,6 +70,25 @@ public class SagaFixture
         Router.PublishAsync(new PaymentReceived(_orderId)).GetAwaiter().GetResult();
         _paymentMessageId = _recorder.PaymentMessageId;
         _paymentCorrelationId = _recorder.PaymentCorrelationId;
+    }
+
+    // As a broker delivers a message again: the same message ID both times.
+    public void WhenOrderPlacedIsDeliveredTwice()
+    {
+        var delivery = new MessageMetadata("order-placed-delivery", "conversation", null);
+        HandlerRunner.RunEventHandlersAsync(new OrderPlaced(_orderId, 42m), delivery).GetAwaiter().GetResult();
+        HandlerRunner.RunEventHandlersAsync(new OrderPlaced(_orderId, 42m), delivery).GetAwaiter().GetResult();
+    }
+
+    public void AndCancelOrderIsDeliveredTwice()
+    {
+        AndCancelOrderIsDeliveredWithId("cancel-order-delivery");
+        AndCancelOrderIsDeliveredWithId("cancel-order-delivery");
+    }
+
+    public void AndCancelOrderIsDeliveredWithId(string messageId)
+    {
+        HandlerRunner.RunCommandHandlerAsync(new CancelOrder(_orderId), new MessageMetadata(messageId, "conversation", null)).GetAwaiter().GetResult();
     }
 
     public void WhenPaymentIsReceivedForAnOrderThatWasNeverPlaced()
@@ -186,6 +212,8 @@ public class SagaFixture
 
     private IRouter Router => _serviceProvider!.GetRequiredService<IRouter>();
 
+    private HandlerRunner HandlerRunner => _serviceProvider!.GetRequiredService<HandlerRunner>();
+
     private CheckoutState? StoredState()
     {
         var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
@@ -194,7 +222,7 @@ public class SagaFixture
     }
 
     // The saga is registered after the in-process routes on purpose: handler checks run once AddRoute66 has finished.
-    private void Build(ISagaStateStore store)
+    private void Build(ISagaStateStore store, int handledMessageIdsToKeep = 100)
     {
         _store = store;
         var services = new ServiceCollection();
@@ -217,6 +245,7 @@ public class SagaFixture
             route66Options.UseSagas(sagas =>
             {
                 sagas.UseInMemoryStore();
+                sagas.HandledMessageIdsToKeep = handledMessageIdsToKeep;
                 sagas.Add<CheckoutSaga, CheckoutState>()
                     .Named(SagaName)
                     .StartsWith<OrderPlaced>(message => message.OrderId)
@@ -390,7 +419,7 @@ public class SagaFixture
         {
             if (_race == Race.Insert && Interlocked.Exchange(ref _raced, 1) == 0)
             {
-                await _store.InsertAsync(sagaName, sagaKey, new SagaRecord(record.State, null), cancellationToken);
+                await _store.InsertAsync(sagaName, sagaKey, new SagaRecord(record.State, null, AnotherMessageHandled(null)), cancellationToken);
             }
 
             return await _store.InsertAsync(sagaName, sagaKey, record, cancellationToken);
@@ -400,13 +429,22 @@ public class SagaFixture
         {
             if (_race == Race.Update && record.State is not null && Interlocked.Exchange(ref _raced, 1) == 0)
             {
+                var current = await _store.FindAsync(sagaName, sagaKey, cancellationToken);
                 var competing = JsonNode.Parse(record.State)!;
                 competing["Status"] = "awaiting payment";
                 competing["Note"] = "changed by another message";
-                await _store.UpdateAsync(sagaName, sagaKey, new SagaRecord(competing.ToJsonString(), null), version, cancellationToken);
+                await _store.UpdateAsync(sagaName, sagaKey, new SagaRecord(competing.ToJsonString(), null, AnotherMessageHandled(current?.HandledMessageIds)), version, cancellationToken);
             }
 
             return await _store.UpdateAsync(sagaName, sagaKey, record, version, cancellationToken);
+        }
+
+        // The competing write comes from a different message, so it records that message's ID, not the one being handled.
+        private static string AnotherMessageHandled(string? handledMessageIds)
+        {
+            var ids = handledMessageIds is null ? new List<string>() : JsonSerializer.Deserialize<List<string>>(handledMessageIds)!;
+            ids.Add("another-message");
+            return JsonSerializer.Serialize(ids);
         }
 
         public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)

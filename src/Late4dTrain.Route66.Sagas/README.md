@@ -96,6 +96,7 @@ State is stored as JSON with System.Text.Json's default settings, so it needs a 
 | `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
 | `UseStore<TStore>()`, `UseStore(serviceProvider => store)` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
 | `UnsentMessageResendInterval` | How often the resender looks for messages sagas stored but couldn't send, and how long such messages wait before it sends them. Default: 30 seconds. See [Consistency](#consistency). |
+| `HandledMessageIdsToKeep` | How many of the messages a saga handled most recently it remembers by ID, to skip one delivered again. Default: 100. See [Consistency](#consistency). |
 | `Add<TSaga, TState>()` | Registers a saga and returns its `SagaRegistration` |
 
 | `SagaRegistration<TSaga, TState>` member | What it does |
@@ -112,10 +113,11 @@ State is stored as JSON with System.Text.Json's default settings, so it needs a 
 ## How a step runs
 
 1. **Finding the saga:** the message's key is taken by its mapping, and the saga is looked up by its name and that key. If an earlier step's messages are still stored unsent, they go out first, so the saga's messages keep their order.
-2. **No saga is running:** a `StartsWith` message begins one with a new `TState`. A `ContinuesWith` message is logged and ignored.
-3. The step runs.
-4. **Saving:** the state is saved together with the commands and events the step sent or published, in one write. A new saga is inserted, an existing one updated. When the step called `Finish()`, only its unsent messages remain, and with none it is deleted. A saga that starts and finishes in one step without sending anything is never stored.
-5. **Sending:** the stored messages go out, then they are cleared from the saga, and a finished saga is deleted.
+2. **Already handled:** if the saga remembers the message's ID, the message was delivered again, and it is logged and skipped.
+3. **No saga is running:** a `StartsWith` message begins one with a new `TState`. A `ContinuesWith` message is logged and ignored.
+4. The step runs.
+5. **Saving:** the state is saved together with the commands and events the step sent or published, and the message's ID, in one write. A new saga is inserted, an existing one updated. When the step called `Finish()`, only its unsent messages remain, and with none it is deleted. A saga that starts and finishes in one step without sending anything is never stored.
+6. **Sending:** the stored messages go out, then they are cleared from the saga, and a finished saga is deleted.
 
 ## Consistency
 
@@ -142,7 +144,13 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 }
 ```
 
-**Not covered yet.** Brokers can deliver a message more than once, and the outbox can send one more than once, so a step that already succeeded can run again for the same message. Make steps safe to repeat until duplicate detection is added.
+**Duplicates are skipped.** A broker can deliver a message more than once, and the resender can send one more than once, always under the same message ID. Each saga remembers the IDs of the last `HandledMessageIdsToKeep` messages it handled, stored in the same write as its state. A message it remembers is logged and skipped, so its step runs once.
+
+What duplicate detection doesn't cover:
+- **Ordinary handlers:** only sagas remember message IDs. An `ICommandHandler` or `IEventHandler` that a broker delivers to twice runs twice, so make those idempotent, for example by recording `context.MessageId` with the change it makes.
+- **After a saga finishes:** its record is deleted, IDs included. A duplicate of its starting message that arrives later starts it again. Starting messages are usually the first of a process, so this is rare. Where it matters, end the saga by marking its state as done instead of calling `Finish()`, and ignore later messages in that state.
+- **An older message:** one delivered again after the saga has handled `HandledMessageIdsToKeep` newer ones runs again.
+- **Different IDs:** two separate sends of an equal message are two messages, and both run.
 
 ## Stores
 
@@ -181,6 +189,7 @@ CREATE TABLE [dbo].[Route66Sagas] (
     [SagaKey] NVARCHAR(250) NOT NULL,
     [State] NVARCHAR(MAX) NULL,
     [UnsentMessages] NVARCHAR(MAX) NULL,
+    [HandledMessageIds] NVARCHAR(MAX) NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
@@ -199,7 +208,7 @@ Each store's guide covers its limits in detail. In short:
 | [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md#limits) | 200 characters | 250 characters | 2 GB (`NVARCHAR(MAX)`) | Name and key limits keep the primary key within SQL Server's 900-byte limit |
 | [PostgreSQL](../Late4dTrain.Route66.Sagas.PostgreSql/README.md#limits) | 200 characters | 250 characters | About 255 MB (`jsonb`) | `jsonb` reformats the JSON text; the values are unchanged |
 | [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md#limits) | Any | Any | 16 MB per document | State is stored as JSON text, so it can't be queried field by field |
-| [Azure Table Storage](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits) | About 1 KiB, escaped | About 1 KiB, escaped | 32,768 characters, and the same again for a step's unsent messages | Larger states throw `InvalidOperationException` before anything is sent; names and keys are URI-escaped |
+| [Azure Table Storage](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits) | About 1 KiB, escaped | About 1 KiB, escaped | 32,768 characters, and the same again for a step's unsent messages and for the handled message IDs | Larger states throw `InvalidOperationException` before anything is sent; names and keys are URI-escaped |
 
 A saga's state should stay small anyway: it is read and written on every step. Keep references to large data, not the data itself.
 
@@ -207,7 +216,7 @@ The stores open a connection per operation and rely on each driver's connection 
 
 ### Writing a store
 
-`ISagaStateStore` keeps each saga's `SagaRecord` under its name and key, with an opaque version token. The record holds the state and the unsent messages, both JSON, and either may be `null`; the store writes them together:
+`ISagaStateStore` keeps each saga's `SagaRecord` under its name and key, with an opaque version token. The record holds the state, the unsent messages and the handled message IDs, all JSON, any of them `null`; the store writes them together:
 
 | Method | Must |
 |---|---|

@@ -124,4 +124,42 @@ public class SagaTests
             .And(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void ContinuesWith_WhenTheSameMessageIsDeliveredTwice_RunsTheStepOnce(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndCancelOrderIsDeliveredTwice())
+            .Then(_ => fixture.ThenTheCancelStepShouldHaveRun(times: 1))
+            .And(_ => fixture.ThenOrderCancelledShouldHaveBeenPublishedOnce())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void StartsWith_WhenTheStartingMessageIsDeliveredTwice_StartsTheSagaOnce(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenOrderPlacedIsDeliveredTwice())
+            .Then(_ => fixture.ThenTheStepShouldHaveSeenANewSaga())
+            .And(_ => fixture.ThenTheStoredStateShouldBe(total: 42m, status: "awaiting payment"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void HandledMessageIdsToKeep_ForgetsOlderMessages_SoOneDeliveredAgainLaterRunsAgain(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaRememberingOnlyTheLastTwoMessages())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndCancelOrderIsDeliveredWithId("first"))
+            .And(_ => fixture.AndCancelOrderIsDeliveredWithId("second"))
+            .And(_ => fixture.AndCancelOrderIsDeliveredWithId("third"))
+            .And(_ => fixture.AndCancelOrderIsDeliveredWithId("second"))
+            .And(_ => fixture.AndCancelOrderIsDeliveredWithId("first"))
+            .Then(_ => fixture.ThenTheCancelStepShouldHaveRun(times: 4))
+            .BDDfy();
+    }
 }

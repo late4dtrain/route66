@@ -8,6 +8,7 @@ public abstract class SagaStateStoreContractFixture
 {
     private const string SagaName = "Late4dTrain.Checkout";
     private const string UnsentMessages = """[{"Kind":"event","MessageId":"m-1"}]""";
+    private const string HandledMessageIds = """["m-0","m-1"]""";
 
     private readonly string _sagaKey = Guid.NewGuid().ToString();
     private readonly string _otherSagaKey = Guid.NewGuid().ToString();
@@ -36,15 +37,15 @@ public abstract class SagaStateStoreContractFixture
     public void GivenTheSagaIsStoredWith(string state)
     {
         GivenAnEmptyStore();
-        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null)).GetAwaiter().GetResult();
         _loaded = Find(_sagaKey);
     }
 
     public void GivenOneSagaWithUnsentMessagesAndOneWithout()
     {
         GivenAnEmptyStore();
-        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", UnsentMessages)).GetAwaiter().GetResult();
-        Store.InsertAsync(SagaName, _otherSagaKey, new SagaRecord("""{"Step":1}""", null)).GetAwaiter().GetResult();
+        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", UnsentMessages, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(SagaName, _otherSagaKey, new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
     }
 
     public void WhenFindingTheSaga()
@@ -64,34 +65,39 @@ public abstract class SagaStateStoreContractFixture
 
     public void WhenInsertingTheSagaWith(string state)
     {
-        _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null)).GetAwaiter().GetResult();
+        _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null)).GetAwaiter().GetResult();
+    }
+
+    public void WhenUpdatingTheLoadedSagaWithAllThreeParts()
+    {
+        Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":2}""", UnsentMessages, HandledMessageIds), _loaded!.Version).GetAwaiter().GetResult();
     }
 
     public void WhenInsertingAFinishedSagaWithUnsentMessages()
     {
-        _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(null, UnsentMessages)).GetAwaiter().GetResult();
+        _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(null, UnsentMessages, null)).GetAwaiter().GetResult();
     }
 
     public void WhenInsertingTheSagaAgainWith(string state)
     {
         var store = Store;
-        _action = () => store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null));
+        _action = () => store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null));
     }
 
     public void WhenUpdatingTheLoadedSagaTo(string state)
     {
-        _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null), _loaded!.Version).GetAwaiter().GetResult();
+        _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), _loaded!.Version).GetAwaiter().GetResult();
     }
 
     public void AndUpdatingItAgainWithTheVersionTheUpdateReturned(string state)
     {
-        _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null), _returnedVersion!).GetAwaiter().GetResult();
+        _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), _returnedVersion!).GetAwaiter().GetResult();
     }
 
     public void WhenAnotherMessageUpdatesItFirstTo(string state)
     {
         var current = Find(_sagaKey)!;
-        Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null), current.Version).GetAwaiter().GetResult();
+        Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), current.Version).GetAwaiter().GetResult();
     }
 
     public void WhenAnotherMessageDeletesItFirst()
@@ -104,7 +110,7 @@ public abstract class SagaStateStoreContractFixture
     {
         var store = Store;
         var loaded = _loaded!;
-        _action = () => store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null), loaded.Version);
+        _action = () => store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), loaded.Version);
     }
 
     public void WhenDeletingTheLoadedSaga()
@@ -167,6 +173,16 @@ public abstract class SagaStateStoreContractFixture
         found.Should().NotBeNull();
         found!.State.Should().BeNull();
         ShouldBeTheSameJson(found.UnsentMessages, UnsentMessages);
+    }
+
+    public void ThenAllThreePartsShouldReadBack()
+    {
+        var found = Find(_sagaKey);
+
+        found.Should().NotBeNull();
+        ShouldBeTheSameJson(found!.State, """{"Step":2}""");
+        ShouldBeTheSameJson(found.UnsentMessages, UnsentMessages);
+        ShouldBeTheSameJson(found.HandledMessageIds, HandledMessageIds);
     }
 
     public void ThenOnlyTheSagaWithUnsentMessagesShouldBeFound()

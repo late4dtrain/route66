@@ -154,6 +154,18 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void UpdateAsync_WithStateUnsentMessagesAndHandledMessageIds_ReadsAllThreeBack(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .When(_ => fixture.WhenUpdatingTheLoadedSagaWithAllThreeParts())
+            .Then(_ => fixture.ThenAllThreePartsShouldReadBack())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void InsertAsync_ForAFinishedSagaWithUnsentMessages_StoresThemWithoutState(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

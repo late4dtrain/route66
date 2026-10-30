@@ -19,6 +19,13 @@ public static class SagaRoute66BuilderExtensions
         var options = new Route66SagaOptions(builder.Services);
         configureOptions(options);
 
+        if (options.HandledMessageIdsToKeep < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options.HandledMessageIdsToKeep), options.HandledMessageIdsToKeep, "A saga has to remember at least the last message it handled.");
+        }
+
+        builder.Services.TryAddSingleton(new SagaSettings(options.HandledMessageIdsToKeep));
+
         // Sends what sagas stored but couldn't send, while the host runs.
         var resendInterval = options.UnsentMessageResendInterval;
         builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(

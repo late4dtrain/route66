@@ -1,6 +1,6 @@
 # Route66 SQL Server saga store
 
-Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a SQL Server table: one row per saga, keyed by saga name and saga key. The state and the messages a step sent but hasn't sent yet are JSON columns in the same row, so they are written together: a transactional outbox without a separate table. Every update and delete checks a version counter, so two messages for the same saga can't overwrite each other.
+Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a SQL Server table: one row per saga, keyed by saga name and saga key. The state and the messages a step sent but hasn't sent yet, and the IDs of the messages it handled recently, are JSON columns in the same row, so they are written together: a transactional outbox without a separate table. Every update and delete checks a version counter, so two messages for the same saga can't overwrite each other.
 
 Built on `Microsoft.Data.SqlClient` 5.2, the newest line that still supports .NET Standard 2.1.
 
@@ -34,6 +34,7 @@ CREATE TABLE [dbo].[Route66Sagas] (
     [SagaKey] NVARCHAR(250) NOT NULL,
     [State] NVARCHAR(MAX) NULL,           -- NULL once the saga has finished but its last messages are unsent
     [UnsentMessages] NVARCHAR(MAX) NULL,  -- NULL when there is nothing to send
+    [HandledMessageIds] NVARCHAR(MAX) NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,

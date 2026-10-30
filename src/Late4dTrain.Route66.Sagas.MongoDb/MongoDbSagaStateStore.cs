@@ -9,8 +9,8 @@ using MongoDB.Driver;
 
 namespace Late4dTrain.Route66.Sagas.MongoDb;
 
-// Keeps saga records in one MongoDB collection, one document per saga, so the state and the unsent messages are written
-// together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
+// Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
+// message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
 public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
 {
@@ -29,7 +29,11 @@ public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
 
         return saga is null
             ? null
-            : new StoredSagaState(StringOrNull(saga, "state"), StringOrNull(saga, "unsentMessages"), VersionText(saga["version"].ToInt64()));
+            : new StoredSagaState(
+                StringOrNull(saga, "state"),
+                StringOrNull(saga, "unsentMessages"),
+                StringOrNull(saga, "handledMessageIds"),
+                VersionText(saga["version"].ToInt64()));
     }
 
     public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
@@ -40,6 +44,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
             ["_id"] = Id(sagaName, sagaKey),
             ["state"] = (BsonValue?)record.State ?? BsonNull.Value,
             ["unsentMessages"] = (BsonValue?)record.UnsentMessages ?? BsonNull.Value,
+            ["handledMessageIds"] = (BsonValue?)record.HandledMessageIds ?? BsonNull.Value,
             ["version"] = 1L,
             ["createdAt"] = now,
             ["updatedAt"] = now
@@ -63,6 +68,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
         var update = Builders<BsonDocument>.Update
             .Set("state", (BsonValue?)record.State ?? BsonNull.Value)
             .Set("unsentMessages", (BsonValue?)record.UnsentMessages ?? BsonNull.Value)
+            .Set("handledMessageIds", (BsonValue?)record.HandledMessageIds ?? BsonNull.Value)
             .Inc("version", 1L)
             .Set("updatedAt", DateTime.UtcNow);
         var result = await _sagas.UpdateOneAsync(ByIdAndVersion(sagaName, sagaKey, expectedVersion), update, cancellationToken: cancellationToken);

@@ -21,6 +21,9 @@ public class Route66SagaOptions
     // sends them.
     public TimeSpan UnsentMessageResendInterval { get; set; } = TimeSpan.FromSeconds(30);
 
+    // How many of the messages a saga handled most recently it remembers by ID, to skip one that is delivered again.
+    public int HandledMessageIdsToKeep { get; set; } = 100;
+
     // For tests and local development: state is lost when the application stops and isn't shared between its instances.
     public void UseInMemoryStore()
     {

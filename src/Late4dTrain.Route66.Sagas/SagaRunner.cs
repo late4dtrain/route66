@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,9 +13,10 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Runs one saga step:
 // 1. find the saga by the message's key, and first send anything an earlier step left unsent;
-// 2. start the saga or load its state, and run the step;
-// 3. save the state together with the messages the step sent, in one write (a transactional outbox);
-// 4. send those messages, then clear them.
+// 2. skip a message the saga already handled: a broker can deliver one again, and a resent message keeps its ID;
+// 3. start the saga or load its state, and run the step;
+// 4. save the state, the messages the step sent, and the message's ID, in one write (a transactional outbox);
+// 5. send those messages, then clear them.
 // If another message for the same saga saved first, the step runs again on the newer state. Once step 3 has succeeded the
 // step is done: a failure in step 4 is logged, and the messages go out with the saga's next step or the resender.
 internal static class SagaRunner
@@ -25,6 +28,7 @@ internal static class SagaRunner
         SagaDefinition<TSaga, TState> definition,
         ISagaStateStore store,
         IRouter router,
+        SagaSettings settings,
         ILogger logger,
         IMessageContext<TMessage> context,
         CancellationToken cancellationToken)
@@ -46,6 +50,17 @@ internal static class SagaRunner
                 continue;
             }
 
+            var handledMessageIds = stored?.HandledMessageIds is null
+                ? new List<string>()
+                : JsonSerializer.Deserialize<List<string>>(stored.HandledMessageIds) ?? new List<string>();
+            if (handledMessageIds.Contains(context.MessageId))
+            {
+                logger.LogInformation(
+                    "Ignoring {MessageType} {MessageId}: the {SagaName} saga with key {SagaKey} has already handled it.",
+                    typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
+                return;
+            }
+
             if (stored is null && !mapping.Starts)
             {
                 logger.LogInformation(
@@ -60,7 +75,8 @@ internal static class SagaRunner
 
             var record = new SagaRecord(
                 sagaContext.IsFinished ? null : JsonSerializer.Serialize(sagaContext.State),
-                UnsentMessages.Serialize(sagaContext.HeldMessages));
+                UnsentMessages.Serialize(sagaContext.HeldMessages),
+                JsonSerializer.Serialize(Remember(handledMessageIds, context.MessageId, settings.HandledMessageIdsToKeep)));
             string? savedVersion;
             try
             {
@@ -78,7 +94,7 @@ internal static class SagaRunner
             {
                 try
                 {
-                    var saved = new StoredSagaState(record.State, record.UnsentMessages, savedVersion);
+                    var saved = new StoredSagaState(record.State, record.UnsentMessages, record.HandledMessageIds, savedVersion);
                     await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, saved, cancellationToken);
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
@@ -92,6 +108,14 @@ internal static class SagaRunner
 
             return;
         }
+    }
+
+    // The most recent IDs, newest last.
+    private static IEnumerable<string> Remember(List<string> handledMessageIds, string messageId, int keep)
+    {
+        handledMessageIds.Add(messageId);
+
+        return handledMessageIds.Skip(Math.Max(0, handledMessageIds.Count - keep));
     }
 
     // Returns the saga's new version, or null when nothing is left to store: a finished saga with nothing to send.

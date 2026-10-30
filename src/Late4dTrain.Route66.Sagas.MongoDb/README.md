@@ -1,6 +1,6 @@
 # Route66 MongoDB saga store
 
-Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a MongoDB collection: one document per saga, whose `_id` is the saga's name and key, so MongoDB itself keeps them unique without an index. The state and the messages a step sent but hasn't sent yet are fields of the same document, so a single-document write saves them together: a transactional outbox without multi-document transactions. Every update and delete checks a `version` field, so two messages for the same saga can't overwrite each other.
+Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a MongoDB collection: one document per saga, whose `_id` is the saga's name and key, so MongoDB itself keeps them unique without an index. The state, the messages a step sent but hasn't sent yet, and the IDs of the messages it handled recently are fields of the same document, so a single-document write saves them together: a transactional outbox without multi-document transactions. Every update and delete checks a `version` field, so two messages for the same saga can't overwrite each other.
 
 Built on `MongoDB.Driver` 3.13, which supports .NET Standard 2.1.
 
@@ -31,6 +31,7 @@ A saga's document:
   "_id": { "sagaName": "late4dtrain.checkout", "sagaKey": "4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10" },
   "state": "{\"Total\":42,\"Status\":\"awaiting payment\"}",
   "unsentMessages": null,
+  "handledMessageIds": "[\"8f0c…\",\"2b7e…\"]",
   "version": 2,
   "createdAt": ISODate("…"),
   "updatedAt": ISODate("…")

@@ -74,7 +74,7 @@ internal static class UnsentMessages
             }
             else
             {
-                await store.UpdateAsync(sagaName, sagaKey, new SagaRecord(stored.State, null), stored.Version, cancellationToken);
+                await store.UpdateAsync(sagaName, sagaKey, new SagaRecord(stored.State, null, stored.HandledMessageIds), stored.Version, cancellationToken);
             }
         }
         catch (SagaConflictException)
