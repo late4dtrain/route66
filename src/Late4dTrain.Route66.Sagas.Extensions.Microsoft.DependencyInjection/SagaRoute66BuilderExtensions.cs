@@ -1,6 +1,12 @@
 using System;
 using System.Linq;
+using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -12,6 +18,19 @@ public static class SagaRoute66BuilderExtensions
     {
         var options = new Route66SagaOptions(builder.Services);
         configureOptions(options);
+
+        // Sends what sagas stored but couldn't send, while the host runs.
+        var resendInterval = options.UnsentMessageResendInterval;
+        builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(
+            serviceProvider.GetRequiredService<ISagaStateStore>(),
+            serviceProvider.GetRequiredService<IRouter>(),
+            serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResender>() ?? (ILogger)NullLogger.Instance,
+            resendInterval));
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SagaUnsentMessageResendService>(serviceProvider => new SagaUnsentMessageResendService(
+            serviceProvider.GetRequiredService<SagaUnsentMessageResender>(),
+            serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResendService>() ?? (ILogger)NullLogger.Instance)));
 
         builder.AddRegistrationCheck(() =>
         {

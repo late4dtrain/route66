@@ -7,6 +7,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -36,6 +37,12 @@ public class SagaFixture
         Build(new RacingSagaStateStore(new InMemorySagaStateStore(), RacingSagaStateStore.Race.Insert));
     }
 
+    public void GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime()
+    {
+        _recorder.OrderCancelledFailuresToGo = 1;
+        Build(new InMemorySagaStateStore());
+    }
+
     public void WhenAnOrderIsPlacedFor(decimal total)
     {
         Router.PublishAsync(new OrderPlaced(_orderId, total)).GetAwaiter().GetResult();
@@ -63,6 +70,13 @@ public class SagaFixture
         AndPaymentIsReceived();
     }
 
+    // Looks for every unsent message, however recent; a moment's pause makes sure the step's write is older than now.
+    public void AndTheResenderRuns()
+    {
+        Thread.Sleep(50);
+        new SagaUnsentMessageResender(_store!, Router, TimeProvider.System, NullLogger.Instance, TimeSpan.Zero).ResendAsync().GetAwaiter().GetResult();
+    }
+
     public void ThenTheStoredStateShouldBe(decimal total, string status)
     {
         var state = StoredState();
@@ -82,14 +96,49 @@ public class SagaFixture
         _recorder.PlaceOrderSawNewSaga.Should().Equal(true, false);
     }
 
+    // Nothing at all: not even a finished saga still waiting to send its last messages.
     public void ThenTheSagaShouldNoLongerBeStored()
     {
-        StoredState().Should().BeNull();
+        _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult().Should().BeNull();
     }
 
-    public void ThenOrderConfirmedShouldHaveBeenPublishedOnceTheSagaWasAlreadyDeleted()
+    // When the event went out, the finished saga (no state) was already stored with the event as its unsent message.
+    public void ThenOrderConfirmedShouldHaveGoneOutOnlyOnceStoredWithTheFinishedSaga()
     {
-        _recorder.OrderConfirmed.Should().ContainSingle().Which.SagaWasStillStored.Should().BeFalse();
+        var confirmed = _recorder.OrderConfirmed.Should().ContainSingle().Subject;
+
+        confirmed.StoredState.Should().BeNull();
+        confirmed.StoredUnsentMessages.Should().Contain(nameof(OrderConfirmed)).And.Contain(confirmed.MessageId);
+    }
+
+    public void ThenTheSagaShouldBeCancelledWithOrderCancelledStillUnsent()
+    {
+        var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
+
+        stored.Should().NotBeNull();
+        JsonSerializer.Deserialize<CheckoutState>(stored!.State!)!.Status.Should().Be("cancelled");
+        stored.UnsentMessages.Should().Contain(nameof(OrderCancelled));
+        _recorder.OrderCancelledCount.Should().Be(0);
+    }
+
+    public void ThenOrderCancelledShouldHaveGoneOutOnTheRetryUnderItsOriginalMessageId()
+    {
+        _recorder.OrderCancelledCount.Should().Be(1);
+        _recorder.OrderCancelledAttemptIds.Should().HaveCount(2).And.OnlyContain(id => id == _recorder.OrderCancelledAttemptIds.First());
+    }
+
+    public void ThenTheSagaShouldHaveNothingLeftToSend()
+    {
+        var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
+
+        stored.Should().NotBeNull();
+        stored!.UnsentMessages.Should().BeNull();
+        JsonSerializer.Deserialize<CheckoutState>(stored.State!)!.Status.Should().Be("cancelled");
+    }
+
+    public void ThenTheEventsShouldHaveGoneOutInOrder(params string[] events)
+    {
+        _recorder.EventsSent.Should().Equal(events);
     }
 
     public void ThenOrderConfirmedShouldHaveBeenPublished()
@@ -141,7 +190,7 @@ public class SagaFixture
     {
         var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
 
-        return stored is null ? null : JsonSerializer.Deserialize<CheckoutState>(stored.State);
+        return stored?.State is null ? null : JsonSerializer.Deserialize<CheckoutState>(stored.State);
     }
 
     // The saga is registered after the in-process routes on purpose: handler checks run once AddRoute66 has finished.
@@ -198,7 +247,7 @@ public class SagaFixture
         public string? Note { get; set; }
     }
 
-    public sealed record ConfirmedOrder(bool SagaWasStillStored, string CorrelationId, string? CausationId);
+    public sealed record ConfirmedOrder(string? StoredState, string? StoredUnsentMessages, string MessageId, string CorrelationId, string? CausationId);
 
     public sealed class Recorder
     {
@@ -207,6 +256,9 @@ public class SagaFixture
         private int _orderCancelledCount;
 
         public ConcurrentQueue<bool> PlaceOrderSawNewSaga { get; } = new();
+        public ConcurrentQueue<string> EventsSent { get; } = new();
+        public ConcurrentQueue<string> OrderCancelledAttemptIds { get; } = new();
+        public int OrderCancelledFailuresToGo { get; set; }
         public ConcurrentQueue<ConfirmedOrder> OrderConfirmed { get; } = new();
         public string? PaymentMessageId { get; set; }
         public string? PaymentCorrelationId { get; set; }
@@ -281,7 +333,8 @@ public class SagaFixture
         public async Task HandleAsync(IMessageContext<OrderConfirmed> context, CancellationToken cancellationToken = default)
         {
             var stored = await _store.FindAsync(SagaName, context.Message.OrderId.ToString(), cancellationToken);
-            _recorder.OrderConfirmed.Enqueue(new ConfirmedOrder(stored is not null, context.CorrelationId, context.CausationId));
+            _recorder.OrderConfirmed.Enqueue(new ConfirmedOrder(stored?.State, stored?.UnsentMessages, context.MessageId, context.CorrelationId, context.CausationId));
+            _recorder.EventsSent.Enqueue(nameof(OrderConfirmed));
         }
     }
 
@@ -296,7 +349,15 @@ public class SagaFixture
 
         public Task HandleAsync(IMessageContext<OrderCancelled> context, CancellationToken cancellationToken = default)
         {
+            _recorder.OrderCancelledAttemptIds.Enqueue(context.MessageId);
+            if (_recorder.OrderCancelledFailuresToGo > 0)
+            {
+                _recorder.OrderCancelledFailuresToGo--;
+                throw new InvalidOperationException("The notification service is down.");
+            }
+
             _recorder.OrderCancelledPublished();
+            _recorder.EventsSent.Enqueue(nameof(OrderCancelled));
             return Task.CompletedTask;
         }
     }
@@ -325,27 +386,32 @@ public class SagaFixture
             return _store.FindAsync(sagaName, sagaKey, cancellationToken);
         }
 
-        public async Task InsertAsync(string sagaName, string sagaKey, string state, CancellationToken cancellationToken = default)
+        public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
         {
             if (_race == Race.Insert && Interlocked.Exchange(ref _raced, 1) == 0)
             {
-                await _store.InsertAsync(sagaName, sagaKey, state, cancellationToken);
+                await _store.InsertAsync(sagaName, sagaKey, new SagaRecord(record.State, null), cancellationToken);
             }
 
-            await _store.InsertAsync(sagaName, sagaKey, state, cancellationToken);
+            return await _store.InsertAsync(sagaName, sagaKey, record, cancellationToken);
         }
 
-        public async Task UpdateAsync(string sagaName, string sagaKey, string state, string version, CancellationToken cancellationToken = default)
+        public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
         {
-            if (_race == Race.Update && Interlocked.Exchange(ref _raced, 1) == 0)
+            if (_race == Race.Update && record.State is not null && Interlocked.Exchange(ref _raced, 1) == 0)
             {
-                var competing = JsonNode.Parse(state)!;
+                var competing = JsonNode.Parse(record.State)!;
                 competing["Status"] = "awaiting payment";
                 competing["Note"] = "changed by another message";
-                await _store.UpdateAsync(sagaName, sagaKey, competing.ToJsonString(), version, cancellationToken);
+                await _store.UpdateAsync(sagaName, sagaKey, new SagaRecord(competing.ToJsonString(), null), version, cancellationToken);
             }
 
-            await _store.UpdateAsync(sagaName, sagaKey, state, version, cancellationToken);
+            return await _store.UpdateAsync(sagaName, sagaKey, record, version, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+        {
+            return _store.FindWithUnsentMessagesAsync(changedBefore, maxCount, cancellationToken);
         }
 
         public Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)

@@ -2,6 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -17,19 +18,21 @@ internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCo
     private readonly TSaga _saga;
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly ISagaStateStore _store;
+    private readonly IRouter _router;
     private readonly ILogger _logger;
 
-    public SagaCommandHandler(TSaga saga, SagaDefinition<TSaga, TState> definition, ISagaStateStore store, ILoggerFactory? loggerFactory = null)
+    public SagaCommandHandler(TSaga saga, SagaDefinition<TSaga, TState> definition, ISagaStateStore store, IRouter router, ILoggerFactory? loggerFactory = null)
     {
         _saga = saga;
         _definition = definition;
         _store = store;
+        _router = router;
         _logger = loggerFactory?.CreateLogger<TSaga>() ?? (ILogger)NullLogger.Instance;
     }
 
     public Task HandleAsync(IMessageContext<TCommand> context, CancellationToken cancellationToken = default)
     {
-        return SagaRunner.RunAsync(_saga, _definition, _store, _logger, context, cancellationToken);
+        return SagaRunner.RunAsync(_saga, _definition, _store, _router, _logger, context, cancellationToken);
     }
 }
 
@@ -41,18 +44,20 @@ internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>
     private readonly TSaga _saga;
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly ISagaStateStore _store;
+    private readonly IRouter _router;
     private readonly ILogger _logger;
 
-    public SagaEventHandler(TSaga saga, SagaDefinition<TSaga, TState> definition, ISagaStateStore store, ILoggerFactory? loggerFactory = null)
+    public SagaEventHandler(TSaga saga, SagaDefinition<TSaga, TState> definition, ISagaStateStore store, IRouter router, ILoggerFactory? loggerFactory = null)
     {
         _saga = saga;
         _definition = definition;
         _store = store;
+        _router = router;
         _logger = loggerFactory?.CreateLogger<TSaga>() ?? (ILogger)NullLogger.Instance;
     }
 
     public Task HandleAsync(IMessageContext<TEvent> context, CancellationToken cancellationToken = default)
     {
-        return SagaRunner.RunAsync(_saga, _definition, _store, _logger, context, cancellationToken);
+        return SagaRunner.RunAsync(_saga, _definition, _store, _router, _logger, context, cancellationToken);
     }
 }

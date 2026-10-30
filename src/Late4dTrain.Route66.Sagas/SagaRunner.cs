@@ -1,14 +1,21 @@
+using System;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.Sagas;
 
-// Runs one saga step: find the saga by the message's key, start it or load its state, run the step, save, and only then
-// send what the step sent. If another message for the same saga saved first, the step runs again on the newer state.
+// Runs one saga step:
+// 1. find the saga by the message's key, and first send anything an earlier step left unsent;
+// 2. start the saga or load its state, and run the step;
+// 3. save the state together with the messages the step sent, in one write (a transactional outbox);
+// 4. send those messages, then clear them.
+// If another message for the same saga saved first, the step runs again on the newer state. Once step 3 has succeeded the
+// step is done: a failure in step 4 is logged, and the messages go out with the saga's next step or the resender.
 internal static class SagaRunner
 {
     private const int MaxAttempts = 5;
@@ -17,6 +24,7 @@ internal static class SagaRunner
         TSaga saga,
         SagaDefinition<TSaga, TState> definition,
         ISagaStateStore store,
+        IRouter router,
         ILogger logger,
         IMessageContext<TMessage> context,
         CancellationToken cancellationToken)
@@ -31,6 +39,13 @@ internal static class SagaRunner
         for (var attempt = 1; ; attempt++)
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
+            if (stored?.UnsentMessages is not null)
+            {
+                // An earlier step's messages go out before this step runs, so the saga's messages keep their order.
+                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, stored, cancellationToken);
+                continue;
+            }
+
             if (stored is null && !mapping.Starts)
             {
                 logger.LogInformation(
@@ -39,13 +54,17 @@ internal static class SagaRunner
                 return;
             }
 
-            var state = stored is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
+            var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
             var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew: stored is null);
             await step.HandleAsync(sagaContext, cancellationToken);
 
+            var record = new SagaRecord(
+                sagaContext.IsFinished ? null : JsonSerializer.Serialize(sagaContext.State),
+                UnsentMessages.Serialize(sagaContext.HeldMessages));
+            string? savedVersion;
             try
             {
-                await SaveAsync(store, definition.Name, sagaKey, stored, sagaContext, cancellationToken);
+                savedVersion = await SaveAsync(store, definition.Name, sagaKey, stored, record, cancellationToken);
             }
             catch (SagaConflictException) when (attempt < MaxAttempts)
             {
@@ -55,30 +74,47 @@ internal static class SagaRunner
                 continue;
             }
 
-            await sagaContext.SendHeldMessagesAsync();
+            if (savedVersion is not null && record.UnsentMessages is not null)
+            {
+                try
+                {
+                    var saved = new StoredSagaState(record.State, record.UnsentMessages, savedVersion);
+                    await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, saved, cancellationToken);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(
+                        exception,
+                        "The {SagaName} saga with key {SagaKey} saved its step for {MessageId}, but sending its messages failed; they are stored with the saga and will be sent again.",
+                        definition.Name, sagaKey, context.MessageId);
+                }
+            }
+
             return;
         }
     }
 
-    private static Task SaveAsync<TState, TMessage>(
+    // Returns the saga's new version, or null when nothing is left to store: a finished saga with nothing to send.
+    private static async Task<string?> SaveAsync(
         ISagaStateStore store,
         string sagaName,
         string sagaKey,
         StoredSagaState? stored,
-        SagaContext<TState, TMessage> sagaContext,
+        SagaRecord record,
         CancellationToken cancellationToken)
-        where TState : class
     {
-        if (sagaContext.IsFinished)
+        if (record.State is null && record.UnsentMessages is null)
         {
-            // A saga that starts and finishes in one step was never stored.
-            return stored is null ? Task.CompletedTask : store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
+            if (stored is not null)
+            {
+                await store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
+            }
+
+            return null;
         }
 
-        var state = JsonSerializer.Serialize(sagaContext.State);
-
         return stored is null
-            ? store.InsertAsync(sagaName, sagaKey, state, cancellationToken)
-            : store.UpdateAsync(sagaName, sagaKey, state, stored.Version, cancellationToken);
+            ? await store.InsertAsync(sagaName, sagaKey, record, cancellationToken)
+            : await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
     }
 }

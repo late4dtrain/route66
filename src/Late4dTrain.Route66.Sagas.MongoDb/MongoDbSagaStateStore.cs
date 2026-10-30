@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MongoDB.Bson;
@@ -7,9 +9,9 @@ using MongoDB.Driver;
 
 namespace Late4dTrain.Route66.Sagas.MongoDb;
 
-// Keeps saga state in one MongoDB collection, one document per saga. The document's _id is the saga's name and key, so
-// MongoDB itself keeps them unique and no index needs creating. The state is kept as the JSON text, so no value changes
-// on the way through BSON; every update and delete checks a version counter.
+// Keeps saga records in one MongoDB collection, one document per saga, so the state and the unsent messages are written
+// together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
+// so no value changes on the way through BSON; every update and delete checks a version counter.
 public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
 {
     private readonly MongoClient _client;
@@ -27,16 +29,17 @@ public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
 
         return saga is null
             ? null
-            : new StoredSagaState(saga["state"].AsString, saga["version"].ToInt64().ToString(CultureInfo.InvariantCulture));
+            : new StoredSagaState(StringOrNull(saga, "state"), StringOrNull(saga, "unsentMessages"), VersionText(saga["version"].ToInt64()));
     }
 
-    public async Task InsertAsync(string sagaName, string sagaKey, string state, CancellationToken cancellationToken = default)
+    public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
         var saga = new BsonDocument
         {
             ["_id"] = Id(sagaName, sagaKey),
-            ["state"] = state,
+            ["state"] = (BsonValue?)record.State ?? BsonNull.Value,
+            ["unsentMessages"] = (BsonValue?)record.UnsentMessages ?? BsonNull.Value,
             ["version"] = 1L,
             ["createdAt"] = now,
             ["updatedAt"] = now
@@ -50,30 +53,49 @@ public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
         {
             throw new SagaConflictException(sagaName, sagaKey);
         }
+
+        return VersionText(1);
     }
 
-    public async Task UpdateAsync(string sagaName, string sagaKey, string state, string version, CancellationToken cancellationToken = default)
+    public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
     {
+        var expectedVersion = ParseVersion(sagaName, sagaKey, version);
         var update = Builders<BsonDocument>.Update
-            .Set("state", state)
+            .Set("state", (BsonValue?)record.State ?? BsonNull.Value)
+            .Set("unsentMessages", (BsonValue?)record.UnsentMessages ?? BsonNull.Value)
             .Inc("version", 1L)
             .Set("updatedAt", DateTime.UtcNow);
-        var result = await _sagas.UpdateOneAsync(ByIdAndVersion(sagaName, sagaKey, version), update, cancellationToken: cancellationToken);
+        var result = await _sagas.UpdateOneAsync(ByIdAndVersion(sagaName, sagaKey, expectedVersion), update, cancellationToken: cancellationToken);
 
         if (result.MatchedCount == 0)
         {
             throw new SagaConflictException(sagaName, sagaKey);
         }
+
+        return VersionText(expectedVersion + 1);
     }
 
     public async Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
     {
-        var result = await _sagas.DeleteOneAsync(ByIdAndVersion(sagaName, sagaKey, version), cancellationToken);
+        var result = await _sagas.DeleteOneAsync(ByIdAndVersion(sagaName, sagaKey, ParseVersion(sagaName, sagaKey, version)), cancellationToken);
 
         if (result.DeletedCount == 0)
         {
             throw new SagaConflictException(sagaName, sagaKey);
         }
+    }
+
+    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<BsonDocument>.Filter.Ne("unsentMessages", BsonNull.Value)
+            & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
+        var sagas = await _sagas.Find(filter)
+            .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
+            .Limit(maxCount)
+            .Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .ToListAsync(cancellationToken);
+
+        return sagas.Select(saga => new SagaIdentity(saga["_id"]["sagaName"].AsString, saga["_id"]["sagaKey"].AsString)).ToList();
     }
 
     public void Dispose()
@@ -92,14 +114,26 @@ public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
         return Builders<BsonDocument>.Filter.Eq("_id", Id(sagaName, sagaKey));
     }
 
-    // A version this store didn't hand out can't match any document.
-    private static FilterDefinition<BsonDocument> ByIdAndVersion(string sagaName, string sagaKey, string version)
+    private static FilterDefinition<BsonDocument> ByIdAndVersion(string sagaName, string sagaKey, long version)
     {
-        if (!long.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
-        {
-            throw new SagaConflictException(sagaName, sagaKey);
-        }
+        return ById(sagaName, sagaKey) & Builders<BsonDocument>.Filter.Eq("version", version);
+    }
 
-        return ById(sagaName, sagaKey) & Builders<BsonDocument>.Filter.Eq("version", number);
+    // A version this store didn't hand out can't match any document.
+    private static long ParseVersion(string sagaName, string sagaKey, string version)
+    {
+        return long.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new SagaConflictException(sagaName, sagaKey);
+    }
+
+    private static string? StringOrNull(BsonDocument saga, string field)
+    {
+        return saga.TryGetValue(field, out var value) && !value.IsBsonNull ? value.AsString : null;
+    }
+
+    private static string VersionText(long version)
+    {
+        return version.ToString(CultureInfo.InvariantCulture);
     }
 }

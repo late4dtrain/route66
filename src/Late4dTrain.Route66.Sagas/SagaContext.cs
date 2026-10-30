@@ -12,7 +12,6 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
     where TState : class
 {
     private readonly IMessageContext<TMessage> _context;
-    private readonly List<Func<Task>> _heldMessages = new();
 
     public SagaContext(IMessageContext<TMessage> context, string sagaKey, TState state, bool isNew)
     {
@@ -31,21 +30,24 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
     public bool IsNew { get; }
     public bool IsFinished { get; private set; }
 
+    // Stored with the saga's state, then sent; see ISagaContext.
+    public List<UnsentMessage> HeldMessages { get; } = new();
+
     public void Finish()
     {
         IsFinished = true;
     }
 
-    // Held until the state is saved; see ISagaContext.
+    // Held until the state is saved; see ISagaContext. Each gets its identity now, as if sent from this step's handler.
     public Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
-        _heldMessages.Add(() => _context.SendAsync(message, cancellationToken));
+        HeldMessages.Add(UnsentMessages.Command(message, NextMessage()));
         return Task.CompletedTask;
     }
 
     public Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
-        _heldMessages.Add(() => _context.PublishAsync(message, cancellationToken));
+        HeldMessages.Add(UnsentMessages.Event(message, NextMessage()));
         return Task.CompletedTask;
     }
 
@@ -91,12 +93,8 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
         return _context.QueryAsync<TQuery, TResult>(message, cancellationToken);
     }
 
-    // After the state is saved, in the order the step sent them.
-    public async Task SendHeldMessagesAsync()
+    private MessageMetadata NextMessage()
     {
-        foreach (var send in _heldMessages)
-        {
-            await send();
-        }
+        return new MessageMetadata(Guid.NewGuid().ToString(), _context.CorrelationId, _context.MessageId);
     }
 }

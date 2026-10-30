@@ -1,6 +1,6 @@
 # Route66 MongoDB saga store
 
-Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) state in a MongoDB collection: one document per saga, whose `_id` is the saga's name and key, so MongoDB itself keeps them unique without an index. Every update and delete checks a `version` field, so two messages for the same saga can't overwrite each other.
+Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a MongoDB collection: one document per saga, whose `_id` is the saga's name and key, so MongoDB itself keeps them unique without an index. The state and the messages a step sent but hasn't sent yet are fields of the same document, so a single-document write saves them together: a transactional outbox without multi-document transactions. Every update and delete checks a `version` field, so two messages for the same saga can't overwrite each other.
 
 Built on `MongoDB.Driver` 3.13, which supports .NET Standard 2.1.
 
@@ -30,6 +30,7 @@ A saga's document:
 {
   "_id": { "sagaName": "late4dtrain.checkout", "sagaKey": "4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10" },
   "state": "{\"Total\":42,\"Status\":\"awaiting payment\"}",
+  "unsentMessages": null,
   "version": 2,
   "createdAt": ISODate("…"),
   "updatedAt": ISODate("…")
@@ -41,7 +42,8 @@ A saga's document:
 | Limit | Why | If exceeded |
 |---|---|---|
 | State is stored as JSON text, not as a BSON document | No value changes on the way through BSON: decimals keep their precision | Nothing, but the state can't be queried field by field |
-| A saga document up to 16 MB, including the state | MongoDB's document size limit | MongoDB rejects the write |
+| A saga document up to 16 MB, including the state and a step's unsent messages | MongoDB's document size limit | MongoDB rejects the write |
+| The resender's search scans the collection | There is no index on `updatedAt` yet | Slower searches in very large collections; add an index on `{ updatedAt: 1 }` with a partial filter on `unsentMessages` if needed |
 
 The store keeps one `MongoClient`, which pools connections, and disposes it with the container.
 

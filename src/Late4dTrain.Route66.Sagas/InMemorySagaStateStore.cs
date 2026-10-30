@@ -1,27 +1,29 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace Late4dTrain.Route66.Sagas;
 
-// Keeps saga state in memory, for tests and local development: it is lost when the application stops and isn't shared
-// between instances of it.
+// Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
+// shared between instances of it.
 public class InMemorySagaStateStore : ISagaStateStore
 {
-    private readonly Dictionary<(string SagaName, string SagaKey), (string State, long Version)> _sagas = new();
+    private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
 
     public Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
         lock (_sagas)
         {
             return Task.FromResult(_sagas.TryGetValue((sagaName, sagaKey), out var saga)
-                ? new StoredSagaState(saga.State, saga.Version.ToString(CultureInfo.InvariantCulture))
+                ? new StoredSagaState(saga.Record.State, saga.Record.UnsentMessages, VersionText(saga.Version))
                 : null);
         }
     }
 
-    public Task InsertAsync(string sagaName, string sagaKey, string state, CancellationToken cancellationToken = default)
+    public Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
     {
         lock (_sagas)
         {
@@ -30,21 +32,19 @@ public class InMemorySagaStateStore : ISagaStateStore
                 throw new SagaConflictException(sagaName, sagaKey);
             }
 
-            _sagas[(sagaName, sagaKey)] = (state, 1);
+            _sagas[(sagaName, sagaKey)] = (record, 1, DateTimeOffset.UtcNow);
+            return Task.FromResult(VersionText(1));
         }
-
-        return Task.CompletedTask;
     }
 
-    public Task UpdateAsync(string sagaName, string sagaKey, string state, string version, CancellationToken cancellationToken = default)
+    public Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
     {
         lock (_sagas)
         {
-            var storedVersion = StoredVersion(sagaName, sagaKey, version);
-            _sagas[(sagaName, sagaKey)] = (state, storedVersion + 1);
+            var newVersion = StoredVersion(sagaName, sagaKey, version) + 1;
+            _sagas[(sagaName, sagaKey)] = (record, newVersion, DateTimeOffset.UtcNow);
+            return Task.FromResult(VersionText(newVersion));
         }
-
-        return Task.CompletedTask;
     }
 
     public Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
@@ -58,14 +58,34 @@ public class InMemorySagaStateStore : ISagaStateStore
         return Task.CompletedTask;
     }
 
+    public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        lock (_sagas)
+        {
+            IReadOnlyList<SagaIdentity> sagas = _sagas
+                .Where(saga => saga.Value.Record.UnsentMessages is not null && saga.Value.ChangedAt < changedBefore)
+                .OrderBy(saga => saga.Value.ChangedAt)
+                .Take(maxCount)
+                .Select(saga => new SagaIdentity(saga.Key.SagaName, saga.Key.SagaKey))
+                .ToList();
+
+            return Task.FromResult(sagas);
+        }
+    }
+
     // Throws unless the saga is stored at exactly that version. Called inside the lock.
     private long StoredVersion(string sagaName, string sagaKey, string version)
     {
-        if (!_sagas.TryGetValue((sagaName, sagaKey), out var saga) || saga.Version.ToString(CultureInfo.InvariantCulture) != version)
+        if (!_sagas.TryGetValue((sagaName, sagaKey), out var saga) || VersionText(saga.Version) != version)
         {
             throw new SagaConflictException(sagaName, sagaKey);
         }
 
         return saga.Version;
+    }
+
+    private static string VersionText(long version)
+    {
+        return version.ToString(CultureInfo.InvariantCulture);
     }
 }

@@ -17,6 +17,10 @@ public class Route66SagaOptions
 
     internal List<Action> RegistrationChecks { get; } = new();
 
+    // How often the resender looks for messages sagas stored but couldn't send, and how long such messages wait before it
+    // sends them.
+    public TimeSpan UnsentMessageResendInterval { get; set; } = TimeSpan.FromSeconds(30);
+
     // For tests and local development: state is lost when the application stops and isn't shared between its instances.
     public void UseInMemoryStore()
     {

@@ -30,13 +30,13 @@ public class SagaTests
 
     [Theory]
     [AutoData]
-    public void Finish_DeletesTheStateAndSendsTheHeldEventOnlyAfterward(SagaFixture fixture)
+    public void Finish_StoresTheLastEventWithTheFinishedSagaSendsItThenDeletesTheSaga(SagaFixture fixture)
     {
         this.Given(_ => fixture.GivenTheCheckoutSaga())
             .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
             .And(_ => fixture.AndPaymentIsReceived())
             .Then(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
-            .And(_ => fixture.ThenOrderConfirmedShouldHaveBeenPublishedOnceTheSagaWasAlreadyDeleted())
+            .And(_ => fixture.ThenOrderConfirmedShouldHaveGoneOutOnlyOnceStoredWithTheFinishedSaga())
             .And(_ => fixture.ThenOrderConfirmedShouldContinueThePaymentsConversation())
             .BDDfy();
     }
@@ -85,6 +85,43 @@ public class SagaTests
             .When(_ => fixture.WhenAFreeOrderIsPlaced())
             .Then(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
             .And(_ => fixture.ThenOrderConfirmedShouldHaveBeenPublished())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ContinuesWith_WhenSendingFailsAfterTheStepIsSaved_SucceedsAndKeepsTheEventWithTheSaga(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndTheOrderIsCancelled())
+            .Then(_ => fixture.ThenTheSagaShouldBeCancelledWithOrderCancelledStillUnsent())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void Resender_SendsAStepsUnsentEventLaterUnderItsOriginalMessageId(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndTheOrderIsCancelled())
+            .And(_ => fixture.AndTheResenderRuns())
+            .Then(_ => fixture.ThenOrderCancelledShouldHaveGoneOutOnTheRetryUnderItsOriginalMessageId())
+            .And(_ => fixture.ThenTheSagaShouldHaveNothingLeftToSend())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ContinuesWith_WhenAnEarlierStepLeftAnEventUnsent_SendsItBeforeRunningTheNextStep(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndTheOrderIsCancelled())
+            .And(_ => fixture.AndPaymentIsReceived())
+            .Then(_ => fixture.ThenTheEventsShouldHaveGoneOutInOrder("OrderCancelled", "OrderConfirmed"))
+            .And(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
             .BDDfy();
     }
 }

@@ -3,8 +3,9 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 namespace Late4dTrain.Route66.Sagas;
 
 // What a saga step receives: the message context, plus the saga's state. Commands and events the step sends or
-// publishes are held until the state has been saved, and dropped if saving loses a race with another message for the
-// same saga, because the step then runs again on the newer state. Scheduling, cancelling and queries happen at once.
+// publishes are stored with the state in one write and sent once it is saved; they are dropped if saving loses a race
+// with another message for the same saga, because the step then runs again on the newer state. Scheduling, cancelling
+// and queries happen at once.
 public interface ISagaContext<TState, out TMessage> : IMessageContext<TMessage>
     where TState : class
 {

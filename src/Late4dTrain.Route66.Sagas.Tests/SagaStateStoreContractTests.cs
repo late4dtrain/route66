@@ -128,6 +128,68 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void InsertAsync_ReturnsTheVersionFindAsyncThenReports(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenAnEmptyStore())
+            .When(_ => fixture.WhenInsertingTheSagaWith("""{"Step":1}"""))
+            .Then(_ => fixture.ThenTheReturnedVersionShouldBeTheStoredOne())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void UpdateAsync_ReturnsTheNewVersion_WhichTheNextUpdateCanUse(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .When(_ => fixture.WhenUpdatingTheLoadedSagaTo("""{"Step":2}"""))
+            .And(_ => fixture.AndUpdatingItAgainWithTheVersionTheUpdateReturned("""{"Step":3}"""))
+            .Then(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":3}"""))
+            .And(_ => fixture.ThenTheReturnedVersionShouldBeTheStoredOne())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void InsertAsync_ForAFinishedSagaWithUnsentMessages_StoresThemWithoutState(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenAnEmptyStore())
+            .When(_ => fixture.WhenInsertingAFinishedSagaWithUnsentMessages())
+            .Then(_ => fixture.ThenTheStoredRecordShouldHaveNoStateAndTheUnsentMessages())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void FindWithUnsentMessagesAsync_FindsSagasWithUnsentMessagesChangedBeforeTheCutOff(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenOneSagaWithUnsentMessagesAndOneWithout())
+            .When(_ => fixture.WhenLookingForUnsentMessagesChangedBeforeAMinuteFromNow())
+            .Then(_ => fixture.ThenOnlyTheSagaWithUnsentMessagesShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void FindWithUnsentMessagesAsync_LeavesOutSagasChangedSinceTheCutOff(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenOneSagaWithUnsentMessagesAndOneWithout())
+            .When(_ => fixture.WhenLookingForUnsentMessagesChangedBeforeAnHourAgo())
+            .Then(_ => fixture.ThenNeitherSagaShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void FindAsync_ForAnotherSagaNameWithTheSameKey_FindsNothing(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

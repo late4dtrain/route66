@@ -1,6 +1,6 @@
 # Route66 SQL Server saga store
 
-Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) state in a SQL Server table: one row per saga, keyed by saga name and saga key, with the state as JSON. Every update and delete checks a version counter, so two messages for the same saga can't overwrite each other.
+Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in a SQL Server table: one row per saga, keyed by saga name and saga key. The state and the messages a step sent but hasn't sent yet are JSON columns in the same row, so they are written together: a transactional outbox without a separate table. Every update and delete checks a version counter, so two messages for the same saga can't overwrite each other.
 
 Built on `Microsoft.Data.SqlClient` 5.2, the newest line that still supports .NET Standard 2.1.
 
@@ -26,19 +26,23 @@ options.UseSagas(sagas =>
 
 ## The table
 
-Create the table before the application runs. `SqlServerSagaStateStore.GetCreateTableScript(options)` returns an idempotent script (`IF OBJECT_ID … IS NULL CREATE TABLE …`) for your migrations:
+Create the table before the application runs. `SqlServerSagaStateStore.GetCreateTableScript(options)` returns an idempotent script (`IF OBJECT_ID … IS NULL CREATE TABLE …`, `IF NOT EXISTS … CREATE INDEX …`) for your migrations:
 
 ```sql
 CREATE TABLE [dbo].[Route66Sagas] (
     [SagaName] NVARCHAR(200) NOT NULL,
     [SagaKey] NVARCHAR(250) NOT NULL,
-    [State] NVARCHAR(MAX) NOT NULL,
+    [State] NVARCHAR(MAX) NULL,           -- NULL once the saga has finished but its last messages are unsent
+    [UnsentMessages] NVARCHAR(MAX) NULL,  -- NULL when there is nothing to send
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
     CONSTRAINT [PK_Route66Sagas] PRIMARY KEY ([SagaName], [SagaKey])
 );
+CREATE INDEX [IX_Route66Sagas_Unsent] ON [dbo].[Route66Sagas] ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;
 ```
+
+The filtered index keeps the resender's search for unsent messages cheap: it only holds the rare rows with something to send.
 
 ## Limits
 
@@ -46,7 +50,8 @@ CREATE TABLE [dbo].[Route66Sagas] (
 |---|---|---|
 | Saga names up to 200 characters | Together with keys, the primary key stays within SQL Server's 900-byte limit for a clustered index | SQL Server rejects the insert with a truncation error |
 | Saga keys up to 250 characters | As above | As above |
-| State up to 2 GB | `NVARCHAR(MAX)` | SQL Server rejects the write |
+| State up to 2 GB, and the same for a step's unsent messages | `NVARCHAR(MAX)` | SQL Server rejects the write |
+| The resender compares against the database server's clock | `UpdatedAt` is set with `SYSUTCDATETIME()` | Clock differences up to `UnsentMessageResendInterval` only delay a resend |
 
 The store opens a connection per operation and relies on SqlClient's connection pooling.
 
