@@ -1,0 +1,11 @@
+# RabbitMQ 4.4 for the demo: AMQP on 5672, and the management UI on http://localhost:15672 (user route66, password route66).
+# 4.4 or later is needed for scheduling: quorum queues hold a scheduled message until it's due.
+services:
+  rabbitmq:
+    image: rabbitmq:4.4-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: route66
+      RABBITMQ_DEFAULT_PASS: route66

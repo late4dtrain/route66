@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- The messages the API and the kitchen exchange. Both reference this project, as two services would share a
+         contracts package. -->
+    <ItemGroup>
+      <ProjectReference Include="..\..\..\src\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+    </ItemGroup>
+
+</Project>

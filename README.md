@@ -10,6 +10,8 @@ Each transport has its own guide, listing all of its options:
 
 [Sagas](src/Late4dTrain.Route66.Sagas/README.md) coordinate processes that span several messages, on any transport.
 
+**Demos:** [demo/](demo/README.md) has a runnable demo for each transport (in-process, Azure Service Bus and RabbitMQ), covering commands, queries, events, scheduling and sagas.
+
 ## Packages
 
 | Package | Description |
@@ -1003,4 +1005,5 @@ build/release.py                          Plans and checks a release from its ta
 .github/workflows/integration-tests.yml   Every test against real services, by hand or before a release
 .github/workflows/release.yml             Releases a component's packages to nuget.org from a <component>/v<version> tag
 deploy/azure/terraform/                   The Azure resources the integration tests use
+demo/                                     Runnable demos, one for each transport; see demo/README.md
 ```

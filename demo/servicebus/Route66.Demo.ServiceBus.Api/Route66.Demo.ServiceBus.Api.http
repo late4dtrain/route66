@@ -1,0 +1,23 @@
+# Requests for the Service Bus demo: start the kitchen and this API (see the README), then send these from Visual
+# Studio, Rider or VS Code (REST Client).
+
+@host = http://localhost:5067
+
+### A command, sent to the kitchen over Service Bus.
+# @name order
+POST {{host}}/dinners
+Content-Type: application/json
+X-Correlation-Id: table-12
+
+{ "dish": "Risotto", "guests": 2 }
+
+### A query: "ordered", then "ready" once the kitchen's DinnerIsReady arrives (about five seconds).
+GET {{host}}/dinners/{{order.response.body.$.dinnerId}}
+
+### A schedule: chase the dinner in 30 seconds, unless it's cancelled first.
+# @name chase
+POST {{host}}/dinners/{{order.response.body.$.dinnerId}}/chase?inSeconds=30
+X-Correlation-Id: table-12
+
+### Cancel the chase. Service Bus withdraws it, if it hasn't been enqueued yet.
+DELETE {{host}}/dinners/chases/{{chase.response.body.$.scheduledMessageId}}
