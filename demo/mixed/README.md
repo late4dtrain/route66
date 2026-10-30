@@ -1,0 +1,91 @@
+# Mixed demo
+
+One restaurant on three transports at once. The front of house works in-process; it orders dinner from the kitchen over Azure Service Bus, and drinks from the bar over RabbitMQ:
+- **Route66.Demo.Mixed.Api**, the front of house, takes orders over HTTP and keeps a board of them. A saga serves each table its drinks and dinner together.
+- **Route66.Demo.Mixed.Kitchen** speaks only Service Bus: it cooks dinners, and publishes when each is ready.
+- **Route66.Demo.Mixed.Bar** speaks only RabbitMQ: it pours drinks, and publishes when they're ready.
+
+They share their messages through **Route66.Demo.Mixed.Contracts**.
+
+```
+POST /orders ─▶ TakeOrder ─▶ OrderTaken ─▶ table saga ─┬─ OrderDrinks ─▶ RabbitMQ [bar-orders] ────────▶ Bar ─────▶ DrinksAreReady (2 s) ─▶ (bar-events) ─────▶ [front-of-house] ─┐
+                (in-process)  (in-process)             └─ OrderDinner ─▶ Service Bus [kitchen-orders] ─▶ Kitchen ─▶ DinnerIsReady (5 s) ──▶ (kitchen-events) ─▶ [front-of-house] ─┤
+                                                                                                                                                                                  ▼
+GET /orders/{id} ─▶ GetOrder (in-process query)                                                                table saga: both ready ─▶ TableServed (in-process) ─▶ board "served"
+```
+
+The saga's code doesn't name a transport. It sends `OrderDrinks` and `OrderDinner` through the same context, and each goes where its type is routed in the API's [Program.cs](Route66.Demo.Mixed.Api/Program.cs).
+
+## What you need
+
+- **Docker,** for RabbitMQ 4.4. Start it with the RabbitMQ demo's [compose file](../rabbitmq/compose.yaml):
+
+  ```sh
+  docker compose -f demo/rabbitmq/compose.yaml up -d
+  ```
+- **A Service Bus namespace,** Standard tier or above, and a connection string with Manage, Send and Listen; the [Service Bus demo](../servicebus/README.md#what-you-need) says how to get one. Every application that uses it reads it from `ConnectionStrings:ServiceBus`, so set it in each terminal that runs the kitchen or the API:
+
+  ```sh
+  export ConnectionStrings__ServiceBus="Endpoint=sb://…"
+  ```
+
+The API and the bar connect to RabbitMQ with `ConnectionStrings:RabbitMq` from their `appsettings.json`. If port 5672 is taken, change the compose file's port mapping and set `ConnectionStrings__RabbitMq` too, for example to `amqp://route66:route66@localhost:5673/`.
+
+## Running it
+
+Each in its own terminal: the bar, the kitchen, then the API on `http://localhost:5069`.
+
+```sh
+dotnet run --project demo/mixed/Route66.Demo.Mixed.Bar
+dotnet run --project demo/mixed/Route66.Demo.Mixed.Kitchen
+dotnet run --project demo/mixed/Route66.Demo.Mixed.Api
+```
+
+In Development, each declares what it uses at startup, with `EnsureCreated`:
+- **On RabbitMQ:** the quorum queues `bar-orders` and `front-of-house`, each with a `.dead-letter` queue, and the topic exchange `bar-events` with the binding between them.
+- **On Service Bus:** the queue `kitchen-orders`, the topic `kitchen-events`, and its subscription `front-of-house` with a rule that selects `DinnerIsReady`.
+
+The names differ from the other demos', so this demo can share a namespace or a broker with them.
+
+## Trying it
+
+The requests are also in [Route66.Demo.Mixed.Api.http](Route66.Demo.Mixed.Api/Route66.Demo.Mixed.Api.http).
+
+```sh
+curl -i -X POST localhost:5069/orders -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-4' \
+     -d '{"table":4,"dish":"Risotto","drink":"Negroni"}'     # note the orderId
+curl localhost:5069/orders/<orderId>                         # drinksReadyAt after about two seconds, dinnerReadyAt after five, then "served"
+curl localhost:5069/orders/<orderId>/saga                    # the table saga's state while it waits; 404 once the table is served
+```
+
+**What the logs show:**
+- **The bar:** pouring the Negroni.
+- **The kitchen:** cooking the risotto.
+- **The API:** taking the order, then "Negroni is ready; waiting for Risotto", then serving both together.
+- **All three:** `CorrelationId:table-4`, the conversation the order began, across both brokers and back.
+
+| Message | Kind | Transport | From → to |
+|---|---|---|---|
+| `TakeOrder` | Command | In-process | `POST /orders` → the API's handler |
+| `OrderTaken` | Event | In-process | The API → its board, and the table saga, which it starts |
+| `OrderDrinks` | Command | RabbitMQ, the `bar-orders` queue | The table saga → the bar |
+| `DrinksAreReady` | Event, scheduled | RabbitMQ, exchange `bar-events` with routing key `drinks.ready` | The bar → the API's board and saga |
+| `OrderDinner` | Command | Service Bus, the `kitchen-orders` queue | The table saga → the kitchen |
+| `DinnerIsReady` | Event, scheduled | Service Bus, the `kitchen-events` topic | The kitchen → the API's board and saga |
+| `TableServed` | Event | In-process | The table saga → the API's board |
+| `GetOrder` | Query | In-process | `GET /orders/{id}` → the API's handler |
+
+## The code
+
+- **API:** [Program.cs](Route66.Demo.Mixed.Api/Program.cs) calls `UseInProcess`, `UseAzureServiceBus` and `UseRabbitMq` in one `AddRoute66`, and routes each message type to one of them. Its endpoints inject `ICommandRouter` and `IQueryRouter`, and don't know where anything goes.
+- **Table saga:** [TableSaga.cs](Route66.Demo.Mixed.Api/TableSaga.cs) holds its two orders until its state is saved, then sends them. If a send fails, the orders stay with the saga and go again with its next message. So the bar and the kitchen may see an order twice; they call `RememberHandledMessages`, and pour or cook it once.
+- **Kitchen and bar:** each uses only its own broker. Neither knows the other exists, or that the front of house uses both.
+- **EnsureCreated:** it runs in Development only. Elsewhere, the queues, exchange, topic and subscription would come from infrastructure code.
+
+## Afterwards
+
+```sh
+docker compose -f demo/rabbitmq/compose.yaml down
+```
+
+Delete the Service Bus entities, or the namespace, as the [Service Bus demo](../servicebus/README.md) describes.

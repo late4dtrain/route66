@@ -1,0 +1,18 @@
+# Requests for the mixed demo: start RabbitMQ, the bar, the kitchen and this API (see the README), then send these from
+# Visual Studio, Rider or VS Code (REST Client).
+
+@host = http://localhost:5069
+
+### An order for table 4: drinks go to the bar over RabbitMQ, dinner to the kitchen over Service Bus.
+# @name order
+POST {{host}}/orders
+Content-Type: application/json
+X-Correlation-Id: table-4
+
+{ "table": 4, "dish": "Risotto", "drink": "Negroni" }
+
+### The order: drinks ready after about two seconds, dinner after about five, then "served".
+GET {{host}}/orders/{{order.response.body.$.orderId}}
+
+### The table saga, while it waits for the bar and the kitchen.
+GET {{host}}/orders/{{order.response.body.$.orderId}}/saga
