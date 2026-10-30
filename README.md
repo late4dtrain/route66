@@ -25,7 +25,7 @@ Each transport has its own guide, listing all of its options:
 | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq` for wiring up RabbitMQ routes |
 | `Late4dTrain.Route66.Sagas` | Sagas: steps, the engine, the state store contract and an in-memory store ([guide](src/Late4dTrain.Route66.Sagas/README.md)) |
 | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas` for registering sagas and their store |
-| `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | Durable saga stores: `UseSqlServerStore`, `UsePostgreSqlStore`, `UseMongoDbStore`, `UseAzureTableStore` |
+| `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | Durable saga stores: `UseSqlServerStore`, `UsePostgreSqlStore`, `UseMongoDbStore`, `UseAzureTableStore`; each has a guide with its limits ([SQL Server](src/Late4dTrain.Route66.Sagas.SqlServer/README.md), [PostgreSQL](src/Late4dTrain.Route66.Sagas.PostgreSql/README.md), [MongoDB](src/Late4dTrain.Route66.Sagas.MongoDb/README.md), [Azure Tables](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md)) |
 
 ---
 

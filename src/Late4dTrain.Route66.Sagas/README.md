@@ -6,10 +6,10 @@ A saga coordinates a process that spans several messages, such as an order that 
 |---|---|
 | `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>`, `ISagaContext<,>`, `ISagaStateStore`, the engine, and `InMemorySagaStateStore` |
 | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas`, `Route66SagaOptions` and `SagaRegistration<,>` |
-| `Late4dTrain.Route66.Sagas.SqlServer` | `UseSqlServerStore`: saga state in a SQL Server table |
-| `Late4dTrain.Route66.Sagas.PostgreSql` | `UsePostgreSqlStore`: saga state in a PostgreSQL table |
-| `Late4dTrain.Route66.Sagas.MongoDb` | `UseMongoDbStore`: saga state in a MongoDB collection |
-| `Late4dTrain.Route66.Sagas.AzureTableStorage` | `UseAzureTableStore`: saga state in an Azure Storage table |
+| `Late4dTrain.Route66.Sagas.SqlServer` | `UseSqlServerStore`: saga state in a SQL Server table ([guide](../Late4dTrain.Route66.Sagas.SqlServer/README.md)) |
+| `Late4dTrain.Route66.Sagas.PostgreSql` | `UsePostgreSqlStore`: saga state in a PostgreSQL table ([guide](../Late4dTrain.Route66.Sagas.PostgreSql/README.md)) |
+| `Late4dTrain.Route66.Sagas.MongoDb` | `UseMongoDbStore`: saga state in a MongoDB collection ([guide](../Late4dTrain.Route66.Sagas.MongoDb/README.md)) |
+| `Late4dTrain.Route66.Sagas.AzureTableStorage` | `UseAzureTableStore`: saga state in an Azure Storage table ([guide](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md)) |
 
 Messages, handlers and routing are described in the [main README](../../README.md).
 
@@ -180,10 +180,19 @@ CREATE TABLE [dbo].[Route66Sagas] (
 );
 ```
 
-Limits:
-- **SQL Server and PostgreSQL:** saga names up to 200 characters and keys up to 250, which keeps SQL Server's primary key within its 900-byte limit.
-- **PostgreSQL:** `jsonb` reformats the JSON text it stores; the values are unchanged.
-- **Azure Table Storage:** the state can be at most 32,768 characters, because a string property holds 64 KiB of UTF-16. Larger states throw `InvalidOperationException` before anything is sent. Names and keys are URI-escaped, because Azure doesn't allow `/`, `\`, `#` or `?` in keys.
+### Limits
+
+Each store's guide covers its limits in detail. In short:
+
+| Store | Saga name | Saga key | State | Other |
+|---|---|---|---|---|
+| [In-memory](#registration) | Any | Any | Any | Lost when the application stops; not shared between instances |
+| [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md#limits) | 200 characters | 250 characters | 2 GB (`NVARCHAR(MAX)`) | Name and key limits keep the primary key within SQL Server's 900-byte limit |
+| [PostgreSQL](../Late4dTrain.Route66.Sagas.PostgreSql/README.md#limits) | 200 characters | 250 characters | About 255 MB (`jsonb`) | `jsonb` reformats the JSON text; the values are unchanged |
+| [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md#limits) | Any | Any | 16 MB per document | State is stored as JSON text, so it can't be queried field by field |
+| [Azure Table Storage](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits) | About 1 KiB, escaped | About 1 KiB, escaped | 32,768 characters | Larger states throw `InvalidOperationException` before anything is sent; names and keys are URI-escaped |
+
+A saga's state should stay small anyway: it is read and written on every step. Keep references to large data, not the data itself.
 
 The stores open a connection per operation and rely on each driver's connection pooling. SQL Server uses `Microsoft.Data.SqlClient` 5.2, PostgreSQL `Npgsql` 8.0, MongoDB `MongoDB.Driver` 3.13 and Azure Table Storage `Azure.Data.Tables` 12.13. These are the newest lines that still support .NET Standard 2.1.
 

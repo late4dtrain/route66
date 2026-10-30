@@ -1,0 +1,40 @@
+# Route66 Azure Table Storage saga store
+
+Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) state in an Azure Storage table: one entity per saga, with the saga name as partition key and the saga key as row key. The entity's ETag is its version, so Azure itself rejects an update or delete based on a stale read.
+
+Built on `Azure.Data.Tables` 12.13, which supports .NET Standard 2.0. It works with Azure Storage, Azure Cosmos DB for Table, and Azurite.
+
+## Usage
+
+```csharp
+options.UseSagas(sagas =>
+{
+    sagas.UseAzureTableStore(connectionString, tables =>
+    {
+        tables.TableName = "DinnerSagas";   // optional
+    });
+    sagas.Add<CheckoutSaga, CheckoutState>() /* … */;
+});
+```
+
+| `AzureTableSagaStoreOptions` | Default | What it is |
+|---|---|---|
+| `ConnectionString` | The `connectionString` argument | A storage account connection string |
+| `TableName` | `Route66Sagas` | The table: letters and digits, starting with a letter, 3 to 63 characters |
+
+## The table
+
+Create the table before the application runs, for example in your infrastructure or with `AzureTableSagaStateStore.CreateTableIfNotExistsAsync()`.
+
+## Limits
+
+| Limit | Why | If exceeded |
+|---|---|---|
+| State up to 32,768 characters | A string property holds at most 64 KiB of UTF-16 | `InvalidOperationException` before anything is sent |
+| Saga names and keys up to about 1 KiB each, after escaping | Azure's limit for partition and row keys | Azure rejects the write |
+| Names and keys are URI-escaped | Azure doesn't allow `/`, `\`, `#`, `?` or control characters in keys | Nothing; escaping is reversible, but the keys you see in the table are escaped |
+| Deleting a saga that is already gone is a conflict | The Azure client reports it as success, which would hide two messages finishing the same saga | `SagaConflictException`, after which the step runs again |
+
+## Testing
+
+The contract tests in `Late4dTrain.Route66.Sagas.Tests` run against Azure Table Storage or Azurite when `ROUTE66_AZURE_TABLES_CONNECTION_STRING` is set, and are skipped otherwise. They use the table `Route66SagasTests`.
