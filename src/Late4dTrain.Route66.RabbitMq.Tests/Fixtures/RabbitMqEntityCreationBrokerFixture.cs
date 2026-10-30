@@ -73,7 +73,7 @@ public class RabbitMqEntityCreationBrokerFixture
 
     public void WhenItSendsMakeDinnerAndPublishesDinnerIsReady()
     {
-        var router = _applications[0].GetRequiredService<IRouter>();
+        var router = _applications[0].GetRequiredService<IRoute66Router>();
         router.SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
         router.PublishAsync(new DinnerIsReady(Guid.NewGuid())).GetAwaiter().GetResult();
     }

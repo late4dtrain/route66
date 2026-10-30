@@ -31,7 +31,7 @@ internal static class SagaRunner
         TSaga saga,
         SagaDefinition<TSaga, TState> definition,
         ISagaStateStore store,
-        IRouter router,
+        IRoute66Router router,
         SagaSettings settings,
         ILogger logger,
         SagaMetrics metrics,

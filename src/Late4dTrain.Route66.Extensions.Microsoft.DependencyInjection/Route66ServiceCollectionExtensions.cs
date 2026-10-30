@@ -109,7 +109,7 @@ public static class Route66ServiceCollectionExtensions
             serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<HandlerRunner>(),
             serviceProvider.GetRequiredService<Route66Metrics>()));
         services.AddSingleton(serviceProvider => routes.BuildRouter(serviceProvider));
-        services.AddSingleton<IRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
+        services.AddSingleton<IRoute66Router>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<IEventRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<IQueryRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

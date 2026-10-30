@@ -57,7 +57,7 @@ public class ServiceBusNamespaceFixture
 
     public void WhenItSendsMakeDinnerAndPublishesDinnerCancelledThenDinnerIsReady()
     {
-        var router = _serviceProvider!.GetRequiredService<IRouter>();
+        var router = _serviceProvider!.GetRequiredService<IRoute66Router>();
         var dinnerId = Guid.NewGuid();
 
         router.SendAsync(new MakeDinner(dinnerId)).GetAwaiter().GetResult();

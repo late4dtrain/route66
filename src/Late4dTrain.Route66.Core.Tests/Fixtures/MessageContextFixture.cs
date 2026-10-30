@@ -77,7 +77,7 @@ public class MessageContextFixture
     public sealed record GetDinner(Guid DinnerId) : IQuery<string>;
 
     // Records the scope each call arrives in, which is what the transports would build the message details from.
-    private sealed class ScopeRecordingRouter : IRouter
+    private sealed class ScopeRecordingRouter : IRoute66Router
     {
         public List<MessageScope?> ScopesSeen { get; } = new();
 

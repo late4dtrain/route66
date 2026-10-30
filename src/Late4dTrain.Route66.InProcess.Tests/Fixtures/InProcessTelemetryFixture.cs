@@ -94,7 +94,7 @@ public class InProcessTelemetryFixture
             .Which.Tags.Should().Contain("error.type", typeof(InvalidOperationException).FullName);
     }
 
-    private void SendWithinATrace(Func<IRouter, Task> send)
+    private void SendWithinATrace(Func<IRoute66Router, Task> send)
     {
         using (var testSpan = RecordedSpans.BeginTrace())
         {
@@ -102,7 +102,7 @@ public class InProcessTelemetryFixture
             _testSpanId = testSpan.SpanId;
             try
             {
-                send(_serviceProvider!.GetRequiredService<IRouter>()).GetAwaiter().GetResult();
+                send(_serviceProvider!.GetRequiredService<IRoute66Router>()).GetAwaiter().GetResult();
             }
             catch (InvalidOperationException)
             {

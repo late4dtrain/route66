@@ -38,7 +38,7 @@ public class HandlerRunner
         try
         {
             var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
-            var context = new MessageContext<TCommand>(command, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
+            var context = new MessageContext<TCommand>(command, metadata, scope.ServiceProvider.GetRequiredService<IRoute66Router>());
 
             await handler.HandleAsync(context, cancellationToken);
         }
@@ -60,7 +60,7 @@ public class HandlerRunner
         using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TEvent), "event", metadata);
         try
         {
-            var context = new MessageContext<TEvent>(@event, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
+            var context = new MessageContext<TEvent>(@event, metadata, scope.ServiceProvider.GetRequiredService<IRoute66Router>());
             foreach (var handler in scope.ServiceProvider.GetServices<IEventHandler<TEvent>>())
             {
                 await handler.HandleAsync(context, cancellationToken);

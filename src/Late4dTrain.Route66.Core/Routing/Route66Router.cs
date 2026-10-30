@@ -5,7 +5,7 @@ using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Routing;
 
-public class Route66Router : IRouter
+public class Route66Router : IRoute66Router
 {
     private readonly IReadOnlyDictionary<Type, ICommandTransport> _commandRoutes;
     private readonly IReadOnlyDictionary<Type, IEventTransport> _eventRoutes;

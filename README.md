@@ -64,7 +64,7 @@ A handler receives a context rather than just the message:
 
 - `context.Message` is the message (`context.Query` for a query).
 - `context.MessageId`, `context.CorrelationId` and `context.CausationId` say where the message sits in its conversation; see [Correlation and causation](#correlation-and-causation).
-- `IMessageContext` is also an `IRouter`. A command or event handler can send, publish, query, schedule and cancel through it without injecting a router. Each message still goes to the transport its type is routed to, so in-process, Azure Service Bus and RabbitMQ routes can be mixed freely.
+- `IMessageContext` is also an `IRoute66Router`. A command or event handler can send, publish, query, schedule and cancel through it without injecting a router. Each message still goes to the transport its type is routed to, so in-process, Azure Service Bus and RabbitMQ routes can be mixed freely.
 - `IQueryContext` can only run other queries, because answering a query shouldn't change anything.
 
 Commands don't return a result, which keeps their handlers the same whether a command is handled in-process or sent over a broker.
@@ -149,7 +149,7 @@ var eventRouter = serviceProvider.GetRequiredService<IEventRouter>();
 await eventRouter.PublishAsync(new DinnerCreated(Guid.NewGuid()));
 ```
 
-`IRouter` combines all three interfaces and can be injected when a single dependency is preferred.
+`IRoute66Router` combines all three interfaces and can be injected when a single dependency is preferred.
 
 ---
 
@@ -173,7 +173,7 @@ services.AddRoute66(options =>
 
 ## Combining transports
 
-Every transport adds its routes to one shared `Route66Router`, so transports can be mixed freely. `ICommandRouter`, `IEventRouter`, `IQueryRouter` and `IRouter` all resolve to that router, which dispatches each message type to the transport it was routed to:
+Every transport adds its routes to one shared `Route66Router`, so transports can be mixed freely. `ICommandRouter`, `IEventRouter`, `IQueryRouter` and `IRoute66Router` all resolve to that router, which dispatches each message type to the transport it was routed to:
 
 ```csharp
 services.AddRoute66(options =>
@@ -903,7 +903,7 @@ Late4dTrain.Route66.Core/
   Abstractions/
     Messages/     IMessage, ICommand, IEvent, IQuery<TResult>
     Handlers/     ICommandHandler<>, IEventHandler<>, IQueryHandler<,>, IMessageContext<>, IQueryContext<>
-    Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRouter
+    Routers/      ICommandRouter, IEventRouter, IQueryRouter, IRoute66Router
     Serializer/   IMessageSerializer
     Transport/    ICommandTransport, IEventTransport, IQueryTransport
   Messaging/

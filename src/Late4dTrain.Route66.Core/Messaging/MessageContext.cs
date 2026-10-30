@@ -10,9 +10,9 @@ namespace Late4dTrain.Route66.Messaging;
 public class MessageContext<TMessage> : IMessageContext<TMessage>
 {
     private readonly MessageMetadata _metadata;
-    private readonly IRouter _router;
+    private readonly IRoute66Router _router;
 
-    public MessageContext(TMessage message, MessageMetadata metadata, IRouter router)
+    public MessageContext(TMessage message, MessageMetadata metadata, IRoute66Router router)
     {
         Message = message;
         _metadata = metadata;

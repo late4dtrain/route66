@@ -217,7 +217,7 @@ public class SagaFixture
         _recorder.OrderCancelledCount.Should().Be(1);
     }
 
-    private IRouter Router => _serviceProvider!.GetRequiredService<IRouter>();
+    private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();
 
     private HandlerRunner HandlerRunner => _serviceProvider!.GetRequiredService<HandlerRunner>();
 

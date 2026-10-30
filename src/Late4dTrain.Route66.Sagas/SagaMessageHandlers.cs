@@ -19,7 +19,7 @@ internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCo
     private readonly TSaga _saga;
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly ISagaStateStore _store;
-    private readonly IRouter _router;
+    private readonly IRoute66Router _router;
     private readonly SagaSettings _settings;
     private readonly ILogger _logger;
     private readonly SagaMetrics _metrics;
@@ -28,7 +28,7 @@ internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCo
         TSaga saga,
         SagaDefinition<TSaga, TState> definition,
         ISagaStateStore store,
-        IRouter router,
+        IRoute66Router router,
         SagaSettings settings,
         ILoggerFactory? loggerFactory = null,
         Route66Metrics? metrics = null)
@@ -56,7 +56,7 @@ internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>
     private readonly TSaga _saga;
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly ISagaStateStore _store;
-    private readonly IRouter _router;
+    private readonly IRoute66Router _router;
     private readonly SagaSettings _settings;
     private readonly ILogger _logger;
     private readonly SagaMetrics _metrics;
@@ -65,7 +65,7 @@ internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>
         TSaga saga,
         SagaDefinition<TSaga, TState> definition,
         ISagaStateStore store,
-        IRouter router,
+        IRoute66Router router,
         SagaSettings settings,
         ILoggerFactory? loggerFactory = null,
         Route66Metrics? metrics = null)

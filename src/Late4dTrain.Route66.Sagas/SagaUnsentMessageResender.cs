@@ -13,11 +13,11 @@ internal class SagaUnsentMessageResender
     private const int SagasPerRound = 100;
 
     private readonly ISagaStateStore _store;
-    private readonly IRouter _router;
+    private readonly IRoute66Router _router;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
 
-    public SagaUnsentMessageResender(ISagaStateStore store, IRouter router, TimeProvider timeProvider, ILogger logger, TimeSpan resendAfter)
+    public SagaUnsentMessageResender(ISagaStateStore store, IRoute66Router router, TimeProvider timeProvider, ILogger logger, TimeSpan resendAfter)
     {
         _store = store;
         _router = router;

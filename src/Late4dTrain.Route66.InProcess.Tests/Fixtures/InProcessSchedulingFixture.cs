@@ -230,7 +230,7 @@ public class InProcessSchedulingFixture
             .GetResult();
     }
 
-    private IRouter Router => _serviceProvider!.GetRequiredService<IRouter>();
+    private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();
 
     private IReadOnlyCollection<HandledMessage> Handled => _handled.Messages;
 

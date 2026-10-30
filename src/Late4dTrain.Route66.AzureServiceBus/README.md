@@ -25,7 +25,7 @@ services.AddRoute66(options =>
 });
 ```
 
-Then inject `ICommandRouter`/`IEventRouter` (or `IRouter`) and call `SendAsync` or `PublishAsync`. The task completes once Service Bus has accepted the message.
+Then inject `ICommandRouter`/`IEventRouter` (or `IRoute66Router`) and call `SendAsync` or `PublishAsync`. The task completes once Service Bus has accepted the message.
 
 ## Options
 

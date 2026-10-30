@@ -32,7 +32,7 @@ internal static class UnsentMessages
     private const string CommandKind = "command";
     private const string EventKind = "event";
 
-    private static readonly ConcurrentDictionary<(string Kind, string Type), Func<IRouter, UnsentMessage, CancellationToken, Task>> Senders = new();
+    private static readonly ConcurrentDictionary<(string Kind, string Type), Func<IRoute66Router, UnsentMessage, CancellationToken, Task>> Senders = new();
 
     public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata) where TCommand : ICommand
     {
@@ -54,7 +54,7 @@ internal static class UnsentMessages
     // message for the saga loaded it in the meantime, and that one sends them itself, so it is ignored.
     public static async Task SendAndClearAsync(
         ISagaStateStore store,
-        IRouter router,
+        IRoute66Router router,
         string sagaName,
         string sagaKey,
         StoredSagaState stored,
@@ -97,18 +97,18 @@ internal static class UnsentMessages
         };
     }
 
-    private static Func<IRouter, UnsentMessage, CancellationToken, Task> CreateSender((string Kind, string Type) message)
+    private static Func<IRoute66Router, UnsentMessage, CancellationToken, Task> CreateSender((string Kind, string Type) message)
     {
         var messageType = System.Type.GetType(message.Type, throwOnError: true)!;
         var senderName = message.Kind == CommandKind ? nameof(SendCommand) : nameof(PublishEvent);
 
-        return (Func<IRouter, UnsentMessage, CancellationToken, Task>)typeof(UnsentMessages)
+        return (Func<IRoute66Router, UnsentMessage, CancellationToken, Task>)typeof(UnsentMessages)
             .GetMethod(senderName, BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(messageType)
-            .CreateDelegate(typeof(Func<IRouter, UnsentMessage, CancellationToken, Task>));
+            .CreateDelegate(typeof(Func<IRoute66Router, UnsentMessage, CancellationToken, Task>));
     }
 
-    private static async Task SendCommand<TCommand>(IRouter router, UnsentMessage unsent, CancellationToken cancellationToken) where TCommand : ICommand
+    private static async Task SendCommand<TCommand>(IRoute66Router router, UnsentMessage unsent, CancellationToken cancellationToken) where TCommand : ICommand
     {
         var command = unsent.Message.Deserialize<TCommand>()!;
         using (MessageScope.BeginSendingAs(new MessageMetadata(unsent.MessageId, unsent.CorrelationId, unsent.CausationId)))
@@ -117,7 +117,7 @@ internal static class UnsentMessages
         }
     }
 
-    private static async Task PublishEvent<TEvent>(IRouter router, UnsentMessage unsent, CancellationToken cancellationToken) where TEvent : IEvent
+    private static async Task PublishEvent<TEvent>(IRoute66Router router, UnsentMessage unsent, CancellationToken cancellationToken) where TEvent : IEvent
     {
         var @event = unsent.Message.Deserialize<TEvent>()!;
         using (MessageScope.BeginSendingAs(new MessageMetadata(unsent.MessageId, unsent.CorrelationId, unsent.CausationId)))

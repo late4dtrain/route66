@@ -37,7 +37,7 @@ public class InProcessConfigurationFixture
 
     public void WhenMakeDinnerIsSent()
     {
-        _serviceProvider!.GetRequiredService<IRouter>().SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
+        _serviceProvider!.GetRequiredService<IRoute66Router>().SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
     }
 
     public void ThenItsHandlerShouldHaveRun()

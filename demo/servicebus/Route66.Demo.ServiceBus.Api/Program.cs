@@ -1,6 +1,5 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Routers;
-using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Route66.Demo.ServiceBus.Api;
 using Route66.Demo.ServiceBus.Contracts;
@@ -14,13 +13,15 @@ builder.Services.AddSingleton<DinnerBoard>();
 builder.Services.AddTransient<IQueryHandler<GetDinner, DinnerView?>, GetDinnerHandler>();
 builder.Services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
 
-// Everything about Service Bus, routes included, is in the Route66 section of appsettings.json; only the connection
-// string comes from elsewhere (see the README). The query is routed in code, to the in-process transport.
-builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66 =>
+// The fluent API, or the same set-up from appsettings.json; see Route66Setup.cs.
+if (builder.Configuration["Route66Setup"] == "appsettings")
 {
-    route66.UseAzureServiceBus();
-    route66.UseInProcess(inProcess => inProcess.RegisterHandlersFor<GetDinner>());
-});
+    builder.AddRoute66FromAppSettings();
+}
+else
+{
+    builder.AddRoute66InCode();
+}
 
 var app = builder.Build();
 

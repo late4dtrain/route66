@@ -51,7 +51,7 @@ public static class SagaRoute66BuilderExtensions
         var resendInterval = options.UnsentMessageResendInterval;
         builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(
             serviceProvider.GetRequiredService<ISagaStateStore>(),
-            serviceProvider.GetRequiredService<IRouter>(),
+            serviceProvider.GetRequiredService<IRoute66Router>(),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResender>() ?? (ILogger)NullLogger.Instance,
             resendInterval));

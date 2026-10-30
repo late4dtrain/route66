@@ -14,8 +14,8 @@ builder.Services.AddSingleton<DinnerBoard>();
 builder.Services.AddTransient<IQueryHandler<GetDinner, DinnerView?>, GetDinnerHandler>();
 builder.Services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
 
-// Routes in code, this time; the Service Bus demo has them in appsettings.json. The connection string is the one
-// setting that differs between environments, so it comes from configuration.
+// Routes in code; the Service Bus demo also shows the same kind of set-up in appsettings.json. The connection string is
+// the one setting that differs between environments, so it comes from configuration.
 var connectionString = builder.Configuration.GetConnectionString("RabbitMq")
     ?? throw new InvalidOperationException("Set ConnectionStrings:RabbitMq, in appsettings.json or as ConnectionStrings__RabbitMq.");
 

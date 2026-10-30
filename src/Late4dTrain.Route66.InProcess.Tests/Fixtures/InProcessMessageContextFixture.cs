@@ -144,7 +144,7 @@ public class InProcessMessageContextFixture
         _scopeAfterDispatch.Should().BeNull();
     }
 
-    private IRouter Router => _serviceProvider!.GetRequiredService<IRouter>();
+    private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();
 
     private List<RecordedContext> Recorded(string handlerName)
     {

@@ -46,7 +46,7 @@ public class RabbitMqLoggingBrokerFixture
                 hostedService.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
             }
 
-            serviceProvider.GetRequiredService<IRouter>().SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
+            serviceProvider.GetRequiredService<IRoute66Router>().SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
             var waited = Stopwatch.StartNew();
             while (!Logs(serviceProvider).Any(record => record.Message == "Making dinner.") && waited.Elapsed < WaitLimit)
             {

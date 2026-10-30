@@ -19,7 +19,7 @@ public class MixedTransportRoutingFixture
     private MakeDinner? _makeDinner;
     private Func<Task>? _dispatchAction;
     private Action? _configureAction;
-    private IRouter? _router;
+    private IRoute66Router? _router;
     private ICommandRouter? _commandRouter;
     private IEventRouter? _eventRouter;
     private IQueryRouter? _queryRouter;
@@ -111,7 +111,7 @@ public class MixedTransportRoutingFixture
     public void WhenResolvingEveryRouterInterface()
     {
         var serviceProvider = _serviceProvider!;
-        _router = serviceProvider.GetRequiredService<IRouter>();
+        _router = serviceProvider.GetRequiredService<IRoute66Router>();
         _commandRouter = serviceProvider.GetRequiredService<ICommandRouter>();
         _eventRouter = serviceProvider.GetRequiredService<IEventRouter>();
         _queryRouter = serviceProvider.GetRequiredService<IQueryRouter>();

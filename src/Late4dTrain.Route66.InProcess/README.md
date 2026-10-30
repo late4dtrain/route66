@@ -30,7 +30,7 @@ services.AddRoute66(options =>
 ```
 
 ```csharp
-// 3. Inject ICommandRouter, IQueryRouter, IEventRouter, or IRouter for all three.
+// 3. Inject ICommandRouter, IQueryRouter, IEventRouter, or IRoute66Router for all three.
 await commandRouter.SendAsync(new CreateDinner(dinnerId), cancellationToken);
 DinnerDetails details = await queryRouter.QueryAsync<GetDinner, DinnerDetails>(new GetDinner(dinnerId), cancellationToken);
 await eventRouter.PublishAsync(new DinnerCreated(dinnerId), cancellationToken);

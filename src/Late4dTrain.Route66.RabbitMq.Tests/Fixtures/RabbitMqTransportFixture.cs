@@ -68,7 +68,7 @@ public class RabbitMqTransportFixture
 
     public void WhenCancellingAScheduledCommandAndAScheduledEvent()
     {
-        var router = _serviceProvider!.GetRequiredService<IRouter>();
+        var router = _serviceProvider!.GetRequiredService<IRoute66Router>();
         _cancellationResults = new[]
         {
             router.CancelScheduledSendAsync<MakeDinner>(Guid.NewGuid().ToString()).GetAwaiter().GetResult(),

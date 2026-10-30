@@ -1,6 +1,6 @@
 # RabbitMQ demo
 
-The [Service Bus demo](../servicebus/README.md)'s restaurant over RabbitMQ, with everything configured in code:
+The [Service Bus demo](../servicebus/README.md)'s restaurant over RabbitMQ, set up in code:
 - **Route66.Demo.RabbitMq.Api** takes orders over HTTP, sends them to the kitchen, and keeps a board of dinners.
 - **Route66.Demo.RabbitMq.Kitchen** handles the orders, and publishes when each dinner is ready.
 

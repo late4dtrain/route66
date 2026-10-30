@@ -118,7 +118,7 @@ public class InProcessLoggingFixture
         }
     }
 
-    private IRouter Router => _serviceProvider!.GetRequiredService<IRouter>();
+    private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();
 
     private IReadOnlyList<FakeLogRecord> Logs => _serviceProvider!.GetFakeLogCollector().GetSnapshot();
 

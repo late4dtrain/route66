@@ -67,7 +67,7 @@ public class RabbitMqTelemetryFixture
         using (var testSpan = RecordedSpans.BeginTrace())
         {
             _traceId = testSpan.TraceId;
-            var router = _serviceProvider!.GetRequiredService<IRouter>();
+            var router = _serviceProvider!.GetRequiredService<IRoute66Router>();
             router.SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
             router.PublishAsync(new DinnerIsReady(Guid.NewGuid())).GetAwaiter().GetResult();
         }

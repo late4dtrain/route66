@@ -80,7 +80,7 @@ public class InProcessAssemblyScanFixture
 
     public void WhenDispatchingEachLocalMessage()
     {
-        var router = _serviceProvider!.GetRequiredService<IRouter>();
+        var router = _serviceProvider!.GetRequiredService<IRoute66Router>();
 
         _localCommand = new ScanTargets.LocalCommand(Guid.NewGuid());
         _localQuery = new ScanTargets.LocalQuery(Guid.NewGuid());
@@ -93,7 +93,7 @@ public class InProcessAssemblyScanFixture
 
     public void WhenDispatchingEachRemoteMessage()
     {
-        var router = _serviceProvider!.GetRequiredService<IRouter>();
+        var router = _serviceProvider!.GetRequiredService<IRoute66Router>();
 
         _remoteCommand = new ScanTargets.RemoteCommand(Guid.NewGuid());
         _remoteEvent = new ScanTargets.RemoteEvent(Guid.NewGuid());
