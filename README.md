@@ -1,6 +1,12 @@
-# Route66 — InProcess Transport
+# Route66
 
-Route66 is a message routing library for .NET that decouples message senders from their handlers via a transport abstraction. This document covers the **InProcess transport**, which dispatches commands, queries, and events entirely within the same process using the .NET dependency injection container.
+Route66 is a message routing library for .NET that decouples message senders from their handlers via a transport abstraction. Each message type is routed to one transport: handled in the same process, or sent through Azure Service Bus or RabbitMQ as a CloudEvent. This document covers the shared concepts and the in-process setup.
+
+Each transport has its own guide, listing all of its options:
+
+- [InProcess](src/Late4dTrain.Route66.InProcess/README.md): commands, queries and events handled in the same process
+- [Azure Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md): commands to queues, events to topics
+- [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md): commands to queues, events to exchanges
 
 ## Packages
 
@@ -8,10 +14,12 @@ Route66 is a message routing library for .NET that decouples message senders fro
 |---|---|
 | `Late4dTrain.Route66.Core` | Core abstractions (message, handler, router and transport interfaces) and the `Route66Router` that every transport adds routes to |
 | `Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection` | `AddRoute66` and the `Route66Builder` that each transport's `Use…` method extends |
-| `Late4dTrain.Route66.InProcess` | InProcess transport implementation |
+| `Late4dTrain.Route66.InProcess` | InProcess transport implementation ([guide](src/Late4dTrain.Route66.InProcess/README.md)) |
 | `Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection` | `UseInProcess` for wiring up InProcess routes |
 | `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer`, the default serializer for broker transports |
-| `Late4dTrain.Route66.RabbitMq` | RabbitMQ transport implementation |
+| `Late4dTrain.Route66.AzureServiceBus` | Azure Service Bus transport implementation ([guide](src/Late4dTrain.Route66.AzureServiceBus/README.md)) |
+| `Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `UseAzureServiceBus` for wiring up Azure Service Bus routes |
+| `Late4dTrain.Route66.RabbitMq` | RabbitMQ transport implementation ([guide](src/Late4dTrain.Route66.RabbitMq/README.md)) |
 | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq` for wiring up RabbitMQ routes |
 
 ---
@@ -180,7 +188,7 @@ services.AddRoute66(options =>
 
 Calling `AddRoute66` more than once adds to the same router. Each message type can be routed by exactly one transport. Transports are created once, the first time the router is resolved.
 
-Azure Service Bus serializes messages with System.Text.Json by default; set `serviceBus.Serializer` to use any other `IMessageSerializer`. Messages go out as CloudEvents; see [Message format](#message-format-cloudevents).
+Azure Service Bus serializes messages with System.Text.Json by default; set `serviceBus.Serializer` to use any other `IMessageSerializer`. Messages go out as CloudEvents; see [Message format](#message-format-cloudevents). All Service Bus options are in the [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md).
 
 ### RabbitMQ
 
@@ -201,6 +209,8 @@ services.AddRoute66(options =>
 - The connection opens on the first send, one per connection string, and is closed when the container is disposed. Each publish uses its own channel.
 - Route66 does not declare queues, exchanges or bindings; create them as part of your infrastructure.
 - Set `rabbitMq.Serializer` to replace the default System.Text.Json serializer.
+
+All RabbitMQ options are in the [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md).
 
 The broker tests in `Late4dTrain.Route66.RabbitMq.Tests` are skipped unless `ROUTE66_RABBITMQ_CONNECTION_STRING` points at a broker, for example:
 

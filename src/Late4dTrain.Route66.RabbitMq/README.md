@@ -1,0 +1,138 @@
+# Route66 RabbitMQ transport
+
+Sends commands to RabbitMQ queues and publishes events to exchanges, as [CloudEvents](../../README.md#message-format-cloudevents). It only sends. Route66 doesn't consume from RabbitMQ yet, and queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
+
+| Package | Contains |
+|---|---|
+| `Late4dTrain.Route66.RabbitMq` | `RabbitMqCommandTransport`, `RabbitMqEventTransport`, `RabbitMqConnection` |
+| `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq`, `Route66RabbitMqOptions` and the route builders |
+
+Built on `RabbitMQ.Client` 7.2.2. Tested against RabbitMQ 4.
+
+## Quick start
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.Source = new Uri("https://late4dtrain.com/dinners");
+    options.MessageTypePrefix = "com.late4dtrain";
+
+    options.UseRabbitMq(configuration.GetConnectionString("RabbitMq")!, rabbitMq =>
+    {
+        rabbitMq.Send<MakeDinner>().To("make-dinner");                          // queue
+        rabbitMq.Publish<DinnerIsReady>().To("dinner-events", "dinner.ready");  // exchange, routing key
+    });
+});
+```
+
+Then inject `ICommandRouter`/`IEventRouter` (or `IRouter`) and call `SendAsync` or `PublishAsync`. The task completes once the broker has confirmed the message.
+
+## Options
+
+### `UseRabbitMq(string connectionString, Action<Route66RabbitMqOptions> configure)`
+
+Runs `configure` once and adds a route for every `Send` and `Publish` in it. To use more than one broker or virtual host, call `UseRabbitMq` once per connection string. Each message type can still be routed only once across all transports.
+
+### `Route66RabbitMqOptions`
+
+| Member | Default | What it does |
+|---|---|---|
+| `ConnectionString` | The `connectionString` argument | AMQP URI of the broker. Setting it inside `configure` replaces the argument. |
+| `Serializer` | `SystemTextJsonMessageSerializer` | Serializes the message into the body. Its `ContentType` becomes the message's `content_type`. Applies to the routes in this `UseRabbitMq` call. |
+| `Send<TCommand>().To(string queueName)` | | Sends `TCommand` straight to the queue, through the default exchange |
+| `Publish<TEvent>().To(string exchangeName, string routingKey = "")` | | Publishes `TEvent` to the exchange with the routing key. Every queue bound to it for that key gets a copy. |
+
+**Connection string:** an [AMQP URI](https://www.rabbitmq.com/docs/uri-spec):
+
+| Connection string | Virtual host | TLS | Port |
+|---|---|---|---|
+| `amqp://user:password@host:5672/` | `/` | No | 5672 |
+| `amqp://user:password@host/dinners` | `dinners` | No | 5672 |
+| `amqps://user:password@host/dinners` | `dinners` | Yes | 5671 |
+
+URL-encode special characters in the user name, password and virtual host; `%2F` is the default virtual host `/`. Any scheme other than `amqp` or `amqps` fails.
+
+**Routing key:** how the exchange uses it depends on its type:
+
+| Exchange type | Routing key |
+|---|---|
+| Fanout | Ignored; every bound queue gets the event. Leave it empty. |
+| Direct | Must equal the binding key |
+| Topic | Matched against binding patterns such as `dinner.*` |
+| Headers | Ignored; bindings can match the `cloudEvents_type` header instead |
+
+**Serializer:** the default uses System.Text.Json with its default settings, so properties keep their .NET names (`DinnerId`, not `dinnerId`). To change that, or to use another format, assign any `IMessageSerializer`:
+
+```csharp
+rabbitMq.Serializer = new MyProtobufSerializer();   // ContentType => "application/x-protobuf"
+```
+
+### Settings shared with the other transports
+
+These are set on `AddRoute66`, not here, and apply to every broker transport. Both describe the CloudEvents sent:
+
+| `Route66Builder` member | Default | What it does |
+|---|---|---|
+| `Source` | The entry assembly's name | The CloudEvents `source`: which application sent the message. See [Setting the source](../../README.md#setting-the-source). |
+| `MessageTypePrefix` | None | Names message types without `[MessageType]` as `<prefix>.<class_name>`. See [Naming message types](../../README.md#naming-message-types). |
+
+## Delivery guarantees
+
+| | Commands (`Send`) | Events (`Publish`) |
+|---|---|---|
+| Published to | The default exchange, with the queue name as routing key | The named exchange, with the routing key |
+| Publisher confirms | Yes: completes when the broker confirms; a nack throws | Yes |
+| Persistent | Yes | Yes |
+| Mandatory | Yes: if no queue receives it, the send throws `PublishReturnException` | No: an event with no bound queue is dropped, because it has no subscribers |
+
+Persistent messages survive a broker restart only in durable queues.
+
+## What a message looks like
+
+AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the [AMQP 1.0 binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) to headers. It also fills in RabbitMQ's own properties, for tools that read those:
+
+| Property or header | Value |
+|---|---|
+| Body | The serialized message |
+| `content_type` | The serializer's `ContentType`, e.g. `application/json` |
+| `message_id` | A new GUID for every send; the same value as `cloudEvents_id` |
+| `correlation_id` | The message's `CorrelationId` |
+| `type` | The message type name |
+| `timestamp` | When it was sent, in whole seconds |
+| `delivery_mode` | 2 (persistent) |
+| `cloudEvents_specversion` header | `1.0` |
+| `cloudEvents_id` header | The message ID |
+| `cloudEvents_source` header | `Source` |
+| `cloudEvents_type` header | The message type name |
+| `cloudEvents_time` header | When it was sent, as an RFC 3339 string in UTC, with fractional seconds |
+| `cloudEvents_correlationid` header | The message's `CorrelationId` |
+| `cloudEvents_causationid` header | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
+
+## Connections and lifetime
+
+- **Connections:** one connection per connection string, shared by all routes that use it. It opens on the first send, so starting the application doesn't need a reachable broker. It shows up in the management UI as `Route66`.
+- **Recovery:** RabbitMQ.Client's defaults apply, including automatic connection recovery.
+- **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open.
+- **Disposal:** the DI container owns the connections and closes them when the service provider is disposed, synchronously or asynchronously.
+- **Tracing:** RabbitMQ.Client adds W3C trace context headers when tracing is enabled.
+
+## Not supported yet
+
+- Consuming messages
+- Queries
+- Declaring queues, exchanges or bindings; create them as part of your infrastructure
+- `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval
+- Per-message settings: expiration, priority, `reply_to`
+- Reusing channels across sends, for higher throughput
+
+## Errors
+
+| Situation | Thrown | Exception |
+|---|---|---|
+| Sending or publishing a type with no route | At dispatch | `InvalidOperationException`: `No route found for command type <FullName>` |
+| The same message type routed twice, by any transports | During `AddRoute66` | `InvalidOperationException`: `Multiple routes registered for … Exactly one route is required.` |
+| Two brokered message types with the same type name | When the router is first resolved | `InvalidOperationException`: `Message types <A> and <B> are both named "<name>". Give one of them its own name with [MessageType].` |
+| The connection string isn't an `amqp://` or `amqps://` URI | When the router is first resolved | `UriFormatException`, or `ArgumentException`: `Wrong scheme in AMQP URI` |
+| A command's queue doesn't exist | At send | `PublishReturnException` (a `PublishException` with `IsReturn` set): `312 NO_ROUTE` |
+| An event's exchange doesn't exist | At send | `AlreadyClosedException`: `404 NOT_FOUND - no exchange '<name>'` |
+| The broker is unreachable | At the first send | `BrokerUnreachableException` |
