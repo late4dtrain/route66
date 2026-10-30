@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Late4dTrain.Route66.Messaging;
@@ -10,7 +11,11 @@ namespace Late4dTrain.Route66.RabbitMq;
 // a header with the cloudEvents_ prefix. message_id, correlation_id, type and timestamp are set too, for RabbitMQ tooling.
 internal static class RabbitMqMessageFactory
 {
-    public static BasicProperties CreateProperties(MessageEnvelope envelope)
+    // Quorum queues (RabbitMQ 4.4+) hold a message with this header until the time it gives, in Unix milliseconds.
+    // Other queue types ignore it and deliver straight away.
+    public const string DeliveryTimeHeader = "x-opt-delivery-time";
+
+    public static BasicProperties CreateProperties(MessageEnvelope envelope, DateTimeOffset? deliverAt = null)
     {
         var headers = new Dictionary<string, object?>
         {
@@ -26,6 +31,12 @@ internal static class RabbitMqMessageFactory
         if (envelope.CausationId is not null)
         {
             headers[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CausationId] = envelope.CausationId;
+        }
+
+        if (deliverAt is not null)
+        {
+            // RabbitMQ expects this header as a long.
+            headers[DeliveryTimeHeader] = deliverAt.Value.ToUnixTimeMilliseconds();
         }
 
         return new BasicProperties

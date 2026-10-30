@@ -37,7 +37,8 @@ internal class Route66RouteRegistry
         return new Route66Router(
             CreateTransports(_commandRoutes, serviceProvider),
             CreateTransports(_eventRoutes, serviceProvider),
-            CreateTransports(_queryRoutes, serviceProvider));
+            CreateTransports(_queryRoutes, serviceProvider),
+            serviceProvider.GetService(typeof(TimeProvider)) as TimeProvider);
     }
 
     public MessageEnvelopeFactory BuildEnvelopeFactory()

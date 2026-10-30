@@ -22,10 +22,12 @@ public class RabbitMqTransportFixture
     private MakeDinner? _makeDinner;
     private DinnerIsReady? _dinnerIsReady;
     private const string HandledMessageId = "handled-message-id";
+    private static readonly DateTimeOffset TomorrowEvening = new(2026, 10, 31, 19, 0, 0, TimeSpan.FromHours(1));
 
     private Func<Task>? _dispatchAction;
     private MessageEnvelope? _envelope;
     private BasicProperties? _properties;
+    private bool[] _cancellationResults = Array.Empty<bool>();
 
     public void GivenRabbitMqRoutesUseAnInterceptingSerializer()
     {
@@ -63,6 +65,16 @@ public class RabbitMqTransportFixture
         _dispatchAction = async () => await eventRouter.PublishAsync(_dinnerIsReady);
     }
 
+    public void WhenCancellingAScheduledCommandAndAScheduledEvent()
+    {
+        var router = _serviceProvider!.GetRequiredService<IRouter>();
+        _cancellationResults = new[]
+        {
+            router.CancelScheduledSendAsync<MakeDinner>(Guid.NewGuid().ToString()).GetAwaiter().GetResult(),
+            router.CancelScheduledPublishAsync<DinnerIsReady>(Guid.NewGuid().ToString()).GetAwaiter().GetResult()
+        };
+    }
+
     public void WhenCreatingTheRabbitMqMessage()
     {
         _envelope = new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests"))
@@ -70,6 +82,15 @@ public class RabbitMqTransportFixture
             .GetAwaiter()
             .GetResult();
         _properties = RabbitMqMessageFactory.CreateProperties(_envelope);
+    }
+
+    public void WhenCreatingTheRabbitMqMessageScheduledForTomorrowEvening()
+    {
+        _envelope = new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests"))
+            .CreateAsync(_makeDinner!, new SystemTextJsonMessageSerializer())
+            .GetAwaiter()
+            .GetResult();
+        _properties = RabbitMqMessageFactory.CreateProperties(_envelope, TomorrowEvening);
     }
 
     public void WhenCreatingTheRabbitMqMessageWhileHandlingAnotherMessage()
@@ -139,6 +160,19 @@ public class RabbitMqTransportFixture
         properties.Type.Should().Be("com.late4dtrain.dinner.make.v1");
         properties.Timestamp.UnixTime.Should().Be(envelope.Time.ToUnixTimeSeconds());
         properties.Persistent.Should().BeTrue();
+    }
+
+    public void ThenNeitherShouldHaveBeenCancelled()
+    {
+        _cancellationResults.Should().Equal(false, false);
+    }
+
+    public void ThenTheDeliveryTimeHeaderShouldBeTomorrowEveningAsALong()
+    {
+        _properties.Should().NotBeNull();
+
+        _properties!.Headers.Should().ContainKey("x-opt-delivery-time")
+            .WhoseValue.Should().BeOfType<long>().Which.Should().Be(TomorrowEvening.ToUnixTimeMilliseconds());
     }
 
     public void ThenTheCausationIdShouldBeTheHandledMessageId()

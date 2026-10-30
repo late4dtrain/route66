@@ -5,6 +5,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.InProcess.Tests.Scanning;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -150,6 +151,17 @@ public class InProcessAssemblyScanFixture
             SentMessages.Add(message);
             return Task.CompletedTask;
         }
+
+        public Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default) where TCommand : ICommand
+        {
+            SentMessages.Add(message);
+            return Task.FromResult(new ScheduledMessage(Guid.NewGuid().ToString(), deliverAt));
+        }
+
+        public Task<bool> CancelScheduledSendAsync<TCommand>(string scheduledMessageId, CancellationToken cancellationToken = default) where TCommand : ICommand
+        {
+            return Task.FromResult(false);
+        }
     }
 
     public sealed class RecordingEventTransport : IEventTransport
@@ -160,6 +172,17 @@ public class InProcessAssemblyScanFixture
         {
             PublishedMessages.Add(message);
             return Task.CompletedTask;
+        }
+
+        public Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default) where TEvent : IEvent
+        {
+            PublishedMessages.Add(message);
+            return Task.FromResult(new ScheduledMessage(Guid.NewGuid().ToString(), deliverAt));
+        }
+
+        public Task<bool> CancelScheduledPublishAsync<TEvent>(string scheduledMessageId, CancellationToken cancellationToken = default) where TEvent : IEvent
+        {
+            return Task.FromResult(false);
         }
     }
 }

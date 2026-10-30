@@ -41,6 +41,17 @@ public class RabbitMqBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
+    public void ScheduleSendAsync_WhenTheQueueIsAQuorumQueue_HoldsTheCommandUntilItsDeliveryTime(RabbitMqBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenMakeDinnerIsSentToAQuorumQueueThatExists())
+            .When(_ => fixture.WhenSchedulingMakeDinnerInTwoSeconds())
+            .Then(_ => fixture.ThenTheQueueShouldReceiveTheCommandOnlyOnceTheDelayHasPassed())
+            .And(_ => fixture.ThenRoute66ShouldShutDownCleanly())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
     public void SendAsync_WhenTheQueueDoesNotExist_ThrowsBecauseTheCommandIsUnroutable(RabbitMqBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenMakeDinnerIsSentToAQueueThatDoesNotExist())

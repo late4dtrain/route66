@@ -83,6 +83,19 @@ options.UseInProcess(inProcess =>
 - **Queries:** a query handler may return `null`.
 - **Message context:** while a handler runs, `MessageContext.Current.MessageId` holds a new ID for the message being handled. Messages the handler sends through a broker record that ID as their CloudEvents `causationid`; see [Causation](../../README.md#causation). One ID is shared by all handlers of the same publish.
 
+## Scheduling
+
+`ScheduleSendAsync` and `SchedulePublishAsync` (see [Scheduling](../../README.md#scheduling)) hold the message in memory and dispatch it when its time comes. It is dispatched exactly as an immediate message would be: in a new DI scope and message context, and to every event handler in registration order.
+
+- **Not durable:** the application holds the messages, so any still waiting when it stops or crashes are lost. At a clean shutdown, a warning reports how many were dropped. Use a broker transport when a scheduled message must survive a restart.
+- **Errors are logged, not thrown:** nothing awaits a scheduled handler. Its exception is logged at `Error` level through `ILogger`, in the category `Late4dTrain.Route66.InProcess.InProcessScheduler`, and later messages still run. Without logging registered, the exception is discarded.
+- **Withdrawing:** `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` withdraw the message and return `true` until its handlers start. After that, or for an ID that isn't known or belongs to another message type, they return `false`. IDs are GUIDs that only the running application knows, but in-process messages don't outlive it anyway. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
+- **Handler cancellation token:** the handler gets a token that is cancelled when the application shuts down. The token passed to `ScheduleSendAsync` only cancels the scheduling itself.
+- **Shutdown:** disposing the service provider drops the waiting messages and waits for the scheduled handlers that are already running. Messages that were withdrawn aren't counted as dropped.
+- **Clock:** delays are measured with the `TimeProvider` registered in the container, if there is one. Delays longer than a timer allows (about 49 days) are fine; the scheduler waits in steps.
+
+`UseInProcess` registers the scheduler, `InProcessScheduler`, as a singleton.
+
 ## Combining with broker transports
 
 In-process routes share one router with the broker transports. Each message type is routed by exactly one transport:
@@ -110,4 +123,4 @@ See the [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) an
 | The same message type routed twice, by any transports | During `AddRoute66` | `Multiple routes registered for command type <FullName>. Exactly one route is required.` |
 | Sending, querying or publishing a type with no route | At dispatch | `No route found for command type <FullName>` (or `query`, `event`) |
 
-All of these are `InvalidOperationException`.
+All of these are `InvalidOperationException`. Scheduling with a negative delay throws `ArgumentOutOfRangeException`: `A delay can't be negative.`

@@ -21,10 +21,17 @@ public class ServiceBusTransportFixture
     private MakeDinner? _makeDinner;
     private DinnerIsReady? _dinnerIsReady;
     private const string HandledMessageId = "handled-message-id";
+    private static readonly DateTimeOffset TomorrowEvening = new(2026, 10, 31, 19, 0, 0, TimeSpan.FromHours(1));
 
     private Func<Task>? _dispatchAction;
     private MessageEnvelope? _envelope;
     private ServiceBusMessage? _serviceBusMessage;
+    private RecordingServiceBusSender? _sender;
+    private ServiceBusCommandTransport? _commandTransport;
+    private ServiceBusEventTransport? _eventTransport;
+    private object? _scheduledMessage;
+    private ScheduledMessage? _scheduled;
+    private bool? _cancelled;
 
     public void GivenServiceBusRoutesUseAnInterceptingSerializer()
     {
@@ -41,6 +48,20 @@ public class ServiceBusTransportFixture
         });
 
         _serviceProvider = _services.BuildServiceProvider();
+    }
+
+    public void GivenATransportForMakeDinnerThatRecordsWhatItSends()
+    {
+        _sender = new RecordingServiceBusSender();
+        _commandTransport = new ServiceBusCommandTransport(
+            _sender, new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests")), new SystemTextJsonMessageSerializer());
+    }
+
+    public void GivenATransportForDinnerIsReadyThatRecordsWhatItSends()
+    {
+        _sender = new RecordingServiceBusSender();
+        _eventTransport = new ServiceBusEventTransport(
+            _sender, new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests")), new SystemTextJsonMessageSerializer());
     }
 
     public void GivenMakeDinnerCommand()
@@ -60,6 +81,40 @@ public class ServiceBusTransportFixture
         _dinnerIsReady = new DinnerIsReady(Guid.NewGuid());
         var eventRouter = _serviceProvider!.GetRequiredService<IEventRouter>();
         _dispatchAction = async () => await eventRouter.PublishAsync(_dinnerIsReady);
+    }
+
+    public void WhenSchedulingMakeDinnerForTomorrowEvening()
+    {
+        var makeDinner = new MakeDinner(Guid.NewGuid());
+        _scheduledMessage = makeDinner;
+        _scheduled = _commandTransport!.ScheduleSendAsync(makeDinner, TomorrowEvening).GetAwaiter().GetResult();
+    }
+
+    public void WhenSchedulingDinnerIsReadyForTomorrowEvening()
+    {
+        var dinnerIsReady = new DinnerIsReady(Guid.NewGuid());
+        _scheduledMessage = dinnerIsReady;
+        _scheduled = _eventTransport!.SchedulePublishAsync(dinnerIsReady, TomorrowEvening).GetAwaiter().GetResult();
+    }
+
+    public void WhenCancellingAScheduledCommandWithAnIdFromAnotherTransport()
+    {
+        _cancelled = _commandTransport!.CancelScheduledSendAsync<MakeDinner>(Guid.NewGuid().ToString()).GetAwaiter().GetResult();
+    }
+
+    public void AndServiceBusHasAlreadyEnqueuedIt()
+    {
+        _sender!.ScheduledMessagesAreGone = true;
+    }
+
+    public void AndTheScheduledCommandIsCancelled()
+    {
+        _cancelled = _commandTransport!.CancelScheduledSendAsync<MakeDinner>(_scheduled!.Id).GetAwaiter().GetResult();
+    }
+
+    public void AndTheScheduledEventIsCancelled()
+    {
+        _cancelled = _eventTransport!.CancelScheduledPublishAsync<DinnerIsReady>(_scheduled!.Id).GetAwaiter().GetResult();
     }
 
     public void WhenCreatingTheServiceBusMessage()
@@ -101,6 +156,41 @@ public class ServiceBusTransportFixture
             .GetAwaiter()
             .GetResult()
             .Which.InterceptedMessage.Should().BeSameAs(_dinnerIsReady);
+    }
+
+    public void ThenServiceBusShouldHaveBeenAskedToEnqueueItAtThatTime()
+    {
+        _sender.Should().NotBeNull();
+        var scheduled = _sender!.ScheduledMessages.Should().ContainSingle().Subject;
+
+        scheduled.ScheduledEnqueueTime.Should().Be(TomorrowEvening);
+        scheduled.Message.ApplicationProperties.Should().ContainKey("cloudEvents_type")
+            .WhoseValue.Should().Be(_scheduledMessage is MakeDinner ? "com.late4dtrain.dinner.make.v1" : typeof(DinnerIsReady).FullName);
+        scheduled.Message.Body.ToString().Should().Be(JsonSerializer.Serialize(_scheduledMessage, _scheduledMessage!.GetType()));
+        _sender.SentMessages.Should().BeEmpty();
+    }
+
+    public void ThenTheScheduledMessageIdShouldBeItsSequenceNumber()
+    {
+        _scheduled.Should().NotBeNull();
+
+        _scheduled!.Id.Should().Be(_sender!.ScheduledMessages.Single().SequenceNumber.ToString());
+        _scheduled.DeliverAt.Should().Be(TomorrowEvening);
+    }
+
+    public void ThenCancellingShouldHaveReturned(bool expected)
+    {
+        _cancelled.Should().Be(expected);
+    }
+
+    public void ThenServiceBusShouldHaveBeenAskedToCancelItsSequenceNumber()
+    {
+        _sender!.CancelledSequenceNumbers.Should().Equal(_sender.ScheduledMessages.Single().SequenceNumber);
+    }
+
+    public void ThenServiceBusShouldNotHaveBeenAskedToCancelAnything()
+    {
+        _sender!.CancelledSequenceNumbers.Should().BeEmpty();
     }
 
     public void ThenTheBodyShouldBeTheCommandAndTheContentTypeItsMediaType()

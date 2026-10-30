@@ -7,7 +7,7 @@ Sends commands to RabbitMQ queues and publishes events to exchanges, as [CloudEv
 | `Late4dTrain.Route66.RabbitMq` | `RabbitMqCommandTransport`, `RabbitMqEventTransport`, `RabbitMqConnection` |
 | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq`, `Route66RabbitMqOptions` and the route builders |
 
-Built on `RabbitMQ.Client` 7.2.2. Tested against RabbitMQ 4.
+Built on `RabbitMQ.Client` 7.2.2. Tested against RabbitMQ 4.4.
 
 ## Quick start
 
@@ -87,6 +87,34 @@ These are set on `AddRoute66`, not here, and apply to every broker transport. Bo
 
 Persistent messages survive a broker restart only in durable queues.
 
+## Scheduling
+
+`ScheduleSendAsync` and `SchedulePublishAsync` (see [Scheduling](../../README.md#scheduling)) use the delayed delivery that quorum queues gained in RabbitMQ 4.4. The message is published and routed straight away with an `x-opt-delivery-time` header (the delivery time in Unix milliseconds), and each quorum queue that receives it holds it until that time.
+
+**Requirements:**
+
+- RabbitMQ 4.4 or later.
+- The receiving queues must be [quorum queues](https://www.rabbitmq.com/docs/quorum-queues). Classic queues, streams, and quorum queues on older brokers ignore the header and deliver the message immediately, without any error.
+- For an event, each bound queue decides for itself: a classic queue bound to the same exchange gets its copy straight away.
+
+Quorum queues are declared with `x-queue-type` set to `quorum`:
+
+```csharp
+await channel.QueueDeclareAsync("send-reminder", durable: true, exclusive: false, autoDelete: false,
+    arguments: new Dictionary<string, object?> { ["x-queue-type"] = "quorum" });
+```
+
+**Behaviour:**
+
+- The quorum queue stores and replicates the waiting messages, so they survive broker restarts.
+- Commands are still mandatory, so a missing queue fails when scheduling, not at the delivery time.
+- Messages that aren't delayed aren't held up behind delayed ones.
+- Waiting messages count towards the queue's length limit (`x-max-length`).
+- The `ScheduledMessage.Id` is the message's `message_id` (its CloudEvents `id`).
+- **Withdrawing isn't possible:** quorum queues can't remove a particular waiting message, so `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` always return `false`. The message is still delivered, and its handler has to recognise that its work is no longer needed. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
+
+Route66 doesn't use the `rabbitmq_delayed_message_exchange` plugin. Team RabbitMQ no longer maintains it, the repository was archived in September 2026, and its README points to quorum queues instead.
+
 ## What a message looks like
 
 AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the [AMQP 1.0 binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) to headers. It also fills in RabbitMQ's own properties, for tools that read those:
@@ -107,6 +135,7 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `cloudEvents_time` header | When it was sent, as an RFC 3339 string in UTC, with fractional seconds |
 | `cloudEvents_correlationid` header | The message's `CorrelationId` |
 | `cloudEvents_causationid` header | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
+| `x-opt-delivery-time` header | For a scheduled message, the delivery time in Unix milliseconds, as a long |
 
 ## Connections and lifetime
 
@@ -135,4 +164,5 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | The connection string isn't an `amqp://` or `amqps://` URI | When the router is first resolved | `UriFormatException`, or `ArgumentException`: `Wrong scheme in AMQP URI` |
 | A command's queue doesn't exist | At send | `PublishReturnException` (a `PublishException` with `IsReturn` set): `312 NO_ROUTE` |
 | An event's exchange doesn't exist | At send | `AlreadyClosedException`: `404 NOT_FOUND - no exchange '<name>'` |
+| Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
 | The broker is unreachable | At the first send | `BrokerUnreachableException` |

@@ -215,8 +215,79 @@ All RabbitMQ options are in the [RabbitMQ guide](src/Late4dTrain.Route66.RabbitM
 The broker tests in `Late4dTrain.Route66.RabbitMq.Tests` are skipped unless `ROUTE66_RABBITMQ_CONNECTION_STRING` points at a broker, for example:
 
 ```sh
-docker run -d --name route66-rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4-alpine
+docker run -d --name route66-rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine
 ROUTE66_RABBITMQ_CONNECTION_STRING=amqp://route66:route66@localhost:5672/ dotnet test src/Route66.sln
+```
+
+The scheduling broker test needs RabbitMQ 4.4 or later.
+
+---
+
+## Scheduling
+
+Commands and events can be scheduled for later delivery through the same routers, either after a delay or at a point in time:
+
+```csharp
+await commandRouter.ScheduleSendAsync(new SendReminder(dinnerId), TimeSpan.FromHours(1));
+await commandRouter.ScheduleSendAsync(new SendReminder(dinnerId), dinner.StartsAt.AddHours(-2));
+
+await eventRouter.SchedulePublishAsync(new DinnerIsReady(dinnerId), TimeSpan.FromMinutes(30));
+```
+
+- The task completes once the transport has accepted the message for later delivery, not when it has been handled.
+- A time that has already passed delivers the message straight away. A negative delay throws `ArgumentOutOfRangeException`.
+- A scheduled message takes the same route as an immediate one: the same transport, queue, topic or exchange.
+- Queries can't be scheduled, because their caller waits for the result.
+- Delays are measured with the `TimeProvider` registered in the container, or the system clock if there is none. In tests, register a `FakeTimeProvider` to move time on by hand.
+
+Each transport holds the message until its time differently:
+
+| Transport | How the message waits | Survives a restart | Requirements |
+|---|---|---|---|
+| [InProcess](src/Late4dTrain.Route66.InProcess/README.md#scheduling) | In the application's memory | No: messages still waiting at shutdown are dropped | None |
+| [Azure Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md#scheduling) | Service Bus scheduled messages | Yes | None; queues and topics both work |
+| [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md#scheduling) | Delayed delivery in quorum queues | Yes | RabbitMQ 4.4 or later, and quorum queues. Other queue types deliver the message immediately. |
+
+### Cancelling a scheduled message
+
+Scheduling returns a `ScheduledMessage`. Store its `Id` with your own data, because cancelling usually happens later, from another request, instance or process:
+
+```csharp
+ScheduledMessage reminder = await commandRouter.ScheduleSendAsync(new SendReminder(reservation.Id), reservation.StartsAt.AddHours(-2));
+reservation.ReminderId = reminder.Id;
+
+// Later, when the reservation is cancelled:
+bool withdrawn = await commandRouter.CancelScheduledSendAsync<SendReminder>(reservation.ReminderId);
+```
+
+`CancelScheduledPublishAsync<TEvent>` does the same for events. The type argument picks the route, the same way `SendAsync` does.
+
+Cancelling is best effort. It returns `true` if the message was withdrawn before delivery. It returns `false` if the message was already delivered, the ID isn't known, or the transport can't withdraw scheduled messages. It doesn't throw in those cases, so moving a message type to another transport never breaks the code that cancels it.
+
+| Transport | Can withdraw a scheduled message | The `Id` is |
+|---|---|---|
+| InProcess | Yes, until its handlers start | A GUID known only to the running application |
+| Azure Service Bus | Yes, while Service Bus still holds it | Its Service Bus sequence number |
+| RabbitMQ | No; always returns `false` | Its `message_id` |
+
+**Handlers must still check that their work is needed.** Cancelling can't be relied on for correctness:
+- It is impossible on RabbitMQ.
+- On Service Bus, a cancel that arrives while the message is being enqueued may not stop it.
+- In-process messages are lost on restart anyway.
+
+So a handler for a scheduled message should check the current state when it runs, and do nothing if the work is no longer needed:
+
+```csharp
+public async Task HandleAsync(SendReminder command, CancellationToken cancellationToken = default)
+{
+    var reservation = await _reservations.FindAsync(command.ReservationId, cancellationToken);
+    if (reservation is null || reservation.IsCancelled)
+    {
+        return;   // no longer needed; nothing to do
+    }
+
+    await _notifications.SendReminderAsync(reservation, cancellationToken);
+}
 ```
 
 ---
@@ -318,6 +389,9 @@ public async Task HandleAsync(MakeDinner command, CancellationToken cancellation
 | Event with no registered handlers | Route is created; `PublishAsync` completes silently |
 | Event with multiple registered handlers | All handlers are invoked sequentially |
 | Dispatching a message type with no registered **route** | `InvalidOperationException` thrown at dispatch time |
+| Scheduling with a negative delay | `ArgumentOutOfRangeException` thrown when scheduling |
+| Cancelling with a `null` ID | `ArgumentNullException` thrown when cancelling |
+| Cancelling a message that can't be withdrawn | `false` returned; nothing thrown |
 | Same message type routed by more than one transport | `InvalidOperationException` thrown at `AddRoute66` time |
 | Two brokered message types with the same type name | `InvalidOperationException` thrown when the router is first resolved |
 
@@ -360,6 +434,7 @@ Late4dTrain.Route66.Serialization.SystemTextJson/
 
 Late4dTrain.Route66.InProcess/
   InProcess{Command,Query,Event}Transport.cs   Resolve handlers from a new DI scope per dispatch, inside a MessageContext
+  InProcessScheduler.cs                        Holds scheduled messages in memory and dispatches them when they're due
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
   Route66ServiceCollectionExtensions.cs   AddRoute66; registers the router once
@@ -384,12 +459,14 @@ Late4dTrain.Route66.InProcess.Tests/
   InProcessEventRegistrationTests.cs
   InProcessMessageContextTests.cs
   InProcessQueryRegistrationTests.cs
+  InProcessSchedulingTests.cs
   Fixtures/
     InProcessAssemblyScanFixture.cs
     InProcessCommandRegistrationFixture.cs
     InProcessEventRegistrationFixture.cs
     InProcessMessageContextFixture.cs
     InProcessQueryRegistrationFixture.cs
+    InProcessSchedulingFixture.cs
 
 Late4dTrain.Route66.InProcess.Tests.Scanning/
   ScanTargets.cs              Messages and handlers in their own assembly for the assembly-scan tests

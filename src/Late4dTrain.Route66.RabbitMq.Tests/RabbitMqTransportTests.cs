@@ -47,4 +47,24 @@ public class RabbitMqTransportTests
             .Then(_ => fixture.ThenTheCausationIdShouldBeTheHandledMessageId())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void CreateProperties_WhenTheMessageIsScheduled_AddsTheDeliveryTimeInUnixMilliseconds(RabbitMqTransportFixture fixture)
+    {
+        this.Given(_ => fixture.GivenMakeDinnerCommand())
+            .When(_ => fixture.WhenCreatingTheRabbitMqMessageScheduledForTomorrowEvening())
+            .Then(_ => fixture.ThenTheDeliveryTimeHeaderShouldBeTomorrowEveningAsALong())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void CancelScheduled_ForACommandOrAnEvent_ReturnsFalseBecauseQuorumQueuesCantWithdrawAMessage(RabbitMqTransportFixture fixture)
+    {
+        this.Given(_ => fixture.GivenRabbitMqRoutesUseAnInterceptingSerializer())
+            .When(_ => fixture.WhenCancellingAScheduledCommandAndAScheduledEvent())
+            .Then(_ => fixture.ThenNeitherShouldHaveBeenCancelled())
+            .BDDfy();
+    }
 }

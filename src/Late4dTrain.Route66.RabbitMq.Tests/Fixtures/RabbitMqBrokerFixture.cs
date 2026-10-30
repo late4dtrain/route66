@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
@@ -22,6 +23,15 @@ public class RabbitMqBrokerFixture
         ["x-expires"] = 60_000
     };
 
+    // Delayed delivery needs a quorum queue; classic queues ignore the delivery time.
+    private static readonly IDictionary<string, object?> ExpiringQuorumQueueArguments = new Dictionary<string, object?>
+    {
+        ["x-expires"] = 60_000,
+        ["x-queue-type"] = "quorum"
+    };
+
+    private static readonly TimeSpan ScheduleDelay = TimeSpan.FromSeconds(2);
+
     private readonly string _connectionString =
         Environment.GetEnvironmentVariable(RabbitMqBrokerTheoryAttribute.ConnectionStringVariable) ?? string.Empty;
 
@@ -33,11 +43,22 @@ public class RabbitMqBrokerFixture
     private MakeDinner? _makeDinner;
     private DinnerIsReady? _dinnerIsReady;
     private Func<Task>? _dispatchAction;
+    private ScheduledMessage? _scheduled;
 
     public void GivenMakeDinnerIsSentToAQueueThatExists()
     {
         OpenTestChannel();
         DeclareQueue();
+        BuildRoute66(rabbitMqOptions => rabbitMqOptions.Send<MakeDinner>().To(_queueName));
+    }
+
+    public void GivenMakeDinnerIsSentToAQuorumQueueThatExists()
+    {
+        OpenTestChannel();
+        _testChannel!
+            .QueueDeclareAsync(_queueName, durable: true, exclusive: false, autoDelete: false, arguments: ExpiringQuorumQueueArguments)
+            .GetAwaiter()
+            .GetResult();
         BuildRoute66(rabbitMqOptions => rabbitMqOptions.Send<MakeDinner>().To(_queueName));
     }
 
@@ -81,6 +102,13 @@ public class RabbitMqBrokerFixture
         _dispatchAction = async () => await commandRouter.SendAsync(_makeDinner);
     }
 
+    public void WhenSchedulingMakeDinnerInTwoSeconds()
+    {
+        _makeDinner = new MakeDinner(Guid.NewGuid());
+        var commandRouter = _serviceProvider!.GetRequiredService<ICommandRouter>();
+        _dispatchAction = async () => _scheduled = await commandRouter.ScheduleSendAsync(_makeDinner, ScheduleDelay);
+    }
+
     public void WhenPublishingDinnerIsReadyEvent()
     {
         _dinnerIsReady = new DinnerIsReady(Guid.NewGuid());
@@ -118,6 +146,20 @@ public class RabbitMqBrokerFixture
         ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, makeDinner.CorrelationId);
         handledMessageId.Should().NotBeNullOrEmpty();
         HeaderOf(received, "cloudEvents_causationid").Should().Be(handledMessageId);
+    }
+
+    public void ThenTheQueueShouldReceiveTheCommandOnlyOnceTheDelayHasPassed()
+    {
+        var sinceScheduling = Stopwatch.StartNew();
+        var received = DispatchAndReceive(waitUpTo: TimeSpan.FromSeconds(15));
+        var makeDinner = _makeDinner!;
+
+        // The router takes the delay from just before the send, so allow for the time the send itself took.
+        sinceScheduling.Elapsed.Should().BeGreaterThan(ScheduleDelay - TimeSpan.FromMilliseconds(250));
+        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(makeDinner);
+        received.BasicProperties.Headers.Should().ContainKey("x-opt-delivery-time").WhoseValue.Should().BeOfType<long>();
+        _scheduled!.Id.Should().Be(received.BasicProperties.MessageId);
+        ThenItShouldBeACloudEvent(received, "com.late4dtrain.dinner.make.v1", makeDinner.CorrelationId);
     }
 
     public void ThenSendingShouldFailBecauseNoQueueReceivedTheCommand()
@@ -178,13 +220,21 @@ public class RabbitMqBrokerFixture
         _serviceProvider = services.BuildServiceProvider();
     }
 
-    private BasicGetResult DispatchAndReceive()
+    // Publisher confirms mean the broker has routed the message by the time the dispatch completes, so an undelayed
+    // message is there straight away. A delayed one is polled for, up to waitUpTo.
+    private BasicGetResult DispatchAndReceive(TimeSpan? waitUpTo = null)
     {
         _dispatchAction.Should().NotBeNull();
         _dispatchAction!.Should().NotThrowAsync().GetAwaiter().GetResult();
 
-        // Publisher confirms mean the broker has routed the message by the time the dispatch completes.
+        var waited = Stopwatch.StartNew();
         var received = _testChannel!.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult();
+        while (received is null && waited.Elapsed < (waitUpTo ?? TimeSpan.Zero))
+        {
+            Thread.Sleep(50);
+            received = _testChannel.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult();
+        }
+
         received.Should().NotBeNull();
 
         return received!;

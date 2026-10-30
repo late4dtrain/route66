@@ -85,6 +85,17 @@ Messages follow the CloudEvents [AMQP binding](https://github.com/cloudevents/sp
 
 Since `MessageId` is unique per send, [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) on a queue or topic discards copies of the same send, but not separate sends of an equal message.
 
+## Scheduling
+
+`ScheduleSendAsync` and `SchedulePublishAsync` (see [Scheduling](../../README.md#scheduling)) use Service Bus [scheduled messages](https://learn.microsoft.com/azure/service-bus-messaging/message-sequencing#scheduled-messages). The message goes to Service Bus straight away with `ScheduleMessageAsync`, and Service Bus enqueues it, on the queue or on each of the topic's subscriptions, at the given time.
+
+- Service Bus stores scheduled messages, so they survive restarts of the application.
+- The message is the same as an immediate one. Its CloudEvents `time` is when it was scheduled, not when it's delivered.
+- A missing queue or topic fails when scheduling, as it does for an immediate send.
+- **Size limit:** a scheduled message can be at most 1 MB, because `ScheduleMessageAsync` can't schedule anything larger. This only matters on the Premium tier, where immediate messages can be bigger. Keep scheduled messages small: carry IDs, and keep large data in storage that the message points to.
+- **ID:** the `ScheduledMessage.Id` is the message's Service Bus sequence number. It only means something on the queue or topic that scheduled it, which is where cancelling sends it.
+- **Withdrawing:** `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` cancel by sequence number and return `true`. They return `false` if Service Bus no longer has the message (already enqueued or already cancelled), or if the ID isn't a sequence number. Service Bus warns that a cancel arriving while the message is being enqueued may not stop it, so handlers should still check that their work is needed. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
+
 ## Connections and lifetime
 
 - **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. It's created when the router is first resolved, so a malformed connection string fails then, and it connects on the first send.
@@ -99,7 +110,8 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 - Queries
 - Creating queues, topics or subscriptions; create them as part of your infrastructure
 - Microsoft Entra ID (`TokenCredential`, managed identity) and custom `ServiceBusClientOptions`, such as AMQP over WebSockets or a different retry policy
-- Per-message settings: `SessionId`, `PartitionKey`, `TimeToLive`, `ScheduledEnqueueTime`, `Subject`
+- Per-message settings: `SessionId`, `PartitionKey`, `TimeToLive`, `Subject`
+- Scheduling messages over 1 MB
 - Sending in batches
 
 ## Errors
@@ -110,5 +122,6 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 | The same message type routed twice, by any transports | During `AddRoute66` | `InvalidOperationException`: `Multiple routes registered for … Exactly one route is required.` |
 | Two brokered message types with the same type name | When the router is first resolved | `InvalidOperationException`: `Message types <A> and <B> are both named "<name>". Give one of them its own name with [MessageType].` |
 | The queue or topic doesn't exist | At send | `ServiceBusException` with `Reason` `MessagingEntityNotFound` |
+| Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
 | The queue or topic name doesn't match `EntityPath` in the connection string | When the router is first resolved | `ArgumentException` from the Service Bus client |
 | The connection string can't be parsed | When the router is first resolved | `FormatException` from the Service Bus client |

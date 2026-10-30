@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -31,5 +32,23 @@ public class RabbitMqEventTransport : IEventTransport
         var properties = RabbitMqMessageFactory.CreateProperties(envelope);
 
         await _connection.PublishAsync(_exchangeName, _routingKey, false, properties, envelope.Data, cancellationToken);
+    }
+
+    // Routed straight away, then held by the queue until deliverAt. Needs quorum queues on RabbitMQ 4.4 or later;
+    // other queue types deliver it immediately. The id is the message's message_id.
+    public async Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default) where TEvent : IEvent
+    {
+        var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
+        var properties = RabbitMqMessageFactory.CreateProperties(envelope, deliverAt);
+
+        await _connection.PublishAsync(_exchangeName, _routingKey, false, properties, envelope.Data, cancellationToken);
+
+        return new ScheduledMessage(envelope.Id, deliverAt);
+    }
+
+    // Quorum queues can't remove a particular waiting message, so a scheduled message can't be withdrawn.
+    public Task<bool> CancelScheduledPublishAsync<TEvent>(string scheduledMessageId, CancellationToken cancellationToken = default) where TEvent : IEvent
+    {
+        return Task.FromResult(false);
     }
 }

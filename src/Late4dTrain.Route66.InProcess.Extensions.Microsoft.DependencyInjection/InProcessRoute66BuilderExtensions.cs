@@ -1,6 +1,9 @@
 using System;
 using Late4dTrain.Route66.InProcess;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -11,10 +14,17 @@ public static class InProcessRoute66BuilderExtensions
         var inProcessOptions = new Route66InProcessOptions(builder.Services);
         configureOptions(inProcessOptions);
 
+        // Uses the application's TimeProvider and logging when they are registered.
+        builder.Services.TryAddSingleton(serviceProvider => new InProcessScheduler(
+            serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<InProcessScheduler>() ?? NullLogger<InProcessScheduler>.Instance));
+
         foreach (var commandType in inProcessOptions.CommandTypes)
         {
             builder.AddCommandRoute(commandType, serviceProvider =>
-                new InProcessCommandTransport(serviceProvider.GetRequiredService<IServiceScopeFactory>()));
+                new InProcessCommandTransport(
+                    serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                    serviceProvider.GetRequiredService<InProcessScheduler>()));
         }
 
         foreach (var queryType in inProcessOptions.QueryTypes)
@@ -26,7 +36,9 @@ public static class InProcessRoute66BuilderExtensions
         foreach (var eventType in inProcessOptions.EventTypes)
         {
             builder.AddEventRoute(eventType, serviceProvider =>
-                new InProcessEventTransport(serviceProvider.GetRequiredService<IServiceScopeFactory>()));
+                new InProcessEventTransport(
+                    serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                    serviceProvider.GetRequiredService<InProcessScheduler>()));
         }
     }
 }
