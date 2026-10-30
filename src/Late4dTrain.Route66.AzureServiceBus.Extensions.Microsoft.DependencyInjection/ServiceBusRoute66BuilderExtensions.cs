@@ -14,7 +14,8 @@ namespace Late4dTrain.Route66.DependencyInjection;
 
 public static class ServiceBusRoute66BuilderExtensions
 {
-    public static void UseAzureServiceBus(this Route66Builder builder, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
+    // Returns a builder for what else to do with the namespace, such as EnsureCreated().
+    public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
     {
         var options = new Route66AzureServiceBusOptions
         {
@@ -25,6 +26,7 @@ public static class ServiceBusRoute66BuilderExtensions
 
         var serializer = options.Serializer;
         builder.Services.TryAddSingleton<ServiceBusClientCache>();
+        builder.Services.TryAddSingleton<ServiceBusAdministrationClientFactory>();
 
         foreach (var commandRoute in options.CommandRoutes)
         {
@@ -47,6 +49,8 @@ public static class ServiceBusRoute66BuilderExtensions
         }
 
         AddReceiveLoops(builder, options);
+
+        return new Route66AzureServiceBusBuilder(builder.Services, options);
     }
 
     // One receive loop per queue or subscription, started and stopped with the host.

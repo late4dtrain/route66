@@ -33,6 +33,8 @@ Then inject `ICommandRouter`/`IEventRouter` (or `IRouter`) and call `SendAsync` 
 
 Runs `configure` once and adds a route for every `Send` and `Publish` in it. To use more than one broker or virtual host, call `UseRabbitMq` once per connection string. Each message type can still be routed only once across all transports.
 
+Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues, exchanges and bindings the routes use; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings).
+
 ### `Route66RabbitMqOptions`
 
 | Member | Default | What it does |
@@ -42,7 +44,9 @@ Runs `configure` once and adds a route for every `Send` and `Publish` in it. To 
 | `Send<TCommand>().To(string queueName)` | | Sends `TCommand` straight to the queue, through the default exchange |
 | `Publish<TEvent>().To(string exchangeName, string routingKey = "")` | | Publishes `TEvent` to the exchange with the routing key. Every queue bound to it for that key gets a copy. |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage` when it arrives on the queue; see [Receiving](#receiving) |
+| `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue handles at once, and how many unacknowledged messages it prefetches |
+| `UseRabbitMq(…).EnsureCreated()` | Off | Declares the queues, exchanges and bindings this call's routes use at startup, if they don't exist; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings) |
 
 **Connection string:** an [AMQP URI](https://www.rabbitmq.com/docs/uri-spec):
 
@@ -99,7 +103,7 @@ Persistent messages survive a broker restart only in durable queues.
 - The receiving queues must be [quorum queues](https://www.rabbitmq.com/docs/quorum-queues). Classic queues, streams, and quorum queues on older brokers ignore the header and deliver the message immediately, without any error.
 - For an event, each bound queue decides for itself: a classic queue bound to the same exchange gets its copy straight away.
 
-Quorum queues are declared with `x-queue-type` set to `quorum`:
+Queues that `EnsureCreated()` declares are quorum queues. To declare one yourself, set `x-queue-type` to `quorum`:
 
 ```csharp
 await channel.QueueDeclareAsync("send-reminder", durable: true, exclusive: false, autoDelete: false,
@@ -133,6 +137,38 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 - **Can never be handled:** the message is rejected without requeue. With a dead-letter exchange on the queue it is dead-lettered; otherwise it is dropped. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
 - **A handler throws:** the message is returned to the queue and delivered again. Quorum queues dead-letter or drop a message once it reaches the queue's delivery limit. Classic queues have no limit, so a message that always fails is retried forever. Use quorum queues with a dead-letter exchange.
 - **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+
+## Declaring queues, exchanges and bindings
+
+```csharp
+options.UseRabbitMq(connectionString, rabbitMq =>
+{
+    rabbitMq.Send<MakeDinner>().To("make-dinner");
+    rabbitMq.Receive<MakeDinner>().From("make-dinner");
+    rabbitMq.Publish<DinnerIsReady>().To("dinner-events", "dinner.ready");
+    rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");      // bound to dinner-events with "dinner.ready"
+    rabbitMq.Receive<TableBooked>().From("kitchen-table-events")          // published by another application
+        .BoundTo("table-events", "table.*");
+}).EnsureCreated();
+```
+
+`EnsureCreated()` declares whatever this call's routes use that doesn't exist yet, when the application starts. It's there so that a developer environment works without setting anything up first. It doesn't replace infrastructure code: declare production queues and exchanges with Terraform or definitions, so that the application's user doesn't need the configure permission.
+
+| Route | Declares |
+|---|---|
+| `Send<T>().To(queue)`, `Receive<T>().From(queue)` | The queue, and its dead-letter queue `<queue>.dead-letter` |
+| `Publish<T>().To(exchange, routingKey)` | The exchange |
+| `Receive<T>().From(queue).BoundTo(exchange, bindingKey)` | The exchange, and a binding from it to the queue with the binding key |
+| `Receive<TEvent>().From(queue)` without `BoundTo`, for an event this call also publishes | A binding from the event's exchange to the queue, with the publishing route's routing key |
+
+- **Queues:** durable [quorum queues](https://www.rabbitmq.com/docs/quorum-queues), which [scheduling](#scheduling) and the delivery limit need. Each one dead-letters to its own `<queue>.dead-letter` queue (also a durable quorum queue), through the default exchange. So rejected messages, and messages that reach the delivery limit (20 by default), are kept there instead of being dropped.
+- **Exchanges:** durable topic exchanges. They route on the whole routing key, or on binding patterns such as `table.*`. The default binding key, `#`, matches every routing key.
+- **Bindings:** for an event that another application publishes, say where it's published with `BoundTo`. Without `BoundTo` or a `Publish` route for the event in the same `UseRabbitMq` call, the queue is declared but not bound to anything, and a warning is logged, since no events will reach it. `BoundTo` only matters to `EnsureCreated()`.
+- **When:** a hosted service declares them as the host starts, before any other hosted service, so before anything is received. If it fails, the host doesn't start. Without the Generic Host, call `await serviceProvider.EnsureRabbitMqEntitiesCreatedAsync()`.
+- **Permissions:** the user needs the configure permission on the queues and exchanges. Binding also needs write permission on the queue and read permission on the exchange.
+- **What exists is left alone:** each queue and exchange is checked with a passive declare first. One that exists keeps its type and arguments, even if they differ from the ones above, because declaring it with different arguments would fail. Bindings are always declared; RabbitMQ ignores one that already exists.
+- **Removing a route** deletes nothing.
+- **Your own code:** `RabbitMqEntityCreator` does the work, and you can use it directly with a `RabbitMqConnection`.
 
 ## What a message looks like
 
@@ -168,7 +204,7 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 
 - Queries
 - Retrying a failed message after a delay rather than straight away
-- Declaring queues, exchanges or bindings; create them as part of your infrastructure
+- Changing or deleting existing queues, exchanges or bindings
 - `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval
 - Per-message settings: expiration, priority, `reply_to`
 - Reusing channels across sends, for higher throughput
@@ -187,3 +223,4 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | The broker is unreachable | At the first send, or when receiving starts | `BrokerUnreachableException` |
 | A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
 | Receiving a query | During `AddRoute66` | `InvalidOperationException`: `Only commands and events can be received; <FullName> is neither.` |
+| `EnsureCreated()` without the configure permission | At startup | `OperationInterruptedException`: `403 ACCESS_REFUSED` |

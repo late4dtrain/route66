@@ -15,4 +15,8 @@
       <ProjectReference Include="..\Late4dTrain.Route66.RabbitMq\Late4dTrain.Route66.RabbitMq.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.RabbitMq.Tests" />
+    </ItemGroup>
+
 </Project>

@@ -210,7 +210,7 @@ services.AddRoute66(options =>
 - **Events** are published to the named exchange. They are not mandatory, because an event with no bound queue simply has no subscribers.
 - Publisher confirms are on, so `SendAsync`/`PublishAsync` complete only once the broker has accepted the message. Messages are persistent and go out as CloudEvents; see [Message format](#message-format-cloudevents).
 - The connection opens on the first send, one per connection string, and is closed when the container is disposed. Each publish uses its own channel.
-- Route66 does not declare queues, exchanges or bindings; create them as part of your infrastructure.
+- Route66 doesn't declare queues, exchanges or bindings unless you ask it to with `EnsureCreated()`; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions).
 - Set `rabbitMq.Serializer` to replace the default System.Text.Json serializer.
 
 All RabbitMQ options are in the [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md).
@@ -330,6 +330,33 @@ What happens to each message:
 | A handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
 
 A broker can deliver a message more than once, under the same message ID. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#consistency) recognise and skip a message they have already handled. Ordinary handlers run again, so make them safe to repeat, for example by recording `context.MessageId` with the change they make.
+
+## Creating queues, topics and subscriptions
+
+In a developer environment, Route66 can create what the routes use when the application starts, so nothing has to be set up by hand first. Call `EnsureCreated()` on what `UseAzureServiceBus` or `UseRabbitMq` returns:
+
+```csharp
+services.AddRoute66(options =>
+{
+    options.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
+    {
+        serviceBus.Publish<DinnerIsReady>().To("dinner-events");
+        serviceBus.Receive<DinnerIsReady>().From("dinner-events", "kitchen");
+    }).EnsureCreated();
+
+    options.UseRabbitMq(rabbitMqConnectionString, rabbitMq =>
+    {
+        rabbitMq.Send<MakeDinner>().To("make-dinner");
+        rabbitMq.Receive<MakeDinner>().From("make-dinner");
+        rabbitMq.Receive<TableBooked>().From("kitchen-table-events").BoundTo("table-events", "table.*");
+    }).EnsureCreated();
+});
+```
+
+- **What's created:** only what's missing, before anything starts receiving. Service Bus gets queues, topics, and subscriptions that only select the types received from them. RabbitMQ gets quorum queues with dead-letter queues, topic exchanges, and bindings.
+- **What's left alone:** what already exists is never deleted or reconfigured.
+- **Production:** it doesn't replace infrastructure code. In production, create the entities with Terraform or similar, and leave out `EnsureCreated()` so that the application doesn't need permission to create them.
+- **Details:** see the [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#creating-queues-topics-and-subscriptions) and the [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#declaring-queues-exchanges-and-bindings). [Saga stores](src/Late4dTrain.Route66.Sagas/README.md#creating-the-schema) have an `EnsureCreated()` of their own.
 
 ---
 

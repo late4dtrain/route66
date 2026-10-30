@@ -14,7 +14,8 @@ namespace Late4dTrain.Route66.DependencyInjection;
 
 public static class RabbitMqRoute66BuilderExtensions
 {
-    public static void UseRabbitMq(this Route66Builder builder, string connectionString, Action<Route66RabbitMqOptions> configureOptions)
+    // Returns a builder for what else to do with the broker, such as EnsureCreated().
+    public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, string connectionString, Action<Route66RabbitMqOptions> configureOptions)
     {
         var options = new Route66RabbitMqOptions
         {
@@ -48,6 +49,8 @@ public static class RabbitMqRoute66BuilderExtensions
         }
 
         AddReceiveLoops(builder, options);
+
+        return new Route66RabbitMqBuilder(builder.Services, options);
     }
 
     // One receive loop per queue, started and stopped with the host.

@@ -33,6 +33,8 @@ Then inject `ICommandRouter`/`IEventRouter` (or `IRouter`) and call `SendAsync` 
 
 Runs `configure` once and adds a route for every `Send` and `Publish` in it. To use more than one namespace, call `UseAzureServiceBus` once per connection string. Each message type can still be routed only once across all transports.
 
+Returns a `Route66AzureServiceBusBuilder`, whose `EnsureCreated()` creates the queues, topics and subscriptions the routes use; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions).
+
 ### `Route66AzureServiceBusOptions`
 
 | Member | Default | What it does |
@@ -44,6 +46,7 @@ Runs `configure` once and adds a route for every `Send` and `Publish` in it. To 
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage` when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage` when it arrives on the topic's subscription |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue or subscription handles at once |
+| `UseAzureServiceBus(…).EnsureCreated()` | Off | Creates the queues, topics and subscriptions this call's routes use at startup, if they don't exist; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
 
 **Connection string:** use a namespace-level connection string:
 
@@ -51,7 +54,7 @@ Runs `configure` once and adds a route for every `Send` and `Publish` in it. To 
 Endpoint=sb://<namespace>.servicebus.windows.net/;SharedAccessKeyName=<policy>;SharedAccessKey=<key>
 ```
 
-Leave out `EntityPath`. Route66 creates a sender for each queue or topic, and the Service Bus client rejects any queue or topic name that doesn't match the connection string's `EntityPath`. The shared access policy needs the Send claim, and the Listen claim to receive.
+Leave out `EntityPath`. Route66 creates a sender for each queue or topic, and the Service Bus client rejects any queue or topic name that doesn't match the connection string's `EntityPath`. The shared access policy needs the Send claim, the Listen claim to receive, and the Manage claim for `EnsureCreated()`.
 
 **Serializer:** the default uses System.Text.Json with its default settings, so properties keep their .NET names (`DinnerId`, not `dinnerId`). To change that, or to use another format, assign any `IMessageSerializer`:
 
@@ -117,6 +120,36 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 - **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
 - **Hosting:** run the application on the .NET Generic Host or ASP.NET Core, whose hosted services start the processors.
 
+## Creating queues, topics and subscriptions
+
+```csharp
+options.UseAzureServiceBus(connectionString, serviceBus =>
+{
+    serviceBus.Send<MakeDinner>().To("make-dinner");
+    serviceBus.Receive<MakeDinner>().From("make-dinner");
+    serviceBus.Publish<DinnerIsReady>().To("dinner-events");
+    serviceBus.Receive<DinnerIsReady>().From("dinner-events", "kitchen");
+    serviceBus.Receive<DinnerCancelled>().From("dinner-events", "kitchen");
+}).EnsureCreated();
+```
+
+`EnsureCreated()` creates whatever this call's routes use that doesn't exist yet, when the application starts. It's there so that a developer environment works without setting anything up first. It doesn't replace infrastructure code: create production namespaces with Terraform or Bicep, so that the application's connection string doesn't need the Manage claim.
+
+| Route | Creates |
+|---|---|
+| `Send<T>().To(queue)`, `Receive<T>().From(queue)` | The queue |
+| `Publish<T>().To(topic)` | The topic |
+| `Receive<T>().From(topic, subscription)` | The topic, and the subscription with a rule for each type received from it |
+
+- **When:** a hosted service creates them as the host starts, before any other hosted service, so before anything is received. If it fails, the host doesn't start. Without the Generic Host, call `await serviceProvider.EnsureServiceBusEntitiesCreatedAsync()`.
+- **Permissions:** the connection string needs the Manage claim.
+- **Settings:** new queues, topics and subscriptions get Service Bus's defaults, such as a `MaxDeliveryCount` of 10. Topics need the Standard tier or above.
+- **Subscription rules:** a new subscription only receives the types its routes receive. It doesn't get the default rule, which selects every message. Instead it gets one correlation filter rule per type, matching the `cloudEvents_type` application property. Other events published to the topic are never copied to it, so they aren't dead-lettered as types it doesn't receive. Each rule is named after the type name if that's a valid rule name (at most 50 letters, digits, `.`, `-` and `_`). Otherwise it's named after the end of the type name, followed by a hash.
+- **What exists is left alone:** queues, topics and subscriptions that exist keep their settings and rules. One exception: a subscription whose rules are all type rules like these, as when `EnsureCreated()` created it, gets a rule for each type that's newly received from it. A subscription with the default rule, or with any rule of your own, is never changed.
+- **Removing a route** removes nothing. A type rule that's no longer needed stays, and messages of that type are dead-lettered as `Route66.Rejected`.
+- **Several instances** can start at once: an entity that another instance creates in the meantime counts as created.
+- **Your own code:** `ServiceBusEntityCreator` does the work, and you can use it directly with your own `ServiceBusAdministrationClient`.
+
 ## Connections and lifetime
 
 - **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. It's created when the router is first resolved, so a malformed connection string fails then, and it connects on the first send.
@@ -129,7 +162,7 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 
 - Queries
 - Sessions, and receiving messages that were deferred
-- Creating queues, topics or subscriptions; create them as part of your infrastructure
+- Changing or deleting existing queues, topics, subscriptions or rules
 - Microsoft Entra ID (`TokenCredential`, managed identity) and custom `ServiceBusClientOptions`, such as AMQP over WebSockets or a different retry policy
 - Per-message settings: `SessionId`, `PartitionKey`, `TimeToLive`, `Subject`
 - Scheduling messages over 1 MB
@@ -148,3 +181,8 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 | The connection string can't be parsed | When the router is first resolved | `FormatException` from the Service Bus client |
 | A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
 | Receiving a query | During `AddRoute66` | `InvalidOperationException`: `Only commands and events can be received; <FullName> is neither.` |
+| `EnsureCreated()` with a connection string that lacks the Manage claim | At startup | `UnauthorizedAccessException` from the Service Bus administration client |
+
+## Testing against a namespace
+
+The tests in `Late4dTrain.Route66.AzureServiceBus.Tests` use fakes, apart from the namespace tests, which are skipped unless `ROUTE66_SERVICEBUS_CONNECTION_STRING` holds a connection string for a Standard namespace with the Manage claim. Each test creates its own queue and topic, named `route66-tests-<guid>`, and deletes them afterwards.

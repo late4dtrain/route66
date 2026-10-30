@@ -14,8 +14,11 @@ public class RabbitMqReceiveRouteBuilder
     }
 
     // For events, the queue that this application has bound to the exchange they are published to.
-    public void From(string queueName)
+    public RabbitMqReceiveQueueBuilder From(string queueName)
     {
-        _options.ReceiveRoutes.Add(new RabbitMqReceiveRoute(_messageType, queueName));
+        var route = new RabbitMqReceiveRoute(_messageType, queueName);
+        _options.ReceiveRoutes.Add(route);
+
+        return new RabbitMqReceiveQueueBuilder(route);
     }
 }

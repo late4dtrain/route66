@@ -15,4 +15,8 @@
       <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Tests" />
+    </ItemGroup>
+
 </Project>
