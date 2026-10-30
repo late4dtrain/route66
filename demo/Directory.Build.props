@@ -1,0 +1,12 @@
+<Project>
+
+    <!-- Shared by every demo project. The demos reference the libraries in src as projects, so they always run the code in
+         this repository; an application of your own would reference the Late4dTrain.Route66.* packages instead. -->
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+
+</Project>

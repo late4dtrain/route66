@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- Released with the other "rabbitmq" packages, by a tag rabbitmq/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>rabbitmq</Route66Component>
+        <Description>UseRabbitMq for AddRoute66: routes, receiving and EnsureCreated for RabbitMQ, in code or from configuration.</Description>
+        <PackageTags>route66;messaging;rabbitmq;dependency-injection</PackageTags>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <RootNamespace>Late4dTrain.Route66.DependencyInjection</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+      <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.RabbitMq\Late4dTrain.Route66.RabbitMq.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.RabbitMq.Tests" />
+    </ItemGroup>
+
+</Project>

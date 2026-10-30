@@ -1,0 +1,54 @@
+using System;
+using System.Collections.Generic;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Serializer;
+using Late4dTrain.Route66.Querying;
+using Late4dTrain.Route66.Receiving;
+using Late4dTrain.Route66.Serialization.SystemTextJson;
+
+namespace Late4dTrain.Route66.DependencyInjection;
+
+public class Route66RabbitMqOptions
+{
+    public string ConnectionString { get; set; } = string.Empty;
+    public IMessageSerializer Serializer { get; set; } = new SystemTextJsonMessageSerializer();
+    internal List<RabbitMqCommandRoute> CommandRoutes { get; } = new();
+    internal List<RabbitMqEventRoute> EventRoutes { get; } = new();
+    internal List<RabbitMqQueryRoute> QueryRoutes { get; } = new();
+    internal List<RabbitMqReceiveRoute> ReceiveRoutes { get; } = new();
+
+    // How many received messages each queue handles at once; also the number unacknowledged messages it prefetches.
+    public ushort MaxConcurrentMessages { get; set; } = 1;
+
+    // How long QueryAsync waits for the answer to a query sent over this broker before it throws QueryTimeoutException.
+    // The query expires from its queue at the same time.
+    public TimeSpan QueryTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    public RabbitMqCommandRouteBuilder Send<TCommand>() where TCommand : ICommand
+    {
+        return new RabbitMqCommandRouteBuilder(typeof(TCommand), this);
+    }
+
+    public RabbitMqEventRouteBuilder Publish<TEvent>() where TEvent : IEvent
+    {
+        return new RabbitMqEventRouteBuilder(typeof(TEvent), this);
+    }
+
+    // Sends the query to the queue of the application that answers it, and waits for the answer, which comes back through
+    // RabbitMQ's direct reply-to; there's no queue to create for answers.
+    public RabbitMqQueryRouteBuilder Query<TQuery>() where TQuery : IMessage
+    {
+        QueryTypes.GetResultType(typeof(TQuery), $"Query<{typeof(TQuery).Name}>()");
+
+        return new RabbitMqQueryRouteBuilder(typeof(TQuery), this);
+    }
+
+    // Handles TMessage when it arrives on a queue: a command with its one handler, an event with all of its handlers, and
+    // a query with its one handler, whose answer goes back to the application that asked.
+    public RabbitMqReceiveRouteBuilder Receive<TMessage>() where TMessage : IMessage
+    {
+        ReceivableMessages.EnsureReceivable(typeof(TMessage));
+
+        return new RabbitMqReceiveRouteBuilder(typeof(TMessage), this);
+    }
+}

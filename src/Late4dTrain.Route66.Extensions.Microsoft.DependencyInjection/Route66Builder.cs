@@ -1,0 +1,188 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Late4dTrain.Route66.DependencyInjection;
+
+public class Route66Builder
+{
+    private static readonly Type[] HandlerInterfaces = { typeof(ICommandHandler<>), typeof(IEventHandler<>), typeof(IQueryHandler<,>) };
+
+    private readonly Route66RouteRegistry _routes;
+    private readonly List<Action> _configuredSteps = new();
+    private readonly List<Action> _registrationChecks = new();
+    private readonly List<Assembly> _messageTypeAssemblies = new();
+    private Dictionary<string, List<Type>>? _messageTypesByName;
+
+    internal Route66Builder(IServiceCollection services, Route66RouteRegistry routes, IConfiguration? configuration = null)
+    {
+        Services = services;
+        _routes = routes;
+        Configuration = configuration;
+    }
+
+    public IServiceCollection Services { get; }
+
+    // The configuration section given to AddRoute66, such as "Route66"; null when it was configured in code only. Use…
+    // methods that aren't given a connection string read their settings and routes from a subsection of it.
+    public IConfiguration? Configuration { get; }
+
+    // Identifies this application as the sender of its messages (the CloudEvents source), e.g.
+    // new Uri("https://late4dtrain.com/dinners"). Defaults to the entry assembly's name. Shared by every AddRoute66 call.
+    public Uri? Source
+    {
+        get => _routes.Source;
+        set => _routes.Source = value;
+    }
+
+    // Names message types without a [MessageType] attribute as the prefix plus the class name in snake_case, e.g.
+    // "com.late4dtrain" names DinnerIsReady "com.late4dtrain.dinner_is_ready". Without it, they're sent under their full
+    // .NET name. Shared by every AddRoute66 call.
+    public string? MessageTypePrefix
+    {
+        get => _routes.MessageTypePrefix;
+        set => _routes.MessageTypePrefix = value;
+    }
+
+    // Skips a received message this application has already handled within window. Brokers deliver at least once: a
+    // message whose acknowledgement was lost, for instance when a connection dropped just after its handlers finished, is
+    // delivered again under the same ID. Remembered in the registered IDistributedCache, which every instance of the
+    // application shares: register one, such as AddStackExchangeRedisCache(…), or AddDistributedMemoryCache() for a
+    // single instance. In-process messages are never delivered twice, so they aren't checked.
+    public void RememberHandledMessages(TimeSpan window)
+    {
+        if (window <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(window), window, "The time to remember handled messages for must be positive.");
+        }
+
+        Services.RemoveAll<IHandledMessageStore>();
+        Services.AddSingleton<IHandledMessageStore>(serviceProvider => new DistributedCacheHandledMessageStore(
+            serviceProvider.GetService<IDistributedCache>() ?? throw new InvalidOperationException(
+                "RememberHandledMessages needs an IDistributedCache. Register one, such as AddStackExchangeRedisCache(…), or AddDistributedMemoryCache() for a single instance."),
+            serviceProvider.GetRequiredService<MessageEnvelopeFactory>().Source,
+            window));
+    }
+
+    // Runs check once this AddRoute66 call's configuration has finished, so the order of the Use… calls inside it doesn't
+    // matter: a saga registered after the transport that routes its messages still counts as their handler.
+    public void AddRegistrationCheck(Action check)
+    {
+        _registrationChecks.Add(check);
+    }
+
+    // Runs step once this AddRoute66 call's configure callback has finished, before the registration checks: for setup that
+    // has to see all of it, such as configured routes, whose message type names depend on the final MessageTypePrefix.
+    public void WhenConfigured(Action step)
+    {
+        _configuredSteps.Add(step);
+    }
+
+    // Lets configured routes name the message types in these assemblies, such as a shared contracts assembly. Types with
+    // registered handlers, and those in the entry assembly, can always be named.
+    public void AddMessageTypesFrom(params Assembly[] assemblies)
+    {
+        _messageTypeAssemblies.AddRange(assemblies);
+    }
+
+    // The message type a configured route names: by its name on the wire, the CloudEvents type ([MessageType], or the
+    // prefix and class name, or the full .NET name). Looked up among the types with registered handlers, the entry
+    // assembly's, and those of AddMessageTypesFrom or MessageTypeAssemblies. Call it from a WhenConfigured step;
+    // settingPath names the setting in the error when nothing has that name.
+    public Type GetMessageType(string messageTypeName, string settingPath)
+    {
+        _messageTypesByName ??= NameMessageTypes();
+        if (!_messageTypesByName.TryGetValue(messageTypeName, out var messageTypes))
+        {
+            throw new InvalidOperationException(
+                $"{settingPath} is \"{messageTypeName}\", but no message type has that name. Configured routes name a message type by its CloudEvents type: " +
+                "its [MessageType], the MessageTypePrefix and its class name in snake_case, or its full .NET name. It has to have a registered handler, " +
+                "be in the entry assembly, or be in an assembly listed in MessageTypeAssemblies or added with AddMessageTypesFrom.");
+        }
+
+        if (messageTypes.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"{settingPath} is \"{messageTypeName}\", which names more than one message type: {string.Join(", ", messageTypes.Select(type => type.FullName))}. Give each its own name with [MessageType].");
+        }
+
+        return messageTypes[0];
+    }
+
+    internal void Finish()
+    {
+        // A step can add further steps and checks, such as the receive routes a configured transport registers.
+        for (var index = 0; index < _configuredSteps.Count; index++)
+        {
+            _configuredSteps[index]();
+        }
+
+        foreach (var check in _registrationChecks)
+        {
+            check();
+        }
+    }
+
+    private Dictionary<string, List<Type>> NameMessageTypes()
+    {
+        var handledTypes = Services
+            .Select(serviceDescriptor => serviceDescriptor.ServiceType)
+            .Where(serviceType => serviceType.IsGenericType && HandlerInterfaces.Contains(serviceType.GetGenericTypeDefinition()))
+            .Select(serviceType => serviceType.GetGenericArguments()[0]);
+
+        var assemblies = _messageTypeAssemblies.ToList();
+        if (Assembly.GetEntryAssembly() is { } entryAssembly)
+        {
+            assemblies.Add(entryAssembly);
+        }
+
+        // A fresh MessageTypeNames for each type: unrelated types that happen to share a name only matter if a route names it.
+        return handledTypes
+            .Concat(assemblies.Distinct().SelectMany(MessageTypesIn))
+            .Distinct()
+            .GroupBy(messageType => new MessageTypeNames(MessageTypePrefix).Get(messageType))
+            .ToDictionary(sameName => sameName.Key, sameName => sameName.ToList());
+    }
+
+    private static IEnumerable<Type> MessageTypesIn(Assembly assembly)
+    {
+        Type?[] types;
+        try
+        {
+            types = assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException exception)
+        {
+            types = exception.Types;
+        }
+
+        return types.OfType<Type>().Where(type =>
+            typeof(IMessage).IsAssignableFrom(type) && !type.IsAbstract && !type.IsInterface && !type.ContainsGenericParameters);
+    }
+
+    // Each transport factory runs once, when the router is first resolved.
+    public void AddCommandRoute(Type commandType, Func<IServiceProvider, ICommandTransport> transportFactory)
+    {
+        _routes.AddCommandRoute(commandType, transportFactory);
+    }
+
+    public void AddEventRoute(Type eventType, Func<IServiceProvider, IEventTransport> transportFactory)
+    {
+        _routes.AddEventRoute(eventType, transportFactory);
+    }
+
+    public void AddQueryRoute(Type queryType, Func<IServiceProvider, IQueryTransport> transportFactory)
+    {
+        _routes.AddQueryRoute(queryType, transportFactory);
+    }
+}

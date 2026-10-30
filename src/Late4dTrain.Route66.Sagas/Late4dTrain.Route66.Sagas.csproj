@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- Released with the other "sagas" packages, by a tag sagas/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>sagas</Route66Component>
+        <Description>Route66 sagas: long-running processes as handlers with stored state, sending their messages with it, skipping duplicates; with an in-memory store.</Description>
+        <PackageTags>route66;messaging;saga;process-manager;outbox</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+      <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Tests" />
+    </ItemGroup>
+
+</Project>

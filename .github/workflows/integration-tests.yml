@@ -1,0 +1,155 @@
+name: Integration tests
+
+# Runs every test, including the ones skipped without real services: RabbitMQ, PostgreSQL, MongoDB and, if chosen,
+# SQL Server in containers on the runner, and an Azure Service Bus namespace and storage account that Terraform creates
+# for the run (deploy/azure/terraform) and destroys afterwards. Started by hand, or by the Release workflow before it
+# publishes, because the Azure resources cost money while they exist. See deploy/azure/terraform/README.md for the
+# Azure sign-in it needs.
+on:
+  workflow_dispatch:
+    inputs:
+      azure:
+        description: Create a Service Bus namespace and storage account in Azure for the run; without it, Azure Tables tests use Azurite and Service Bus namespace tests are skipped
+        type: boolean
+        default: true
+      sql_server:
+        description: Run the SQL Server saga store tests. Starting the SQL Server container accepts its licence terms (https://go.microsoft.com/fwlink/?linkid=857698)
+        type: boolean
+        default: false
+      location:
+        description: Azure region for the resources
+        type: string
+        default: westeurope
+  # The Release workflow runs these same tests, and publishes only if they pass.
+  workflow_call:
+    inputs:
+      azure:
+        description: Create a Service Bus namespace and storage account in Azure for the run
+        type: boolean
+        default: true
+      sql_server:
+        description: Run the SQL Server saga store tests, which accepts the SQL Server container's licence terms
+        type: boolean
+        default: false
+      location:
+        description: Azure region for the resources
+        type: string
+        default: westeurope
+
+permissions:
+  contents: read
+  id-token: write # Terraform signs in to Azure with the workflow's OIDC token
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Lets the Azure federated credential trust this environment rather than particular branches; it can also hold the
+    # AZURE_* secrets and require approval.
+    environment: integration-tests
+    env:
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+      ROUTE66_RABBITMQ_CONNECTION_STRING: amqp://route66:route66@localhost:5672/
+      ROUTE66_POSTGRESQL_CONNECTION_STRING: Host=localhost;Port=5432;Username=route66;Password=route66;Database=route66
+      ROUTE66_MONGODB_CONNECTION_STRING: mongodb://localhost:27017
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_location: ${{ inputs.location }}
+      TF_VAR_run_id: github-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Start RabbitMQ, PostgreSQL and MongoDB
+        run: |
+          docker run -d --name rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine
+          docker run -d --name postgres -p 5432:5432 -e POSTGRES_USER=route66 -e POSTGRES_PASSWORD=route66 -e POSTGRES_DB=route66 postgres:17
+          docker run -d --name mongo -p 27017:27017 mongo:7
+
+      - name: Start SQL Server
+        if: inputs.sql_server
+        run: |
+          password="R66-a$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          docker run -d --name sqlserver -p 1433:1433 -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$password" mcr.microsoft.com/mssql/server:2022-latest
+          for attempt in $(seq 1 60); do
+            docker exec -e "SQLCMDPASSWORD=$password" sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1" >/dev/null 2>&1 && break
+            if [ "$attempt" = 60 ]; then echo "::error::SQL Server didn't start"; docker logs sqlserver; exit 1; fi
+            sleep 2
+          done
+          docker exec -e "SQLCMDPASSWORD=$password" sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "CREATE DATABASE route66_tests"
+          echo "ROUTE66_SQLSERVER_CONNECTION_STRING=Server=localhost,1433;Database=route66_tests;User ID=sa;Password=$password;TrustServerCertificate=true" >> "$GITHUB_ENV"
+
+      - name: Start Azurite
+        if: ${{ !inputs.azure }}
+        run: |
+          docker run -d --name azurite -p 10002:10002 mcr.microsoft.com/azure-storage/azurite:3.37.0 azurite-table --tableHost 0.0.0.0 --loose
+          # Azurite's well-known development account, not a secret.
+          echo "ROUTE66_AZURE_TABLES_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;" >> "$GITHUB_ENV"
+
+      - uses: hashicorp/setup-terraform@v4
+        if: inputs.azure
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+
+      - name: Create the Azure resources
+        if: inputs.azure
+        working-directory: deploy/azure/terraform
+        run: |
+          terraform init
+          terraform apply -auto-approve
+          servicebus="$(terraform output -raw servicebus_connection_string)"
+          tables="$(terraform output -raw storage_connection_string)"
+          for secret in "$servicebus" "$tables" \
+            "$(sed -n 's/.*SharedAccessKey=\([^;]*\).*/\1/p' <<<"$servicebus")" \
+            "$(sed -n 's/.*AccountKey=\([^;]*\).*/\1/p' <<<"$tables")"; do
+            echo "::add-mask::$secret"
+          done
+          echo "ROUTE66_SERVICEBUS_CONNECTION_STRING=$servicebus" >> "$GITHUB_ENV"
+          echo "ROUTE66_AZURE_TABLES_CONNECTION_STRING=$tables" >> "$GITHUB_ENV"
+
+      # Waiting on the logs rather than running rabbitmq-diagnostics in the container: an early docker exec can create
+      # the Erlang cookie with the wrong owner and stop the broker from starting.
+      - name: Wait for the containers
+        run: |
+          wait_for() {
+            for _ in $(seq 1 90); do
+              if eval "$2"; then return 0; fi
+              sleep 2
+            done
+            echo "::error::$1 didn't start"
+            docker logs "$1"
+            return 1
+          }
+          wait_for rabbitmq "docker logs rabbitmq 2>&1 | grep -q 'Server startup complete'"
+          wait_for postgres "docker exec postgres pg_isready -U route66 -d route66 >/dev/null 2>&1"
+          wait_for mongo "docker logs mongo 2>&1 | grep -q 'Waiting for connections'"
+          if docker inspect azurite >/dev/null 2>&1; then
+            wait_for azurite "docker logs azurite 2>&1 | grep -q 'successfully listening'"
+          fi
+
+      - name: Test
+        run: dotnet test src/Route66.sln --configuration Release --logger trx --results-directory test-results
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: test-results
+          if-no-files-found: ignore
+
+      - name: Destroy the Azure resources
+        if: always() && inputs.azure
+        working-directory: deploy/azure/terraform
+        run: terraform destroy -auto-approve

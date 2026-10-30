@@ -1,6 +1,5 @@
 namespace Late4dTrain.Route66.Abstractions.Messages;
 
-public interface ICommand
+public interface ICommand : IMessage
 {
-    Guid CorrelationId { get; set; }
 }

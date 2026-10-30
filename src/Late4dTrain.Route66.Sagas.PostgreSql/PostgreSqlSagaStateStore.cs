@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Late4dTrain.Route66.Sagas.PostgreSql;
+
+// Keeps saga records in one PostgreSQL table, one row per saga: the state, the unsent messages and the handled message IDs
+// as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
+// Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
+// latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema
+{
+    private readonly PostgreSqlSagaStoreOptions _options;
+    private readonly string _connectionString;
+    private readonly string _table;
+
+    public PostgreSqlSagaStateStore(PostgreSqlSagaStoreOptions options)
+    {
+        _options = options;
+        _connectionString = options.ConnectionString;
+        _table = options.QualifiedTableName;
+    }
+
+    // Creates the table and its index if they don't exist; run it as part of your database migrations. The partial index
+    // keeps the resender's search for unsent messages cheap.
+    public static string GetCreateTableScript(PostgreSqlSagaStoreOptions options)
+    {
+        var table = options.QualifiedTableName;
+        var index = $"\"{(options.TableName + "_unsent").Replace("\"", "\"\"")}\"";
+
+        return $@"CREATE SCHEMA IF NOT EXISTS {options.QualifiedSchemaName};
+CREATE TABLE IF NOT EXISTS {table} (
+    saga_name varchar(200) NOT NULL,
+    saga_key varchar(250) NOT NULL,
+    state jsonb NULL,
+    unsent_messages jsonb NULL,
+    handled_message_ids jsonb NULL,
+    version bigint NOT NULL,
+    created_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL,
+    PRIMARY KEY (saga_name, saga_key)
+);
+CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages IS NOT NULL;";
+    }
+
+    // Runs GetCreateTableScript: creates the schema, the table and its index if they don't exist. Needs permission to
+    // create them.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(GetCreateTableScript(_options), connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(connection, $"SELECT state::text, unsent_messages::text, handled_message_ids::text, version FROM {_table} WHERE saga_name = @saga_name AND saga_key = @saga_key", sagaName, sagaKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        return await reader.ReadAsync(cancellationToken)
+            ? new StoredSagaState(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                VersionText(reader.GetInt64(3)))
+            : null;
+    }
+
+    public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(
+            connection,
+            $"INSERT INTO {_table} (saga_name, saga_key, state, unsent_messages, handled_message_ids, version, created_at, updated_at) VALUES (@saga_name, @saga_key, @state, @unsent_messages, @handled_message_ids, 1, now(), now())",
+            sagaName,
+            sagaKey);
+        AddRecord(command, record);
+
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+
+        return VersionText(1);
+    }
+
+    public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
+    {
+        var expectedVersion = ParseVersion(sagaName, sagaKey, version);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(
+            connection,
+            $"UPDATE {_table} SET state = @state, unsent_messages = @unsent_messages, handled_message_ids = @handled_message_ids, version = version + 1, updated_at = now() WHERE saga_name = @saga_name AND saga_key = @saga_key AND version = @version",
+            sagaName,
+            sagaKey);
+        AddRecord(command, record);
+        command.Parameters.Add(new NpgsqlParameter("version", NpgsqlDbType.Bigint) { Value = expectedVersion });
+
+        await ExpectOneRowAsync(command, sagaName, sagaKey, cancellationToken);
+
+        return VersionText(expectedVersion + 1);
+    }
+
+    public async Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(connection, $"DELETE FROM {_table} WHERE saga_name = @saga_name AND saga_key = @saga_key AND version = @version", sagaName, sagaKey);
+        command.Parameters.Add(new NpgsqlParameter("version", NpgsqlDbType.Bigint) { Value = ParseVersion(sagaName, sagaKey, version) });
+
+        await ExpectOneRowAsync(command, sagaName, sagaKey, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            $"SELECT saga_name, saga_key FROM {_table} WHERE unsent_messages IS NOT NULL AND updated_at < @changed_before ORDER BY updated_at LIMIT @max_count",
+            connection);
+        command.Parameters.Add(new NpgsqlParameter("changed_before", NpgsqlDbType.TimestampTz) { Value = changedBefore.UtcDateTime });
+        command.Parameters.Add(new NpgsqlParameter("max_count", NpgsqlDbType.Integer) { Value = maxCount });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        var sagas = new List<SagaIdentity>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            sagas.Add(new SagaIdentity(reader.GetString(0), reader.GetString(1)));
+        }
+
+        return sagas;
+    }
+
+    private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
+    {
+        var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        return connection;
+    }
+
+    private static NpgsqlCommand Command(NpgsqlConnection connection, string sql, string sagaName, string sagaKey)
+    {
+        var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(new NpgsqlParameter("saga_name", NpgsqlDbType.Varchar) { Value = sagaName });
+        command.Parameters.Add(new NpgsqlParameter("saga_key", NpgsqlDbType.Varchar) { Value = sagaKey });
+
+        return command;
+    }
+
+    private static void AddRecord(NpgsqlCommand command, SagaRecord record)
+    {
+        command.Parameters.Add(new NpgsqlParameter("state", NpgsqlDbType.Jsonb) { Value = (object?)record.State ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("unsent_messages", NpgsqlDbType.Jsonb) { Value = (object?)record.UnsentMessages ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("handled_message_ids", NpgsqlDbType.Jsonb) { Value = (object?)record.HandledMessageIds ?? DBNull.Value });
+    }
+
+    private static string VersionText(long version)
+    {
+        return version.ToString(CultureInfo.InvariantCulture);
+    }
+
+    // No row changed: the saga was updated or deleted by another message since it was loaded.
+    private static async Task ExpectOneRowAsync(NpgsqlCommand command, string sagaName, string sagaKey, CancellationToken cancellationToken)
+    {
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+    }
+
+    // A version this store didn't hand out can't match any row.
+    private static long ParseVersion(string sagaName, string sagaKey, string version)
+    {
+        return long.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new SagaConflictException(sagaName, sagaKey);
+    }
+}

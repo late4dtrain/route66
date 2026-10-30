@@ -1,10 +1,15 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "inprocess" packages, by a tag inprocess/v<version>; see Releasing in the README. -->
     <PropertyGroup>
-        <TargetFramework>netstandard2.1</TargetFramework>
-        <Nullable>enable</Nullable>
-        <LangVersion>10</LangVersion>
+        <Route66Component>inprocess</Route66Component>
+        <Description>Route66's in-process transport: commands, events and queries dispatched to handlers in the same process, with scheduling.</Description>
+        <PackageTags>route66;messaging;in-process;mediator;scheduling</PackageTags>
     </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+    </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />

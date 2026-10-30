@@ -1,11 +1,24 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "core" packages, by a tag core/v<version>; see Releasing in the README. -->
     <PropertyGroup>
-        <TargetFramework>netstandard2.1</TargetFramework>
+        <Route66Component>core</Route66Component>
+        <Description>Route66's core: the message, handler and router abstractions, CloudEvents envelopes, correlation, receiving, logging, tracing and metrics that every transport shares.</Description>
+        <PackageTags>route66;messaging;cloudevents;cqrs;commands;events;queries</PackageTags>
+    </PropertyGroup>
+
+    <PropertyGroup>
         <ImplicitUsings>enable</ImplicitUsings>
-        <Nullable>enable</Nullable>
-        <LangVersion>10</LangVersion>
         <RootNamespace>Late4dTrain.Route66</RootNamespace>
     </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.Bcl.TimeProvider" Version="8.0.1" />
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+      <PackageReference Include="Microsoft.Extensions.Diagnostics.Abstractions" Version="8.0.1" />
+      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+      <!-- 9.0 for histogram bucket advice and Activity.AddException; it has no other Microsoft.Extensions dependencies. -->
+      <PackageReference Include="System.Diagnostics.DiagnosticSource" Version="9.0.20" />
+    </ItemGroup>
 
 </Project>

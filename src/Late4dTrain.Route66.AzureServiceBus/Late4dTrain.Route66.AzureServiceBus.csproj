@@ -1,17 +1,24 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "servicebus" packages, by a tag servicebus/v<version>; see Releasing in the README. -->
     <PropertyGroup>
-        <TargetFramework>netstandard2.1</TargetFramework>
-        <Nullable>enable</Nullable>
-        <LangVersion>10</LangVersion>
+        <Route66Component>servicebus</Route66Component>
+        <Description>Route66's Azure Service Bus transport: commands to queues and events to topics as CloudEvents, receiving, scheduling and creating entities.</Description>
+        <PackageTags>route66;messaging;cloudevents;azure;servicebus</PackageTags>
     </PropertyGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Serialization.SystemTextJson\Late4dTrain.Route66.Serialization.SystemTextJson.csproj" />
     </ItemGroup>
 
     <ItemGroup>
       <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.18.2" />
+      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Tests" />
     </ItemGroup>
 
 </Project>

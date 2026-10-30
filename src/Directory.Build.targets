@@ -1,0 +1,34 @@
+<Project>
+
+    <!--
+      Versions when packing a release. Route66Versions gives a version for each component being built, such as
+      "core=1.2.0 rabbitmq=1.4.0" (spaces, because -p: splits values at ; and ,), and each library takes its component's (its Route66Component). A library referencing
+      another component's packages so depends on that component's released version. build/release.py works the list out
+      from the release tags; see Releasing in the README.
+    -->
+    <PropertyGroup Condition="'$(Route66Component)' != '' And '$(Route66Versions)' != ''">
+        <Route66HasVersion>$([System.String]::Copy(' $(Route66Versions) ').Contains(' $(Route66Component)='))</Route66HasVersion>
+        <Version Condition="'$(Route66HasVersion)' == 'true'">$([System.Text.RegularExpressions.Regex]::Replace(' $(Route66Versions) ', '^.* $(Route66Component)=([^ ]+) .*$', '$1'))</Version>
+    </PropertyGroup>
+
+    <Target Name="Route66EnsureVersion" BeforeTargets="CoreCompile;GenerateNuspec"
+            Condition="'$(Route66Component)' != '' And '$(Route66Versions)' != '' And '$(Route66HasVersion)' != 'true'">
+        <Error Text="$(MSBuildProjectName) belongs to the $(Route66Component) component, but Route66Versions ($(Route66Versions)) gives no version for it." />
+    </Target>
+
+    <!-- Each package's README: its project's own, else its transport's (for a .Extensions.Microsoft.DependencyInjection package), else the repository's. -->
+    <PropertyGroup Condition="'$(Route66Component)' != ''">
+        <Route66BaseProject>$(MSBuildProjectName.Replace('.Extensions.Microsoft.DependencyInjection', ''))</Route66BaseProject>
+        <Route66PackageReadme Condition="!Exists('$(MSBuildProjectDirectory)/README.md') And Exists('$(MSBuildThisFileDirectory)$(Route66BaseProject)/README.md')">$(MSBuildThisFileDirectory)$(Route66BaseProject)/README.md</Route66PackageReadme>
+        <Route66PackageReadme Condition="!Exists('$(MSBuildProjectDirectory)/README.md') And '$(Route66PackageReadme)' == ''">$(MSBuildThisFileDirectory)../README.md</Route66PackageReadme>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(Route66Component)' != '' And Exists('$(MSBuildProjectDirectory)/README.md')">
+        <None Update="README.md" Pack="true" PackagePath="\" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(Route66PackageReadme)' != ''">
+        <None Include="$(Route66PackageReadme)" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+
+</Project>

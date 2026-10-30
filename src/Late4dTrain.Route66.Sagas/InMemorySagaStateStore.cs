@@ -1,0 +1,97 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Late4dTrain.Route66.Sagas;
+
+// Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
+// shared between instances of it.
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
+{
+    private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
+
+    // There is nothing to create in memory.
+    public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        return Task.CompletedTask;
+    }
+
+    public Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
+    {
+        lock (_sagas)
+        {
+            return Task.FromResult(_sagas.TryGetValue((sagaName, sagaKey), out var saga)
+                ? new StoredSagaState(saga.Record.State, saga.Record.UnsentMessages, saga.Record.HandledMessageIds, VersionText(saga.Version))
+                : null);
+        }
+    }
+
+    public Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
+    {
+        lock (_sagas)
+        {
+            if (_sagas.ContainsKey((sagaName, sagaKey)))
+            {
+                throw new SagaConflictException(sagaName, sagaKey);
+            }
+
+            _sagas[(sagaName, sagaKey)] = (record, 1, DateTimeOffset.UtcNow);
+            return Task.FromResult(VersionText(1));
+        }
+    }
+
+    public Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
+    {
+        lock (_sagas)
+        {
+            var newVersion = StoredVersion(sagaName, sagaKey, version) + 1;
+            _sagas[(sagaName, sagaKey)] = (record, newVersion, DateTimeOffset.UtcNow);
+            return Task.FromResult(VersionText(newVersion));
+        }
+    }
+
+    public Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
+    {
+        lock (_sagas)
+        {
+            StoredVersion(sagaName, sagaKey, version);
+            _sagas.Remove((sagaName, sagaKey));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        lock (_sagas)
+        {
+            IReadOnlyList<SagaIdentity> sagas = _sagas
+                .Where(saga => saga.Value.Record.UnsentMessages is not null && saga.Value.ChangedAt < changedBefore)
+                .OrderBy(saga => saga.Value.ChangedAt)
+                .Take(maxCount)
+                .Select(saga => new SagaIdentity(saga.Key.SagaName, saga.Key.SagaKey))
+                .ToList();
+
+            return Task.FromResult(sagas);
+        }
+    }
+
+    // Throws unless the saga is stored at exactly that version. Called inside the lock.
+    private long StoredVersion(string sagaName, string sagaKey, string version)
+    {
+        if (!_sagas.TryGetValue((sagaName, sagaKey), out var saga) || VersionText(saga.Version) != version)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+
+        return saga.Version;
+    }
+
+    private static string VersionText(long version)
+    {
+        return version.ToString(CultureInfo.InvariantCulture);
+    }
+}

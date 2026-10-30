@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Kitchen": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DOTNET_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

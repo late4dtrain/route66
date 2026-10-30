@@ -1,0 +1,218 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
+
+namespace Late4dTrain.Route66.Sagas.SqlServer;
+
+// Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
+// in one row, so they are written together, with a version counter that every update and delete checks.
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema
+{
+    // Violations of a primary key or unique index: the saga was inserted by another message first.
+    private const int PrimaryKeyViolation = 2627;
+    private const int UniqueIndexViolation = 2601;
+
+    private const int SagaNameLength = 200;
+    private const int SagaKeyLength = 250;
+
+    private readonly SqlServerSagaStoreOptions _options;
+    private readonly string _connectionString;
+    private readonly string _table;
+
+    public SqlServerSagaStateStore(SqlServerSagaStoreOptions options)
+    {
+        _options = options;
+        _connectionString = options.ConnectionString;
+        _table = options.QualifiedTableName;
+    }
+
+    // Creates the table and its index if they don't exist; run it as part of your database migrations. The primary key fits
+    // SQL Server's 900-byte limit: saga names up to 200 characters and keys up to 250. The filtered index keeps the
+    // resender's search for unsent messages cheap.
+    public static string GetCreateTableScript(SqlServerSagaStoreOptions options)
+    {
+        var table = options.QualifiedTableName;
+        var tableName = options.TableName.Replace("]", "]]");
+
+        return $@"IF SCHEMA_ID(N'{options.Schema.Replace("'", "''")}') IS NULL
+EXEC(N'CREATE SCHEMA {options.QualifiedSchemaName.Replace("'", "''")}');
+IF OBJECT_ID(N'{table.Replace("'", "''")}', N'U') IS NULL
+CREATE TABLE {table} (
+    [SagaName] NVARCHAR({SagaNameLength}) NOT NULL,
+    [SagaKey] NVARCHAR({SagaKeyLength}) NOT NULL,
+    [State] NVARCHAR(MAX) NULL,
+    [UnsentMessages] NVARCHAR(MAX) NULL,
+    [HandledMessageIds] NVARCHAR(MAX) NULL,
+    [Version] BIGINT NOT NULL,
+    [CreatedAt] DATETIME2 NOT NULL,
+    [UpdatedAt] DATETIME2 NOT NULL,
+    CONSTRAINT [PK_{tableName}] PRIMARY KEY ([SagaName], [SagaKey])
+);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{tableName.Replace("'", "''")}_Unsent' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
+CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;";
+    }
+
+    // Runs GetCreateTableScript: creates the schema, the table and its index if they don't exist. Needs permission to
+    // create them.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(GetCreateTableScript(_options), connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
+    {
+        EnsureFitsTheColumns(sagaName, sagaKey);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version] FROM {_table} WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey", sagaName, sagaKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        return await reader.ReadAsync(cancellationToken)
+            ? new StoredSagaState(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                VersionText(reader.GetInt64(3)))
+            : null;
+    }
+
+    public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
+    {
+        EnsureFitsTheColumns(sagaName, sagaKey);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(
+            connection,
+            $"INSERT INTO {_table} ([SagaName], [SagaKey], [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt]) VALUES (@SagaName, @SagaKey, @State, @UnsentMessages, @HandledMessageIds, 1, SYSUTCDATETIME(), SYSUTCDATETIME())",
+            sagaName,
+            sagaKey);
+        AddRecord(command, record);
+
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (SqlException exception) when (exception.Number is PrimaryKeyViolation or UniqueIndexViolation)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+
+        return VersionText(1);
+    }
+
+    public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
+    {
+        EnsureFitsTheColumns(sagaName, sagaKey);
+        var expectedVersion = ParseVersion(sagaName, sagaKey, version);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(
+            connection,
+            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [HandledMessageIds] = @HandledMessageIds, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey AND [Version] = @Version",
+            sagaName,
+            sagaKey);
+        AddRecord(command, record);
+        command.Parameters.Add("@Version", SqlDbType.BigInt).Value = expectedVersion;
+
+        await ExpectOneRowAsync(command, sagaName, sagaKey, cancellationToken);
+
+        return VersionText(expectedVersion + 1);
+    }
+
+    public async Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
+    {
+        EnsureFitsTheColumns(sagaName, sagaKey);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(
+            connection,
+            $"DELETE FROM {_table} WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey AND [Version] = @Version",
+            sagaName,
+            sagaKey);
+        command.Parameters.Add("@Version", SqlDbType.BigInt).Value = ParseVersion(sagaName, sagaKey, version);
+
+        await ExpectOneRowAsync(command, sagaName, sagaKey, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            $"SELECT TOP (@MaxCount) [SagaName], [SagaKey] FROM {_table} WHERE [UnsentMessages] IS NOT NULL AND [UpdatedAt] < @ChangedBefore ORDER BY [UpdatedAt]",
+            connection);
+        command.Parameters.Add("@MaxCount", SqlDbType.Int).Value = maxCount;
+        command.Parameters.Add("@ChangedBefore", SqlDbType.DateTime2).Value = changedBefore.UtcDateTime;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        var sagas = new List<SagaIdentity>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            sagas.Add(new SagaIdentity(reader.GetString(0), reader.GetString(1)));
+        }
+
+        return sagas;
+    }
+
+    // SqlClient would silently cut a longer name or key to the column's size, so two sagas whose keys share their first
+    // 250 characters would be one row. The message gives lengths only: a key can be a business identifier.
+    private static void EnsureFitsTheColumns(string sagaName, string sagaKey)
+    {
+        if (sagaName.Length > SagaNameLength)
+        {
+            throw new InvalidOperationException($"The {sagaName} saga can't be stored in SQL Server: its name is {sagaName.Length} characters, but the SagaName column holds at most {SagaNameLength}.");
+        }
+
+        if (sagaKey.Length > SagaKeyLength)
+        {
+            throw new InvalidOperationException($"The {sagaName} saga can't be stored in SQL Server: its key is {sagaKey.Length} characters, but the SagaKey column holds at most {SagaKeyLength}.");
+        }
+    }
+
+    private async Task<SqlConnection> OpenAsync(CancellationToken cancellationToken)
+    {
+        var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        return connection;
+    }
+
+    private static SqlCommand Command(SqlConnection connection, string sql, string sagaName, string sagaKey)
+    {
+        var command = new SqlCommand(sql, connection);
+        command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
+        command.Parameters.Add("@SagaKey", SqlDbType.NVarChar, SagaKeyLength).Value = sagaKey;
+
+        return command;
+    }
+
+    private static void AddRecord(SqlCommand command, SagaRecord record)
+    {
+        command.Parameters.Add("@State", SqlDbType.NVarChar, -1).Value = (object?)record.State ?? DBNull.Value;
+        command.Parameters.Add("@UnsentMessages", SqlDbType.NVarChar, -1).Value = (object?)record.UnsentMessages ?? DBNull.Value;
+        command.Parameters.Add("@HandledMessageIds", SqlDbType.NVarChar, -1).Value = (object?)record.HandledMessageIds ?? DBNull.Value;
+    }
+
+    private static string VersionText(long version)
+    {
+        return version.ToString(CultureInfo.InvariantCulture);
+    }
+
+    // No row changed: the saga was updated or deleted by another message since it was loaded.
+    private static async Task ExpectOneRowAsync(SqlCommand command, string sagaName, string sagaKey, CancellationToken cancellationToken)
+    {
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+    }
+
+    // A version this store didn't hand out can't match any row.
+    private static long ParseVersion(string sagaName, string sagaKey, string version)
+    {
+        return long.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new SagaConflictException(sagaName, sagaKey);
+    }
+}

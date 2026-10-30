@@ -6,3 +6,15 @@ riderModule.iml
 .idea/
 
 *.DotSettings.user
+
+# Terraform: providers and local state; the lock file is committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+
+# Packages from dotnet pack and the release script's dry runs.
+artifacts/
