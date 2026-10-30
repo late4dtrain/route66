@@ -186,3 +186,5 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 ## Testing against a namespace
 
 The tests in `Late4dTrain.Route66.AzureServiceBus.Tests` use fakes, apart from the namespace tests, which are skipped unless `ROUTE66_SERVICEBUS_CONNECTION_STRING` holds a connection string for a Standard namespace with the Manage claim. Each test creates its own queue and topic, named `route66-tests-<guid>`, and deletes them afterwards.
+
+[deploy/azure/terraform](../../deploy/azure/terraform/README.md) creates a suitable namespace, and the Integration tests workflow runs these tests against one.

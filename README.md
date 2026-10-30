@@ -497,6 +497,21 @@ Multiple routes registered for command type <FullName>. Exactly one route is req
 
 ---
 
+## Running the tests
+
+Tests that need a real broker, database or Azure service are skipped unless an environment variable points at one:
+
+| Variable | Tests |
+|---|---|
+| `ROUTE66_RABBITMQ_CONNECTION_STRING` | RabbitMQ broker tests (RabbitMQ 4.4 or later) |
+| `ROUTE66_SERVICEBUS_CONNECTION_STRING` | Service Bus namespace tests (Standard tier, with the Manage claim) |
+| `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING`, `ROUTE66_MONGODB_CONNECTION_STRING`, `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | The saga stores' tests |
+
+The **Integration tests** GitHub workflow runs all of them.
+- **Containers:** RabbitMQ, PostgreSQL, MongoDB and, if chosen, SQL Server run as containers on the runner.
+- **Azure:** [Terraform](deploy/azure/terraform/README.md) creates a Service Bus namespace and storage account for the run, and destroys them afterwards.
+- **Starting it:** it's started by hand from the Actions tab, and needs a one-off Azure sign-in setup, described with the Terraform.
+
 ## Project structure
 
 ```
