@@ -8,6 +8,8 @@ Each transport has its own guide, listing all of its options:
 - [Azure Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md): commands to queues, events to topics
 - [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md): commands to queues, events to exchanges
 
+[Sagas](src/Late4dTrain.Route66.Sagas/README.md) coordinate processes that span several messages, on any transport.
+
 ## Packages
 
 | Package | Description |
@@ -21,6 +23,8 @@ Each transport has its own guide, listing all of its options:
 | `Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `UseAzureServiceBus` for wiring up Azure Service Bus routes |
 | `Late4dTrain.Route66.RabbitMq` | RabbitMQ transport implementation ([guide](src/Late4dTrain.Route66.RabbitMq/README.md)) |
 | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq` for wiring up RabbitMQ routes |
+| `Late4dTrain.Route66.Sagas` | Sagas: steps, the engine, the state store contract and an in-memory store ([guide](src/Late4dTrain.Route66.Sagas/README.md)) |
+| `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas` for registering sagas and their store |
 
 ---
 
@@ -96,7 +100,7 @@ public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 
 ### 1. Add handlers to the DI container
 
-Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one. Event handlers are resolved when the event is published, so they can be registered at any point.
+Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one once its configuration has finished, so the order of the `Use…` calls inside it doesn't matter. Event handlers are resolved when the event is published, so they can be registered at any point.
 
 Every dispatch resolves its handlers from a new DI scope, so scoped dependencies such as a `DbContext` work as expected.
 
@@ -534,6 +538,18 @@ Late4dTrain.Route66.InProcess.Tests/
     InProcessMessageContextFixture.cs
     InProcessQueryRegistrationFixture.cs
     InProcessSchedulingFixture.cs
+
+Late4dTrain.Route66.Sagas/
+  ISagaHandler.cs, ISagaContext.cs   A saga's steps and what they receive
+  ISagaStateStore.cs                 The store contract: conditional inserts, updates and deletes
+  InMemorySagaStateStore.cs          The store for tests and local development
+  SagaRunner.cs                      Finds, runs and saves a step, retrying on conflicts and sending held messages after saving
+  SagaMessageHandlers.cs             A saga's part in dispatch, as an ordinary command or event handler
+
+Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/
+  SagaRoute66BuilderExtensions.cs    UseSagas
+  Route66SagaOptions.cs              The store, and Add<TSaga, TState>
+  SagaRegistration.cs                StartsWith, ContinuesWith, Named
 
 Late4dTrain.Route66.InProcess.Tests.Scanning/
   ScanTargets.cs              Messages and handlers in their own assembly for the assembly-scan tests

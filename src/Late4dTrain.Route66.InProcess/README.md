@@ -53,8 +53,8 @@ What it checks depends on the kind of message:
 
 | `TMessage` is | Handlers required | When they must be registered |
 |---|---|---|
-| `ICommand` | Exactly one `ICommandHandler<TMessage>` | Before `AddRoute66`; checked immediately |
-| `IQuery<TResult>` | Exactly one `IQueryHandler<TMessage, TResult>` | Before `AddRoute66`; checked immediately |
+| `ICommand` | Exactly one `ICommandHandler<TMessage>` | Before `AddRoute66` finishes; checked once its configuration has run, so a saga registered later in the same call counts |
+| `IQuery<TResult>` | Exactly one `IQueryHandler<TMessage, TResult>` | Before `AddRoute66` finishes; checked the same way |
 | `IEvent` | Any number, including none | Any time before the event is published; they're resolved per publish |
 
 - The check counts registrations of the handler interface. `services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>()` counts; `services.AddTransient<CreateDinnerHandler>()` doesn't.

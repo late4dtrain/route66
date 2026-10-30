@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Late4dTrain.Route66.Abstractions.Transport;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -7,6 +8,7 @@ namespace Late4dTrain.Route66.DependencyInjection;
 public class Route66Builder
 {
     private readonly Route66RouteRegistry _routes;
+    private readonly List<Action> _registrationChecks = new();
 
     internal Route66Builder(IServiceCollection services, Route66RouteRegistry routes)
     {
@@ -31,6 +33,21 @@ public class Route66Builder
     {
         get => _routes.MessageTypePrefix;
         set => _routes.MessageTypePrefix = value;
+    }
+
+    // Runs check once this AddRoute66 call's configuration has finished, so the order of the Use… calls inside it doesn't
+    // matter: a saga registered after the transport that routes its messages still counts as their handler.
+    public void AddRegistrationCheck(Action check)
+    {
+        _registrationChecks.Add(check);
+    }
+
+    internal void RunRegistrationChecks()
+    {
+        foreach (var check in _registrationChecks)
+        {
+            check();
+        }
     }
 
     // Each transport factory runs once, when the router is first resolved.

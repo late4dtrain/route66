@@ -1,0 +1,51 @@
+using System;
+using System.Collections.Generic;
+using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Late4dTrain.Route66.DependencyInjection;
+
+public class Route66SagaOptions
+{
+    private readonly IServiceCollection _services;
+
+    public Route66SagaOptions(IServiceCollection services)
+    {
+        _services = services;
+    }
+
+    internal List<Action> RegistrationChecks { get; } = new();
+
+    // For tests and local development: state is lost when the application stops and isn't shared between its instances.
+    public void UseInMemoryStore()
+    {
+        UseStore<InMemorySagaStateStore>();
+    }
+
+    // For a store of your own. The application has one saga store; the last one chosen wins.
+    public void UseStore<TStore>() where TStore : class, ISagaStateStore
+    {
+        _services.Replace(ServiceDescriptor.Singleton<ISagaStateStore, TStore>());
+    }
+
+    // Registers TSaga, a class implementing ISagaHandler<TState, TMessage> for each message it maps. TState is stored as
+    // JSON, so it needs a parameterless constructor and public settable properties.
+    public SagaRegistration<TSaga, TState> Add<TSaga, TState>()
+        where TSaga : class
+        where TState : class, new()
+    {
+        var definition = new SagaDefinition<TSaga, TState>(typeof(TSaga).FullName!);
+        _services.TryAddTransient<TSaga>();
+        _services.AddSingleton(definition);
+        RegistrationChecks.Add(() =>
+        {
+            if (!definition.HasStartingMessage)
+            {
+                throw new InvalidOperationException($"{typeof(TSaga).FullName} has no message it StartsWith, so it could never begin.");
+            }
+        });
+
+        return new SagaRegistration<TSaga, TState>(definition, _services);
+    }
+}

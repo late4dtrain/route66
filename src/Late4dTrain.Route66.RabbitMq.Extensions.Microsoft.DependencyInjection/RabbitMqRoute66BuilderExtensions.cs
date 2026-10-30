@@ -60,7 +60,7 @@ public static class RabbitMqRoute66BuilderExtensions
 
         foreach (var commandType in options.ReceiveRoutes.Select(route => route.MessageType).Where(typeof(ICommand).IsAssignableFrom).Distinct())
         {
-            HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType);
+            builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType));
         }
 
         var serializer = options.Serializer;

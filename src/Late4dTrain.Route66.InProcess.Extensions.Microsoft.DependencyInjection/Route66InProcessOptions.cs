@@ -4,7 +4,6 @@ using System.Linq;
 using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -17,16 +16,10 @@ public class Route66InProcessOptions
         typeof(IEventHandler<>)
     };
 
-    private readonly IServiceCollection _services;
     private readonly HashSet<Type> _registeredMessageTypes = new();
 
-    public Route66InProcessOptions(IServiceCollection services)
-    {
-        _services = services;
-    }
-
     internal List<Type> CommandTypes { get; } = new();
-    internal List<Type> QueryTypes { get; } = new();
+    internal List<(Type QueryType, Type ResultType)> Queries { get; } = new();
     internal List<Type> EventTypes { get; } = new();
 
     public void RegisterHandlersFor<TMessage>()
@@ -61,14 +54,12 @@ public class Route66InProcessOptions
 
         if (typeof(ICommand).IsAssignableFrom(messageType))
         {
-            HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(_services, messageType);
             CommandTypes.Add(messageType);
         }
 
         if (IsQueryType(messageType, out var queryResultType) && queryResultType is not null)
         {
-            HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(_services, messageType, queryResultType);
-            QueryTypes.Add(messageType);
+            Queries.Add((messageType, queryResultType));
         }
 
         // Event handlers are resolved when the event is published, so any number (including none) is fine.

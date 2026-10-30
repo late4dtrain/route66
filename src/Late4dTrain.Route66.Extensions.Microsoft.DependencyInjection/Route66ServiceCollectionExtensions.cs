@@ -11,7 +11,9 @@ public static class Route66ServiceCollectionExtensions
 {
     public static IServiceCollection AddRoute66(this IServiceCollection services, Action<Route66Builder> configure)
     {
-        configure(new Route66Builder(services, GetOrAddRouteRegistry(services)));
+        var builder = new Route66Builder(services, GetOrAddRouteRegistry(services));
+        configure(builder);
+        builder.RunRegistrationChecks();
 
         return services;
     }

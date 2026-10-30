@@ -1,0 +1,67 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace Late4dTrain.Route66.Sagas;
+
+// How one saga type is stored and which messages it handles. Built by its registration.
+internal class SagaDefinition<TSaga, TState>
+    where TSaga : class
+    where TState : class, new()
+{
+    private readonly Dictionary<Type, SagaMessageMapping> _mappings = new();
+
+    public SagaDefinition(string name)
+    {
+        Name = name;
+    }
+
+    // The saga's name in the store. Defaults to the saga class's full name.
+    public string Name { get; set; }
+
+    public bool HasStartingMessage { get; private set; }
+
+    public IEnumerable<Type> MessageTypes => _mappings.Keys;
+
+    public void Map(Type messageType, Func<object, object> keyOf, bool starts)
+    {
+        if (_mappings.ContainsKey(messageType))
+        {
+            throw new InvalidOperationException($"{typeof(TSaga).FullName} already maps {messageType.FullName}. Each message type maps to a saga once, with StartsWith or ContinuesWith.");
+        }
+
+        _mappings.Add(messageType, new SagaMessageMapping(message => FormatKey(keyOf(message)), starts));
+        HasStartingMessage |= starts;
+    }
+
+    public SagaMessageMapping MappingFor(Type messageType)
+    {
+        return _mappings[messageType];
+    }
+
+    // Keys are stored as text: a Guid in its usual form, numbers and dates in the invariant culture.
+    private static string FormatKey(object key)
+    {
+        return key switch
+        {
+            null => throw new InvalidOperationException($"A message for {typeof(TSaga).FullName} gave no saga key."),
+            string text => text,
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => key.ToString() ?? string.Empty
+        };
+    }
+}
+
+internal class SagaMessageMapping
+{
+    public SagaMessageMapping(Func<object, string> keyOf, bool starts)
+    {
+        KeyOf = keyOf;
+        Starts = starts;
+    }
+
+    public Func<object, string> KeyOf { get; }
+
+    // Whether this message begins the saga when none is running for its key.
+    public bool Starts { get; }
+}
