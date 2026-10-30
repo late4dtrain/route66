@@ -46,6 +46,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
 
         _channel = channel;
         _consumerTag = await channel.BasicConsumeAsync(_queueName, autoAck: false, consumer, cancellationToken);
+        RabbitMqLog.ReceivingStarted(_logger, _queueName);
     }
 
     // Stops new deliveries, waits for the messages being handled to finish, then closes the channel.
@@ -66,6 +67,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         await Task.WhenAll(_messagesBeingHandled.Keys);
         await channel.CloseAsync(cancellationToken);
         await channel.DisposeAsync();
+        RabbitMqLog.ReceivingStopped(_logger, _queueName);
     }
 
     public async ValueTask DisposeAsync()
@@ -86,7 +88,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Handling message {MessageId} from {QueueName} failed; it goes back to the queue.", delivery.BasicProperties.MessageId, _queueName);
+            RabbitMqLog.MessageHandlingFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
             await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true);
             return;
         }
@@ -97,7 +99,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
             return;
         }
 
-        _logger.LogWarning("Rejecting message {MessageId} from {QueueName}: {Reason}", delivery.BasicProperties.MessageId, _queueName, result.RejectionReason);
+        RabbitMqLog.MessageRejected(_logger, delivery.BasicProperties.MessageId, _queueName, result.RejectionReason);
         await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false);
     }
 

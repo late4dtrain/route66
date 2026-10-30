@@ -5,7 +5,15 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 // Records what a transport hands to Service Bus instead of sending it. ServiceBusSender supports this kind of subclass for testing.
 public sealed class RecordingServiceBusSender : ServiceBusSender
 {
+    private readonly string _entityPath;
     private long _nextSequenceNumber = 1000;
+
+    public RecordingServiceBusSender(string entityPath = "route66-tests")
+    {
+        _entityPath = entityPath;
+    }
+
+    public override string EntityPath => _entityPath;
 
     public List<ServiceBusMessage> SentMessages { get; } = new();
     public List<(ServiceBusMessage Message, DateTimeOffset ScheduledEnqueueTime, long SequenceNumber)> ScheduledMessages { get; } = new();

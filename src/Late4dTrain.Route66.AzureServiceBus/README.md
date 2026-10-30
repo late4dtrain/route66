@@ -150,6 +150,17 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 - **Several instances** can start at once: an entity that another instance creates in the meantime counts as created.
 - **Your own code:** `ServiceBusEntityCreator` does the work, and you can use it directly with your own `ServiceBusAdministrationClient`.
 
+## Logging
+
+| Level | What's logged |
+|---|---|
+| Debug | Each send, publish and schedule, with the message ID and the queue or topic; each cancellation, and each one that found nothing to cancel |
+| Information | Receiving starting and stopping on each queue or subscription, and everything `EnsureCreated()` creates |
+| Warning | Each dead-lettered message, with the reason |
+| Error | A handler failing on a received message (it's abandoned, to be delivered again), and errors the Service Bus processor reports |
+
+Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (3000–3999 for this package).
+
 ## Connections and lifetime
 
 - **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. It's created when the router is first resolved, so a malformed connection string fails then, and it connects on the first send.

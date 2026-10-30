@@ -42,11 +42,12 @@ internal class SagaUnsentMessageResender
                 if (stored?.UnsentMessages is not null)
                 {
                     await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored, cancellationToken);
+                    SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
                 }
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.LogWarning(exception, "Sending the unsent messages of the {SagaName} saga with key {SagaKey} failed; trying again later.", saga.SagaName, saga.SagaKey);
+                SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
             }
         }
 

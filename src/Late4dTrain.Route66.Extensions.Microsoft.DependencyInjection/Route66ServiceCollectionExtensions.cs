@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -35,7 +36,9 @@ public static class Route66ServiceCollectionExtensions
         routes = new Route66RouteRegistry();
         services.AddSingleton(routes);
         services.AddSingleton(_ => routes.BuildEnvelopeFactory());
-        services.AddSingleton(serviceProvider => new HandlerRunner(serviceProvider.GetRequiredService<IServiceScopeFactory>()));
+        services.AddSingleton(serviceProvider => new HandlerRunner(
+            serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<HandlerRunner>()));
         services.AddSingleton(serviceProvider => routes.BuildRouter(serviceProvider));
         services.AddSingleton<IRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

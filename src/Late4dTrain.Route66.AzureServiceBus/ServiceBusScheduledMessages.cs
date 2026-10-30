@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
+using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.AzureServiceBus;
 
@@ -14,21 +15,24 @@ internal static class ServiceBusScheduledMessages
         return sequenceNumber.ToString(CultureInfo.InvariantCulture);
     }
 
-    public static async Task<bool> CancelAsync(ServiceBusSender sender, string scheduledMessageId, CancellationToken cancellationToken)
+    public static async Task<bool> CancelAsync(ServiceBusSender sender, string scheduledMessageId, ILogger logger, CancellationToken cancellationToken)
     {
         if (!long.TryParse(scheduledMessageId, NumberStyles.None, CultureInfo.InvariantCulture, out var sequenceNumber))
         {
+            ServiceBusLog.ScheduledMessageNotCancelled(logger, scheduledMessageId, sender.EntityPath);
             return false;
         }
 
         try
         {
             await sender.CancelScheduledMessageAsync(sequenceNumber, cancellationToken);
+            ServiceBusLog.ScheduledMessageCancelled(logger, sequenceNumber, sender.EntityPath);
             return true;
         }
         catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.MessageNotFound)
         {
             // Already enqueued, already cancelled, or never scheduled here.
+            ServiceBusLog.ScheduledMessageNotCancelled(logger, scheduledMessageId, sender.EntityPath);
             return false;
         }
     }

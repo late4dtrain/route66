@@ -360,6 +360,101 @@ services.AddRoute66(options =>
 
 ---
 
+## Logging
+
+Route66 logs through `Microsoft.Extensions.Logging`, the same `ILogger` the rest of .NET uses. Its logs go wherever your application's go: the console, Serilog, NLog, Seq, Application Insights or OpenTelemetry. There's nothing to set up. Route66 uses the `ILoggerFactory` that `AddLogging` registers, and the Generic Host and ASP.NET Core call `AddLogging` for you. Without it, Route66 logs nothing.
+
+**Categories:** everything Route66 logs is under `Late4dTrain.Route66`, one category per class, such as `Late4dTrain.Route66.AzureServiceBus.ServiceBusReceiveLoop`. One setting adjusts all of it:
+
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Late4dTrain.Route66": "Warning"
+    }
+  }
+}
+```
+
+**Levels:**
+
+| Level | What's logged |
+|---|---|
+| Debug | Every message sent, published, scheduled or handled (with how long handling took), and sagas starting and finishing |
+| Information | Receiving starting and stopping, entities `EnsureCreated()` created, messages a saga skips, and saga messages the resender recovered |
+| Warning | Messages Route66 rejects or dead-letters, saga messages that couldn't be sent yet (they're kept and sent again), and event queues bound to nothing |
+| Error | A handler failing on a received or scheduled message, and receiving itself failing |
+
+**The message's scope:** while a message's handlers run, Route66 opens a logging scope with four properties: `MessageType`, `MessageId`, `CorrelationId` and `CausationId`.
+- **What carries it:** everything logged inside the scope, by Route66 or by your handlers' own `ILogger`s. So you can find a whole conversation's logs, across applications, by its `CorrelationId`.
+- **How it shows:** each provider shows scopes its own way. Serilog and OpenTelemetry add them as properties; the console shows them when `IncludeScopes` is on.
+- **Nesting:** an in-process message handled inside another message's handler nests its scope inside that handler's scope. The innermost scope is the message being handled.
+
+**What's never logged:** message contents.
+- **What is logged:** message IDs, .NET type names, queue, topic and exchange names, and saga names and keys. Don't use personal data, such as an email address, as a saga key.
+- **Rejected messages:** the reason Route66 logs for a rejected message can include the serializer's error message. The default serializer's messages don't contain the data.
+
+**Exceptions:** each exception is logged once, where Route66 deals with it:
+- in a receive loop, which hands the message back to the broker to be delivered again;
+- in the in-process scheduler, where nobody awaits the handler;
+- in the saga resender.
+
+An exception that reaches your own code, such as a handler's exception thrown from an in-process `SendAsync`, is yours to log; Route66 doesn't log it as well.
+
+**Without dependency injection:** `HandlerRunner`, the transports, receive loops, entity creators and the scheduler take an `ILogger` in their constructors.
+
+### Log events
+
+Every log has a stable event ID, so you can filter or alert on it. Each package has its own range: 1000–1999 for the core, 2000–2999 for in-process, 3000–3999 for Azure Service Bus, 4000–4999 for RabbitMQ and 5000–5999 for sagas. Categories are shown without the `Late4dTrain.Route66.` prefix.
+
+| ID | Name | Level | Category | When |
+|---|---|---|---|---|
+| 1001 | `HandlingMessage` | Debug | `Handling.HandlerRunner` | A message's handlers are about to run |
+| 1002 | `MessageHandled` | Debug | `Handling.HandlerRunner` | They finished, with `ElapsedMilliseconds` |
+| 2001 | `MessageScheduled` | Debug | `InProcess.InProcessScheduler` | An in-process message was scheduled |
+| 2002 | `ScheduledMessageCancelled` | Debug | `InProcess.InProcessScheduler` | It was cancelled before its handlers started |
+| 2003 | `ScheduledMessageFailed` | Error | `InProcess.InProcessScheduler` | A scheduled message's handler threw |
+| 2004 | `ScheduledMessagesDropped` | Warning | `InProcess.InProcessScheduler` | Scheduled messages were still waiting at shutdown, and were dropped |
+| 3001 | `CommandSent` | Debug | `AzureServiceBus.ServiceBusCommandTransport` | A command was sent to its queue |
+| 3002 | `EventPublished` | Debug | `AzureServiceBus.ServiceBusEventTransport` | An event was published to its topic |
+| 3003 | `MessageScheduled` | Debug | `AzureServiceBus.ServiceBus{Command,Event}Transport` | A message was scheduled, with its sequence number |
+| 3004 | `ScheduledMessageCancelled` | Debug | `AzureServiceBus.ServiceBus{Command,Event}Transport` | A scheduled message was cancelled |
+| 3005 | `ScheduledMessageNotCancelled` | Debug | `AzureServiceBus.ServiceBus{Command,Event}Transport` | Cancelling found nothing to cancel |
+| 3010 | `ReceivingStarted` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | Receiving from a queue or subscription started |
+| 3011 | `ReceivingStopped` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | It stopped |
+| 3012 | `MessageHandlingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | A handler threw; the message is abandoned, to be delivered again |
+| 3013 | `MessageDeadLettered` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A message that can never be handled was dead-lettered, with the reason |
+| 3014 | `ReceivingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | The Service Bus processor reported an error |
+| 3020 | `QueueCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | `EnsureCreated()` created a queue |
+| 3021 | `TopicCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created a topic |
+| 3022 | `SubscriptionCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created a subscription |
+| 3023 | `SubscriptionRuleAdded` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It added a type rule to an existing subscription |
+| 4001 | `CommandSent` | Debug | `RabbitMq.RabbitMqCommandTransport` | A command was sent to its queue |
+| 4002 | `EventPublished` | Debug | `RabbitMq.RabbitMqEventTransport` | An event was published to its exchange |
+| 4003 | `CommandScheduled` | Debug | `RabbitMq.RabbitMqCommandTransport` | A command was scheduled |
+| 4004 | `EventScheduled` | Debug | `RabbitMq.RabbitMqEventTransport` | An event was scheduled |
+| 4005 | `ScheduledMessageNotCancelled` | Debug | `RabbitMq.RabbitMq{Command,Event}Transport` | Cancelling was asked for; RabbitMQ can't withdraw a scheduled message |
+| 4010 | `ReceivingStarted` | Information | `RabbitMq.RabbitMqReceiveLoop` | Consuming a queue started |
+| 4011 | `ReceivingStopped` | Information | `RabbitMq.RabbitMqReceiveLoop` | It stopped |
+| 4012 | `MessageHandlingFailed` | Error | `RabbitMq.RabbitMqReceiveLoop` | A handler threw; the message goes back to the queue |
+| 4013 | `MessageRejected` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A message that can never be handled was rejected, with the reason |
+| 4020 | `QueueCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | `EnsureCreated()` declared a queue and its dead-letter queue |
+| 4021 | `ExchangeCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | It declared an exchange |
+| 4022 | `BindingCreated` | Debug | `RabbitMq.RabbitMqEntityCreator` | It bound a queue to an exchange |
+| 4030 | `EventQueueNotBound` | Warning | `RabbitMq.RabbitMqEntityCreator` | It declared a queue for events but had nothing to bind it to |
+| 5001 | `SagaStarted` | Debug | `Sagas.SagaRunner` | A saga started |
+| 5002 | `SagaFinished` | Debug | `Sagas.SagaRunner` | A saga finished |
+| 5003 | `MessageAlreadyHandled` | Information | `Sagas.SagaRunner` | A saga skipped a message it had already handled |
+| 5004 | `NoSagaRunning` | Information | `Sagas.SagaRunner` | A message for a saga that isn't running was ignored |
+| 5005 | `SagaChangedMeanwhile` | Debug | `Sagas.SagaRunner` | Another message changed the saga first; the step runs again |
+| 5006 | `StepMessagesNotSent` | Warning | `Sagas.SagaRunner` | A step was saved but its messages couldn't be sent yet; they're kept with the saga |
+| 5010 | `UnsentMessagesResent` | Information | `Sagas.SagaUnsentMessageResender` | The resender sent a saga's leftover messages |
+| 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
+| 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
+
+Saga steps used to log under the saga's own class. They now log under `Sagas.SagaRunner`, with the saga's name in `SagaName`.
+
 ## Message format (CloudEvents)
 
 Broker transports send every message as a [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md) event in binary content mode: the body is the serialized message, and the event attributes travel as message properties. Consumers can read them with any CloudEvents library, in any language, without knowing Route66 or .NET type names.
@@ -536,6 +631,10 @@ Late4dTrain.Route66.Core/
     AmqpCloudEventReader.cs     Reads a CloudEvent back from AMQP-style properties, with either binding prefix
   Handling/
     HandlerRunner.cs            Runs a message's handlers in a DI scope with a context; shared by in-process and receiving
+  Logging/
+    CoreLog.cs                  The core's log events (1000–1999), source-generated with [LoggerMessage]
+    MessageLogScope.cs          The logging scope around a message's handlers: MessageType, MessageId, CorrelationId, CausationId
+    MessageHandlingLog.cs       Opens that scope and logs when the handlers start and finish
   Receiving/
     ReceivedMessageProcessor.cs Turns a received CloudEvent back into a message and runs its handlers
     ReceiveResult.cs            Handled, or rejected with a reason

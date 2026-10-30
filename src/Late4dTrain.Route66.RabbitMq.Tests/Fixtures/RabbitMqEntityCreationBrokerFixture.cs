@@ -8,6 +8,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 
@@ -24,7 +25,6 @@ public class RabbitMqEntityCreationBrokerFixture
     private readonly string _eventQueueName = $"route66-tests-{Guid.NewGuid():N}";
     private readonly string _exchangeName = $"route66-tests-{Guid.NewGuid():N}";
     private readonly Handled _handled = new();
-    private readonly RecordingLoggerFactory _logs = new();
     private readonly List<ServiceProvider> _applications = new();
     private IConnection? _testConnection;
 
@@ -188,14 +188,19 @@ public class RabbitMqEntityCreationBrokerFixture
 
     public void ThenItShouldWarnThatTheQueueIsntBoundToAnyExchange()
     {
-        WithCleanUp(() => _logs.Warnings.Should().ContainSingle()
-            .Which.Should().Contain(_eventQueueName).And.Contain("isn't bound to any exchange"));
+        WithCleanUp(() =>
+        {
+            var warning = _applications[0].GetFakeLogCollector().GetSnapshot().Should().ContainSingle(record => record.Level == LogLevel.Warning).Subject;
+            (warning.Id.Id, warning.Id.Name).Should().Be((4030, "EventQueueNotBound"));
+            warning.GetStructuredStateValue("QueueName").Should().Be(_eventQueueName);
+            warning.Message.Should().Contain("isn't bound to any exchange");
+        });
     }
 
     private void AddApplication(Action<Route66RabbitMqOptions> configureRabbitMq)
     {
         var services = new ServiceCollection();
-        services.AddSingleton<ILoggerFactory>(_logs);
+        services.AddLogging(logging => logging.AddFakeLogging());
         services.AddSingleton(_handled);
         services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
         services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
@@ -321,43 +326,6 @@ public class RabbitMqEntityCreationBrokerFixture
         {
             _handled.Events.Enqueue(context.MessageId);
             return Task.CompletedTask;
-        }
-    }
-
-    // Keeps the warnings Route66 logs, formatted.
-    private sealed class RecordingLoggerFactory : ILoggerFactory, ILogger
-    {
-        public ConcurrentQueue<string> Warnings { get; } = new();
-
-        public ILogger CreateLogger(string categoryName)
-        {
-            return this;
-        }
-
-        public void AddProvider(ILoggerProvider provider)
-        {
-        }
-
-        public void Dispose()
-        {
-        }
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            if (logLevel == LogLevel.Warning)
-            {
-                Warnings.Enqueue(formatter(state, exception));
-            }
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull
-        {
-            return null;
         }
     }
 }

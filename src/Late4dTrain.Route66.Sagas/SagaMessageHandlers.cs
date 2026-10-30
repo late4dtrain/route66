@@ -29,7 +29,7 @@ internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCo
         _store = store;
         _router = router;
         _settings = settings;
-        _logger = loggerFactory?.CreateLogger<TSaga>() ?? (ILogger)NullLogger.Instance;
+        _logger = loggerFactory?.CreateLogger(SagaRunner.LoggerCategory) ?? (ILogger)NullLogger.Instance;
     }
 
     public Task HandleAsync(IMessageContext<TCommand> context, CancellationToken cancellationToken = default)
@@ -57,7 +57,7 @@ internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>
         _store = store;
         _router = router;
         _settings = settings;
-        _logger = loggerFactory?.CreateLogger<TSaga>() ?? (ILogger)NullLogger.Instance;
+        _logger = loggerFactory?.CreateLogger(SagaRunner.LoggerCategory) ?? (ILogger)NullLogger.Instance;
     }
 
     public Task HandleAsync(IMessageContext<TEvent> context, CancellationToken cancellationToken = default)

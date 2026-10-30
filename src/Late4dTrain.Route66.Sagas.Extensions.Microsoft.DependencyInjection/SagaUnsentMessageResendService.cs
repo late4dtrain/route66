@@ -36,7 +36,7 @@ internal class SagaUnsentMessageResendService : BackgroundService
             }
             catch (Exception exception)
             {
-                _logger.LogError(exception, "Looking for unsent saga messages failed; trying again later.");
+                SagaHostingLog.LookingForUnsentMessagesFailed(_logger, exception);
             }
         }
     }

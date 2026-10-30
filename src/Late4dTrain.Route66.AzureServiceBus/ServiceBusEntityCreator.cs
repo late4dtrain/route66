@@ -39,7 +39,7 @@ public class ServiceBusEntityCreator
 
         if (await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateQueueAsync(queueName, cancellationToken)))
         {
-            _logger.LogInformation("Created queue {QueueName}.", queueName);
+            ServiceBusLog.QueueCreated(_logger, queueName);
         }
     }
 
@@ -52,7 +52,7 @@ public class ServiceBusEntityCreator
 
         if (await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateTopicAsync(topicName, cancellationToken)))
         {
-            _logger.LogInformation("Created topic {TopicName}.", topicName);
+            ServiceBusLog.TopicCreated(_logger, topicName);
         }
     }
 
@@ -68,7 +68,7 @@ public class ServiceBusEntityCreator
         if (!await _administrationClient.SubscriptionExistsAsync(topicName, subscriptionName, cancellationToken)
             && await IgnoreIfCreatedMeanwhileAsync(() => CreateSubscriptionAsync(topicName, subscriptionName, messageTypeNames, cancellationToken)))
         {
-            _logger.LogInformation("Created subscription {SubscriptionName} on topic {TopicName}.", subscriptionName, topicName);
+            ServiceBusLog.SubscriptionCreated(_logger, subscriptionName, topicName);
             return;
         }
 
@@ -136,7 +136,7 @@ public class ServiceBusEntityCreator
         {
             if (await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateRuleAsync(topicName, subscriptionName, CreateRuleOptions(messageTypeName), cancellationToken)))
             {
-                _logger.LogInformation("Added a rule for {MessageType} to subscription {SubscriptionName} on topic {TopicName}.", messageTypeName, subscriptionName, topicName);
+                ServiceBusLog.SubscriptionRuleAdded(_logger, messageTypeName, subscriptionName, topicName);
             }
         }
     }

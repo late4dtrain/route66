@@ -9,7 +9,9 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -221,11 +223,49 @@ public class SagaFixture
         return stored?.State is null ? null : JsonSerializer.Deserialize<CheckoutState>(stored.State);
     }
 
+    public void ThenTheSagaShouldLogThatItStartedAndFinished()
+    {
+        SagaLogs().Select(record => (record.Id.Id, record.Id.Name, record.Level))
+            .Should().Equal((5001, "SagaStarted", LogLevel.Debug), (5002, "SagaFinished", LogLevel.Debug));
+    }
+
+    public void ThenTheSecondDeliveryShouldBeLoggedAsAlreadyHandled(string messageId)
+    {
+        var record = SagaLogs().Should().ContainSingle(log => log.Id.Id == 5003).Subject;
+
+        record.Level.Should().Be(LogLevel.Information);
+        record.GetStructuredStateValue("MessageId").Should().Be(messageId);
+    }
+
+    public void ThenTheIgnoredPaymentShouldBeLoggedAsNoSagaRunning()
+    {
+        var record = SagaLogs().Should().ContainSingle().Subject;
+
+        (record.Id.Id, record.Id.Name, record.Level).Should().Be((5004, "NoSagaRunning", LogLevel.Information));
+        record.GetStructuredStateValue("MessageType").Should().Be(typeof(PaymentReceived).FullName);
+    }
+
+    // Saga steps log under Route66's category, naming the saga and its key.
+    private IReadOnlyList<FakeLogRecord> SagaLogs()
+    {
+        var sagaLogs = _serviceProvider!.GetFakeLogCollector().GetSnapshot()
+            .Where(record => record.Category == "Late4dTrain.Route66.Sagas.SagaRunner")
+            .ToList();
+        sagaLogs.Should().AllSatisfy(record =>
+        {
+            record.GetStructuredStateValue("SagaName").Should().Be(SagaName);
+            record.GetStructuredStateValue("SagaKey").Should().Be(_orderId.ToString());
+        });
+
+        return sagaLogs;
+    }
+
     // The saga is registered after the in-process routes on purpose: handler checks run once AddRoute66 has finished.
     private void Build(ISagaStateStore store, int handledMessageIdsToKeep = 100)
     {
         _store = store;
         var services = new ServiceCollection();
+        services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Debug).AddFakeLogging());
         services.AddSingleton(_recorder);
         services.AddSingleton(store);
         services.AddTransient<IEventHandler<OrderConfirmed>, OrderConfirmedHandler>();

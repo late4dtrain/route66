@@ -34,7 +34,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
                     commandRoute.QueueName,
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
-                    serializer));
+                    serializer,
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqCommandTransport>()));
         }
 
         foreach (var eventRoute in options.EventRoutes)
@@ -45,7 +46,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     eventRoute.ExchangeName,
                     eventRoute.RoutingKey,
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
-                    serializer));
+                    serializer,
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqEventTransport>()));
         }
 
         AddReceiveLoops(builder, options);

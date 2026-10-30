@@ -254,6 +254,19 @@ The version is whatever suits the store, such as a counter or an Azure Table ETa
 | `ROUTE66_MONGODB_CONNECTION_STRING` | `mongodb://localhost:27017` |
 | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | Azurite's development storage connection string, with its `TableEndpoint` |
 
+## Logging
+
+Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each entry carries `SagaName` and `SagaKey`.
+
+| Level | What's logged |
+|---|---|
+| Debug | A saga starting and finishing, and a step running again because another message changed the saga first |
+| Information | A message skipped as already handled, or ignored because its saga isn't running; the resender sending a saga's leftover messages |
+| Warning | A step's messages that couldn't be sent after it was saved (they're kept with the saga), and a failed resend |
+| Error | The resender failing to search the store |
+
+**Saga keys are logged, so don't use personal data, such as an email address, as a key.** Saga state and message contents are never logged. See [Logging](../../README.md#logging) for the event IDs (5000–5999).
+
 ## Errors
 
 | Situation | Thrown | Message |

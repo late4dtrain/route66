@@ -32,9 +32,7 @@ public static class RabbitMqServiceProviderExtensions
                 var created = await creator.EnsureQueueCreatedAsync(queueName, cancellationToken);
                 if (created && entities.UnboundEventQueueNames.Contains(queueName))
                 {
-                    logger.LogWarning(
-                        "Queue {QueueName} receives events but isn't bound to any exchange, so no events will reach it. Say where they're published with BoundTo(exchangeName, bindingKey) after its Receive<…>().From(…).",
-                        queueName);
+                    RabbitMqSetupLog.EventQueueNotBound(logger, queueName);
                 }
             }
 

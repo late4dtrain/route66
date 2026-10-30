@@ -55,7 +55,7 @@ public class RabbitMqEntityCreator
         await channel.QueueDeclareAsync(queueName, durable: true, exclusive: false, autoDelete: false,
             arguments: arguments, cancellationToken: cancellationToken);
 
-        _logger.LogInformation("Created queue {QueueName}, dead-lettering to {DeadLetterQueueName}.", queueName, deadLetterQueueName);
+        RabbitMqLog.QueueCreated(_logger, queueName, deadLetterQueueName);
         return true;
     }
 
@@ -70,7 +70,7 @@ public class RabbitMqEntityCreator
         await using var channel = await _connection.CreateChannelAsync(ChannelOptions, cancellationToken);
         await channel.ExchangeDeclareAsync(exchangeName, ExchangeType.Topic, durable: true, autoDelete: false, cancellationToken: cancellationToken);
 
-        _logger.LogInformation("Created exchange {ExchangeName}.", exchangeName);
+        RabbitMqLog.ExchangeCreated(_logger, exchangeName);
     }
 
     // The queue and the exchange have to exist. RabbitMQ ignores a binding that already exists.
@@ -78,6 +78,7 @@ public class RabbitMqEntityCreator
     {
         await using var channel = await _connection.CreateChannelAsync(ChannelOptions, cancellationToken);
         await channel.QueueBindAsync(queueName, exchangeName, bindingKey, cancellationToken: cancellationToken);
+        RabbitMqLog.BindingCreated(_logger, queueName, exchangeName, bindingKey);
     }
 
     private static Dictionary<string, object?> QuorumQueueArguments()

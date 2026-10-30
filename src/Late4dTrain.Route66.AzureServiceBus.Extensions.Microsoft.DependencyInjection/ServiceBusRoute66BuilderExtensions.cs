@@ -35,7 +35,8 @@ public static class ServiceBusRoute66BuilderExtensions
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
                         .CreateSender(options.ConnectionString, commandRoute.QueueName, commandRoute.CommandType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
-                    serializer));
+                    serializer,
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusCommandTransport>()));
         }
 
         foreach (var eventRoute in options.EventRoutes)
@@ -45,7 +46,8 @@ public static class ServiceBusRoute66BuilderExtensions
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
                         .CreateSender(options.ConnectionString, eventRoute.TopicName, eventRoute.EventType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
-                    serializer));
+                    serializer,
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusEventTransport>()));
         }
 
         AddReceiveLoops(builder, options);

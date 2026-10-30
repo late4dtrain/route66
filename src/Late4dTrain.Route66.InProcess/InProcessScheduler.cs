@@ -41,6 +41,7 @@ public class InProcessScheduler : IAsyncDisposable, IDisposable
 
         // Added before it starts, so it can be cancelled straight away and removes itself when it finishes.
         _scheduledDispatches[id] = scheduledDispatch;
+        InProcessLog.MessageScheduled(_logger, messageType.FullName, deliverAt, id);
 
         // A message that is already due still runs in the background, like any other scheduled message. Otherwise the
         // first timer starts before this returns, so it can't miss a clock that moves on straight afterwards.
@@ -60,9 +61,15 @@ public class InProcessScheduler : IAsyncDisposable, IDisposable
     // cancelled, or the id isn't one of this scheduler's messages of that type.
     public bool Cancel(string id, Type messageType)
     {
-        return _scheduledDispatches.TryGetValue(id, out var scheduledDispatch)
-            && scheduledDispatch.MessageType == messageType
-            && scheduledDispatch.TryCancel();
+        if (!_scheduledDispatches.TryGetValue(id, out var scheduledDispatch)
+            || scheduledDispatch.MessageType != messageType
+            || !scheduledDispatch.TryCancel())
+        {
+            return false;
+        }
+
+        InProcessLog.ScheduledMessageCancelled(_logger, messageType.FullName, id);
+        return true;
     }
 
     // Drops the messages still waiting and waits for the dispatches already running, which see their token cancelled.
@@ -79,7 +86,7 @@ public class InProcessScheduler : IAsyncDisposable, IDisposable
 
         if (_droppedCount > 0)
         {
-            _logger.LogWarning("Dropped {Count} scheduled in-process messages that were still waiting at shutdown.", _droppedCount);
+            InProcessLog.ScheduledMessagesDropped(_logger, _droppedCount);
         }
     }
 
@@ -104,7 +111,7 @@ public class InProcessScheduler : IAsyncDisposable, IDisposable
             }
             catch (Exception exception)
             {
-                _logger.LogError(exception, "Handling the scheduled in-process message {MessageType} failed.", scheduledDispatch.MessageType.FullName);
+                InProcessLog.ScheduledMessageFailed(_logger, exception, scheduledDispatch.MessageType.FullName, id);
             }
         }
         finally

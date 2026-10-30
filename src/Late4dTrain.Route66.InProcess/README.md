@@ -88,7 +88,7 @@ options.UseInProcess(inProcess =>
 `ScheduleSendAsync` and `SchedulePublishAsync` (see [Scheduling](../../README.md#scheduling)) hold the message in memory and dispatch it when its time comes. It is dispatched exactly as an immediate message would be: in a new DI scope and message context, and to every event handler in registration order.
 
 - **Not durable:** the application holds the messages, so any still waiting when it stops or crashes are lost. At a clean shutdown, a warning reports how many were dropped. Use a broker transport when a scheduled message must survive a restart.
-- **Errors are logged, not thrown:** nothing awaits a scheduled handler. Its exception is logged at `Error` level through `ILogger`, in the category `Late4dTrain.Route66.InProcess.InProcessScheduler`, and later messages still run. Without logging registered, the exception is discarded.
+- **Errors are logged, not thrown:** nothing awaits a scheduled handler. Its exception is logged at `Error` level (event 2003, `ScheduledMessageFailed`) in the category `Late4dTrain.Route66.InProcess.InProcessScheduler`, and later messages still run. Without logging registered, the exception is discarded.
 - **Withdrawing:** `CancelScheduledSendAsync`/`CancelScheduledPublishAsync` withdraw the message and return `true` until its handlers start. After that, or for an ID that isn't known or belongs to another message type, they return `false`. IDs are GUIDs that only the running application knows, but in-process messages don't outlive it anyway. See [Cancelling a scheduled message](../../README.md#cancelling-a-scheduled-message).
 - **Handler cancellation token:** the handler gets a token that is cancelled when the application shuts down. The token passed to `ScheduleSendAsync` only cancels the scheduling itself.
 - **Shutdown:** disposing the service provider drops the waiting messages and waits for the scheduled handlers that are already running. Messages that were withdrawn aren't counted as dropped.
@@ -113,6 +113,15 @@ services.AddRoute66(options =>
 ```
 
 See the [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) and [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md) guides.
+
+## Logging
+
+- **Handling:** each message's handlers run inside a logging scope with its `MessageType`, `MessageId`, `CorrelationId` and `CausationId`, so whatever your handlers log carries them. Route66 logs each message's handling at `Debug`, with how long it took.
+- **Scheduler:** it logs scheduling and cancelling at `Debug`, and a failed scheduled handler at `Error`. Messages still waiting at shutdown are logged at `Warning`, since they're dropped.
+- **Content:** message contents are never logged.
+- **Your own exceptions:** a handler's exception from `SendAsync`, `PublishAsync` or `QueryAsync` reaches your code, and Route66 doesn't log it as well.
+
+See [Logging](../../README.md#logging) for the categories and the event IDs (2000–2999 for this package).
 
 ## Errors
 

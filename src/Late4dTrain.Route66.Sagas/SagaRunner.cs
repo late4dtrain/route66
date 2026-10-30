@@ -21,6 +21,10 @@ namespace Late4dTrain.Route66.Sagas;
 // step is done: a failure in step 4 is logged, and the messages go out with the saga's next step or the resender.
 internal static class SagaRunner
 {
+    // Saga steps log under Route66's category, not the saga's own, so one filter covers everything Route66 logs. Each
+    // entry names the saga.
+    public const string LoggerCategory = "Late4dTrain.Route66.Sagas.SagaRunner";
+
     private const int MaxAttempts = 5;
 
     public static async Task RunAsync<TSaga, TState, TMessage>(
@@ -55,17 +59,13 @@ internal static class SagaRunner
                 : JsonSerializer.Deserialize<List<string>>(stored.HandledMessageIds) ?? new List<string>();
             if (handledMessageIds.Contains(context.MessageId))
             {
-                logger.LogInformation(
-                    "Ignoring {MessageType} {MessageId}: the {SagaName} saga with key {SagaKey} has already handled it.",
-                    typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
+                SagaLog.MessageAlreadyHandled(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 return;
             }
 
             if (stored is null && !mapping.Starts)
             {
-                logger.LogInformation(
-                    "Ignoring {MessageType} {MessageId}: no {SagaName} saga with key {SagaKey} is running.",
-                    typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
+                SagaLog.NoSagaRunning(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 return;
             }
 
@@ -84,10 +84,18 @@ internal static class SagaRunner
             }
             catch (SagaConflictException) when (attempt < MaxAttempts)
             {
-                logger.LogDebug(
-                    "The {SagaName} saga with key {SagaKey} changed while handling {MessageId}; handling it again (attempt {Attempt}).",
-                    definition.Name, sagaKey, context.MessageId, attempt + 1);
+                SagaLog.SagaChangedMeanwhile(logger, definition.Name, sagaKey, context.MessageId, attempt + 1);
                 continue;
+            }
+
+            if (stored is null)
+            {
+                SagaLog.SagaStarted(logger, definition.Name, sagaKey, typeof(TMessage).FullName, context.MessageId);
+            }
+
+            if (sagaContext.IsFinished)
+            {
+                SagaLog.SagaFinished(logger, definition.Name, sagaKey, typeof(TMessage).FullName, context.MessageId);
             }
 
             if (savedVersion is not null && record.UnsentMessages is not null)
@@ -99,10 +107,7 @@ internal static class SagaRunner
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
-                    logger.LogWarning(
-                        exception,
-                        "The {SagaName} saga with key {SagaKey} saved its step for {MessageId}, but sending its messages failed; they are stored with the saga and will be sent again.",
-                        definition.Name, sagaKey, context.MessageId);
+                    SagaLog.StepMessagesNotSent(logger, exception, definition.Name, sagaKey, context.MessageId);
                 }
             }
 

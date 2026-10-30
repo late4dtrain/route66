@@ -192,6 +192,19 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `cloudEvents_causationid` header | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
 | `x-opt-delivery-time` header | For a scheduled message, the delivery time in Unix milliseconds, as a long |
 
+## Logging
+
+| Level | What's logged |
+|---|---|
+| Debug | Each send, publish and schedule, with the message ID and the queue, or exchange and routing key; each attempt to cancel, which RabbitMQ can't do; each binding `EnsureCreated()` declares |
+| Information | Receiving starting and stopping on each queue, and the queues and exchanges `EnsureCreated()` declares |
+| Warning | Each rejected message, with the reason, and an event queue `EnsureCreated()` had nothing to bind to |
+| Error | A handler failing on a received message, which goes back to the queue |
+
+Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (4000–4999 for this package).
+
+The logs of one send can arrive out of order. The broker can hand a message to a consumer before it confirms the message to the sender, so the receiver's "handling" log can come before the sender's "sent" log.
+
 ## Connections and lifetime
 
 - **Connections:** one connection per connection string, shared by all routes that use it. It opens on the first send, so starting the application doesn't need a reachable broker. It shows up in the management UI as `Route66`.

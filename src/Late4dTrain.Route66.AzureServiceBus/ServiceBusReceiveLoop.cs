@@ -28,15 +28,17 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         _processor.ProcessErrorAsync += HandleErrorAsync;
     }
 
-    public Task StartAsync(CancellationToken cancellationToken = default)
+    public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        return _processor.StartProcessingAsync(cancellationToken);
+        await _processor.StartProcessingAsync(cancellationToken);
+        ServiceBusLog.ReceivingStarted(_logger, _processor.EntityPath);
     }
 
     // Waits for the messages being handled to finish.
-    public Task StopAsync(CancellationToken cancellationToken = default)
+    public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        return _processor.StopProcessingAsync(cancellationToken);
+        await _processor.StopProcessingAsync(cancellationToken);
+        ServiceBusLog.ReceivingStopped(_logger, _processor.EntityPath);
     }
 
     public ValueTask DisposeAsync()
@@ -58,7 +60,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Handling message {MessageId} from {EntityPath} failed; it will be delivered again.", message.MessageId, _processor.EntityPath);
+            ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, _processor.EntityPath);
             await args.AbandonMessageAsync(message, cancellationToken: args.CancellationToken);
             return;
         }
@@ -69,13 +71,13 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             return;
         }
 
-        _logger.LogWarning("Dead-lettering message {MessageId} from {EntityPath}: {Reason}", message.MessageId, _processor.EntityPath, result.RejectionReason);
+        ServiceBusLog.MessageDeadLettered(_logger, message.MessageId, _processor.EntityPath, result.RejectionReason);
         await args.DeadLetterMessageAsync(message, RejectedDeadLetterReason, result.RejectionReason, args.CancellationToken);
     }
 
     private Task HandleErrorAsync(ProcessErrorEventArgs args)
     {
-        _logger.LogError(args.Exception, "Receiving from {EntityPath} failed ({ErrorSource}).", args.EntityPath, args.ErrorSource);
+        ServiceBusLog.ReceivingFailed(_logger, args.Exception, args.EntityPath, args.ErrorSource.ToString());
         return Task.CompletedTask;
     }
 }
