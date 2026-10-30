@@ -16,11 +16,16 @@
         <PackageReference Include="TestStack.BDDfy" Version="10.0.4" />
         <PackageReference Include="xunit" Version="2.9.3"/>
         <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4"/>
+        <PackageReference Include="Xunit.SkippableFact" Version="1.5.23" />
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Sagas.AzureTableStorage\Late4dTrain.Route66.Sagas.AzureTableStorage.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Sagas.MongoDb\Late4dTrain.Route66.Sagas.MongoDb.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Sagas.PostgreSql\Late4dTrain.Route66.Sagas.PostgreSql.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Sagas.SqlServer\Late4dTrain.Route66.Sagas.SqlServer.csproj" />
     </ItemGroup>
 
     <ItemGroup>

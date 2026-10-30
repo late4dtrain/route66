@@ -4,23 +4,28 @@ using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
-// The behaviour every saga store must have. A store's test class derives from this with its own fixture.
+// The behaviour every saga store must have. A store's test class derives from this with its own fixture; a store whose
+// database isn't configured skips every test.
 public abstract class SagaStateStoreContractTests<TFixture> where TFixture : SagaStateStoreContractFixture
 {
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void FindAsync_WhenNothingIsStored_ReturnsNull(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenAnEmptyStore())
             .When(_ => fixture.WhenFindingTheSaga())
             .Then(_ => fixture.ThenNothingShouldBeFound())
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void InsertAsync_ThenFindAsync_ReturnsTheStateWithAVersion(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenAnEmptyStore())
             .When(_ => fixture.WhenInsertingTheSagaWith("""{"Step":1}"""))
             .And(_ => fixture.AndFindingTheSaga())
@@ -28,10 +33,12 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void InsertAsync_WhenTheSagaAlreadyExists_ThrowsAConflictAndKeepsTheFirstState(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenInsertingTheSagaAgainWith("""{"Step":99}"""))
             .Then(_ => fixture.ThenItShouldFailWithAConflict())
@@ -39,10 +46,12 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void UpdateAsync_WithTheVersionThatWasLoaded_StoresTheNewStateWithANewVersion(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenUpdatingTheLoadedSagaTo("""{"Step":2}"""))
             .Then(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":2}"""))
@@ -50,10 +59,12 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void UpdateAsync_WithAStaleVersion_ThrowsAConflictAndKeepsTheNewerState(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenAnotherMessageUpdatesItFirstTo("""{"Step":2}"""))
             .And(_ => fixture.AndUpdatingTheSagaLoadedEarlierTo("""{"Step":3}"""))
@@ -62,10 +73,12 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void UpdateAsync_WhenTheSagaWasDeleted_ThrowsAConflict(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenAnotherMessageDeletesItFirst())
             .And(_ => fixture.AndUpdatingTheSagaLoadedEarlierTo("""{"Step":3}"""))
@@ -73,10 +86,12 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void DeleteAsync_WithTheVersionThatWasLoaded_RemovesTheSaga(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenDeletingTheLoadedSaga())
             .And(_ => fixture.AndFindingTheSaga())
@@ -84,10 +99,12 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
     [AutoData]
     public void DeleteAsync_WithAStaleVersion_ThrowsAConflictAndKeepsTheSaga(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenAnotherMessageUpdatesItFirstTo("""{"Step":2}"""))
             .And(_ => fixture.AndDeletingTheSagaLoadedEarlier())
@@ -96,10 +113,25 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
             .BDDfy();
     }
 
-    [Theory]
+    [SkippableTheory]
+    [AutoData]
+    public void DeleteAsync_WhenTheSagaWasAlreadyDeleted_ThrowsAConflict(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .When(_ => fixture.WhenAnotherMessageDeletesItFirst())
+            .And(_ => fixture.AndDeletingTheSagaLoadedEarlier())
+            .Then(_ => fixture.ThenItShouldFailWithAConflict())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
     [AutoData]
     public void FindAsync_ForAnotherSagaNameWithTheSameKey_FindsNothing(TFixture fixture)
     {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenFindingAnotherSagaWithTheSameKey())
             .Then(_ => fixture.ThenNothingShouldBeFound())
@@ -108,5 +140,21 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 }
 
 public class InMemorySagaStateStoreTests : SagaStateStoreContractTests<InMemorySagaStateStoreFixture>
+{
+}
+
+public class SqlServerSagaStateStoreTests : SagaStateStoreContractTests<SqlServerSagaStateStoreFixture>
+{
+}
+
+public class PostgreSqlSagaStateStoreTests : SagaStateStoreContractTests<PostgreSqlSagaStateStoreFixture>
+{
+}
+
+public class MongoDbSagaStateStoreTests : SagaStateStoreContractTests<MongoDbSagaStateStoreFixture>
+{
+}
+
+public class AzureTableSagaStateStoreTests : SagaStateStoreContractTests<AzureTableSagaStateStoreFixture>
 {
 }

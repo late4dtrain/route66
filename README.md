@@ -25,6 +25,7 @@ Each transport has its own guide, listing all of its options:
 | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq` for wiring up RabbitMQ routes |
 | `Late4dTrain.Route66.Sagas` | Sagas: steps, the engine, the state store contract and an in-memory store ([guide](src/Late4dTrain.Route66.Sagas/README.md)) |
 | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas` for registering sagas and their store |
+| `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | Durable saga stores: `UseSqlServerStore`, `UsePostgreSqlStore`, `UseMongoDbStore`, `UseAzureTableStore` |
 
 ---
 
@@ -550,6 +551,11 @@ Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/
   SagaRoute66BuilderExtensions.cs    UseSagas
   Route66SagaOptions.cs              The store, and Add<TSaga, TState>
   SagaRegistration.cs                StartsWith, ContinuesWith, Named
+
+Late4dTrain.Route66.Sagas.{SqlServer,PostgreSql,MongoDb,AzureTableStorage}/
+  *SagaStateStore.cs                 The store, with its table script or table creation
+  *SagaStoreOptions.cs               Connection string and table or collection names
+  *SagaStoreExtensions.cs            Use…Store on Route66SagaOptions
 
 Late4dTrain.Route66.InProcess.Tests.Scanning/
   ScanTargets.cs              Messages and handlers in their own assembly for the assembly-scan tests

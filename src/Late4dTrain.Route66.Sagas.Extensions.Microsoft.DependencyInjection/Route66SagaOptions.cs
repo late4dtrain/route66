@@ -29,6 +29,13 @@ public class Route66SagaOptions
         _services.Replace(ServiceDescriptor.Singleton<ISagaStateStore, TStore>());
     }
 
+    // For a store built from its own options; how the durable stores' Use… methods register themselves. The container
+    // owns the store and disposes it.
+    public void UseStore(Func<IServiceProvider, ISagaStateStore> createStore)
+    {
+        _services.Replace(ServiceDescriptor.Singleton(createStore));
+    }
+
     // Registers TSaga, a class implementing ISagaHandler<TState, TMessage> for each message it maps. TState is stored as
     // JSON, so it needs a parameterless constructor and public settable properties.
     public SagaRegistration<TSaga, TState> Add<TSaga, TState>()

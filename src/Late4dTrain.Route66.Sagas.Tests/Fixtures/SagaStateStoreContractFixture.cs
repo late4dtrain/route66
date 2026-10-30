@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using FluentAssertions;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
@@ -14,6 +15,14 @@ public abstract class SagaStateStoreContractFixture
     private Func<Task>? _action;
 
     protected abstract ISagaStateStore CreateStore();
+
+    // Null when the store can be tested here; otherwise why not, e.g. which environment variable to set.
+    protected virtual string? Unavailable => null;
+
+    public void SkipUnlessTheStoreIsAvailable()
+    {
+        Skip.If(Unavailable is not null, Unavailable);
+    }
 
     public void GivenAnEmptyStore()
     {
@@ -98,13 +107,13 @@ public abstract class SagaStateStoreContractFixture
     {
         _found.Should().NotBeNull();
 
-        _found!.State.Should().Be(state);
+        ShouldBeTheSameJson(_found!.State, state);
         _found.Version.Should().NotBeNullOrEmpty();
     }
 
     public void ThenTheStoredStateShouldStillBe(string state)
     {
-        Store.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult()!.State.Should().Be(state);
+        ShouldBeTheSameJson(Store.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult()!.State, state);
     }
 
     public void ThenTheVersionShouldHaveChanged()
@@ -123,6 +132,12 @@ public abstract class SagaStateStoreContractFixture
     }
 
     private ISagaStateStore Store => _store!;
+
+    // A store may reformat the JSON (PostgreSQL's jsonb does), as long as the values come back the same.
+    private static void ShouldBeTheSameJson(string actual, string expected)
+    {
+        JsonNode.DeepEquals(JsonNode.Parse(actual), JsonNode.Parse(expected)).Should().BeTrue($"\"{actual}\" should hold the same JSON as \"{expected}\"");
+    }
 }
 
 public class InMemorySagaStateStoreFixture : SagaStateStoreContractFixture

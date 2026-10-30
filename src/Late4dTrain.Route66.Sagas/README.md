@@ -6,6 +6,10 @@ A saga coordinates a process that spans several messages, such as an order that 
 |---|---|
 | `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>`, `ISagaContext<,>`, `ISagaStateStore`, the engine, and `InMemorySagaStateStore` |
 | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas`, `Route66SagaOptions` and `SagaRegistration<,>` |
+| `Late4dTrain.Route66.Sagas.SqlServer` | `UseSqlServerStore`: saga state in a SQL Server table |
+| `Late4dTrain.Route66.Sagas.PostgreSql` | `UsePostgreSqlStore`: saga state in a PostgreSQL table |
+| `Late4dTrain.Route66.Sagas.MongoDb` | `UseMongoDbStore`: saga state in a MongoDB collection |
+| `Late4dTrain.Route66.Sagas.AzureTableStorage` | `UseAzureTableStore`: saga state in an Azure Storage table |
 
 Messages, handlers and routing are described in the [main README](../../README.md).
 
@@ -89,7 +93,8 @@ State is stored as JSON with System.Text.Json's default settings, so it needs a 
 | `Route66SagaOptions` member | What it does |
 |---|---|
 | `UseInMemoryStore()` | Keeps state in memory: for tests and local development. It is lost when the application stops and isn't shared between instances. |
-| `UseStore<TStore>()` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
+| `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
+| `UseStore<TStore>()`, `UseStore(serviceProvider => store)` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
 | `Add<TSaga, TState>()` | Registers a saga and returns its `SagaRegistration` |
 
 | `SagaRegistration<TSaga, TState>` member | What it does |
@@ -134,6 +139,56 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 
 ## Stores
 
+Pick the store that matches the database the application already uses. It holds every saga, whichever transport delivers its messages.
+
+| Store | Where | Version checked on every change | Create first |
+|---|---|---|---|
+| `UseInMemoryStore()` | Memory | A counter | Nothing |
+| `UseSqlServerStore(connectionString)` | Table `[dbo].[Route66Sagas]` | A `BIGINT` counter | The table: `SqlServerSagaStateStore.GetCreateTableScript(options)` |
+| `UsePostgreSqlStore(connectionString)` | Table `"public"."route66_sagas"`, state as `jsonb` | A `bigint` counter | The table: `PostgreSqlSagaStateStore.GetCreateTableScript(options)` |
+| `UseMongoDbStore(connectionString)` | Collection `route66_sagas` in database `route66` | A `version` field | Nothing: the saga's name and key are the document's `_id`, so MongoDB keeps them unique without an index |
+| `UseAzureTableStore(connectionString)` | Table `Route66Sagas`: saga name as partition key, saga key as row key | The entity's ETag | The table: `AzureTableSagaStateStore.CreateTableIfNotExistsAsync()` |
+
+Each `Use…Store` takes an optional `configure` callback to change the defaults:
+
+```csharp
+sagas.UseSqlServerStore(connectionString, sqlServer =>
+{
+    sqlServer.Schema = "messaging";
+    sqlServer.TableName = "Sagas";
+});
+```
+
+| Options | Members |
+|---|---|
+| `SqlServerSagaStoreOptions` | `ConnectionString`, `Schema` (`dbo`), `TableName` (`Route66Sagas`) |
+| `PostgreSqlSagaStoreOptions` | `ConnectionString`, `Schema` (`public`), `TableName` (`route66_sagas`) |
+| `MongoDbSagaStoreOptions` | `ConnectionString`, `DatabaseName` (`route66`), `CollectionName` (`route66_sagas`) |
+| `AzureTableSagaStoreOptions` | `ConnectionString`, `TableName` (`Route66Sagas`) |
+
+The SQL scripts are idempotent (`IF OBJECT_ID … IS NULL` and `CREATE TABLE IF NOT EXISTS`), so they can run in your migrations. For example, the SQL Server table:
+
+```sql
+CREATE TABLE [dbo].[Route66Sagas] (
+    [SagaName] NVARCHAR(200) NOT NULL,
+    [SagaKey] NVARCHAR(250) NOT NULL,
+    [State] NVARCHAR(MAX) NOT NULL,
+    [Version] BIGINT NOT NULL,
+    [CreatedAt] DATETIME2 NOT NULL,
+    [UpdatedAt] DATETIME2 NOT NULL,
+    CONSTRAINT [PK_Route66Sagas] PRIMARY KEY ([SagaName], [SagaKey])
+);
+```
+
+Limits:
+- **SQL Server and PostgreSQL:** saga names up to 200 characters and keys up to 250, which keeps SQL Server's primary key within its 900-byte limit.
+- **PostgreSQL:** `jsonb` reformats the JSON text it stores; the values are unchanged.
+- **Azure Table Storage:** the state can be at most 32,768 characters, because a string property holds 64 KiB of UTF-16. Larger states throw `InvalidOperationException` before anything is sent. Names and keys are URI-escaped, because Azure doesn't allow `/`, `\`, `#` or `?` in keys.
+
+The stores open a connection per operation and rely on each driver's connection pooling. SQL Server uses `Microsoft.Data.SqlClient` 5.2, PostgreSQL `Npgsql` 8.0, MongoDB `MongoDB.Driver` 3.13 and Azure Table Storage `Azure.Data.Tables` 12.13. These are the newest lines that still support .NET Standard 2.1.
+
+### Writing a store
+
 `ISagaStateStore` keeps each saga's state as JSON, under its name and key, with an opaque version token:
 
 | Method | Must |
@@ -143,7 +198,16 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 | `UpdateAsync(name, key, state, version)` | Throw `SagaConflictException` unless the stored version is still `version`, then store a new version |
 | `DeleteAsync(name, key, version)` | Throw `SagaConflictException` unless the stored version is still `version` |
 
-The version is whatever suits the store, such as a counter, a SQL Server `rowversion`, or an Azure Table ETag. `Late4dTrain.Route66.Sagas.Tests` has a contract test suite, `SagaStateStoreContractTests<TFixture>`, that every store must pass. The in-memory store is the only one so far. Durable stores for SQL Server, PostgreSQL, MongoDB and Azure Table Storage are planned.
+The version is whatever suits the store, such as a counter or an Azure Table ETag. A store may reformat the JSON, as long as the values read back the same. Deleting a saga that is already gone is a conflict too, because another message finished it first.
+
+`Late4dTrain.Route66.Sagas.Tests` has a contract test suite, `SagaStateStoreContractTests<TFixture>`, that every store passes. A store's fixture only says how to create it. The durable stores run it against real databases when these are set, and skip it otherwise:
+
+| Variable | Example |
+|---|---|
+| `ROUTE66_SQLSERVER_CONNECTION_STRING` | `Server=localhost,1433;Database=route66_tests;User ID=sa;Password=…;TrustServerCertificate=true` |
+| `ROUTE66_POSTGRESQL_CONNECTION_STRING` | `Host=localhost;Username=route66;Password=…;Database=route66` |
+| `ROUTE66_MONGODB_CONNECTION_STRING` | `mongodb://localhost:27017` |
+| `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | Azurite's development storage connection string, with its `TableEndpoint` |
 
 ## Errors
 
@@ -156,5 +220,6 @@ The version is whatever suits the store, such as a counter, a SQL Server `rowver
 | A saga maps a query | During `AddRoute66` | `A saga can only handle commands and events; <Message> is neither.` |
 | A command handled by both a saga and an `ICommandHandler` | During `AddRoute66` | `Multiple command handlers registered for command type <FullName>. Exactly one handler is required.` |
 | Five saves in a row lost a race | When handling | `SagaConflictException` |
+| An Azure Table store's state is over 32,768 characters | When saving | `InvalidOperationException` |
 
 All but the last are `InvalidOperationException`.
