@@ -22,6 +22,9 @@ options.UseSagas(sagas =>
 | `ConnectionString` | The `connectionString` argument | A storage account connection string |
 | `TableName` | `Route66Sagas` | The table: letters and digits, starting with a letter, 3 to 63 characters |
 
+
+From configuration instead: `sagas.UseAzureTableStore()`, without a connection string, reads `Route66:Sagas:AzureTables`, which holds the options above and `EnsureCreated`. See [Configuration](../Late4dTrain.Route66.Sagas/README.md#configuration).
+
 ## The table
 
 The table has to exist before the application handles messages. Either call `EnsureCreated()` as above, and the store creates it when the application starts, or create it in your infrastructure.

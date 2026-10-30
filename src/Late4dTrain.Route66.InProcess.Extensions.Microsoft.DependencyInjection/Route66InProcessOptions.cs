@@ -45,7 +45,7 @@ public class Route66InProcessOptions
         }
     }
 
-    private void RegisterHandlersFor(Type messageType)
+    internal void RegisterHandlersFor(Type messageType)
     {
         if (!_registeredMessageTypes.Add(messageType))
         {

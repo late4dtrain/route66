@@ -38,6 +38,9 @@ A saga's document:
 }
 ```
 
+
+From configuration instead: `sagas.UseMongoDbStore()`, without a connection string, reads `Route66:Sagas:MongoDb`, which holds the options above and `EnsureCreated`. See [Configuration](../Late4dTrain.Route66.Sagas/README.md#configuration).
+
 ## Limits
 
 | Limit | Why | If exceeded |

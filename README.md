@@ -226,6 +226,108 @@ The scheduling broker test needs RabbitMQ 4.4 or later.
 
 ---
 
+## Configuration: appsettings.json and environment variables
+
+Everything set up in code can come from configuration instead: `appsettings.json`, environment variables, user secrets, Azure Key Vault, or any other `IConfiguration` source. Code and configuration combine.
+
+```csharp
+builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66 =>
+{
+    route66.UseInProcess();
+    route66.UseAzureServiceBus();                       // settings and routes from Route66:AzureServiceBus
+    route66.UseSagas(sagas =>
+    {
+        sagas.UseSqlServerStore();                      // from Route66:Sagas:SqlServer
+        sagas.Add<CheckoutSaga, CheckoutState>()        // sagas are always defined in code
+            .StartsWith<OrderPlaced>(message => message.OrderId);
+    });
+});
+```
+
+```json
+{
+  "Route66": {
+    "Source": "https://late4dtrain.com/dinners",
+    "MessageTypePrefix": "com.late4dtrain",
+    "RememberHandledMessagesFor": "01:00:00",
+    "MessageTypeAssemblies": [ "Late4dTrain.Dinners.Contracts" ],
+    "InProcess": {
+      "MessageTypes": [ "com.late4dtrain.get_menu" ]
+    },
+    "AzureServiceBus": {
+      "ConnectionString": "Endpoint=sb://…;SharedAccessKeyName=…;SharedAccessKey=…",
+      "MaxConcurrentMessages": 4,
+      "EnsureCreated": true,
+      "Send":    [ { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" } ],
+      "Publish": [ { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events" } ],
+      "Receive": [
+        { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" },
+        { "MessageType": "com.late4dtrain.order_placed", "Topic": "order-events", "Subscription": "kitchen" }
+      ]
+    },
+    "Sagas": {
+      "HandledMessageIdsToKeep": 100,
+      "SqlServer": { "ConnectionString": "Server=…", "TableName": "Sagas", "EnsureCreated": true }
+    }
+  }
+}
+```
+
+The same as environment variables, as a container or a CI pipeline sets them. Sections are joined with `__`, and list entries are numbered:
+
+```sh
+Route66__MessageTypePrefix=com.late4dtrain
+Route66__AzureServiceBus__ConnectionString=Endpoint=sb://…
+Route66__AzureServiceBus__Send__0__MessageType=com.late4dtrain.make_dinner
+Route66__AzureServiceBus__Send__0__Queue=make-dinner
+```
+
+### Naming messages in configuration
+
+A route's `MessageType` is the message's name on the wire: its CloudEvents `type`. That's its `[MessageType]` name, or the `MessageTypePrefix` and its class name in snake_case, or its full .NET name; see [Naming message types](#naming-message-types). The type also has to be one of these:
+- a type with a handler registered (always the case for a message the application receives);
+- a type in the entry assembly;
+- a type in an assembly listed in `MessageTypeAssemblies`, or added in code with `route66.AddMessageTypesFrom(assembly)`. That's usually the shared contracts assembly holding the messages the application only sends.
+
+**When names are resolved:** configured routes are resolved once `AddRoute66`'s callback has finished, so the `MessageTypePrefix` applies wherever it's set.
+
+**Bad names:** a name that matches no type, or more than one, stops the application at startup, naming the setting.
+
+### Settings
+
+| Section | Settings | Same as in code |
+|---|---|---|
+| `Route66` | `Source`, `MessageTypePrefix`, `RememberHandledMessagesFor` (a `TimeSpan`, such as `01:00:00`), `MessageTypeAssemblies` | `Source`, `MessageTypePrefix`, `RememberHandledMessages(…)`, `AddMessageTypesFrom(…)` |
+| `Route66:InProcess` | `MessageTypes`: names | `RegisterHandlersFor<T>()` |
+| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
+| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
+| `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, and a section for the store: `SqlServer`, `PostgreSql`, `MongoDb` or `AzureTables` | [Sagas guide](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
+
+### Rules
+
+**Which methods read configuration:** only those not given a connection string.
+
+| Method | Reads |
+|---|---|
+| `UseAzureServiceBus()` | `AzureServiceBus` |
+| `UseRabbitMq()` | `RabbitMq` |
+| A saga store's `Use…Store()` | Its subsection of `Sagas` |
+| `UseInProcess()` and `UseSagas(…)` | Their sections, when `AddRoute66` was given configuration |
+
+`UseAzureServiceBus(connectionString, …)`, `UseRabbitMq(connectionString, …)` and `UseSqlServerStore(connectionString, …)` are configured in code only. For a second namespace or broker, pass a section of your own, such as `route66.UseRabbitMq(configuration.GetSection("Route66:BillingRabbitMq"))`.
+
+**Code comes second:**
+- **Settings:** each method's callback runs after its settings are read, so code can change them.
+- **Routes:** code's routes are added to configuration's. A message routed by both fails at startup, as two routes for one message always do.
+
+**Mistakes fail at startup:** a misspelt or missing setting stops the application, naming the setting's path, such as `Route66:AzureServiceBus:Sned isn't a setting Route66 knows`.
+
+**What stays in code:** handlers, saga definitions, serializers, and stores of your own.
+
+**When values are read:** once, at startup. Editing `appsettings.json` while the application runs changes nothing until it restarts.
+
+**Secrets:** keep connection strings out of `appsettings.json` in source control. Use environment variables, user secrets or Key Vault; configuration sources combine, so only the secret needs to live there.
+
 ## Scheduling
 
 Commands and events can be scheduled for later delivery through the same routers, either after a delay or at a point in time:
@@ -774,8 +876,10 @@ Late4dTrain.Route66.InProcess/
   InProcessScheduler.cs                        Holds scheduled messages in memory and dispatches them when they're due
 
 Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
-  Route66ServiceCollectionExtensions.cs   AddRoute66; registers the router once
-  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route; Source; MessageTypePrefix
+  Route66ServiceCollectionExtensions.cs   AddRoute66, in code or from configuration; registers the router once
+  Route66Builder.cs                       Extended by each transport's Use… method; Add*Route; Source; MessageTypePrefix;
+                                          WhenConfigured and GetMessageType for configured routes
+  Route66ConfigurationExtensions.cs       Reading a package's section: unknown and missing settings fail with their path
   Route66RouteRegistry.cs                 Internal; collects routes, the source and the prefix, and builds the router
   Route66ServiceProviderExtensions.cs     GetEnvelopeFactoryFor, which broker transports use to name their message types up front
 

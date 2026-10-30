@@ -71,6 +71,35 @@ These are set on `AddRoute66`, not here, and apply to every broker transport. Bo
 | `Source` | The entry assembly's name | The CloudEvents `source`: which application sent the message. See [Setting the source](../../README.md#setting-the-source). |
 | `MessageTypePrefix` | None | Names message types without `[MessageType]` as `<prefix>.<class_name>`. See [Naming message types](../../README.md#naming-message-types). |
 
+## Configuration
+
+`UseAzureServiceBus()`, without a connection string, reads the `AzureServiceBus` section of the configuration given to `AddRoute66`. `UseAzureServiceBus(section)` reads any section you give it, for a second namespace. See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for the rules.
+
+```json
+"AzureServiceBus": {
+  "ConnectionString": "Endpoint=sb://…",
+  "MaxConcurrentMessages": 4,
+  "EnsureCreated": true,
+  "Send":    [ { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" } ],
+  "Publish": [ { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events" } ],
+  "Receive": [
+    { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" },
+    { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events", "Subscription": "kitchen" }
+  ]
+}
+```
+
+| Setting | Same as |
+|---|---|
+| `ConnectionString` | The `connectionString` argument; required |
+| `MaxConcurrentMessages` | `MaxConcurrentMessages` |
+| `EnsureCreated` | `.EnsureCreated()` when `true` |
+| `Send` | `Send<T>().To(Queue)` |
+| `Publish` | `Publish<T>().To(Topic)` |
+| `Receive` | `Receive<T>().From(Queue)`, or `.From(Topic, Subscription)` |
+
+`MessageType` is the message's CloudEvents type name. `Serializer` can only be set in code, in the callback, which runs after the section is read.
+
 ## What a message looks like
 
 Messages follow the CloudEvents [AMQP binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) in binary content mode:

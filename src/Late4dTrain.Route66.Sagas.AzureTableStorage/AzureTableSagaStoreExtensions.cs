@@ -14,4 +14,16 @@ public static class AzureTableSagaStoreExtensions
 
         return options.UseStore(_ => new AzureTableSagaStateStore(storeOptions));
     }
+
+    // Reads the store's settings from the AzureTables section of the sagas' configuration, e.g. Route66:Sagas:AzureTables:
+    // ConnectionString (required), TableName and EnsureCreated. configure can change them in code.
+    public static SagaStoreBuilder UseAzureTableStore(this Route66SagaOptions options, Action<AzureTableSagaStoreOptions>? configure = null)
+    {
+        var storeOptions = new AzureTableSagaStoreOptions();
+        var ensureCreated = options.BindStoreSettings("AzureTables", storeOptions, "TableName");
+        configure?.Invoke(storeOptions);
+
+        var store = options.UseStore(_ => new AzureTableSagaStateStore(storeOptions));
+        return ensureCreated ? store.EnsureCreated() : store;
+    }
 }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -10,10 +12,15 @@ public class Route66SagaOptions
 {
     private readonly IServiceCollection _services;
 
-    public Route66SagaOptions(IServiceCollection services)
+    public Route66SagaOptions(IServiceCollection services, IConfiguration? configuration = null)
     {
         _services = services;
+        Configuration = configuration;
     }
+
+    // The Sagas section of the configuration given to AddRoute66, such as Route66:Sagas; null without one. The durable
+    // stores' Use…Store() methods read their settings from their subsections of it.
+    public IConfiguration? Configuration { get; }
 
     internal List<Action> RegistrationChecks { get; } = new();
 
@@ -23,6 +30,22 @@ public class Route66SagaOptions
 
     // How many of the messages a saga handled most recently it remembers by ID, to skip one that is delivered again.
     public int HandledMessageIdsToKeep { get; set; } = 100;
+
+    // For a durable store's Use…Store() without a connection string: binds the storeName subsection of Configuration, such
+    // as Route66:Sagas:SqlServer, onto storeOptions. The subsection holds ConnectionString (required), EnsureCreated and
+    // storeSettings. Returns whether EnsureCreated is set.
+    public bool BindStoreSettings(string storeName, object storeOptions, params string[] storeSettings)
+    {
+        var section = Configuration?.GetSection(storeName) ?? throw new InvalidOperationException(
+            $"A saga store's Use…Store() without a connection string reads the Sagas:{storeName} section of the configuration given to AddRoute66, " +
+            "but AddRoute66 wasn't given any. Call AddRoute66(configuration.GetSection(\"Route66\"), …), or pass the store a connection string.");
+
+        section.EnsureOnlyKnownSettings(new[] { "ConnectionString", "EnsureCreated" }.Concat(storeSettings).ToArray());
+        section.GetRequiredSetting("ConnectionString");
+        section.Bind(storeOptions);
+
+        return section.GetValue<bool>("EnsureCreated");
+    }
 
     // For tests and local development: state is lost when the application stops and isn't shared between its instances.
     public SagaStoreBuilder UseInMemoryStore()

@@ -254,6 +254,29 @@ The version is whatever suits the store, such as a counter or an Azure Table ETa
 | `ROUTE66_MONGODB_CONNECTION_STRING` | `mongodb://localhost:27017` |
 | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | Azurite's development storage connection string, with its `TableEndpoint` |
 
+## Configuration
+
+When `AddRoute66` was given configuration, `UseSagas` reads its `Sagas` section. A store's `Use…Store()`, without a connection string, reads its subsection of it. Saga definitions stay in code. See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for the rules.
+
+```json
+"Sagas": {
+  "UnsentMessageResendInterval": "00:00:30",
+  "HandledMessageIdsToKeep": 100,
+  "SqlServer": { "ConnectionString": "Server=…", "Schema": "messaging", "TableName": "Sagas", "EnsureCreated": true }
+}
+```
+
+| Setting | Same as |
+|---|---|
+| `UnsentMessageResendInterval` | `UnsentMessageResendInterval`, a `TimeSpan` |
+| `HandledMessageIdsToKeep` | `HandledMessageIdsToKeep` |
+| `SqlServer` | `UseSqlServerStore()`: `ConnectionString` (required), `Schema`, `TableName`, `EnsureCreated` |
+| `PostgreSql` | `UsePostgreSqlStore()`: `ConnectionString` (required), `Schema`, `TableName`, `EnsureCreated` |
+| `MongoDb` | `UseMongoDbStore()`: `ConnectionString` (required), `DatabaseName`, `CollectionName`, `EnsureCreated` |
+| `AzureTables` | `UseAzureTableStore()`: `ConnectionString` (required), `TableName`, `EnsureCreated` |
+
+Each callback runs after its section is read, so code can change any of these. Only the section of the store you call is read; the others are ignored.
+
 ## Logging
 
 Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each entry carries `SagaName` and `SagaKey`.

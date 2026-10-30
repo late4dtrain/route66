@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -12,11 +13,31 @@ namespace Late4dTrain.Route66.DependencyInjection;
 
 public static class SagaRoute66BuilderExtensions
 {
+    // The subsection of AddRoute66's configuration that UseSagas reads, when there is one.
+    public const string ConfigurationSection = "Sagas";
+
     // Registers sagas and the store that keeps their state. A saga handles the messages it maps however they arrive, so
-    // those messages still need routes: in-process, or received from a broker.
+    // those messages still need routes: in-process, or received from a broker. When AddRoute66 was given configuration,
+    // the Sagas section can hold UnsentMessageResendInterval, HandledMessageIdsToKeep and a section for the store;
+    // configureOptions, which registers the sagas, can change them.
     public static void UseSagas(this Route66Builder builder, Action<Route66SagaOptions> configureOptions)
     {
-        var options = new Route66SagaOptions(builder.Services);
+        var section = builder.Configuration?.GetSection(ConfigurationSection);
+        var options = new Route66SagaOptions(builder.Services, section);
+        if (section is not null)
+        {
+            section.EnsureOnlyKnownSettings("UnsentMessageResendInterval", "HandledMessageIdsToKeep", "SqlServer", "PostgreSql", "MongoDb", "AzureTables");
+            if (section.GetValue<TimeSpan?>("UnsentMessageResendInterval") is { } configuredResendInterval)
+            {
+                options.UnsentMessageResendInterval = configuredResendInterval;
+            }
+
+            if (section.GetValue<int?>("HandledMessageIdsToKeep") is { } handledMessageIdsToKeep)
+            {
+                options.HandledMessageIdsToKeep = handledMessageIdsToKeep;
+            }
+        }
+
         configureOptions(options);
 
         if (options.HandledMessageIdsToKeep < 1)

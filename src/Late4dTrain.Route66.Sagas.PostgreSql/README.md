@@ -24,6 +24,9 @@ options.UseSagas(sagas =>
 | `Schema` | `public` | The table's schema |
 | `TableName` | `route66_sagas` | The table |
 
+
+From configuration instead: `sagas.UsePostgreSqlStore()`, without a connection string, reads `Route66:Sagas:PostgreSql`, which holds the options above and `EnsureCreated`. See [Configuration](../Late4dTrain.Route66.Sagas/README.md#configuration).
+
 ## The table
 
 The table has to exist before the application handles messages. Either:

@@ -14,4 +14,16 @@ public static class SqlServerSagaStoreExtensions
 
         return options.UseStore(_ => new SqlServerSagaStateStore(storeOptions));
     }
+
+    // Reads the store's settings from the SqlServer section of the sagas' configuration, e.g. Route66:Sagas:SqlServer:
+    // ConnectionString (required), Schema, TableName and EnsureCreated. configure can change them in code.
+    public static SagaStoreBuilder UseSqlServerStore(this Route66SagaOptions options, Action<SqlServerSagaStoreOptions>? configure = null)
+    {
+        var storeOptions = new SqlServerSagaStoreOptions();
+        var ensureCreated = options.BindStoreSettings("SqlServer", storeOptions, "Schema", "TableName");
+        configure?.Invoke(storeOptions);
+
+        var store = options.UseStore(_ => new SqlServerSagaStateStore(storeOptions));
+        return ensureCreated ? store.EnsureCreated() : store;
+    }
 }

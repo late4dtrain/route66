@@ -13,4 +13,16 @@ public static class MongoDbSagaStoreExtensions
 
         return options.UseStore(_ => new MongoDbSagaStateStore(storeOptions));
     }
+
+    // Reads the store's settings from the MongoDb section of the sagas' configuration, e.g. Route66:Sagas:MongoDb:
+    // ConnectionString (required), DatabaseName, CollectionName and EnsureCreated. configure can change them in code.
+    public static SagaStoreBuilder UseMongoDbStore(this Route66SagaOptions options, Action<MongoDbSagaStoreOptions>? configure = null)
+    {
+        var storeOptions = new MongoDbSagaStoreOptions();
+        var ensureCreated = options.BindStoreSettings("MongoDb", storeOptions, "DatabaseName", "CollectionName");
+        configure?.Invoke(storeOptions);
+
+        var store = options.UseStore(_ => new MongoDbSagaStateStore(storeOptions));
+        return ensureCreated ? store.EnsureCreated() : store;
+    }
 }

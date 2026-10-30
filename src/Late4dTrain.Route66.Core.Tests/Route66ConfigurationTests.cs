@@ -1,0 +1,100 @@
+using AutoFixture.Xunit2;
+using Late4dTrain.Route66.Core.Tests.Fixtures;
+using TestStack.BDDfy;
+
+namespace Late4dTrain.Route66.Core.Tests;
+
+public class Route66ConfigurationTests
+{
+    [Theory]
+    [AutoData]
+    public void AddRoute66_FromAppSettings_TakesTheSourcePrefixAndHandledMessageWindow(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""
+                {
+                  "Route66": {
+                    "Source": "https://late4dtrain.com/kitchen",
+                    "MessageTypePrefix": "com.late4dtrain",
+                    "RememberHandledMessagesFor": "01:00:00"
+                  }
+                }
+                """))
+            .When(_ => fixture.WhenRoute66IsAddedFromTheConfiguration())
+            .Then(_ => fixture.ThenMessagesShouldBeSentFrom("https://late4dtrain.com/kitchen"))
+            .And(_ => fixture.ThenMessageTypesShouldBeNamedWithThePrefix("com.late4dtrain.place_order"))
+            .And(_ => fixture.ThenHandledMessagesShouldBeRemembered())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void AddRoute66_FromEnvironmentVariables_TakesTheSameSettings(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenEnvironmentVariablesForTheSourceAndPrefix())
+            .When(_ => fixture.WhenRoute66IsAddedFromTheConfiguration())
+            .Then(_ => fixture.ThenMessagesShouldBeSentFrom("https://late4dtrain.com/kitchen"))
+            .And(_ => fixture.ThenMessageTypesShouldBeNamedWithThePrefix("com.late4dtrain.place_order"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void AddRoute66_WithAMisspeltSetting_FailsNamingIt(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""{ "Route66": { "MessageTypePrefx": "com.late4dtrain" } }"""))
+            .When(_ => fixture.WhenAddingRoute66FromTheConfiguration())
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:MessageTypePrefx isn't a setting Route66 knows.*"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void GetMessageType_FindsATypeWithAHandlerByItsName(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""{ "Route66": { "MessageTypePrefix": "com.late4dtrain" } }"""))
+            .And(_ => fixture.GivenAHandlerForPlaceOrder())
+            .When(_ => fixture.WhenARouteNames("com.late4dtrain.place_order"))
+            .Then(_ => fixture.ThenTheRouteShouldFind<Route66ConfigurationFixture.PlaceOrder>())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void GetMessageType_FindsATypeWithoutAHandlerInAMessageTypeAssembly(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""{ "Route66": { "MessageTypeAssemblies": [ "Late4dTrain.Route66.Core.Tests" ] } }"""))
+            .When(_ => fixture.WhenARouteNames("com.late4dtrain.billing.invoice_sent.v1"))
+            .Then(_ => fixture.ThenTheRouteShouldFind<Route66ConfigurationFixture.InvoiceSent>())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void GetMessageType_ForANameNothingHas_FailsNamingTheSetting(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""{ "Route66": { "MessageTypePrefix": "com.late4dtrain" } }"""))
+            .When(_ => fixture.WhenARouteNames("com.late4dtrain.make_breakfast"))
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:Test:Send:0:MessageType is \"com.late4dtrain.make_breakfast\", but no message type has that name.*"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void GetMessageType_ForANameTwoTypesHave_FailsNamingBoth(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""{ "Route66": { "MessageTypeAssemblies": [ "Late4dTrain.Route66.Core.Tests" ] } }"""))
+            .When(_ => fixture.WhenARouteNames("com.late4dtrain.both.closed"))
+            .Then(_ => fixture.ThenItShouldFailWith("*names more than one message type: *Kitchen+Closed*Till+Closed*"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void AddRoute66_WithAMessageTypeAssemblyThatDoesntExist_FailsNamingIt(Route66ConfigurationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnAppSettingsFile("""{ "Route66": { "MessageTypeAssemblies": [ "Late4dTrain.Nowhere" ] } }"""))
+            .When(_ => fixture.WhenAddingRoute66FromTheConfiguration())
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:MessageTypeAssemblies:0 is \"Late4dTrain.Nowhere\", which can't be loaded:*"))
+            .BDDfy();
+    }
+}

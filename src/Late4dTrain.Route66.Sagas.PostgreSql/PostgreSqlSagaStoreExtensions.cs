@@ -14,4 +14,16 @@ public static class PostgreSqlSagaStoreExtensions
 
         return options.UseStore(_ => new PostgreSqlSagaStateStore(storeOptions));
     }
+
+    // Reads the store's settings from the PostgreSql section of the sagas' configuration, e.g. Route66:Sagas:PostgreSql:
+    // ConnectionString (required), Schema, TableName and EnsureCreated. configure can change them in code.
+    public static SagaStoreBuilder UsePostgreSqlStore(this Route66SagaOptions options, Action<PostgreSqlSagaStoreOptions>? configure = null)
+    {
+        var storeOptions = new PostgreSqlSagaStoreOptions();
+        var ensureCreated = options.BindStoreSettings("PostgreSql", storeOptions, "Schema", "TableName");
+        configure?.Invoke(storeOptions);
+
+        var store = options.UseStore(_ => new PostgreSqlSagaStateStore(storeOptions));
+        return ensureCreated ? store.EnsureCreated() : store;
+    }
 }

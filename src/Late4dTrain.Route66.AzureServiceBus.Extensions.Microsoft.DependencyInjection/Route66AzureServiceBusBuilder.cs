@@ -28,7 +28,8 @@ public class Route66AzureServiceBusBuilder
         }
 
         _ensureCreated = true;
-        _services.AddSingleton(new ServiceBusEntities(_options));
+        // Built when resolved, so it also sees the routes configuration adds once AddRoute66's callback has finished.
+        _services.AddSingleton(_ => new ServiceBusEntities(_options));
         if (_services.All(serviceDescriptor => serviceDescriptor.ImplementationType != typeof(ServiceBusEntityCreationHostedService)))
         {
             // First among the hosted services, which start in registration order, so it runs before any receive loop.

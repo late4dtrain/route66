@@ -74,6 +74,16 @@ options.UseInProcess(inProcess =>
 - It only adds routes. The handlers must still be registered in the container, by hand or with a scanning library. A handler class that's in the assembly but not in the container fails the check for commands and queries.
 - Message types with no handler class in the assembly aren't routed. That leaves them free for a broker transport, for example commands that another service handles.
 
+### From configuration
+
+When `AddRoute66` was given configuration, `UseInProcess()` also reads its `InProcess` section. There `MessageTypes` lists messages to dispatch in-process, by their CloudEvents type names, like `RegisterHandlersFor<T>()` does in code:
+
+```json
+"InProcess": { "MessageTypes": [ "com.late4dtrain.get_menu", "com.late4dtrain.dinner_is_ready" ] }
+```
+
+See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for how names are found.
+
 ## How dispatch works
 
 - **Scope:** each `SendAsync`, `QueryAsync` and `PublishAsync` creates a new DI scope and resolves the handlers from it. Scoped dependencies such as a `DbContext` get one instance per dispatch, disposed when the dispatch ends.

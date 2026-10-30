@@ -171,6 +171,35 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 - **Removing a route** deletes nothing.
 - **Your own code:** `RabbitMqEntityCreator` does the work, and you can use it directly with a `RabbitMqConnection`.
 
+## Configuration
+
+`UseRabbitMq()`, without a connection string, reads the `RabbitMq` section of the configuration given to `AddRoute66`. `UseRabbitMq(section)` reads any section you give it, for a second broker. See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for the rules.
+
+```json
+"RabbitMq": {
+  "ConnectionString": "amqp://user:password@host/dinners",
+  "MaxConcurrentMessages": 4,
+  "EnsureCreated": true,
+  "Send":    [ { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" } ],
+  "Publish": [ { "MessageType": "com.late4dtrain.dinner_is_ready", "Exchange": "dinner-events", "RoutingKey": "dinner.ready" } ],
+  "Receive": [
+    { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" },
+    { "MessageType": "com.late4dtrain.table_booked", "Queue": "kitchen-table-events", "BoundTo": [ { "Exchange": "table-events", "BindingKey": "table.*" } ] }
+  ]
+}
+```
+
+| Setting | Same as |
+|---|---|
+| `ConnectionString` | The `connectionString` argument; required |
+| `MaxConcurrentMessages` | `MaxConcurrentMessages` |
+| `EnsureCreated` | `.EnsureCreated()` when `true` |
+| `Send` | `Send<T>().To(Queue)` |
+| `Publish` | `Publish<T>().To(Exchange, RoutingKey)`; `RoutingKey` is optional |
+| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry; `BindingKey` defaults to `#` |
+
+`MessageType` is the message's CloudEvents type name. `Serializer` can only be set in code, in the callback, which runs after the section is read.
+
 ## What a message looks like
 
 AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the [AMQP 1.0 binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) to headers. It also fills in RabbitMQ's own properties, for tools that read those:
