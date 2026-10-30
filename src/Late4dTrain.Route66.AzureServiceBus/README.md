@@ -88,6 +88,8 @@ Messages follow the CloudEvents [AMQP binding](https://github.com/cloudevents/sp
 | `ApplicationProperties["cloudEvents_time"]` | When it was sent, as a UTC `DateTime` (an AMQP timestamp) |
 | `ApplicationProperties["cloudEvents_correlationid"]` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `ApplicationProperties["cloudEvents_causationid"]` | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
+| `ApplicationProperties["cloudEvents_traceparent"]` | The W3C trace context of the span that sent the message. Only present when something was traced. |
+| `ApplicationProperties["cloudEvents_tracestate"]` | Its W3C trace state, when there is one |
 
 Since `MessageId` is unique per send, [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) on a queue or topic discards copies of the same send, but not separate sends of an equal message.
 
@@ -160,6 +162,12 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 | Error | A handler failing on a received message (it's abandoned, to be delivered again), and errors the Service Bus processor reports |
 
 Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (3000–3999 for this package).
+
+## Tracing and metrics
+
+Sends and schedules are `send {queue or topic}` and `schedule {queue or topic}` producer spans, and each received message is a `process {queue or topic}` consumer span. The process span continues the sender's trace through `cloudEvents_traceparent`. Subscriptions are named in `messaging.destination.subscription.name`, and process spans carry the delivery count and enqueued time. The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `servicebus`. See [Tracing and metrics](../../README.md#tracing-and-metrics).
+
+The Service Bus client library has tracing of its own. When it's on, its spans and Route66's appear together, with Route66's process span as the child of the library's span and linked to the sender's span.
 
 ## Connections and lifetime
 

@@ -34,6 +34,7 @@ internal static class SagaRunner
         IRouter router,
         SagaSettings settings,
         ILogger logger,
+        SagaMetrics metrics,
         IMessageContext<TMessage> context,
         CancellationToken cancellationToken)
         where TSaga : class
@@ -60,12 +61,14 @@ internal static class SagaRunner
             if (handledMessageIds.Contains(context.MessageId))
             {
                 SagaLog.MessageAlreadyHandled(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
+                metrics.Skipped(definition.Name, SagaMetrics.AlreadyHandled);
                 return;
             }
 
             if (stored is null && !mapping.Starts)
             {
                 SagaLog.NoSagaRunning(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
+                metrics.Skipped(definition.Name, SagaMetrics.NotRunning);
                 return;
             }
 
@@ -85,6 +88,7 @@ internal static class SagaRunner
             catch (SagaConflictException) when (attempt < MaxAttempts)
             {
                 SagaLog.SagaChangedMeanwhile(logger, definition.Name, sagaKey, context.MessageId, attempt + 1);
+                metrics.Conflict(definition.Name);
                 continue;
             }
 

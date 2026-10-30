@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
@@ -21,17 +22,25 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     private readonly ushort _maxConcurrentMessages;
     private readonly ReceivedMessageProcessor _messages;
     private readonly ILogger _logger;
+    private readonly Route66Metrics _metrics;
     private readonly ConcurrentDictionary<Task, byte> _messagesBeingHandled = new();
     private IChannel? _channel;
     private string? _consumerTag;
 
-    public RabbitMqReceiveLoop(RabbitMqConnection connection, string queueName, ushort maxConcurrentMessages, ReceivedMessageProcessor messages, ILogger logger)
+    public RabbitMqReceiveLoop(
+        RabbitMqConnection connection,
+        string queueName,
+        ushort maxConcurrentMessages,
+        ReceivedMessageProcessor messages,
+        ILogger logger,
+        Route66Metrics? metrics = null)
     {
         _connection = connection;
         _queueName = queueName;
         _maxConcurrentMessages = maxConcurrentMessages;
         _messages = messages;
         _logger = logger;
+        _metrics = metrics ?? Route66Metrics.Shared;
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -78,6 +87,14 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     internal async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery)
     {
         var envelope = RabbitMqMessageReader.TryRead(delivery.BasicProperties, delivery.Body, out var unreadableReason);
+        var destination = RabbitMqTelemetry.ProcessDestination(delivery.Exchange, delivery.RoutingKey, _queueName);
+        using var telemetry = MessageProcessTelemetry.Start(_metrics, RabbitMqTelemetry.MessagingSystem, destination, null, envelope);
+        if (delivery.RoutingKey.Length > 0)
+        {
+            telemetry.SetTag(RabbitMqTelemetry.RoutingKeyTag, delivery.RoutingKey);
+        }
+
+        telemetry.SetTag(RabbitMqTelemetry.DeliveryTagTag, (long)delivery.DeliveryTag);
 
         ReceiveResult result;
         try
@@ -88,6 +105,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            telemetry.Failed(exception);
             RabbitMqLog.MessageHandlingFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
             await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true);
             return;
@@ -99,6 +117,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
             return;
         }
 
+        telemetry.Rejected(result.RejectionReason!);
         RabbitMqLog.MessageRejected(_logger, delivery.BasicProperties.MessageId, _queueName, result.RejectionReason);
         await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false);
     }

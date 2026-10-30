@@ -8,7 +8,10 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using System.Diagnostics.Metrics;
+using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
@@ -22,6 +25,8 @@ public class SagaFixture
     private readonly Guid _orderId = Guid.NewGuid();
     private readonly Recorder _recorder = new();
     private ServiceProvider? _serviceProvider;
+    private MetricCollector<long>? _conflicts;
+    private MetricCollector<long>? _skippedMessages;
     private ISagaStateStore? _store;
     private string? _paymentMessageId;
     private string? _paymentCorrelationId;
@@ -245,6 +250,20 @@ public class SagaFixture
         record.GetStructuredStateValue("MessageType").Should().Be(typeof(PaymentReceived).FullName);
     }
 
+    public void ThenOneSkippedMessageShouldBeCounted(string reason)
+    {
+        var measurement = _skippedMessages!.GetMeasurementSnapshot().Should().ContainSingle().Subject;
+
+        measurement.Value.Should().Be(1);
+        measurement.Tags.Should().Contain("route66.saga.name", SagaName).And.Contain("route66.saga.skip_reason", reason);
+    }
+
+    public void ThenOneConflictShouldBeCounted()
+    {
+        _conflicts!.GetMeasurementSnapshot().Should().ContainSingle()
+            .Which.Tags.Should().Contain("route66.saga.name", SagaName);
+    }
+
     // Saga steps log under Route66's category, naming the saga and its key.
     private IReadOnlyList<FakeLogRecord> SagaLogs()
     {
@@ -266,6 +285,7 @@ public class SagaFixture
         _store = store;
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Debug).AddFakeLogging());
+        services.AddMetrics();
         services.AddSingleton(_recorder);
         services.AddSingleton(store);
         services.AddTransient<IEventHandler<OrderConfirmed>, OrderConfirmedHandler>();
@@ -297,6 +317,9 @@ public class SagaFixture
         // The test's store replaces the in-memory one UseSagas registered.
         services.AddSingleton(store);
         _serviceProvider = services.BuildServiceProvider();
+        var meterFactory = _serviceProvider.GetRequiredService<IMeterFactory>();
+        _conflicts = new MetricCollector<long>(meterFactory, Route66Telemetry.MeterName, "route66.saga.conflicts");
+        _skippedMessages = new MetricCollector<long>(meterFactory, Route66Telemetry.MeterName, "route66.saga.skipped_messages");
     }
 
     public sealed record OrderPlaced(Guid OrderId, decimal Total) : IEvent;

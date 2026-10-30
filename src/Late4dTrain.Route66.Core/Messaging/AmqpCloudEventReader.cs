@@ -56,7 +56,9 @@ public static class AmqpCloudEventReader
             // A message without a correlation id starts its own conversation, as one sent outside a handler would.
             Read(CloudEventAttributes.CorrelationId) ?? id!,
             Read(CloudEventAttributes.CausationId),
-            data);
+            data,
+            Read(CloudEventAttributes.TraceParent),
+            Read(CloudEventAttributes.TraceState));
     }
 
     private static string? AsString(object? value)

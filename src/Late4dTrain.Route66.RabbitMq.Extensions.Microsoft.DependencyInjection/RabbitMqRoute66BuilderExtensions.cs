@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.RabbitMq;
 using Late4dTrain.Route66.Receiving;
@@ -35,7 +36,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     commandRoute.QueueName,
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer,
-                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqCommandTransport>()));
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqCommandTransport>(),
+                    serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
         foreach (var eventRoute in options.EventRoutes)
@@ -47,7 +49,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     eventRoute.RoutingKey,
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer,
-                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqEventTransport>()));
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqEventTransport>(),
+                    serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
         AddReceiveLoops(builder, options);
@@ -78,7 +81,8 @@ public static class RabbitMqRoute66BuilderExtensions
                 queue.Key,
                 maxConcurrentMessages,
                 new ReceivedMessageProcessor(serviceProvider.GetMessageTypesByName(messageTypes), serializer, serviceProvider.GetRequiredService<HandlerRunner>()),
-                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance));
+                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance,
+                serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RabbitMqReceiveHostedService>());

@@ -1,6 +1,7 @@
 namespace Late4dTrain.Route66.Messaging;
 
-// A message ready to send, described by the CloudEvents 1.0 context attributes and the CloudEvents Correlation extension.
+// A message ready to send, described by the CloudEvents 1.0 context attributes and the CloudEvents Correlation and
+// Distributed Tracing extensions.
 // Broker transports map it onto their own message properties; see CloudEventAttributes for the attribute names.
 public class MessageEnvelope
 {
@@ -14,7 +15,9 @@ public class MessageEnvelope
         string dataContentType,
         string correlationId,
         string? causationId,
-        ReadOnlyMemory<byte> data)
+        ReadOnlyMemory<byte> data,
+        string? traceParent = null,
+        string? traceState = null)
     {
         Id = id;
         Source = source;
@@ -24,6 +27,8 @@ public class MessageEnvelope
         CorrelationId = correlationId;
         CausationId = causationId;
         Data = data;
+        TraceParent = traceParent;
+        TraceState = traceState;
     }
 
     // Unique for every send, so consumers and broker duplicate detection can recognise a redelivery.
@@ -43,4 +48,9 @@ public class MessageEnvelope
     public string? CausationId { get; }
 
     public ReadOnlyMemory<byte> Data { get; }
+
+    // The W3C trace context of the span the message was sent from, so a receiver's spans join the same trace. Null when
+    // nothing was being traced.
+    public string? TraceParent { get; }
+    public string? TraceState { get; }
 }

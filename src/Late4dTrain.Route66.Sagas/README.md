@@ -267,6 +267,12 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 
 **Saga keys are logged, so don't use personal data, such as an email address, as a key.** Saga state and message contents are never logged. See [Logging](../../README.md#logging) for the event IDs (5000–5999).
 
+**Metrics:**
+- **Conflicts:** `route66.saga.conflicts` counts steps run again because another message changed the saga first.
+- **Skipped messages:** `route66.saga.skipped_messages` counts messages skipped as already handled, or because no saga was running for them.
+- **Attributes:** both carry the saga's name. Its key isn't an attribute: keys would make too many distinct values.
+- **Spans:** a saga step runs inside its message's `handle` span. See [Tracing and metrics](../../README.md#tracing-and-metrics).
+
 ## Errors
 
 | Situation | Thrown | Message |

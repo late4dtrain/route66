@@ -455,6 +455,88 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 
 Saga steps used to log under the saga's own class. They now log under `Sagas.SagaRunner`, with the saga's name in `SagaName`.
 
+## Tracing and metrics
+
+Route66 records traces and metrics with .NET's `ActivitySource` and `Meter`, following the OpenTelemetry [semantic conventions for messaging](https://opentelemetry.io/docs/specs/semconv/messaging/). OpenTelemetry, or anything else that listens to them, picks them up without an adapter:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource(Route66Telemetry.ActivitySourceName))
+    .WithMetrics(metrics => metrics.AddMeter(Route66Telemetry.MeterName));
+```
+
+Both names are `Late4dTrain.Route66`. Nothing is recorded unless something listens, so it costs next to nothing otherwise.
+
+### Spans
+
+| Span | Kind | Covers |
+|---|---|---|
+| `send {queue or topic}`, `schedule {queue or topic}` | Producer | A Service Bus send or schedule |
+| `publish {destination}` | Producer | A RabbitMQ publish, immediate or scheduled |
+| `process {destination}` | Consumer | A received message, from its arrival until it's settled |
+| `handle {message type}` | Internal | A message's handlers running, whether the message arrived in-process or from a broker |
+
+**Across the broker:**
+- **Carried in the message:** the send span's W3C trace context travels in the message as the CloudEvents `traceparent` and `tracestate` attributes; see [Message format](#message-format-cloudevents).
+- **Continued by the receiver:** the receiver's process span continues that trace, so one trace shows a message from its send to its handlers, across applications.
+- **Other senders:** this works for messages from other senders too, in any language, as long as they set those attributes.
+
+**Parent or link:**
+- **Default:** a process span that starts outside any other span is the child of the sender's span.
+- **Inside another span:** a process span that starts inside another span (for example when the Service Bus or RabbitMQ client library's own tracing is on) becomes that span's child instead, with a link to the sender's span. That's what the conventions recommend.
+
+**Handle spans** are children of the process span. For an in-process message, they're children of the span the message was sent from. For a scheduled in-process message, they're still children of the span it was scheduled from, even though they run later.
+
+**Destination names:**
+
+| Broker | Sending | Processing |
+|---|---|---|
+| Service Bus | The queue or topic | The queue or topic, with `messaging.destination.subscription.name` for a subscription |
+| RabbitMQ | `{exchange}:{routing key}`. A command, through the default exchange, is just its queue. | `{exchange}:{routing key}:{queue}`, leaving out empty parts, and the queue when it equals the routing key |
+
+**Attributes:**
+- **All messaging spans:**
+  - `messaging.system`: `servicebus` or `rabbitmq`;
+  - `messaging.operation.name`: `send`, `schedule`, `publish` or `process`;
+  - `messaging.operation.type` and `messaging.destination.name`;
+  - `messaging.message.id`: the CloudEvents `id`;
+  - `messaging.message.conversation_id`: the correlation ID;
+  - `cloudevents.event_id`, `cloudevents.event_source`, `cloudevents.event_type` and `cloudevents.event_spec_version`.
+- **Service Bus process spans:** `messaging.servicebus.message.delivery_count` and `messaging.servicebus.message.enqueued_time`.
+- **RabbitMQ spans:** `messaging.rabbitmq.destination.routing_key`, and on process spans `messaging.rabbitmq.message.delivery_tag`.
+- **Handle spans:** `route66.message.type`, `route66.message.kind` (`command`, `event` or `query`), `route66.message.id`, `route66.message.correlation_id` and `route66.message.causation_id`.
+
+**Failures:** a failed span gets status `Error`, an `exception` event and `error.type`:
+- **A handler or the broker threw:** the exception's type;
+- **The message can never be handled and was rejected or dead-lettered:** `route66.rejected`.
+
+**Message contents are never put in spans.** A span's status description and `exception` event carry an exception's message, which comes from your handler or the broker's client library.
+
+### Metrics
+
+| Instrument | Type | Unit | Attributes | Measures |
+|---|---|---|---|---|
+| `messaging.client.sent.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `error.type` | Messages handed to a broker: every send, publish and schedule |
+| `messaging.client.operation.duration` | Histogram | `s` | The same | How long each of those took |
+| `messaging.client.consumed.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `messaging.destination.subscription.name` | Messages received from a broker |
+| `messaging.process.duration` | Histogram | `s` | The same, and `error.type` | How long processing a received message took, until it was settled |
+| `route66.handler.duration` | Histogram | `s` | `route66.message.type`, `route66.message.kind`, `error.type` | How long a message's handlers took, in-process or received |
+| `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
+| `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled` or `not_running`) | Messages a saga skipped |
+
+- **Rejections and failures:** count `messaging.process.duration` measurements by `error.type`:
+  - `route66.rejected` counts messages rejected or dead-lettered;
+  - an exception type counts messages handed back to the broker to be delivered again.
+- **Buckets:** the histograms advise the bucket boundaries the conventions recommend, from 5 ms to 10 s.
+- **One meter per service provider:** where `AddMetrics()` registered an `IMeterFactory`, Route66 creates its meter through it, so separate service providers in one process keep their measurements apart. The Generic Host and ASP.NET Core call `AddMetrics()` for you.
+- **Saga keys aren't attributes:** they'd make too many distinct values.
+
+**Without dependency injection:** `HandlerRunner`, the transports and the receive loops take a `Route66Metrics`, defaulting to `Route66Metrics.Shared`.
+
+**Your own transport:** `MessageSendTelemetry.RecordAsync` and `MessageProcessTelemetry.Start` record the same spans and metrics the built-in transports do.
+
+**Stability:** OpenTelemetry's messaging conventions are still marked Development. If they rename something, Route66 will follow.
+
 ## Message format (CloudEvents)
 
 Broker transports send every message as a [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md) event in binary content mode: the body is the serialized message, and the event attributes travel as message properties. Consumers can read them with any CloudEvents library, in any language, without knowing Route66 or .NET type names.
@@ -469,12 +551,14 @@ Broker transports send every message as a [CloudEvents 1.0](https://github.com/c
 | `datacontenttype` | The serializer's `ContentType`, e.g. `application/json` | `ContentType` | `content_type` |
 | `correlationid` | The conversation's correlation ID; see [Correlation and causation](#correlation-and-causation) | `cloudEvents_correlationid` and `CorrelationId` | `cloudEvents_correlationid` and `correlation_id` |
 | `causationid` | The id of the message being handled when this one was sent; left out otherwise | `cloudEvents_causationid` | `cloudEvents_causationid` |
+| `traceparent` | The W3C trace context of the span that sent the message; left out when nothing was traced | `cloudEvents_traceparent` | `cloudEvents_traceparent` |
+| `tracestate` | Its W3C trace state, when there is one | `cloudEvents_tracestate` | `cloudEvents_tracestate` |
 
 - On Service Bus, the `cloudEvents_` names are application properties, as the CloudEvents [AMQP binding](https://github.com/cloudevents/spec/blob/main/cloudevents/bindings/amqp-protocol-binding.md) specifies. Setting `MessageId` too means [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) works on queues and topics that have it turned on.
 - RabbitMQ speaks AMQP 0-9-1, which has no CloudEvents binding, so it uses the same names as headers. RabbitMQ's own properties are set as well, for tools that read those.
 - `correlationid` and `causationid` come from the CloudEvents [Correlation extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/correlation.md).
 - When receiving, both prefixes the AMQP binding allows are read, `cloudEvents_` and `cloudEvents:`, so CloudEvents from other producers can be received too. A message without `correlationid` starts its own conversation.
-- Trace context isn't part of the envelope: the Service Bus and RabbitMQ client libraries already add W3C `traceparent` headers when tracing is enabled.
+- `traceparent` and `tracestate` come from the CloudEvents [Distributed Tracing extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/distributed-tracing.md). They let the receiver continue the sender's trace, whatever sent the message; see [Tracing and metrics](#tracing-and-metrics). The Service Bus and RabbitMQ client libraries add trace headers of their own when their tracing is on, and those are left alone.
 
 ### Naming message types
 
@@ -631,10 +715,15 @@ Late4dTrain.Route66.Core/
     AmqpCloudEventReader.cs     Reads a CloudEvent back from AMQP-style properties, with either binding prefix
   Handling/
     HandlerRunner.cs            Runs a message's handlers in a DI scope with a context; shared by in-process and receiving
+  Diagnostics/
+    Route66Telemetry.cs         The ActivitySource and Meter names to collect, both "Late4dTrain.Route66"
+    Route66Metrics.cs           The instruments, one set per service provider through IMeterFactory
+    MessageSendTelemetry.cs     A broker transport's producer span and send metrics
+    MessageProcessTelemetry.cs  A receive loop's consumer span, joining the sender's trace, and processing metrics
+    MessageHandlingTelemetry.cs The handle span, logging scope, handling logs and route66.handler.duration
   Logging/
     CoreLog.cs                  The core's log events (1000–1999), source-generated with [LoggerMessage]
     MessageLogScope.cs          The logging scope around a message's handlers: MessageType, MessageId, CorrelationId, CausationId
-    MessageHandlingLog.cs       Opens that scope and logs when the handlers start and finish
   Receiving/
     ReceivedMessageProcessor.cs Turns a received CloudEvent back into a message and runs its handlers
     ReceiveResult.cs            Handled, or rejected with a reason

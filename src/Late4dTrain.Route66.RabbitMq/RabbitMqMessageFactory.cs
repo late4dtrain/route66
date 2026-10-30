@@ -33,6 +33,16 @@ internal static class RabbitMqMessageFactory
             headers[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CausationId] = envelope.CausationId;
         }
 
+        if (envelope.TraceParent is not null)
+        {
+            headers[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.TraceParent] = envelope.TraceParent;
+        }
+
+        if (envelope.TraceState is { Length: > 0 })
+        {
+            headers[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.TraceState] = envelope.TraceState;
+        }
+
         if (deliverAt is not null)
         {
             // RabbitMQ expects this header as a long.

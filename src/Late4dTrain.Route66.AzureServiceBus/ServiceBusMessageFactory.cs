@@ -31,6 +31,16 @@ internal static class ServiceBusMessageFactory
             properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CausationId] = envelope.CausationId;
         }
 
+        if (envelope.TraceParent is not null)
+        {
+            properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.TraceParent] = envelope.TraceParent;
+        }
+
+        if (envelope.TraceState is { Length: > 0 })
+        {
+            properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.TraceState] = envelope.TraceState;
+        }
+
         return serviceBusMessage;
     }
 }

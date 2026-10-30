@@ -3,7 +3,7 @@ using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
-using Late4dTrain.Route66.Logging;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.Handling;
 
-// Runs the handlers for one message: in a new DI scope, inside the message's scope and logging scope, each handed a
+// Runs the handlers for one message: in a new DI scope, inside the message's scope, logging scope and span, each handed a
 // context. The in-process transports and messages received from brokers both go through here, so handlers behave the
 // same whichever way their message arrived.
 public class HandlerRunner
@@ -20,11 +20,13 @@ public class HandlerRunner
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger _logger;
+    private readonly Route66Metrics _metrics;
 
-    public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger = null)
+    public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger = null, Route66Metrics? metrics = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger ?? (ILogger)NullLogger.Instance;
+        _metrics = metrics ?? Route66Metrics.Shared;
     }
 
     public async Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken = default)
@@ -32,12 +34,21 @@ public class HandlerRunner
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         using var messageScope = MessageScope.BeginHandling(metadata);
-        using var log = new MessageHandlingLog(_logger, typeof(TCommand), metadata);
-        var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
-        var context = new MessageContext<TCommand>(command, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
+        using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TCommand), "command", metadata);
+        try
+        {
+            var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
+            var context = new MessageContext<TCommand>(command, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
 
-        await handler.HandleAsync(context, cancellationToken);
-        log.Handled();
+            await handler.HandleAsync(context, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            telemetry.Failed(exception);
+            throw;
+        }
+
+        telemetry.Handled();
     }
 
     // Every handler gets the same context: it is one message.
@@ -46,15 +57,22 @@ public class HandlerRunner
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         using var messageScope = MessageScope.BeginHandling(metadata);
-        using var log = new MessageHandlingLog(_logger, typeof(TEvent), metadata);
-        var context = new MessageContext<TEvent>(@event, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
-
-        foreach (var handler in scope.ServiceProvider.GetServices<IEventHandler<TEvent>>())
+        using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TEvent), "event", metadata);
+        try
         {
-            await handler.HandleAsync(context, cancellationToken);
+            var context = new MessageContext<TEvent>(@event, metadata, scope.ServiceProvider.GetRequiredService<IRouter>());
+            foreach (var handler in scope.ServiceProvider.GetServices<IEventHandler<TEvent>>())
+            {
+                await handler.HandleAsync(context, cancellationToken);
+            }
+        }
+        catch (Exception exception)
+        {
+            telemetry.Failed(exception);
+            throw;
         }
 
-        log.Handled();
+        telemetry.Handled();
     }
 
     public async Task<TResult> RunQueryHandlerAsync<TQuery, TResult>(TQuery query, MessageMetadata metadata, CancellationToken cancellationToken = default)
@@ -62,13 +80,22 @@ public class HandlerRunner
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         using var messageScope = MessageScope.BeginHandling(metadata);
-        using var log = new MessageHandlingLog(_logger, typeof(TQuery), metadata);
-        var handler = scope.ServiceProvider.GetRequiredService<IQueryHandler<TQuery, TResult>>();
-        var context = new QueryContext<TQuery>(query, metadata, scope.ServiceProvider.GetRequiredService<IQueryRouter>());
+        using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TQuery), "query", metadata);
+        TResult result;
+        try
+        {
+            var handler = scope.ServiceProvider.GetRequiredService<IQueryHandler<TQuery, TResult>>();
+            var context = new QueryContext<TQuery>(query, metadata, scope.ServiceProvider.GetRequiredService<IQueryRouter>());
 
-        var result = await handler.HandleAsync(context, cancellationToken);
-        log.Handled();
+            result = await handler.HandleAsync(context, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            telemetry.Failed(exception);
+            throw;
+        }
 
+        telemetry.Handled();
         return result;
     }
 

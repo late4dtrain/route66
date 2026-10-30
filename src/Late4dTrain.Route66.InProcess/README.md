@@ -123,6 +123,10 @@ See the [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) an
 
 See [Logging](../../README.md#logging) for the categories and the event IDs (2000–2999 for this package).
 
+## Tracing and metrics
+
+Each message's handlers run inside a `handle {message type}` span, which is a child of the span the message was sent from, and record `route66.handler.duration`. An event published from a command's handler is handled inside the command's span. See [Tracing and metrics](../../README.md#tracing-and-metrics).
+
 ## Errors
 
 | Situation | Thrown | Message |

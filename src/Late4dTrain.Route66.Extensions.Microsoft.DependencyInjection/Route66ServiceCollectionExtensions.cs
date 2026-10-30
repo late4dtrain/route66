@@ -1,9 +1,12 @@
 using System;
 using System.Linq;
+using System.Diagnostics.Metrics;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -36,9 +39,12 @@ public static class Route66ServiceCollectionExtensions
         routes = new Route66RouteRegistry();
         services.AddSingleton(routes);
         services.AddSingleton(_ => routes.BuildEnvelopeFactory());
+        // One set of instruments per service provider, from its IMeterFactory when AddMetrics() registered one.
+        services.TryAddSingleton(serviceProvider => new Route66Metrics(serviceProvider.GetService<IMeterFactory>()));
         services.AddSingleton(serviceProvider => new HandlerRunner(
             serviceProvider.GetRequiredService<IServiceScopeFactory>(),
-            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<HandlerRunner>()));
+            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<HandlerRunner>(),
+            serviceProvider.GetRequiredService<Route66Metrics>()));
         services.AddSingleton(serviceProvider => routes.BuildRouter(serviceProvider));
         services.AddSingleton<IRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

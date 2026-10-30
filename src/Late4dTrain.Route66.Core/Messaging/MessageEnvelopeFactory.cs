@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
@@ -40,6 +41,9 @@ public class MessageEnvelopeFactory
         var data = await serializer.SerializeAsync(message, cancellationToken);
         var metadata = MessageMetadata.ForNewMessage();
 
+        // The transport's send span when tracing is on, so the message carries the context it was created in.
+        var activity = Activity.Current is { IdFormat: ActivityIdFormat.W3C } current ? current : null;
+
         return new MessageEnvelope(
             metadata.MessageId,
             Source,
@@ -48,6 +52,8 @@ public class MessageEnvelopeFactory
             serializer.ContentType,
             metadata.CorrelationId,
             metadata.CausationId,
-            Encoding.UTF8.GetBytes(data));
+            Encoding.UTF8.GetBytes(data),
+            activity?.Id,
+            activity?.TraceStateString);
     }
 }

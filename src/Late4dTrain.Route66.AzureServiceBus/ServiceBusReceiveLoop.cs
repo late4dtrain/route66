@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Logging;
 
@@ -18,15 +19,23 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
     private readonly ServiceBusProcessor _processor;
     private readonly ReceivedMessageProcessor _messages;
     private readonly ILogger _logger;
+    private readonly Route66Metrics _metrics;
+    private readonly string _destinationName;
+    private readonly string? _subscriptionName;
 
-    public ServiceBusReceiveLoop(ServiceBusProcessor processor, ReceivedMessageProcessor messages, ILogger logger)
+    public ServiceBusReceiveLoop(ServiceBusProcessor processor, ReceivedMessageProcessor messages, ILogger logger, Route66Metrics? metrics = null)
     {
         _processor = processor;
         _messages = messages;
         _logger = logger;
+        _metrics = metrics ?? Route66Metrics.Shared;
+        (_destinationName, _subscriptionName) = ServiceBusTelemetry.SplitEntityPath(processor.EntityPath);
         _processor.ProcessMessageAsync += HandleAsync;
         _processor.ProcessErrorAsync += HandleErrorAsync;
     }
+
+    // "{queue}" or "{topic}/Subscriptions/{subscription}".
+    internal string EntityPath => _processor.EntityPath;
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -50,6 +59,9 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
     {
         var message = args.Message;
         var envelope = ServiceBusMessageReader.TryRead(message, out var unreadableReason);
+        using var telemetry = MessageProcessTelemetry.Start(_metrics, ServiceBusTelemetry.MessagingSystem, _destinationName, _subscriptionName, envelope);
+        telemetry.SetTag(ServiceBusTelemetry.DeliveryCountTag, message.DeliveryCount);
+        telemetry.SetTag(ServiceBusTelemetry.EnqueuedTimeTag, message.EnqueuedTime.ToUnixTimeSeconds());
 
         ReceiveResult result;
         try
@@ -60,6 +72,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            telemetry.Failed(exception);
             ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, _processor.EntityPath);
             await args.AbandonMessageAsync(message, cancellationToken: args.CancellationToken);
             return;
@@ -71,6 +84,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             return;
         }
 
+        telemetry.Rejected(result.RejectionReason!);
         ServiceBusLog.MessageDeadLettered(_logger, message.MessageId, _processor.EntityPath, result.RejectionReason);
         await args.DeadLetterMessageAsync(message, RejectedDeadLetterReason, result.RejectionReason, args.CancellationToken);
     }

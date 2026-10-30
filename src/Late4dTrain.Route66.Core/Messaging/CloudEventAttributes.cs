@@ -12,6 +12,10 @@ public static class CloudEventAttributes
     public const string CorrelationId = "correlationid";
     public const string CausationId = "causationid";
 
+    // The Distributed Tracing extension: the W3C trace context of the span that sent the message.
+    public const string TraceParent = "traceparent";
+    public const string TraceState = "tracestate";
+
     // The CloudEvents AMQP binding puts this in front of each attribute it carries as an application property.
     // The binding allows "cloudEvents:" too, but prefers "_" for JMS compatibility.
     public const string AmqpPrefix = "cloudEvents_";

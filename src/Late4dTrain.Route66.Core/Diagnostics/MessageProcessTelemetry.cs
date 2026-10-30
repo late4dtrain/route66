@@ -1,0 +1,125 @@
+using System.Diagnostics;
+using Late4dTrain.Route66.Messaging;
+
+namespace Late4dTrain.Route66.Diagnostics;
+
+// What a broker transport records for processing one received message, following the OpenTelemetry semantic conventions
+// for messaging: a consumer span named "process {destination}", the messaging.client.consumed.messages metric when the
+// message arrives and messaging.process.duration when processing ends. Dispose it once the message is settled.
+//
+// The span joins the sender's trace through the message's CloudEvents traceparent. Run outside any other span, it is the
+// sender's span's child. Run inside one, such as a span the broker's client library started, it is that span's child
+// instead, with a link to the sender's.
+public sealed class MessageProcessTelemetry : IDisposable
+{
+    // The error.type of a message rejected because it can never be handled.
+    public const string RejectedErrorType = "route66.rejected";
+
+    private readonly Route66Metrics _metrics;
+    private readonly TagList _tags;
+    private readonly Activity? _activity;
+    private readonly long _startedAt;
+    private string? _errorType;
+
+    private MessageProcessTelemetry(Route66Metrics metrics, TagList tags, Activity? activity)
+    {
+        _metrics = metrics;
+        _tags = tags;
+        _activity = activity;
+        _startedAt = Stopwatch.GetTimestamp();
+    }
+
+    // envelope is null when the message couldn't be read as a CloudEvent. subscriptionName is for brokers that have
+    // subscriptions, such as Service Bus topics.
+    public static MessageProcessTelemetry Start(
+        Route66Metrics metrics,
+        string messagingSystem,
+        string destinationName,
+        string? subscriptionName,
+        MessageEnvelope? envelope)
+    {
+        var tags = new TagList
+        {
+            { MessagingTags.System, messagingSystem },
+            { MessagingTags.OperationName, "process" },
+            { MessagingTags.OperationType, "process" },
+            { MessagingTags.DestinationName, destinationName }
+        };
+        if (subscriptionName is not null)
+        {
+            tags.Add(MessagingTags.SubscriptionName, subscriptionName);
+        }
+
+        metrics.ConsumedMessages.Add(1, tags);
+
+        return new MessageProcessTelemetry(metrics, tags, StartActivity(destinationName, tags, envelope));
+    }
+
+    // For the broker's own attributes, such as messaging.servicebus.message.delivery_count.
+    public void SetTag(string name, object? value)
+    {
+        _activity?.SetTag(name, value);
+    }
+
+    public void Rejected(string reason)
+    {
+        _errorType = RejectedErrorType;
+        _activity?.SetTag(MessagingTags.ErrorType, _errorType);
+        _activity?.SetStatus(ActivityStatusCode.Error, reason);
+    }
+
+    public void Failed(Exception exception)
+    {
+        _errorType = exception.GetType().FullName;
+        if (_activity is not null)
+        {
+            _activity.SetTag(MessagingTags.ErrorType, _errorType);
+            _activity.SetStatus(ActivityStatusCode.Error, exception.Message);
+            _activity.AddException(exception);
+        }
+    }
+
+    public void Dispose()
+    {
+        _activity?.Dispose();
+
+        var tags = _tags;
+        if (_errorType is not null)
+        {
+            tags.Add(MessagingTags.ErrorType, _errorType);
+        }
+
+        _metrics.ProcessDuration.Record(Durations.SecondsSince(_startedAt), tags);
+    }
+
+    private static Activity? StartActivity(string destinationName, TagList tags, MessageEnvelope? envelope)
+    {
+        var source = Route66Telemetry.ActivitySource;
+        if (!source.HasListeners())
+        {
+            return null;
+        }
+
+        var name = $"process {destinationName}";
+        var activityTags = new List<KeyValuePair<string, object?>>(tags);
+        if (envelope is not null)
+        {
+            activityTags.Add(new(MessagingTags.MessageId, envelope.Id));
+            activityTags.Add(new(MessagingTags.ConversationId, envelope.CorrelationId));
+            activityTags.Add(new(MessagingTags.CloudEventId, envelope.Id));
+            activityTags.Add(new(MessagingTags.CloudEventSource, envelope.Source));
+            activityTags.Add(new(MessagingTags.CloudEventType, envelope.Type));
+            activityTags.Add(new(MessagingTags.CloudEventSpecVersion, MessageEnvelope.SpecVersion));
+        }
+
+        if (envelope?.TraceParent is null
+            || !ActivityContext.TryParse(envelope.TraceParent, envelope.TraceState, isRemote: true, out var creationContext))
+        {
+            return source.StartActivity(name, ActivityKind.Consumer, default(ActivityContext), activityTags);
+        }
+
+        return Activity.Current is null
+            ? source.StartActivity(name, ActivityKind.Consumer, creationContext, activityTags)
+            : source.StartActivity(name, ActivityKind.Consumer, default(ActivityContext), activityTags, new[] { new ActivityLink(creationContext) });
+    }
+}

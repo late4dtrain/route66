@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
@@ -36,7 +37,8 @@ public static class ServiceBusRoute66BuilderExtensions
                         .CreateSender(options.ConnectionString, commandRoute.QueueName, commandRoute.CommandType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer,
-                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusCommandTransport>()));
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusCommandTransport>(),
+                    serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
         foreach (var eventRoute in options.EventRoutes)
@@ -47,7 +49,8 @@ public static class ServiceBusRoute66BuilderExtensions
                         .CreateSender(options.ConnectionString, eventRoute.TopicName, eventRoute.EventType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer,
-                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusEventTransport>()));
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusEventTransport>(),
+                    serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
         AddReceiveLoops(builder, options);
@@ -77,7 +80,8 @@ public static class ServiceBusRoute66BuilderExtensions
                 serviceProvider.GetRequiredService<ServiceBusClientCache>()
                     .CreateProcessor(options.ConnectionString, entity.Key.QueueOrTopicName, entity.Key.SubscriptionName, maxConcurrentMessages),
                 new ReceivedMessageProcessor(serviceProvider.GetMessageTypesByName(messageTypes), serializer, serviceProvider.GetRequiredService<HandlerRunner>()),
-                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance));
+                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance,
+                serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceBusReceiveHostedService>());

@@ -190,6 +190,8 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `cloudEvents_time` header | When it was sent, as an RFC 3339 string in UTC, with fractional seconds |
 | `cloudEvents_correlationid` header | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `cloudEvents_causationid` header | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
+| `cloudEvents_traceparent` header | The W3C trace context of the span that sent the message. Only present when something was traced. |
+| `cloudEvents_tracestate` header | Its W3C trace state, when there is one |
 | `x-opt-delivery-time` header | For a scheduled message, the delivery time in Unix milliseconds, as a long |
 
 ## Logging
@@ -204,6 +206,16 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (4000–4999 for this package).
 
 The logs of one send can arrive out of order. The broker can hand a message to a consumer before it confirms the message to the sender, so the receiver's "handling" log can come before the sender's "sent" log.
+
+## Tracing and metrics
+
+Sends, publishes and schedules are `publish {destination}` producer spans, and each received message is a `process {destination}` consumer span. The process span continues the sender's trace through the `cloudEvents_traceparent` header.
+
+Destinations follow the OpenTelemetry conventions for RabbitMQ:
+- **Sending:** a command is named after its queue (`publish make-dinner`), and an event after its exchange and routing key (`publish dinner-events:dinner.ready`).
+- **Processing:** the name adds the queue (`process dinner-events:dinner.ready:kitchen-dinner-events`), but a command's queue appears only once.
+
+The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `rabbitmq`. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
 ## Connections and lifetime
 
