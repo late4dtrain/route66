@@ -12,6 +12,8 @@ public abstract class SagaStateStoreContractFixture
 
     private readonly string _sagaKey = Guid.NewGuid().ToString();
     private readonly string _otherSagaKey = Guid.NewGuid().ToString();
+    private readonly string _longestName = ("Late4dTrain." + Guid.NewGuid().ToString("N")).PadRight(200, 'n');
+    private readonly string _longestKey = Guid.NewGuid().ToString("N").PadRight(250, 'k');
     private ISagaStateStore? _store;
     private StoredSagaState? _loaded;
     private StoredSagaState? _found;
@@ -76,6 +78,12 @@ public abstract class SagaStateStoreContractFixture
     public void WhenInsertingAFinishedSagaWithUnsentMessages()
     {
         _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(null, UnsentMessages, null)).GetAwaiter().GetResult();
+    }
+
+    // The longest the stores have to hold: SQL Server's columns are 200 and 250 characters, the narrowest of them.
+    public void WhenInsertingASagaWithTheLongestNameAndKeyEveryStoreHolds()
+    {
+        _returnedVersion = Store.InsertAsync(_longestName, _longestKey, new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
     }
 
     public void WhenInsertingTheSagaAgainWith(string state)
@@ -148,6 +156,15 @@ public abstract class SagaStateStoreContractFixture
         ShouldBeTheSameJson(_found!.State, state);
         _found.UnsentMessages.Should().BeNull();
         _found.Version.Should().NotBeNullOrEmpty();
+    }
+
+    public void ThenItShouldBeFoundByThatNameAndKey()
+    {
+        var found = Store.FindAsync(_longestName, _longestKey).GetAwaiter().GetResult();
+
+        found.Should().NotBeNull();
+        ShouldBeTheSameJson(found!.State, """{"Step":1}""");
+        found.Version.Should().Be(_returnedVersion);
     }
 
     public void ThenTheStoredStateShouldStillBe(string state)

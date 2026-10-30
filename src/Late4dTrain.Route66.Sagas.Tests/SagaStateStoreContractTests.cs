@@ -128,6 +128,18 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void InsertAsync_WithTheLongestNameAndKeyEveryStoreHolds_StoresThemWhole(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenAnEmptyStore())
+            .When(_ => fixture.WhenInsertingASagaWithTheLongestNameAndKeyEveryStoreHolds())
+            .Then(_ => fixture.ThenItShouldBeFoundByThatNameAndKey())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void InsertAsync_ReturnsTheVersionFindAsyncThenReports(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

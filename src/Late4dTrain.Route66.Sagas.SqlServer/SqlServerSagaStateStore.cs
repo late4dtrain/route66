@@ -67,6 +67,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
 
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
+        EnsureFitsTheColumns(sagaName, sagaKey);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version] FROM {_table} WHERE [SagaName] = @SagaName AND [SagaKey] = @SagaKey", sagaName, sagaKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -82,6 +83,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
 
     public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
     {
+        EnsureFitsTheColumns(sagaName, sagaKey);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
@@ -104,6 +106,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
 
     public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
     {
+        EnsureFitsTheColumns(sagaName, sagaKey);
         var expectedVersion = ParseVersion(sagaName, sagaKey, version);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
@@ -121,6 +124,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
 
     public async Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
     {
+        EnsureFitsTheColumns(sagaName, sagaKey);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
@@ -149,6 +153,21 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         }
 
         return sagas;
+    }
+
+    // SqlClient would silently cut a longer name or key to the column's size, so two sagas whose keys share their first
+    // 250 characters would be one row. The message gives lengths only: a key can be a business identifier.
+    private static void EnsureFitsTheColumns(string sagaName, string sagaKey)
+    {
+        if (sagaName.Length > SagaNameLength)
+        {
+            throw new InvalidOperationException($"The {sagaName} saga can't be stored in SQL Server: its name is {sagaName.Length} characters, but the SagaName column holds at most {SagaNameLength}.");
+        }
+
+        if (sagaKey.Length > SagaKeyLength)
+        {
+            throw new InvalidOperationException($"The {sagaName} saga can't be stored in SQL Server: its key is {sagaKey.Length} characters, but the SagaKey column holds at most {SagaKeyLength}.");
+        }
     }
 
     private async Task<SqlConnection> OpenAsync(CancellationToken cancellationToken)

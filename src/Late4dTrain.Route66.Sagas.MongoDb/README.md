@@ -50,9 +50,8 @@ From configuration instead: `sagas.UseMongoDbStore()`, without a connection stri
 |---|---|---|
 | State is stored as JSON text, not as a BSON document | No value changes on the way through BSON: decimals keep their precision | Nothing, but the state can't be queried field by field |
 | A saga document up to 16 MB, including the state and a step's unsent messages | MongoDB's document size limit | MongoDB rejects the write |
-| The resender's search scans the collection | See below | Slower searches in very large collections |
 
-**The resender's search is a collection scan today.** `EnsureCreated()` creates an index named `unsent` on `{ updatedAt: 1 }`, with the partial filter `{ unsentMessages: { $type: "string" } }`, but the resender looks for `{ unsentMessages: { $ne: null } }`. MongoDB only uses a partial index when the query's predicate is provably narrower than the filter, and `$ne: null` isn't, so the index is never chosen and the search scans every document. `explain()` on the query reports `COLLSCAN` with the index in place. It costs correctness nothing — the resender still finds what it should — but in a large collection it costs a scan every `UnsentMessageResendInterval`. Keep the collection to running sagas, and treat a large one as a signal that sagas aren't finishing.
+**The resender uses the index.** `EnsureCreated()` creates an index named `unsent` on `{ updatedAt: 1 }`, with the partial filter `{ unsentMessages: { $type: "string" } }`, and the resender's query includes that same condition: `{ unsentMessages: { $type: "string" }, updatedAt: { $lt: … } }`. MongoDB only uses a partial index for a query that includes the index's filter, which is why the condition is the same one rather than "not null". `explain()` reports `IXSCAN` on `unsent`, and a sweep reads only the documents with something to send. A query for `{ $ne: null }` would not use it, because MongoDB can't prove that narrower than the filter, and would scan the collection.
 
 Re-running `EnsureCreated()` is safe only while the index definition doesn't change: an existing index named `unsent` with different options makes `createIndexes` fail with `IndexOptionsConflict`. Drop the old index first.
 
@@ -69,7 +68,7 @@ No read or write concern is set, so the connection string's defaults apply. On a
 db.route66_sagas.find({_id: {sagaName: "checkout", sagaKey: "<key>"}})
 
 // Sagas whose messages haven't gone out.
-db.route66_sagas.find({unsentMessages: {$ne: null}}).sort({updatedAt: 1})
+db.route66_sagas.find({unsentMessages: {$type: "string"}}).sort({updatedAt: 1})
 
 // How many of each saga are running.
 db.route66_sagas.aggregate([{$group: {_id: "$_id.sagaName", running: {$sum: 1}}}])

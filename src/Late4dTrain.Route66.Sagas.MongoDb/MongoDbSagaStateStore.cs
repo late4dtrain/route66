@@ -47,7 +47,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposa
             new CreateIndexOptions<BsonDocument>
             {
                 Name = "unsent",
-                PartialFilterExpression = Builders<BsonDocument>.Filter.Type("unsentMessages", BsonType.String)
+                PartialFilterExpression = HasUnsentMessages
             });
         await _sagas.Indexes.CreateOneAsync(unsentIndex, cancellationToken: cancellationToken);
     }
@@ -122,9 +122,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposa
 
     public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
-        var filter = Builders<BsonDocument>.Filter.Ne("unsentMessages", BsonNull.Value)
-            & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
-        var sagas = await _sagas.Find(filter)
+        var sagas = await _sagas.Find(UnsentChangedBefore(changedBefore))
             .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
             .Limit(maxCount)
             .Project(Builders<BsonDocument>.Projection.Include("_id"))
@@ -136,6 +134,15 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposa
     public void Dispose()
     {
         _client.Dispose();
+    }
+
+    // Both the unsent index's partial filter and the resender's query use this one condition: MongoDB only uses a partial
+    // index for a query that implies the index's filter, and "not null" doesn't imply "a string".
+    internal static FilterDefinition<BsonDocument> HasUnsentMessages { get; } = Builders<BsonDocument>.Filter.Type("unsentMessages", BsonType.String);
+
+    internal static FilterDefinition<BsonDocument> UnsentChangedBefore(DateTimeOffset changedBefore)
+    {
+        return HasUnsentMessages & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
     }
 
     // Field order matters when MongoDB compares embedded documents, so the id is always built the same way.

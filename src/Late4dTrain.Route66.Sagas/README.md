@@ -250,7 +250,7 @@ Each store's guide covers its limits in detail. In short:
 | Store | Saga name | Saga key | State | Other |
 |---|---|---|---|---|
 | [In-memory](#registration) | Any | Any | Any | Lost when the application stops; not shared between instances |
-| [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md#limits) | 200 characters | 250 characters | 2 GB (`NVARCHAR(MAX)`) | Name and key limits keep the primary key within SQL Server's 900-byte limit |
+| [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md#limits) | 200 characters | 250 characters | 2 GB (`NVARCHAR(MAX)`) | Name and key limits keep the primary key within SQL Server's 900-byte limit; longer ones throw `InvalidOperationException` |
 | [PostgreSQL](../Late4dTrain.Route66.Sagas.PostgreSql/README.md#limits) | 200 characters | 250 characters | About 255 MB (`jsonb`) | `jsonb` reformats the JSON text; the values are unchanged |
 | [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md#limits) | Any | Any | 16 MB per document | State is stored as JSON text, so it can't be queried field by field |
 | [Azure Table Storage](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits) | About 1 KiB, escaped | About 1 KiB, escaped | 32,768 characters, and the same again for a step's unsent messages and for the handled message IDs | Larger states throw `InvalidOperationException` before anything is sent; names and keys are URI-escaped |
@@ -338,6 +338,7 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 | `EnsureCreated()` or `EnsureSagaStoreCreatedAsync()` for a store that doesn't implement `ISagaStoreSchema` | At startup | `InvalidOperationException`: `The saga store <Type> can't create its own schema: …` |
 | A message gives no saga key | When handling | `InvalidOperationException`: `A message for <Saga> gave no saga key.` |
 | An Azure Table store's state, unsent messages or handled IDs over 32,768 characters | When saving | `InvalidOperationException` |
+| A SQL Server store's saga name over 200 characters, or key over 250 | When loading or saving | `InvalidOperationException` |
 | `HandledMessageIdsToKeep` below 1 | During `AddRoute66` | `ArgumentOutOfRangeException` |
 | `Named("")`, or whitespace | During `AddRoute66` | `ArgumentException` |
 

@@ -58,12 +58,14 @@ The filtered index keeps the resender's search for unsent messages cheap: it onl
 
 | Limit | Why | If exceeded |
 |---|---|---|
-| Saga names up to 200 characters | Together with keys, the primary key stays within SQL Server's 900-byte limit for a clustered index | **Silently truncated** — see below |
-| Saga keys up to 250 characters | As above | **Silently truncated** — see below |
+| Saga names up to 200 characters | Together with keys, the primary key stays within SQL Server's 900-byte limit for a clustered index | `InvalidOperationException`, before any database call |
+| Saga keys up to 250 characters | As above | `InvalidOperationException`, before any database call |
 | State, unsent messages and handled IDs up to 2 GB each | `NVARCHAR(MAX)` | SQL Server rejects the write |
 | The resender compares against the database server's clock | `UpdatedAt` is set with `SYSUTCDATETIME()` | Clock differences up to `UnsentMessageResendInterval` only delay a resend |
 
-**Over-long names and keys are truncated, not rejected.** The parameters are sized to the columns, and SqlClient truncates a longer string to fit rather than failing. A saga key of 260 characters is stored as its first 250, and looked up by its first 250 — so two sagas whose keys differ only after 250 characters are one row, and the second one's step reads and overwrites the first one's state. Nothing is logged. If keys come from anywhere you don't control, hash or shorten them to fit before using them as saga keys.
+**Over-long names and keys are refused, not cut.** The columns are as wide as a clustered primary key allows, so they can't be made longer, and SqlClient would silently truncate a longer value to fit. That would make two sagas whose keys share their first 250 characters one row, the second one's step reading and overwriting the first one's state. So every operation checks the lengths first, and throws `InvalidOperationException` (`The checkout saga can't be stored in SQL Server: its key is 260 characters, but the SagaKey column holds at most 250.`) without connecting. The message gives the lengths and never the key, which may be a business identifier. Reading counts too: a lookup with an over-long key throws rather than returning nothing.
+
+The exception is thrown on every delivery of the message, so a broker eventually dead-letters it. If keys come from anywhere you don't control, shorten or hash them to fit before using them as saga keys.
 
 ## Consistency
 
