@@ -1,0 +1,153 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Azure;
+using Azure.Data.Tables;
+
+namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
+
+// Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
+// the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
+// keys. The entity's ETag is the version, so Azure itself rejects stale updates.
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema
+{
+    // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
+    // separate properties, so each has this limit.
+    public const int MaxStateLength = 32 * 1024;
+
+    private const int Conflict = 409;
+    private const int NotFound = 404;
+    private const int PreconditionFailed = 412;
+
+    private const string StateProperty = "State";
+    private const string UnsentMessagesProperty = "UnsentMessages";
+    private const string HandledMessageIdsProperty = "HandledMessageIds";
+
+    private readonly TableClient _table;
+
+    public AzureTableSagaStateStore(AzureTableSagaStoreOptions options)
+    {
+        _table = new TableClient(options.ConnectionString, options.TableName);
+    }
+
+    // Creates the table if it doesn't exist yet.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        await _table.CreateIfNotExistsAsync(cancellationToken);
+    }
+
+    public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
+    {
+        var saga = await _table.GetEntityIfExistsAsync<TableEntity>(Escape(sagaName), Escape(sagaKey), cancellationToken: cancellationToken);
+
+        return saga.HasValue && saga.Value is { } entity
+            ? new StoredSagaState(entity.GetString(StateProperty), entity.GetString(UnsentMessagesProperty), entity.GetString(HandledMessageIdsProperty), entity.ETag.ToString())
+            : null;
+    }
+
+    public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await _table.AddEntityAsync(Entity(sagaName, sagaKey, record), cancellationToken);
+            return response.Headers.ETag.ToString()!;
+        }
+        catch (RequestFailedException exception) when (exception.Status == Conflict)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+    }
+
+    public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await _table.UpdateEntityAsync(Entity(sagaName, sagaKey, record), new ETag(version), TableUpdateMode.Replace, cancellationToken);
+            return response.Headers.ETag.ToString()!;
+        }
+        catch (RequestFailedException exception) when (exception.Status is PreconditionFailed or NotFound)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+    }
+
+    public async Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
+    {
+        Response response;
+        try
+        {
+            response = await _table.DeleteEntityAsync(Escape(sagaName), Escape(sagaKey), new ETag(version), cancellationToken);
+        }
+        catch (RequestFailedException exception) when (exception.Status == PreconditionFailed)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+
+        // The client treats deleting a missing entity as success, but here it means another message deleted it first.
+        if (response.Status == NotFound)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+    }
+
+    // Scans every partition, using the entities' last-modified Timestamp. HasUnsentMessages is a separate flag because the
+    // table service can't filter on whether a property is set.
+    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        var sagas = new List<SagaIdentity>();
+        var query = _table.QueryAsync<TableEntity>(
+            TableClient.CreateQueryFilter($"HasUnsentMessages eq {true} and Timestamp lt {changedBefore}"),
+            select: new[] { "PartitionKey", "RowKey" },
+            cancellationToken: cancellationToken);
+
+        await foreach (var entity in query)
+        {
+            sagas.Add(new SagaIdentity(Uri.UnescapeDataString(entity.PartitionKey), Uri.UnescapeDataString(entity.RowKey)));
+            if (sagas.Count == maxCount)
+            {
+                break;
+            }
+        }
+
+        return sagas;
+    }
+
+    private static TableEntity Entity(string sagaName, string sagaKey, SagaRecord record)
+    {
+        EnsureFits(sagaName, "Its state", record.State);
+        EnsureFits(sagaName, "Its unsent messages", record.UnsentMessages);
+        EnsureFits(sagaName, "Its handled message IDs", record.HandledMessageIds);
+
+        var entity = new TableEntity(Escape(sagaName), Escape(sagaKey)) { ["HasUnsentMessages"] = record.UnsentMessages is not null };
+        if (record.State is not null)
+        {
+            entity[StateProperty] = record.State;
+        }
+
+        if (record.UnsentMessages is not null)
+        {
+            entity[UnsentMessagesProperty] = record.UnsentMessages;
+        }
+
+        if (record.HandledMessageIds is not null)
+        {
+            entity[HandledMessageIdsProperty] = record.HandledMessageIds;
+        }
+
+        return entity;
+    }
+
+    private static void EnsureFits(string sagaName, string what, string? json)
+    {
+        if (json is not null && json.Length > MaxStateLength)
+        {
+            throw new InvalidOperationException($"The {sagaName} saga can't be stored in Azure Table Storage. {what}: {json.Length} characters, but one property holds at most {MaxStateLength}.");
+        }
+    }
+
+    private static string Escape(string key)
+    {
+        return Uri.EscapeDataString(key);
+    }
+}

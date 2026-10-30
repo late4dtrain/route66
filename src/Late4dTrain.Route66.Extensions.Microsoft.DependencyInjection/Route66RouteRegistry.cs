@@ -1,0 +1,76 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Routing;
+
+namespace Late4dTrain.Route66.DependencyInjection;
+
+internal class Route66RouteRegistry
+{
+    private readonly Dictionary<Type, Func<IServiceProvider, ICommandTransport>> _commandRoutes = new();
+    private readonly Dictionary<Type, Func<IServiceProvider, IEventTransport>> _eventRoutes = new();
+    private readonly Dictionary<Type, Func<IServiceProvider, IQueryTransport>> _queryRoutes = new();
+
+    public Uri? Source { get; set; }
+    public string? MessageTypePrefix { get; set; }
+
+    public void AddCommandRoute(Type commandType, Func<IServiceProvider, ICommandTransport> transportFactory)
+    {
+        AddRoute(_commandRoutes, "command", commandType, transportFactory);
+    }
+
+    public void AddEventRoute(Type eventType, Func<IServiceProvider, IEventTransport> transportFactory)
+    {
+        AddRoute(_eventRoutes, "event", eventType, transportFactory);
+    }
+
+    public void AddQueryRoute(Type queryType, Func<IServiceProvider, IQueryTransport> transportFactory)
+    {
+        AddRoute(_queryRoutes, "query", queryType, transportFactory);
+    }
+
+    public Route66Router BuildRouter(IServiceProvider serviceProvider)
+    {
+        return new Route66Router(
+            CreateTransports(_commandRoutes, serviceProvider),
+            CreateTransports(_eventRoutes, serviceProvider),
+            CreateTransports(_queryRoutes, serviceProvider),
+            serviceProvider.GetService(typeof(TimeProvider)) as TimeProvider);
+    }
+
+    public MessageEnvelopeFactory BuildEnvelopeFactory()
+    {
+        return new MessageEnvelopeFactory(Source ?? DefaultSource(), new MessageTypeNames(MessageTypePrefix));
+    }
+
+    private static Uri DefaultSource()
+    {
+        var applicationName = Assembly.GetEntryAssembly()?.GetName().Name ?? AppDomain.CurrentDomain.FriendlyName;
+
+        return new Uri(Uri.EscapeDataString(applicationName), UriKind.Relative);
+    }
+
+    private static void AddRoute<TTransport>(
+        Dictionary<Type, Func<IServiceProvider, TTransport>> routes,
+        string messageKind,
+        Type messageType,
+        Func<IServiceProvider, TTransport> transportFactory)
+    {
+        if (routes.ContainsKey(messageType))
+        {
+            throw new InvalidOperationException($"Multiple routes registered for {messageKind} type {messageType.FullName}. Exactly one route is required.");
+        }
+
+        routes.Add(messageType, transportFactory);
+    }
+
+    private static IReadOnlyDictionary<Type, TTransport> CreateTransports<TTransport>(
+        Dictionary<Type, Func<IServiceProvider, TTransport>> routes,
+        IServiceProvider serviceProvider)
+    {
+        return routes.ToDictionary(route => route.Key, route => route.Value(serviceProvider));
+    }
+}

@@ -1,0 +1,32 @@
+<Project>
+
+    <PropertyGroup>
+        <Nullable>enable</Nullable>
+    </PropertyGroup>
+
+    <!-- Shared by the Late4dTrain.Route66.* libraries; test projects, test assets and samples choose their own target framework. -->
+    <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Late4dTrain.Route66.')) And !$(MSBuildProjectName.Contains('.Tests'))">
+        <TargetFramework>netstandard2.1</TargetFramework>
+        <LangVersion>10</LangVersion>
+    </PropertyGroup>
+
+    <!-- What every package says about itself; each library adds its Description and PackageTags. -->
+    <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Late4dTrain.Route66.')) And !$(MSBuildProjectName.Contains('.Tests'))">
+        <Authors>Late4dTrain</Authors>
+        <Company>Late4dTrain</Company>
+        <PackageProjectUrl>https://github.com/late4dtrain/route66</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/late4dtrain/route66.git</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <!-- Source Link: debuggers fetch the exact sources from GitHub, through the symbols package. -->
+        <PublishRepositoryUrl>true</PublishRepositoryUrl>
+        <EmbedUntrackedSources>true</EmbedUntrackedSources>
+        <IncludeSymbols>true</IncludeSymbols>
+        <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+        <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    </PropertyGroup>
+
+</Project>

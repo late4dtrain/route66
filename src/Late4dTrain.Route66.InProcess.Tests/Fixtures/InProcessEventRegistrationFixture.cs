@@ -85,6 +85,25 @@ public class InProcessEventRegistrationFixture
         _eventRouter = _serviceProvider.GetRequiredService<IEventRouter>();
     }
 
+    public void GivenDinnerCreatedHandlerIsAddedToTheContainerAfterAddRoute66()
+    {
+        _services = new ServiceCollection();
+
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.UseInProcess(inProcessOptions =>
+            {
+                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+            });
+        });
+
+        _services.AddSingleton<EventInvocationRecorder>();
+        _services.AddTransient<IEventHandler<DinnerCreated>, DinnerCreatedAuditHandler>();
+
+        _serviceProvider = _services.BuildServiceProvider();
+        _eventRouter = _serviceProvider.GetRequiredService<IEventRouter>();
+    }
+
     public void WhenPublishingDinnerCreatedEvent()
     {
         _dinnerCreated = new DinnerCreated(Guid.NewGuid());
@@ -138,15 +157,9 @@ public class InProcessEventRegistrationFixture
             .GetResult();
     }
 
-    public sealed record DinnerCreated(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerCreated(Guid DinnerId) : IEvent;
 
-    public sealed record DinnerCancelled(Guid DinnerId) : IEvent
-    {
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
-    }
+    public sealed record DinnerCancelled(Guid DinnerId) : IEvent;
 
     public sealed class EventInvocationRecorder
     {
@@ -169,9 +182,9 @@ public class InProcessEventRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task HandleAsync(DinnerCreated @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<DinnerCreated> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(nameof(DinnerCreatedAuditHandler), @event);
+            _recorder.Record(nameof(DinnerCreatedAuditHandler), context.Message);
             return Task.CompletedTask;
         }
     }
@@ -185,9 +198,9 @@ public class InProcessEventRegistrationFixture
             _recorder = recorder;
         }
 
-        public Task HandleAsync(DinnerCreated @event, CancellationToken cancellationToken = default)
+        public Task HandleAsync(IMessageContext<DinnerCreated> context, CancellationToken cancellationToken = default)
         {
-            _recorder.Record(nameof(DinnerCreatedProjectionHandler), @event);
+            _recorder.Record(nameof(DinnerCreatedProjectionHandler), context.Message);
             return Task.CompletedTask;
         }
     }

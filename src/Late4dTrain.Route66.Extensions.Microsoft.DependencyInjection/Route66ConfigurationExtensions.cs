@@ -1,0 +1,48 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Extensions.Configuration;
+
+namespace Late4dTrain.Route66.DependencyInjection;
+
+// For Route66 packages reading their settings and routes from configuration, so every package reports a missing or
+// misspelt setting the same way: by its full path, such as Route66:AzureServiceBus:Send:0:Queue.
+public static class Route66ConfigurationExtensions
+{
+    // Fails when the section has a setting that isn't one of knownKeys: a misspelt setting would otherwise be ignored.
+    public static void EnsureOnlyKnownSettings(this IConfiguration section, params string[] knownKeys)
+    {
+        var unknownPaths = section.GetChildren()
+            .Where(setting => !knownKeys.Contains(setting.Key, StringComparer.OrdinalIgnoreCase))
+            .Select(setting => setting.Path)
+            .ToList();
+
+        if (unknownPaths.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"{string.Join(", ", unknownPaths)} {(unknownPaths.Count == 1 ? "isn't a setting" : "aren't settings")} Route66 knows. The settings here are: {string.Join(", ", knownKeys)}.");
+        }
+    }
+
+    public static string GetRequiredSetting(this IConfiguration section, string key)
+    {
+        var value = section[key];
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new InvalidOperationException($"{section.PathOf(key)} is required.");
+        }
+
+        return value!;
+    }
+
+    // The entries of a list setting, such as Send:0, Send:1, …
+    public static IEnumerable<IConfigurationSection> GetEntries(this IConfiguration section, string key)
+    {
+        return section.GetSection(key).GetChildren();
+    }
+
+    public static string PathOf(this IConfiguration section, string key)
+    {
+        return section is IConfigurationSection configurationSection ? ConfigurationPath.Combine(configurationSection.Path, key) : key;
+    }
+}

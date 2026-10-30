@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <ItemGroup>
+      <ProjectReference Include="..\Route66.Demo.RabbitMq.Contracts\Route66.Demo.RabbitMq.Contracts.csproj" />
+      <ProjectReference Include="..\..\..\src\Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\..\..\src\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection.csproj" />
+    </ItemGroup>
+
+</Project>

@@ -1,0 +1,82 @@
+using System.Text;
+using FluentAssertions;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Sagas.SqlServer;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
+
+public class SagaConfigurationFixture
+{
+    private readonly ServiceCollection _services = new();
+    private IConfiguration? _configuration;
+    private ServiceProvider? _serviceProvider;
+    private SqlServerSagaStoreOptions? _storeOptions;
+    private Action? _action;
+
+    public void GivenAppSettings(string json)
+    {
+        _configuration = new ConfigurationBuilder()
+            .AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json)))
+            .Build()
+            .GetSection("Route66");
+    }
+
+    public void WhenSagasAreAddedWithTheSqlServerStoreFromConfiguration()
+    {
+        WhenAddingSagasWithTheSqlServerStoreFromConfiguration();
+        _action!();
+        _serviceProvider = _services.BuildServiceProvider();
+    }
+
+    public void WhenAddingSagasWithTheSqlServerStoreFromConfiguration()
+    {
+        _action = () => _services.AddRoute66(_configuration!, route66 => route66.UseSagas(sagas =>
+        {
+            sagas.UseSqlServerStore(storeOptions => _storeOptions = storeOptions);
+            sagas.Add<CheckoutSaga, CheckoutState>().StartsWith<OrderPlaced>(message => message.OrderId);
+        }));
+    }
+
+    public void ThenTheSagaSettingsShouldComeFromConfiguration()
+    {
+        _serviceProvider!.GetRequiredService<SagaSettings>().HandledMessageIdsToKeep.Should().Be(3);
+        _serviceProvider!.GetRequiredService<SagaUnsentMessageResender>().ResendAfter.Should().Be(TimeSpan.FromSeconds(5));
+    }
+
+    public void ThenTheStoreShouldBeBoundFromItsSection()
+    {
+        _storeOptions!.ConnectionString.Should().Be("Server=localhost;Database=route66;Integrated Security=true");
+        _storeOptions.Schema.Should().Be("sagas");
+        _storeOptions.TableName.Should().Be("Checkout");
+        _serviceProvider!.GetRequiredService<ISagaStateStore>().Should().BeOfType<SqlServerSagaStateStore>();
+    }
+
+    public void ThenItsTableShouldBeCreatedBeforeAnythingElseStarts()
+    {
+        _serviceProvider!.GetServices<IHostedService>().First().GetType().Name.Should().Be("SagaStoreSchemaHostedService");
+    }
+
+    public void ThenItShouldFailWith(string message)
+    {
+        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+    }
+
+    public sealed record OrderPlaced(Guid OrderId) : IEvent;
+
+    public sealed class CheckoutState
+    {
+        public decimal Total { get; set; }
+    }
+
+    public sealed class CheckoutSaga : ISagaHandler<CheckoutState, OrderPlaced>
+    {
+        public Task HandleAsync(ISagaContext<CheckoutState, OrderPlaced> context, CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+    }
+}

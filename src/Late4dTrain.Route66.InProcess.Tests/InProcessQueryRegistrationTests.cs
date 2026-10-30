@@ -28,6 +28,16 @@ public class InProcessQueryRegistrationTests
 
     [Theory]
     [AutoData]
+    public void QueryAsync_WhenHandlerReturnsNull_ReturnsNull(InProcessQueryRegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenFindDinnerHandlerFindsNoDinnerForInProcess())
+            .When(_ => fixture.WhenFindingDinner())
+            .Then(_ => fixture.ThenTheQueryShouldReturnNoDinner())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void RegisterHandlersFor_WhenMultipleQueryHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessQueryRegistrationFixture fixture)
     {
         this.Given(_ => fixture.GivenMultipleGetDinnerHandlersAreRegisteredForInProcess())

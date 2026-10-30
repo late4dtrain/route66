@@ -1,0 +1,58 @@
+using System.Diagnostics.Metrics;
+using System.Text.RegularExpressions;
+using FluentAssertions;
+using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Sagas;
+
+namespace Late4dTrain.Route66.Core.Tests.Fixtures;
+
+public class MetricInstrumentFixture
+{
+    private readonly List<(string Name, string Type, string? Unit)> _instruments = new();
+    private string _readme = string.Empty;
+
+    public void GivenEveryInstrumentOnRoute66sMeter()
+    {
+        var metrics = new Route66Metrics();
+
+        // The sagas' instruments are created on the same meter, by an internal type of the sagas package.
+        typeof(ISagaStateStore).Assembly.GetType("Late4dTrain.Route66.Sagas.SagaMetrics", throwOnError: true)!
+            .GetMethod("For")!
+            .Invoke(null, new object[] { metrics });
+
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, _) =>
+            {
+                if (instrument.Meter == metrics.Meter)
+                {
+                    _instruments.Add((instrument.Name, instrument.GetType().Name.Split('`')[0], instrument.Unit));
+                }
+            }
+        };
+        listener.Start();
+    }
+
+    public void GivenTheReadme()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !(File.Exists(Path.Combine(directory.FullName, "README.md")) && Directory.Exists(Path.Combine(directory.FullName, "src"))))
+        {
+            directory = directory.Parent;
+        }
+
+        _readme = File.ReadAllText(Path.Combine(directory!.FullName, "README.md"));
+    }
+
+    // Each instrument is a row "| `<name>` | <Counter or Histogram> | `<unit>` | …" in the README's Metrics table, and every
+    // such row is an instrument.
+    public void ThenTheReadmeShouldListExactlyTheseInstruments()
+    {
+        var documented = Regex.Matches(_readme, @"^\| `([a-z0-9_.]+)` \| (Counter|Histogram) \| `([^`]+)` \|", RegexOptions.Multiline)
+            .Select(row => (Name: row.Groups[1].Value, Type: row.Groups[2].Value, Unit: (string?)row.Groups[3].Value))
+            .ToList();
+
+        _instruments.Should().NotBeEmpty();
+        documented.Should().BeEquivalentTo(_instruments);
+    }
+}

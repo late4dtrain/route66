@@ -1,0 +1,247 @@
+using System.Text.Json.Nodes;
+using FluentAssertions;
+
+namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
+
+// Drives a store through the contract every saga store must keep. Each store's fixture only says how to create it.
+public abstract class SagaStateStoreContractFixture
+{
+    private const string SagaName = "Late4dTrain.Checkout";
+    private const string UnsentMessages = """[{"Kind":"event","MessageId":"m-1"}]""";
+    private const string HandledMessageIds = """["m-0","m-1"]""";
+
+    private readonly string _sagaKey = Guid.NewGuid().ToString();
+    private readonly string _otherSagaKey = Guid.NewGuid().ToString();
+    private readonly string _longestName = ("Late4dTrain." + Guid.NewGuid().ToString("N")).PadRight(200, 'n');
+    private readonly string _longestKey = Guid.NewGuid().ToString("N").PadRight(250, 'k');
+    private ISagaStateStore? _store;
+    private StoredSagaState? _loaded;
+    private StoredSagaState? _found;
+    private string? _returnedVersion;
+    private IReadOnlyList<SagaIdentity> _withUnsentMessages = Array.Empty<SagaIdentity>();
+    private Func<Task>? _action;
+
+    protected abstract ISagaStateStore CreateStore();
+
+    // Null when the store can be tested here; otherwise why not, e.g. which environment variable to set.
+    protected virtual string? Unavailable => null;
+
+    public void SkipUnlessTheStoreIsAvailable()
+    {
+        Skip.If(Unavailable is not null, Unavailable);
+    }
+
+    public void GivenAnEmptyStore()
+    {
+        _store = CreateStore();
+    }
+
+    public void GivenTheSagaIsStoredWith(string state)
+    {
+        GivenAnEmptyStore();
+        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null)).GetAwaiter().GetResult();
+        _loaded = Find(_sagaKey);
+    }
+
+    public void GivenOneSagaWithUnsentMessagesAndOneWithout()
+    {
+        GivenAnEmptyStore();
+        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", UnsentMessages, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(SagaName, _otherSagaKey, new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
+    }
+
+    public void WhenFindingTheSaga()
+    {
+        AndFindingTheSaga();
+    }
+
+    public void AndFindingTheSaga()
+    {
+        _found = Find(_sagaKey);
+    }
+
+    public void WhenFindingAnotherSagaWithTheSameKey()
+    {
+        _found = Store.FindAsync("Late4dTrain.Refund", _sagaKey).GetAwaiter().GetResult();
+    }
+
+    public void WhenInsertingTheSagaWith(string state)
+    {
+        _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null)).GetAwaiter().GetResult();
+    }
+
+    public void WhenUpdatingTheLoadedSagaWithAllThreeParts()
+    {
+        Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":2}""", UnsentMessages, HandledMessageIds), _loaded!.Version).GetAwaiter().GetResult();
+    }
+
+    public void WhenInsertingAFinishedSagaWithUnsentMessages()
+    {
+        _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(null, UnsentMessages, null)).GetAwaiter().GetResult();
+    }
+
+    // The longest the stores have to hold: SQL Server's columns are 200 and 250 characters, the narrowest of them.
+    public void WhenInsertingASagaWithTheLongestNameAndKeyEveryStoreHolds()
+    {
+        _returnedVersion = Store.InsertAsync(_longestName, _longestKey, new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
+    }
+
+    public void WhenInsertingTheSagaAgainWith(string state)
+    {
+        var store = Store;
+        _action = () => store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null));
+    }
+
+    public void WhenUpdatingTheLoadedSagaTo(string state)
+    {
+        _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), _loaded!.Version).GetAwaiter().GetResult();
+    }
+
+    public void AndUpdatingItAgainWithTheVersionTheUpdateReturned(string state)
+    {
+        _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), _returnedVersion!).GetAwaiter().GetResult();
+    }
+
+    public void WhenAnotherMessageUpdatesItFirstTo(string state)
+    {
+        var current = Find(_sagaKey)!;
+        Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), current.Version).GetAwaiter().GetResult();
+    }
+
+    public void WhenAnotherMessageDeletesItFirst()
+    {
+        var current = Find(_sagaKey)!;
+        Store.DeleteAsync(SagaName, _sagaKey, current.Version).GetAwaiter().GetResult();
+    }
+
+    public void AndUpdatingTheSagaLoadedEarlierTo(string state)
+    {
+        var store = Store;
+        var loaded = _loaded!;
+        _action = () => store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), loaded.Version);
+    }
+
+    public void WhenDeletingTheLoadedSaga()
+    {
+        Store.DeleteAsync(SagaName, _sagaKey, _loaded!.Version).GetAwaiter().GetResult();
+    }
+
+    public void AndDeletingTheSagaLoadedEarlier()
+    {
+        var store = Store;
+        var loaded = _loaded!;
+        _action = () => store.DeleteAsync(SagaName, _sagaKey, loaded.Version);
+    }
+
+    // Stores keep their own clocks, so the cut-off is set well away from now in either direction.
+    public void WhenLookingForUnsentMessagesChangedBeforeAMinuteFromNow()
+    {
+        _withUnsentMessages = Store.FindWithUnsentMessagesAsync(DateTimeOffset.UtcNow.AddMinutes(1), 1000).GetAwaiter().GetResult();
+    }
+
+    public void WhenLookingForUnsentMessagesChangedBeforeAnHourAgo()
+    {
+        _withUnsentMessages = Store.FindWithUnsentMessagesAsync(DateTimeOffset.UtcNow.AddHours(-1), 1000).GetAwaiter().GetResult();
+    }
+
+    public void ThenNothingShouldBeFound()
+    {
+        _found.Should().BeNull();
+    }
+
+    public void ThenTheStoredStateShouldBe(string state)
+    {
+        _found.Should().NotBeNull();
+
+        ShouldBeTheSameJson(_found!.State, state);
+        _found.UnsentMessages.Should().BeNull();
+        _found.Version.Should().NotBeNullOrEmpty();
+    }
+
+    public void ThenItShouldBeFoundByThatNameAndKey()
+    {
+        var found = Store.FindAsync(_longestName, _longestKey).GetAwaiter().GetResult();
+
+        found.Should().NotBeNull();
+        ShouldBeTheSameJson(found!.State, """{"Step":1}""");
+        found.Version.Should().Be(_returnedVersion);
+    }
+
+    public void ThenTheStoredStateShouldStillBe(string state)
+    {
+        ShouldBeTheSameJson(Find(_sagaKey)!.State, state);
+    }
+
+    public void ThenTheVersionShouldHaveChanged()
+    {
+        Find(_sagaKey)!.Version.Should().NotBe(_loaded!.Version);
+    }
+
+    public void ThenTheReturnedVersionShouldBeTheStoredOne()
+    {
+        _returnedVersion.Should().NotBeNullOrEmpty();
+        Find(_sagaKey)!.Version.Should().Be(_returnedVersion);
+    }
+
+    public void ThenTheStoredRecordShouldHaveNoStateAndTheUnsentMessages()
+    {
+        var found = Find(_sagaKey);
+
+        found.Should().NotBeNull();
+        found!.State.Should().BeNull();
+        ShouldBeTheSameJson(found.UnsentMessages, UnsentMessages);
+    }
+
+    public void ThenAllThreePartsShouldReadBack()
+    {
+        var found = Find(_sagaKey);
+
+        found.Should().NotBeNull();
+        ShouldBeTheSameJson(found!.State, """{"Step":2}""");
+        ShouldBeTheSameJson(found.UnsentMessages, UnsentMessages);
+        ShouldBeTheSameJson(found.HandledMessageIds, HandledMessageIds);
+    }
+
+    public void ThenOnlyTheSagaWithUnsentMessagesShouldBeFound()
+    {
+        _withUnsentMessages.Should().Contain(saga => saga.SagaName == SagaName && saga.SagaKey == _sagaKey);
+        _withUnsentMessages.Should().NotContain(saga => saga.SagaKey == _otherSagaKey);
+    }
+
+    public void ThenNeitherSagaShouldBeFound()
+    {
+        _withUnsentMessages.Should().NotContain(saga => saga.SagaKey == _sagaKey || saga.SagaKey == _otherSagaKey);
+    }
+
+    public void ThenItShouldFailWithAConflict()
+    {
+        _action.Should().NotBeNull();
+
+        _action!.Should().ThrowAsync<SagaConflictException>()
+            .Where(exception => exception.SagaName == SagaName && exception.SagaKey == _sagaKey)
+            .GetAwaiter()
+            .GetResult();
+    }
+
+    private ISagaStateStore Store => _store!;
+
+    private StoredSagaState? Find(string sagaKey)
+    {
+        return Store.FindAsync(SagaName, sagaKey).GetAwaiter().GetResult();
+    }
+
+    // A store may reformat the JSON (PostgreSQL's jsonb does), as long as the values come back the same.
+    private static void ShouldBeTheSameJson(string? actual, string expected)
+    {
+        actual.Should().NotBeNull();
+        JsonNode.DeepEquals(JsonNode.Parse(actual!), JsonNode.Parse(expected)).Should().BeTrue($"\"{actual}\" should hold the same JSON as \"{expected}\"");
+    }
+}
+
+public class InMemorySagaStateStoreFixture : SagaStateStoreContractFixture
+{
+    protected override ISagaStateStore CreateStore()
+    {
+        return new InMemorySagaStateStore();
+    }
+}

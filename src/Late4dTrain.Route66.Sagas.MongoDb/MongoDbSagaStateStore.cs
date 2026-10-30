@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MongoDB.Bson;
+using MongoDB.Driver;
+
+namespace Late4dTrain.Route66.Sagas.MongoDb;
+
+// Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
+// message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
+// so no value changes on the way through BSON; every update and delete checks a version counter.
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposable
+{
+    // MongoDB's error code when a collection that already exists is created.
+    private const int NamespaceExists = 48;
+
+    private readonly MongoClient _client;
+    private readonly IMongoDatabase _database;
+    private readonly string _collectionName;
+    private readonly IMongoCollection<BsonDocument> _sagas;
+
+    public MongoDbSagaStateStore(MongoDbSagaStoreOptions options)
+    {
+        _client = new MongoClient(options.ConnectionString);
+        _database = _client.GetDatabase(options.DatabaseName);
+        _collectionName = options.CollectionName;
+        _sagas = _database.GetCollection<BsonDocument>(options.CollectionName);
+    }
+
+    // Creates the collection if it doesn't exist, and the partial index on updatedAt that keeps the resender's search for
+    // unsent messages cheap: it only holds the rare documents with something to send.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _database.CreateCollectionAsync(_collectionName, cancellationToken: cancellationToken);
+        }
+        catch (MongoCommandException exception) when (exception.Code == NamespaceExists)
+        {
+        }
+
+        var unsentIndex = new CreateIndexModel<BsonDocument>(
+            Builders<BsonDocument>.IndexKeys.Ascending("updatedAt"),
+            new CreateIndexOptions<BsonDocument>
+            {
+                Name = "unsent",
+                PartialFilterExpression = HasUnsentMessages
+            });
+        await _sagas.Indexes.CreateOneAsync(unsentIndex, cancellationToken: cancellationToken);
+    }
+
+    public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
+    {
+        var saga = await _sagas.Find(ById(sagaName, sagaKey)).FirstOrDefaultAsync(cancellationToken);
+
+        return saga is null
+            ? null
+            : new StoredSagaState(
+                StringOrNull(saga, "state"),
+                StringOrNull(saga, "unsentMessages"),
+                StringOrNull(saga, "handledMessageIds"),
+                VersionText(saga["version"].ToInt64()));
+    }
+
+    public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var saga = new BsonDocument
+        {
+            ["_id"] = Id(sagaName, sagaKey),
+            ["state"] = (BsonValue?)record.State ?? BsonNull.Value,
+            ["unsentMessages"] = (BsonValue?)record.UnsentMessages ?? BsonNull.Value,
+            ["handledMessageIds"] = (BsonValue?)record.HandledMessageIds ?? BsonNull.Value,
+            ["version"] = 1L,
+            ["createdAt"] = now,
+            ["updatedAt"] = now
+        };
+
+        try
+        {
+            await _sagas.InsertOneAsync(saga, cancellationToken: cancellationToken);
+        }
+        catch (MongoWriteException exception) when (exception.WriteError?.Category == ServerErrorCategory.DuplicateKey)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+
+        return VersionText(1);
+    }
+
+    public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
+    {
+        var expectedVersion = ParseVersion(sagaName, sagaKey, version);
+        var update = Builders<BsonDocument>.Update
+            .Set("state", (BsonValue?)record.State ?? BsonNull.Value)
+            .Set("unsentMessages", (BsonValue?)record.UnsentMessages ?? BsonNull.Value)
+            .Set("handledMessageIds", (BsonValue?)record.HandledMessageIds ?? BsonNull.Value)
+            .Inc("version", 1L)
+            .Set("updatedAt", DateTime.UtcNow);
+        var result = await _sagas.UpdateOneAsync(ByIdAndVersion(sagaName, sagaKey, expectedVersion), update, cancellationToken: cancellationToken);
+
+        if (result.MatchedCount == 0)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+
+        return VersionText(expectedVersion + 1);
+    }
+
+    public async Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
+    {
+        var result = await _sagas.DeleteOneAsync(ByIdAndVersion(sagaName, sagaKey, ParseVersion(sagaName, sagaKey, version)), cancellationToken);
+
+        if (result.DeletedCount == 0)
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+    }
+
+    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    {
+        var sagas = await _sagas.Find(UnsentChangedBefore(changedBefore))
+            .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
+            .Limit(maxCount)
+            .Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .ToListAsync(cancellationToken);
+
+        return sagas.Select(saga => new SagaIdentity(saga["_id"]["sagaName"].AsString, saga["_id"]["sagaKey"].AsString)).ToList();
+    }
+
+    public void Dispose()
+    {
+        _client.Dispose();
+    }
+
+    // Both the unsent index's partial filter and the resender's query use this one condition: MongoDB only uses a partial
+    // index for a query that implies the index's filter, and "not null" doesn't imply "a string".
+    internal static FilterDefinition<BsonDocument> HasUnsentMessages { get; } = Builders<BsonDocument>.Filter.Type("unsentMessages", BsonType.String);
+
+    internal static FilterDefinition<BsonDocument> UnsentChangedBefore(DateTimeOffset changedBefore)
+    {
+        return HasUnsentMessages & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
+    }
+
+    // Field order matters when MongoDB compares embedded documents, so the id is always built the same way.
+    private static BsonDocument Id(string sagaName, string sagaKey)
+    {
+        return new BsonDocument { ["sagaName"] = sagaName, ["sagaKey"] = sagaKey };
+    }
+
+    private static FilterDefinition<BsonDocument> ById(string sagaName, string sagaKey)
+    {
+        return Builders<BsonDocument>.Filter.Eq("_id", Id(sagaName, sagaKey));
+    }
+
+    private static FilterDefinition<BsonDocument> ByIdAndVersion(string sagaName, string sagaKey, long version)
+    {
+        return ById(sagaName, sagaKey) & Builders<BsonDocument>.Filter.Eq("version", version);
+    }
+
+    // A version this store didn't hand out can't match any document.
+    private static long ParseVersion(string sagaName, string sagaKey, string version)
+    {
+        return long.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new SagaConflictException(sagaName, sagaKey);
+    }
+
+    private static string? StringOrNull(BsonDocument saga, string field)
+    {
+        return saga.TryGetValue(field, out var value) && !value.IsBsonNull ? value.AsString : null;
+    }
+
+    private static string VersionText(long version)
+    {
+        return version.ToString(CultureInfo.InvariantCulture);
+    }
+}

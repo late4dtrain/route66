@@ -1,0 +1,17 @@
+{
+  "profiles": {
+    "Kitchen": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DOTNET_ENVIRONMENT": "Development"
+      }
+    },
+    "appsettings": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DOTNET_ENVIRONMENT": "Development",
+        "Route66Setup": "appsettings"
+      }
+    }
+  }
+}

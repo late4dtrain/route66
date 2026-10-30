@@ -1,6 +1,5 @@
 namespace Late4dTrain.Route66.Abstractions.Messages;
 
-public interface IQuery<TResult>
+public interface IQuery<TResult> : IMessage
 {
-    Guid CorrelationId { get; set; }
 }

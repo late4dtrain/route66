@@ -1,6 +1,9 @@
+using Late4dTrain.Route66.Abstractions.Messages;
+
 namespace Late4dTrain.Route66.Abstractions.Handlers;
 
-public interface ICommandHandler<in TCommand, TResult>
+public interface ICommandHandler<in TCommand>
+    where TCommand : ICommand
 {
-    Task<TResult> HandleAsync(TCommand command, CancellationToken cancellationToken = default);
-} 
+    Task HandleAsync(IMessageContext<TCommand> context, CancellationToken cancellationToken = default);
+}

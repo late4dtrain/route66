@@ -1,20 +1,29 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Released with the other "servicebus" packages, by a tag servicebus/v<version>; see Releasing in the README. -->
     <PropertyGroup>
-        <TargetFramework>netstandard2.1</TargetFramework>
-        <Nullable>enable</Nullable>
+        <Route66Component>servicebus</Route66Component>
+        <Description>UseAzureServiceBus for AddRoute66: routes, receiving and EnsureCreated for Azure Service Bus, in code or from configuration.</Description>
+        <PackageTags>route66;messaging;azure;servicebus;dependency-injection</PackageTags>
+    </PropertyGroup>
+
+    <PropertyGroup>
         <RootNamespace>Late4dTrain.Route66.DependencyInjection</RootNamespace>
-        <LangVersion>10</LangVersion>
     </PropertyGroup>
 
     <ItemGroup>
       <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
-      <PackageReference Include="Microsoft.Extensions.Options" Version="8.0.2" />
+      <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.AzureServiceBus\Late4dTrain.Route66.AzureServiceBus.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Tests" />
     </ItemGroup>
 
 </Project>

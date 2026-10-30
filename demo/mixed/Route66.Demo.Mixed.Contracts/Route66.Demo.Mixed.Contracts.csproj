@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- The messages that cross a broker: between the API and the kitchen over Service Bus, and between the API and the
+         bar over RabbitMQ. -->
+    <ItemGroup>
+      <ProjectReference Include="..\..\..\src\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+    </ItemGroup>
+
+</Project>

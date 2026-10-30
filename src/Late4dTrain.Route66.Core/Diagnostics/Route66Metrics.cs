@@ -1,0 +1,53 @@
+using System.Diagnostics.Metrics;
+
+namespace Late4dTrain.Route66.Diagnostics;
+
+// The instruments Route66 records into. With dependency injection there is one per service provider, created through its
+// IMeterFactory when AddMetrics() has registered one, so separate providers keep their measurements apart. Code without
+// dependency injection uses Shared.
+public sealed class Route66Metrics
+{
+    // OpenTelemetry's advice for messaging durations, in seconds.
+    private static readonly IReadOnlyList<double> DurationBucketBoundaries =
+        new[] { 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10 };
+
+    public Route66Metrics(IMeterFactory? meterFactory = null)
+    {
+        Meter = meterFactory?.Create(new MeterOptions(Route66Telemetry.MeterName) { Version = Route66Telemetry.Version })
+            ?? new Meter(Route66Telemetry.MeterName, Route66Telemetry.Version);
+
+        SentMessages = Meter.CreateCounter<long>(
+            "messaging.client.sent.messages", "{message}", "Number of messages producer attempted to send to the broker.");
+        OperationDuration = CreateDurationHistogram(
+            "messaging.client.operation.duration", "Duration of messaging operation initiated by a producer or consumer client.");
+        ConsumedMessages = Meter.CreateCounter<long>(
+            "messaging.client.consumed.messages", "{message}", "Number of messages that were delivered to the application.");
+        ProcessDuration = CreateDurationHistogram(
+            "messaging.process.duration", "Duration of processing operation.");
+        HandlerDuration = CreateDurationHistogram(
+            "route66.handler.duration", "How long a message's handlers took, whichever transport it came by.");
+        SkippedMessages = Meter.CreateCounter<long>(
+            "route66.skipped_messages", "{message}", "Received messages skipped because this application had already handled them.");
+        QueryDuration = CreateDurationHistogram(
+            "route66.query.duration", "How long a query sent over a broker took to be answered, from sending it to reading its answer.");
+    }
+
+    public static Route66Metrics Shared { get; } = new();
+
+    // Other Route66 packages create their own instruments on this meter, so they share its name and lifetime.
+    public Meter Meter { get; }
+
+    internal Counter<long> SentMessages { get; }
+    internal Histogram<double> OperationDuration { get; }
+    internal Counter<long> ConsumedMessages { get; }
+    internal Histogram<double> ProcessDuration { get; }
+    internal Histogram<double> HandlerDuration { get; }
+    internal Counter<long> SkippedMessages { get; }
+    internal Histogram<double> QueryDuration { get; }
+
+    private Histogram<double> CreateDurationHistogram(string name, string description)
+    {
+        return Meter.CreateHistogram(name, "s", description, tags: null,
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBucketBoundaries });
+    }
+}

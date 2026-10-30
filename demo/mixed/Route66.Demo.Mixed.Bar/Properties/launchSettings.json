@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Bar": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DOTNET_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}
