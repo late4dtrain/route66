@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
+using Late4dTrain.Route66.Querying;
+using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -12,10 +14,19 @@ public class Route66AzureServiceBusOptions
     public IMessageSerializer Serializer { get; set; } = new SystemTextJsonMessageSerializer();
     internal List<ServiceBusCommandRoute> CommandRoutes { get; } = new();
     internal List<ServiceBusEventRoute> EventRoutes { get; } = new();
+    internal List<ServiceBusQueryRoute> QueryRoutes { get; } = new();
     internal List<ServiceBusReceiveRoute> ReceiveRoutes { get; } = new();
 
     // How many received messages each queue or subscription handles at once.
     public int MaxConcurrentMessages { get; set; } = 1;
+
+    // The session-enabled queue the answers to this application's queries come back to; each instance of the application
+    // receives its own session of it. Required with Query routes. EnsureCreated() creates it with sessions.
+    public string? AnswerQueue { get; set; }
+
+    // How long QueryAsync waits for the answer to a query sent over this namespace before it throws
+    // QueryTimeoutException. It is the query's time to live too, so it isn't answered after nobody is waiting.
+    public TimeSpan QueryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     public ServiceBusCommandRouteBuilder Send<TCommand>() where TCommand : ICommand
     {
@@ -27,14 +38,19 @@ public class Route66AzureServiceBusOptions
         return new ServiceBusEventRouteBuilder(typeof(TEvent), this);
     }
 
+    // Sends the query to the queue of the application that answers it, and waits for the answer on AnswerQueue.
+    public ServiceBusQueryRouteBuilder Query<TQuery>() where TQuery : IMessage
+    {
+        QueryTypes.GetResultType(typeof(TQuery), $"Query<{typeof(TQuery).Name}>()");
+
+        return new ServiceBusQueryRouteBuilder(typeof(TQuery), this);
+    }
+
     // Handles TMessage when it arrives on a queue or subscription: a command with its one handler, an event with all of
-    // its handlers. Queries can't be received.
+    // its handlers, and a query, from a queue, with its one handler, whose answer goes back to the application that asked.
     public ServiceBusReceiveRouteBuilder Receive<TMessage>() where TMessage : IMessage
     {
-        if (!typeof(ICommand).IsAssignableFrom(typeof(TMessage)) && !typeof(IEvent).IsAssignableFrom(typeof(TMessage)))
-        {
-            throw new InvalidOperationException($"Only commands and events can be received; {typeof(TMessage).FullName} is neither.");
-        }
+        ReceivableMessages.EnsureReceivable(typeof(TMessage));
 
         return new ServiceBusReceiveRouteBuilder(typeof(TMessage), this);
     }

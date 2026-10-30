@@ -4,6 +4,8 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,14 +47,15 @@ public static class ServiceBusRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second namespace, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, AnswerQueue, QueryTimeout and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType and Topic;
+    // - Query: entries of MessageType and Queue;
     // - Receive: entries of MessageType, and Queue, or Topic and Subscription.
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, IConfiguration section, Action<Route66AzureServiceBusOptions>? configureOptions = null)
     {
-        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "EnsureCreated", "Send", "Publish", "Receive");
+        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "AnswerQueue", "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66AzureServiceBusOptions
         {
             ConnectionString = section.GetRequiredSetting("ConnectionString")
@@ -61,6 +64,16 @@ public static class ServiceBusRoute66BuilderExtensions
         if (section.GetValue<int?>("MaxConcurrentMessages") is { } maxConcurrentMessages)
         {
             options.MaxConcurrentMessages = maxConcurrentMessages;
+        }
+
+        if (section["AnswerQueue"] is { Length: > 0 } answerQueue)
+        {
+            options.AnswerQueue = answerQueue;
+        }
+
+        if (section.GetValue<TimeSpan?>("QueryTimeout") is { } queryTimeout)
+        {
+            options.QueryTimeout = queryTimeout;
         }
 
         configureOptions?.Invoke(options);
@@ -97,18 +110,39 @@ public static class ServiceBusRoute66BuilderExtensions
             options.EventRoutes.Add(new ServiceBusEventRoute(eventType, route.GetRequiredSetting("Topic")));
         }
 
+        foreach (var route in section.GetEntries("Query"))
+        {
+            route.EnsureOnlyKnownSettings("MessageType", "Queue");
+            var queryType = GetMessageType(builder, route, typeof(IMessage), "a query");
+            if (!QueryTypes.TryGetResultType(queryType, out _))
+            {
+                throw new InvalidOperationException($"{route.PathOf("MessageType")} names {queryType.FullName}, which isn't a query.");
+            }
+
+            options.QueryRoutes.Add(new ServiceBusQueryRoute(queryType, route.GetRequiredSetting("Queue")));
+        }
+
         foreach (var route in section.GetEntries("Receive"))
         {
             route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription");
-            var messageType = GetMessageType(builder, route, typeof(IMessage), "a command or an event");
-            if (!typeof(ICommand).IsAssignableFrom(messageType) && !typeof(IEvent).IsAssignableFrom(messageType))
+            var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
+            if (!ReceivableMessages.IsReceivable(messageType))
             {
-                throw new InvalidOperationException($"{route.PathOf("MessageType")} names {messageType.FullName}, which isn't a command or an event, so it can't be received.");
+                throw new InvalidOperationException($"{route.PathOf("MessageType")} names {messageType.FullName}, which isn't a command, an event or a query, so it can't be received.");
             }
 
-            options.ReceiveRoutes.Add(route["Queue"] is { Length: > 0 } queueName && route["Topic"] is null
-                ? new ServiceBusReceiveRoute(messageType, queueName, null)
-                : new ServiceBusReceiveRoute(messageType, route.GetRequiredSetting("Topic"), route.GetRequiredSetting("Subscription")));
+            if (route["Queue"] is { Length: > 0 } queueName && route["Topic"] is null)
+            {
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queueName, null));
+            }
+            else if (QueryTypes.TryGetResultType(messageType, out _))
+            {
+                throw new InvalidOperationException($"{route.Path} receives {messageType.FullName}, a query, which comes from a queue: give it a Queue, and no Topic.");
+            }
+            else
+            {
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, route.GetRequiredSetting("Topic"), route.GetRequiredSetting("Subscription")));
+            }
         }
     }
 
@@ -153,7 +187,48 @@ public static class ServiceBusRoute66BuilderExtensions
                     serviceProvider.GetRequiredService<Route66Metrics>()));
         }
 
+        AddQueryRoutes(builder, options);
         AddReceiveLoops(builder, options);
+    }
+
+    // Every query route of one UseAzureServiceBus call shares the AnswerQueue, and its session.
+    private static void AddQueryRoutes(Route66Builder builder, Route66AzureServiceBusOptions options)
+    {
+        if (options.QueryRoutes.Count == 0)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(options.AnswerQueue))
+        {
+            throw new InvalidOperationException(
+                $"{options.QueryRoutes[0].QueryType.FullName} is sent as a query over Service Bus, which needs an AnswerQueue: the session-enabled queue its answers come back to.");
+        }
+
+        if (options.QueryTimeout <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException($"QueryTimeout is {options.QueryTimeout}; it must be positive.");
+        }
+
+        var serializer = options.Serializer;
+        foreach (var queryRoute in options.QueryRoutes)
+        {
+            builder.AddQueryRoute(queryRoute.QueryType, serviceProvider =>
+            {
+                var clients = serviceProvider.GetRequiredService<ServiceBusClientCache>();
+                var loggerFactory = serviceProvider.GetService<ILoggerFactory>();
+                var metrics = serviceProvider.GetRequiredService<Route66Metrics>();
+
+                return new ServiceBusQueryTransport(
+                    clients.CreateSender(options.ConnectionString, queryRoute.QueueName, queryRoute.QueryType.Name),
+                    clients.GetAnswerReceiver(options.ConnectionString, options.AnswerQueue!, loggerFactory, metrics),
+                    serviceProvider.GetEnvelopeFactoryFor(queryRoute.QueryType),
+                    serializer,
+                    options.QueryTimeout,
+                    loggerFactory?.CreateLogger<ServiceBusQueryTransport>(),
+                    metrics);
+            });
+        }
     }
 
     // One receive loop per queue or subscription, started and stopped with the host.
@@ -167,6 +242,14 @@ public static class ServiceBusRoute66BuilderExtensions
         foreach (var commandType in options.ReceiveRoutes.Select(route => route.MessageType).Where(typeof(ICommand).IsAssignableFrom).Distinct())
         {
             builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType));
+        }
+
+        foreach (var queryType in options.ReceiveRoutes.Select(route => route.MessageType).Distinct())
+        {
+            if (QueryTypes.TryGetResultType(queryType, out var resultType))
+            {
+                builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(builder.Services, queryType, resultType));
+            }
         }
 
         var serializer = options.Serializer;
@@ -183,9 +266,11 @@ public static class ServiceBusRoute66BuilderExtensions
                     serviceProvider.GetRequiredService<HandlerRunner>(),
                     serviceProvider.GetService<IHandledMessageStore>(),
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>()),
+                    serviceProvider.GetRequiredService<Route66Metrics>(),
+                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>()),
                 serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance,
-                serviceProvider.GetRequiredService<Route66Metrics>()));
+                serviceProvider.GetRequiredService<Route66Metrics>(),
+                answerQueueName => serviceProvider.GetRequiredService<ServiceBusClientCache>().GetAnswerSender(options.ConnectionString, answerQueueName)));
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceBusReceiveHostedService>());

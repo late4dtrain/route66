@@ -1,10 +1,10 @@
 # Route66 RabbitMQ transport
 
-Sends commands to RabbitMQ queues and publishes events to exchanges, as [CloudEvents](../../README.md#message-format-cloudevents), and receives them from queues. Queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
+Sends commands and queries to RabbitMQ queues and publishes events to exchanges, as [CloudEvents](../../README.md#message-format-cloudevents), and receives them from queues. A query's answer comes back through RabbitMQ's direct reply-to.
 
 | Package | Contains |
 |---|---|
-| `Late4dTrain.Route66.RabbitMq` | `RabbitMqCommandTransport`, `RabbitMqEventTransport`, `RabbitMqConnection` |
+| `Late4dTrain.Route66.RabbitMq` | `RabbitMqCommandTransport`, `RabbitMqEventTransport`, `RabbitMqQueryTransport`, `RabbitMqQueryChannel`, `RabbitMqConnection` |
 | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq`, `Route66RabbitMqOptions` and the route builders |
 
 Built on `RabbitMQ.Client` 7.2.2. Tested against RabbitMQ 4.4.
@@ -31,7 +31,7 @@ Then inject `ICommandRouter`/`IEventRouter` (or `IRoute66Router`) and call `Send
 
 ### `UseRabbitMq(string connectionString, Action<Route66RabbitMqOptions> configure)`
 
-Runs `configure` once and adds a route for every `Send` and `Publish` in it. To use more than one broker or virtual host, call `UseRabbitMq` once per connection string. Each message type can still be routed only once across all transports.
+Runs `configure` once and adds a route for every `Send`, `Publish` and `Query` in it. To use more than one broker or virtual host, call `UseRabbitMq` once per connection string. Each message type can still be routed only once across all transports.
 
 Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues, exchanges and bindings the routes use; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings).
 
@@ -43,7 +43,9 @@ Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues,
 | `Serializer` | `SystemTextJsonMessageSerializer` | Serializes the message into the body. Its `ContentType` becomes the message's `content_type`. Applies to the routes in this `UseRabbitMq` call. |
 | `Send<TCommand>().To(string queueName)` | | Sends `TCommand` straight to the queue, through the default exchange |
 | `Publish<TEvent>().To(string exchangeName, string routingKey = "")` | | Publishes `TEvent` to the exchange with the routing key. Every queue bound to it for that key gets a copy. |
-| `Receive<TMessage>().From(string queueName)` | | Handles `TMessage` when it arrives on the queue; see [Receiving](#receiving) |
+| `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` straight to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
+| `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's `expiration` |
+| `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue handles at once, and how many unacknowledged messages it prefetches |
 | `UseRabbitMq(…).EnsureCreated()` | Off | Declares the queues, exchanges and bindings this call's routes use at startup, if they don't exist; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings) |
@@ -84,12 +86,13 @@ These are set on `AddRoute66`, not here, and apply to every broker transport. Bo
 
 ## Delivery guarantees
 
-| | Commands (`Send`) | Events (`Publish`) |
-|---|---|---|
-| Published to | The default exchange, with the queue name as routing key | The named exchange, with the routing key |
-| Publisher confirms | Yes: completes when the broker confirms; a nack throws | Yes |
-| Persistent | Yes | Yes |
-| Mandatory | Yes: if no queue receives it, the send throws `PublishReturnException` | No: an event with no bound queue is dropped, because it has no subscribers |
+| | Commands (`Send`) | Events (`Publish`) | Queries (`Query`) |
+|---|---|---|---|
+| Published to | The default exchange, with the queue name as routing key | The named exchange, with the routing key | The default exchange, with the queue name as routing key |
+| Publisher confirms | Yes: completes when the broker confirms; a nack throws | Yes | Yes |
+| Persistent | Yes | Yes | No: a query is no use after a broker restart |
+| Mandatory | Yes: if no queue receives it, the send throws `PublishReturnException` | No: an event with no bound queue is dropped, because it has no subscribers | Yes, as commands |
+| Expires | No | No | After `QueryTimeout` |
 
 Persistent messages survive a broker restart only in durable queues.
 
@@ -137,7 +140,28 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 - **Can never be handled:** the message is rejected without requeue. With a dead-letter exchange on the queue it is dead-lettered; otherwise it is dropped. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
 - **Already handled:** with [`RememberHandledMessages`](../../README.md#messages-delivered-more-than-once), a message this application has already handled is acknowledged without running its handlers again.
 - **A handler throws:** the message is returned to the queue and delivered again. Quorum queues dead-letter or drop a message once it reaches the queue's delivery limit. Classic queues have no limit, so a message that always fails is retried forever. Use quorum queues with a dead-letter exchange.
-- **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+- **Handlers:** a received command or query needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+- **Queries:** answered to the query's `reply_to` through the default exchange, then acknowledged. A failing handler's error is sent back instead, and the query is acknowledged: it has been answered. See [Queries](#queries).
+
+## Queries
+
+```csharp
+// The front of house asks:
+options.UseRabbitMq(connectionString, rabbitMq =>
+{
+    rabbitMq.QueryTimeout = TimeSpan.FromSeconds(10);
+    rabbitMq.Query<GetDrinks>().To("bar-queries");
+});
+
+// The bar answers, with an ordinary IQueryHandler<GetDrinks, IReadOnlyList<Drink>>:
+options.UseRabbitMq(connectionString, rabbitMq => rabbitMq.Receive<GetDrinks>().From("bar-queries"));
+```
+
+- **Direct reply-to:** the asking application has one query channel per connection. It consumes the pseudo-queue `amq.rabbitmq.reply-to` on it, without acknowledgements, and publishes every query on it with `reply_to` set to that name. The broker routes each answer straight back to the channel. There's no answer queue to declare, and nothing is left behind when the application stops.
+- **The query channel:** opened on the first query, and again after it closes. Queries waiting for answers on a channel that closed time out. Queries are published on it one at a time, with publisher confirms.
+- **Lifetimes:** the query's `expiration` is `QueryTimeout`, so it isn't answered after nobody is waiting. Quorum queues drop it once it expires.
+- **Answers** go through the default exchange, not mandatory and not persistent: an answer for a query that has stopped waiting is dropped by the broker.
+- **Failures and timeouts:** `QueryAsync` throws `QueryFailedException` when the answering handler threw, `QueryTimeoutException` when no answer came within `QueryTimeout`, and `PublishReturnException` at once when the queue doesn't exist. See [Queries over brokers](../../README.md#queries-over-brokers).
 
 ## Declaring queues, exchanges and bindings
 
@@ -157,7 +181,7 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 
 | Route | Declares |
 |---|---|
-| `Send<T>().To(queue)`, `Receive<T>().From(queue)` | The queue, and its dead-letter queue `<queue>.dead-letter` |
+| `Send<T>().To(queue)`, `Query<T>().To(queue)`, `Receive<T>().From(queue)` | The queue, and its dead-letter queue `<queue>.dead-letter` |
 | `Publish<T>().To(exchange, routingKey)` | The exchange |
 | `Receive<T>().From(queue).BoundTo(exchange, bindingKey)` | The exchange, and a binding from it to the queue with the binding key |
 | `Receive<TEvent>().From(queue)` without `BoundTo`, for an event this call also publishes | A binding from the event's exchange to the queue, with the publishing route's routing key |
@@ -179,9 +203,11 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 "RabbitMq": {
   "ConnectionString": "amqp://user:password@host/dinners",
   "MaxConcurrentMessages": 4,
+  "QueryTimeout": "00:00:10",
   "EnsureCreated": true,
   "Send":    [ { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" } ],
   "Publish": [ { "MessageType": "com.late4dtrain.dinner_is_ready", "Exchange": "dinner-events", "RoutingKey": "dinner.ready" } ],
+  "Query":   [ { "MessageType": "com.late4dtrain.get_stock", "Queue": "stock-queries" } ],
   "Receive": [
     { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" },
     { "MessageType": "com.late4dtrain.table_booked", "Queue": "kitchen-table-events", "BoundTo": [ { "Exchange": "table-events", "BindingKey": "table.*" } ] }
@@ -193,9 +219,11 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 |---|---|
 | `ConnectionString` | The `connectionString` argument; required |
 | `MaxConcurrentMessages` | `MaxConcurrentMessages` |
+| `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Exchange, RoutingKey)`; `RoutingKey` is optional |
+| `Query` | `Query<T>().To(Queue)` |
 | `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry; `BindingKey` defaults to `#` |
 
 `MessageType` is the message's CloudEvents type name. `Serializer` can only be set in code, in the callback, which runs after the section is read.
@@ -212,7 +240,9 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `correlation_id` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `type` | The message type name |
 | `timestamp` | When it was sent, in whole seconds |
-| `delivery_mode` | 2 (persistent) |
+| `delivery_mode` | 2 (persistent); 1 for a query or an answer |
+| `reply_to` | For a query, `amq.rabbitmq.reply-to`, which the broker replaces with the asking channel's own address |
+| `expiration` | For a query, `QueryTimeout` in milliseconds |
 | `cloudEvents_specversion` header | `1.0` |
 | `cloudEvents_id` header | The message ID |
 | `cloudEvents_source` header | `Source` |
@@ -228,10 +258,10 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 
 | Level | What's logged |
 |---|---|
-| Debug | Each send, publish and schedule, with the message ID and the queue, or exchange and routing key; each attempt to cancel, which RabbitMQ can't do; each binding `EnsureCreated()` declares |
+| Debug | Each send, publish, schedule and query, with the message ID and the queue, or exchange and routing key; each answer sent; each attempt to cancel, which RabbitMQ can't do; each binding `EnsureCreated()` declares |
 | Information | Receiving starting and stopping on each queue, and the queues and exchanges `EnsureCreated()` declares |
-| Warning | Each rejected message, with the reason, and an event queue `EnsureCreated()` had nothing to bind to |
-| Error | A handler failing on a received message, which goes back to the queue |
+| Warning | Each rejected message, with the reason; an event queue `EnsureCreated()` had nothing to bind to; a query answered with no `reply_to`; an answer that isn't a CloudEvent |
+| Error | A handler failing on a received message: a command or event goes back to the queue, and a query's failure is sent back |
 
 Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (4000–4999 for this package).
 
@@ -239,29 +269,29 @@ The logs of one send can arrive out of order. The broker can hand a message to a
 
 ## Tracing and metrics
 
-Sends, publishes and schedules are `publish {destination}` producer spans, and each received message is a `process {destination}` consumer span. The process span continues the sender's trace through the `cloudEvents_traceparent` header.
+Sends, publishes, schedules, queries and answers are `publish {destination}` producer spans, and each received message is a `process {destination}` consumer span. The process span continues the sender's trace through the `cloudEvents_traceparent` header.
 
 Destinations follow the OpenTelemetry conventions for RabbitMQ:
 - **Sending:** a command is named after its queue (`publish make-dinner`), and an event after its exchange and routing key (`publish dinner-events:dinner.ready`).
 - **Processing:** the name adds the queue (`process dinner-events:dinner.ready:kitchen-dinner-events`), but a command's queue appears only once.
+- **Answers:** every direct reply-to address is named `amq.rabbitmq.reply-to` (`publish amq.rabbitmq.reply-to`), with `messaging.destination.temporary` set, since each channel's address is different.
 
-The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `rabbitmq`. See [Tracing and metrics](../../README.md#tracing-and-metrics).
+The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `rabbitmq`, and `route66.query.duration` for each query's round trip. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
 ## Connections and lifetime
 
 - **Connections:** one connection per connection string, shared by all routes that use it. It opens on the first send, so starting the application doesn't need a reachable broker. It shows up in the management UI as `Route66`.
 - **Recovery:** RabbitMQ.Client's defaults apply, including automatic connection recovery.
-- **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open.
+- **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open. Queries are the exception: they share the connection's query channel, where their answers come back.
 - **Disposal:** the DI container owns the connections and closes them when the service provider is disposed, synchronously or asynchronously.
 - **Tracing:** RabbitMQ.Client adds W3C trace context headers when tracing is enabled.
 
 ## Not supported yet
 
-- Queries
 - Retrying a failed message after a delay rather than straight away
 - Changing or deleting existing queues, exchanges or bindings
 - `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval
-- Per-message settings: expiration, priority, `reply_to`
+- Per-message settings, such as priority, beyond a query's `expiration` and `reply_to`
 - Reusing channels across sends, for higher throughput
 
 ## Errors
@@ -277,5 +307,9 @@ The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to
 | Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
 | The broker is unreachable | At the first send, or when receiving starts | `BrokerUnreachableException` |
 | A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
-| Receiving a query | During `AddRoute66` | `InvalidOperationException`: `Only commands and events can be received; <FullName> is neither.` |
+| A received query has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No query handler registered for query type <FullName>` |
+| Receiving a type that's no command, event or query | During `AddRoute66` | `InvalidOperationException`: `Only commands, events and queries can be received; <FullName> is none of them.` |
+| A query's queue doesn't exist | From `QueryAsync`, at once | `PublishReturnException` (a `PublishException` with `IsReturn` set): `312 NO_ROUTE` |
+| No answer within `QueryTimeout` | From `QueryAsync` | `QueryTimeoutException`, a `TimeoutException` |
+| The answering handler threw, or couldn't read the query | From `QueryAsync` | `QueryFailedException`, with `ErrorType`, `ErrorMessage` and `AnsweredBy` |
 | `EnsureCreated()` without the configure permission | At startup | `OperationInterruptedException`: `403 ACCESS_REFUSED` |

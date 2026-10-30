@@ -1,15 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.RabbitMq;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// One RabbitMqConnection (one AMQP connection, opened on first use) per connection string, owned by the container.
+// One RabbitMqConnection (one AMQP connection, opened on first use) per connection string, owned by the container, and
+// one query channel on it.
 internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 {
     private readonly Dictionary<(string ConnectionString, bool Receiving), RabbitMqConnection> _connections = new();
+    private readonly Dictionary<string, RabbitMqQueryChannel> _queryChannels = new();
 
     public RabbitMqConnection GetConnection(string connectionString)
     {
@@ -21,6 +26,25 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
     public RabbitMqConnection GetReceivingConnection(string connectionString)
     {
         return GetConnection(connectionString, receiving: true);
+    }
+
+    // On the publishing connection: the answers come back to the channel that published the queries.
+    public RabbitMqQueryChannel GetQueryChannel(string connectionString, ILoggerFactory? loggerFactory, Route66Metrics metrics)
+    {
+        var connection = GetConnection(connectionString);
+        lock (_queryChannels)
+        {
+            if (!_queryChannels.TryGetValue(connectionString, out var queryChannel))
+            {
+                queryChannel = new RabbitMqQueryChannel(
+                    connection,
+                    new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics),
+                    loggerFactory?.CreateLogger<RabbitMqQueryChannel>());
+                _queryChannels.Add(connectionString, queryChannel);
+            }
+
+            return queryChannel;
+        }
     }
 
     private RabbitMqConnection GetConnection(string connectionString, bool receiving)
@@ -43,6 +67,19 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 
     public async ValueTask DisposeAsync()
     {
+        RabbitMqQueryChannel[] queryChannels;
+        lock (_queryChannels)
+        {
+            queryChannels = new RabbitMqQueryChannel[_queryChannels.Count];
+            _queryChannels.Values.CopyTo(queryChannels, 0);
+            _queryChannels.Clear();
+        }
+
+        foreach (var queryChannel in queryChannels)
+        {
+            await queryChannel.DisposeAsync();
+        }
+
         RabbitMqConnection[] connections;
         lock (_connections)
         {

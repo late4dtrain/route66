@@ -1,10 +1,10 @@
 # Route66 Azure Service Bus transport
 
-Sends commands to Azure Service Bus queues and publishes events to topics, as [CloudEvents](../../README.md#message-format-cloudevents), and receives them from queues and subscriptions. Queries are handled [in-process](../Late4dTrain.Route66.InProcess/README.md) only.
+Sends commands and queries to Azure Service Bus queues and publishes events to topics, as [CloudEvents](../../README.md#message-format-cloudevents), and receives them from queues and subscriptions. A query's answer comes back to the asking application's own session of its answer queue.
 
 | Package | Contains |
 |---|---|
-| `Late4dTrain.Route66.AzureServiceBus` | `ServiceBusCommandTransport`, `ServiceBusEventTransport` |
+| `Late4dTrain.Route66.AzureServiceBus` | `ServiceBusCommandTransport`, `ServiceBusEventTransport`, `ServiceBusQueryTransport`, `ServiceBusAnswerReceiver` |
 | `Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `UseAzureServiceBus`, `Route66AzureServiceBusOptions` and the route builders |
 
 Built on `Azure.Messaging.ServiceBus` 7.18.2.
@@ -31,7 +31,7 @@ Then inject `ICommandRouter`/`IEventRouter` (or `IRoute66Router`) and call `Send
 
 ### `UseAzureServiceBus(string connectionString, Action<Route66AzureServiceBusOptions> configure)`
 
-Runs `configure` once and adds a route for every `Send` and `Publish` in it. To use more than one namespace, call `UseAzureServiceBus` once per connection string. Each message type can still be routed only once across all transports.
+Runs `configure` once and adds a route for every `Send`, `Publish` and `Query` in it. To use more than one namespace, call `UseAzureServiceBus` once per connection string. Each message type can still be routed only once across all transports.
 
 Returns a `Route66AzureServiceBusBuilder`, whose `EnsureCreated()` creates the queues, topics and subscriptions the routes use; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions).
 
@@ -43,8 +43,11 @@ Returns a `Route66AzureServiceBusBuilder`, whose `EnsureCreated()` creates the q
 | `Serializer` | `SystemTextJsonMessageSerializer` | Serializes the message into the body. Its `ContentType` becomes the message's content type. Applies to the routes in this `UseAzureServiceBus` call. |
 | `Send<TCommand>().To(string queueName)` | | Sends `TCommand` to the queue, where one consumer receives it |
 | `Publish<TEvent>().To(string topicName)` | | Publishes `TEvent` to the topic, where every subscription gets a copy |
-| `Receive<TMessage>().From(string queueName)` | | Handles `TMessage` when it arrives on the queue; see [Receiving](#receiving) |
-| `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage` when it arrives on the topic's subscription |
+| `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
+| `AnswerQueue` | None | The session-enabled queue answers to this application's queries come back to. Required with `Query` routes. |
+| `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's time to live |
+| `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
+| `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage`, a command or event, when it arrives on the topic's subscription |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue or subscription handles at once |
 | `UseAzureServiceBus(…).EnsureCreated()` | Off | Creates the queues, topics and subscriptions this call's routes use at startup, if they don't exist; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
 
@@ -80,11 +83,15 @@ These are set on `AddRoute66`, not here, and apply to every broker transport. Bo
   "ConnectionString": "Endpoint=sb://…",
   "MaxConcurrentMessages": 4,
   "EnsureCreated": true,
+  "AnswerQueue": "dinners-answers",
+  "QueryTimeout": "00:00:10",
   "Send":    [ { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" } ],
   "Publish": [ { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events" } ],
+  "Query":   [ { "MessageType": "com.late4dtrain.get_stock", "Queue": "stock-queries" } ],
   "Receive": [
     { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" },
-    { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events", "Subscription": "kitchen" }
+    { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events", "Subscription": "kitchen" },
+    { "MessageType": "com.late4dtrain.get_dinner", "Queue": "dinner-queries" }
   ]
 }
 ```
@@ -93,10 +100,13 @@ These are set on `AddRoute66`, not here, and apply to every broker transport. Bo
 |---|---|
 | `ConnectionString` | The `connectionString` argument; required |
 | `MaxConcurrentMessages` | `MaxConcurrentMessages` |
+| `AnswerQueue` | `AnswerQueue` |
+| `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Topic)` |
-| `Receive` | `Receive<T>().From(Queue)`, or `.From(Topic, Subscription)` |
+| `Query` | `Query<T>().To(Queue)` |
+| `Receive` | `Receive<T>().From(Queue)`, or `.From(Topic, Subscription)`; a query only from a `Queue` |
 
 `MessageType` is the message's CloudEvents type name. `Serializer` can only be set in code, in the callback, which runs after the section is read.
 
@@ -149,8 +159,31 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 - **Can never be handled:** the message is dead-lettered with the reason `Route66.Rejected` and the cause as its description. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
 - **Already handled:** with [`RememberHandledMessages`](../../README.md#messages-delivered-more-than-once), a message this application has already handled is completed without running its handlers again.
 - **A handler throws:** the message is abandoned and delivered again. After the queue's or subscription's `MaxDeliveryCount`, Service Bus dead-letters it itself.
-- **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+- **Handlers:** a received command or query needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+- **Queries:** answered to the query's `ReplyTo` queue, in the session its `ReplyToSessionId` names, then completed. A failing handler's error is sent back instead, and the query is completed: it has been answered. See [Queries](#queries).
 - **Hosting:** run the application on the .NET Generic Host or ASP.NET Core, whose hosted services start the processors.
+
+## Queries
+
+```csharp
+// The front of house asks:
+options.UseAzureServiceBus(connectionString, serviceBus =>
+{
+    serviceBus.AnswerQueue = "front-of-house-answers";
+    serviceBus.QueryTimeout = TimeSpan.FromSeconds(10);
+    serviceBus.Query<GetDishes>().To("kitchen-queries");
+});
+
+// The kitchen answers, with an ordinary IQueryHandler<GetDishes, IReadOnlyList<Dish>>:
+options.UseAzureServiceBus(connectionString, serviceBus => serviceBus.Receive<GetDishes>().From("kitchen-queries"));
+```
+
+- **The answer queue:** answers come back to `AnswerQueue`, a queue with sessions. Each instance of the asking application receives a session of its own, under a new ID each time it starts, so instances share the queue and each gets its own answers. A query names the queue and the session as its `ReplyTo` and `ReplyToSessionId`, and the answering application sends the answer there.
+- **Receiving answers:** a `ServiceBusSessionProcessor` limited to the instance's session, in `ReceiveAndDelete` mode, started on the first query and closed with the service provider.
+- **Lifetimes:** the query's time to live is `QueryTimeout`, so it isn't answered after nobody is waiting, and the answer gets the query's time to live too.
+- **Failures and timeouts:** `QueryAsync` throws `QueryFailedException` when the answering handler threw, and `QueryTimeoutException` when no answer came within `QueryTimeout`. See [Queries over brokers](../../README.md#queries-over-brokers).
+- **Queues only:** a query is received from a queue, never from a topic subscription, where every subscription would answer.
+- **Several namespaces:** each `UseAzureServiceBus` call with query routes needs its own `AnswerQueue` on its namespace.
 
 ## Creating queues, topics and subscriptions
 
@@ -169,7 +202,8 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 
 | Route | Creates |
 |---|---|
-| `Send<T>().To(queue)`, `Receive<T>().From(queue)` | The queue |
+| `Send<T>().To(queue)`, `Query<T>().To(queue)`, `Receive<T>().From(queue)` | The queue |
+| `AnswerQueue` | The queue, with sessions. An existing answer queue without sessions fails at startup, saying so. |
 | `Publish<T>().To(topic)` | The topic |
 | `Receive<T>().From(topic, subscription)` | The topic, and the subscription with a rule for each type received from it |
 
@@ -186,31 +220,31 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 
 | Level | What's logged |
 |---|---|
-| Debug | Each send, publish and schedule, with the message ID and the queue or topic; each cancellation, and each one that found nothing to cancel |
-| Information | Receiving starting and stopping on each queue or subscription, and everything `EnsureCreated()` creates |
-| Warning | Each dead-lettered message, with the reason |
-| Error | A handler failing on a received message (it's abandoned, to be delivered again), and errors the Service Bus processor reports |
+| Debug | Each send, publish, schedule and query, with the message ID and the queue or topic; each answer sent; each cancellation, and each one that found nothing to cancel |
+| Information | Receiving starting and stopping on each queue or subscription, receiving answers starting, and everything `EnsureCreated()` creates |
+| Warning | Each dead-lettered message, with the reason; a query answered with no `ReplyTo`; a message on the answer queue that isn't a CloudEvent |
+| Error | A handler failing on a received message (a command or event is abandoned, to be delivered again; a query's failure is sent back), and errors the Service Bus processors report |
 
 Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (3000–3999 for this package).
 
 ## Tracing and metrics
 
-Sends and schedules are `send {queue or topic}` and `schedule {queue or topic}` producer spans, and each received message is a `process {queue or topic}` consumer span. The process span continues the sender's trace through `cloudEvents_traceparent`. Subscriptions are named in `messaging.destination.subscription.name`, and process spans carry the delivery count and enqueued time. The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `servicebus`. See [Tracing and metrics](../../README.md#tracing-and-metrics).
+Sends and schedules are `send {queue or topic}` and `schedule {queue or topic}` producer spans, as are queries and the answers sent back, and each received message is a `process {queue or topic}` consumer span. The process span continues the sender's trace through `cloudEvents_traceparent`. Subscriptions are named in `messaging.destination.subscription.name`, and process spans carry the delivery count and enqueued time. The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `servicebus`, and `route66.query.duration` for each query's round trip. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
 The Service Bus client library has tracing of its own. When it's on, its spans and Route66's appear together, with Route66's process span as the child of the library's span and linked to the sender's span.
 
 ## Connections and lifetime
 
 - **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. It's created when the router is first resolved, so a malformed connection string fails then, and it connects on the first send.
-- **Senders:** one `ServiceBusSender` per route. Its identifier is the message type's class name, which shows up in Service Bus SDK logs.
+- **Senders:** one `ServiceBusSender` per route. Its identifier is the message type's class name, which shows up in Service Bus SDK logs. Answers go out through one sender per answer queue, identified as `answers`.
+- **Answer receivers:** one per answer queue, started on the first query.
 - **Disposal:** the DI container owns clients and senders, and closes them when the service provider is disposed, synchronously or asynchronously.
 - **Retries:** a failed send is retried with the client's default retry policy, then thrown as a `ServiceBusException`.
 - **Tracing:** the SDK adds W3C trace context (`Diagnostic-Id`, `traceparent`) to messages when tracing is enabled.
 
 ## Not supported yet
 
-- Queries
-- Sessions, and receiving messages that were deferred
+- Sessions, apart from the answer queue's, and receiving messages that were deferred
 - Changing or deleting existing queues, topics, subscriptions or rules
 - Microsoft Entra ID (`TokenCredential`, managed identity) and custom `ServiceBusClientOptions`, such as AMQP over WebSockets or a different retry policy
 - Per-message settings: `SessionId`, `PartitionKey`, `TimeToLive`, `Subject`
@@ -229,11 +263,17 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 | The queue or topic name doesn't match `EntityPath` in the connection string | When the router is first resolved | `ArgumentException` from the Service Bus client |
 | The connection string can't be parsed | When the router is first resolved | `FormatException` from the Service Bus client |
 | A received command has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No command handler registered for command type <FullName>` |
-| Receiving a query | During `AddRoute66` | `InvalidOperationException`: `Only commands and events can be received; <FullName> is neither.` |
+| A received query has no handler, or more than one | During `AddRoute66` | `InvalidOperationException`: `No query handler registered for query type <FullName>` |
+| Receiving a query from a topic subscription | During `AddRoute66` | `InvalidOperationException`: `<FullName> is a query, which is received from a queue, not from a topic subscription.` |
+| Receiving a type that's no command, event or query | During `AddRoute66` | `InvalidOperationException`: `Only commands, events and queries can be received; <FullName> is none of them.` |
+| A query route without an `AnswerQueue` | During `AddRoute66` | `InvalidOperationException`: `<FullName> is sent as a query over Service Bus, which needs an AnswerQueue: …` |
+| No answer within `QueryTimeout` | From `QueryAsync` | `QueryTimeoutException`, a `TimeoutException` |
+| The answering handler threw, or couldn't read the query | From `QueryAsync` | `QueryFailedException`, with `ErrorType`, `ErrorMessage` and `AnsweredBy` |
+| `EnsureCreated()` finds the answer queue without sessions | At startup | `InvalidOperationException`: `Queue <name> is the answer queue, but it doesn't have sessions, which answers need. …` |
 | `EnsureCreated()` with a connection string that lacks the Manage claim | At startup | `UnauthorizedAccessException` from the Service Bus administration client |
 
 ## Testing against a namespace
 
-The tests in `Late4dTrain.Route66.AzureServiceBus.Tests` use fakes, apart from the namespace tests, which are skipped unless `ROUTE66_SERVICEBUS_CONNECTION_STRING` holds a connection string for a Standard namespace with the Manage claim. Each test creates its own queue and topic, named `route66-tests-<guid>`, and deletes them afterwards.
+The tests in `Late4dTrain.Route66.AzureServiceBus.Tests` use fakes, apart from the namespace tests, which are skipped unless `ROUTE66_SERVICEBUS_CONNECTION_STRING` holds a connection string for a Standard namespace with the Manage claim. Each test creates its own queues and topic, named `route66-tests-<guid>`, and deletes them afterwards. The query tests also create a session-enabled answer queue.
 
 [deploy/azure/terraform](../../deploy/azure/terraform/README.md) creates a suitable namespace, and the Integration tests workflow runs these tests against one.

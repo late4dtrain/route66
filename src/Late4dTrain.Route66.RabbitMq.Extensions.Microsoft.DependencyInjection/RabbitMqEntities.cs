@@ -4,9 +4,9 @@ using Late4dTrain.Route66.Abstractions.Messages;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// What one UseRabbitMq(…).EnsureCreated() declares: every queue its routes send to or receive from, every exchange they
-// publish to or bind to, and the bindings. A queue receiving an event this call also publishes is bound to that event's
-// exchange with its routing key, unless BoundTo says otherwise.
+// What one UseRabbitMq(…).EnsureCreated() declares: every queue its routes send commands or queries to or receive from,
+// every exchange they publish to or bind to, and the bindings. A queue receiving an event this call also publishes is
+// bound to that event's exchange with its routing key, unless BoundTo says otherwise.
 internal class RabbitMqEntities
 {
     public RabbitMqEntities(Route66RabbitMqOptions options)
@@ -14,6 +14,7 @@ internal class RabbitMqEntities
         ConnectionString = options.ConnectionString;
 
         QueueNames = options.CommandRoutes.Select(route => route.QueueName)
+            .Concat(options.QueryRoutes.Select(route => route.QueueName))
             .Concat(options.ReceiveRoutes.Select(route => route.QueueName))
             .Distinct()
             .ToList();

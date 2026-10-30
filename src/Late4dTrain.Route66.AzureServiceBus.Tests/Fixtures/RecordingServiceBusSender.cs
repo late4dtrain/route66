@@ -22,8 +22,16 @@ public sealed class RecordingServiceBusSender : ServiceBusSender
     // Behaves like Service Bus once a scheduled message has been enqueued or cancelled.
     public bool ScheduledMessagesAreGone { get; set; }
 
+    // Thrown by every send instead of recording it, as when the namespace can't be reached.
+    public Exception? FailWith { get; set; }
+
     public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken cancellationToken = default)
     {
+        if (FailWith is not null)
+        {
+            throw FailWith;
+        }
+
         SentMessages.Add(message);
         return Task.CompletedTask;
     }

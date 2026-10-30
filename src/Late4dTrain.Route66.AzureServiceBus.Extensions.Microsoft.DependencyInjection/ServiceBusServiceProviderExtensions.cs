@@ -27,6 +27,11 @@ public static class ServiceBusServiceProviderExtensions
                 await creator.EnsureQueueCreatedAsync(queueName, cancellationToken);
             }
 
+            if (entities.AnswerQueueName is not null)
+            {
+                await creator.EnsureAnswerQueueCreatedAsync(entities.AnswerQueueName, cancellationToken);
+            }
+
             foreach (var topicName in entities.TopicNames)
             {
                 await creator.EnsureTopicCreatedAsync(topicName, cancellationToken);

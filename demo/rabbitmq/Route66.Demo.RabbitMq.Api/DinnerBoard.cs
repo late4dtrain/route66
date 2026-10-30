@@ -20,18 +20,21 @@ public sealed class DinnerBoard
         _dinners[dinnerId] = new DinnerView(dinnerId, dish, "ordered", DateTimeOffset.UtcNow, null);
     }
 
+    // A dinner ordered before this API last started is gone from memory, so there's nothing to mark; throwing would only
+    // have the broker deliver the event again and again.
     public void Ready(Guid dinnerId)
     {
-        _dinners.AddOrUpdate(
-            dinnerId,
-            _ => throw new InvalidOperationException($"Dinner {dinnerId} wasn't ordered here."),
-            (_, dinner) => dinner with { Status = "ready", ReadyAt = DateTimeOffset.UtcNow });
+        while (_dinners.TryGetValue(dinnerId, out var dinner)
+               && !_dinners.TryUpdate(dinnerId, dinner with { Status = "ready", ReadyAt = DateTimeOffset.UtcNow }, dinner))
+        {
+        }
     }
 }
 
 public sealed record DinnerView(Guid DinnerId, string Dish, string Status, DateTimeOffset OrderedAt, DateTimeOffset? ReadyAt);
 
-// Queries are always in-process: this one runs here, beside the commands and events going over RabbitMQ.
+// A query answered in-process, here, beside the commands and events going over RabbitMQ. The mixed demo sends queries
+// over the brokers too.
 public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerView?>;
 
 public sealed class GetDinnerHandler(DinnerBoard board) : IQueryHandler<GetDinner, DinnerView?>

@@ -28,6 +28,8 @@ public sealed class Route66Metrics
             "route66.handler.duration", "How long a message's handlers took, whichever transport it came by.");
         SkippedMessages = Meter.CreateCounter<long>(
             "route66.skipped_messages", "{message}", "Received messages skipped because this application had already handled them.");
+        QueryDuration = CreateDurationHistogram(
+            "route66.query.duration", "How long a query sent over a broker took to be answered, from sending it to reading its answer.");
     }
 
     public static Route66Metrics Shared { get; } = new();
@@ -41,6 +43,7 @@ public sealed class Route66Metrics
     internal Histogram<double> ProcessDuration { get; }
     internal Histogram<double> HandlerDuration { get; }
     internal Counter<long> SkippedMessages { get; }
+    internal Histogram<double> QueryDuration { get; }
 
     private Histogram<double> CreateDurationHistogram(string name, string description)
     {

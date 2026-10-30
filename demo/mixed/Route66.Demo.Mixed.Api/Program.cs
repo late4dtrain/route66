@@ -2,6 +2,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.Sagas;
 using Route66.Demo.Mixed.Api;
 using Route66.Demo.Mixed.Contracts;
@@ -39,18 +40,27 @@ builder.Services.AddRoute66(route66 =>
         inProcess.RegisterHandlersFor<GetOrder>();
     });
 
-    // Azure Service Bus: dinners, to and from the kitchen.
+    // Azure Service Bus: dinners, to and from the kitchen, and the kitchen's dishes, asked as a query. Its answer comes
+    // back to this application's own session of a session-enabled answer queue.
     var serviceBus = route66.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
     {
         serviceBus.Send<OrderDinner>().To("kitchen-orders");
         serviceBus.Receive<DinnerIsReady>().From("kitchen-events", "front-of-house");
+
+        serviceBus.AnswerQueue = "front-of-house-answers";
+        serviceBus.QueryTimeout = TimeSpan.FromSeconds(5);
+        serviceBus.Query<GetDishes>().To("kitchen-queries");
     });
 
-    // RabbitMQ: drinks, to and from the bar.
+    // RabbitMQ: drinks, to and from the bar, and the bar's drinks, asked as a query. Its answer comes back through
+    // RabbitMQ's direct reply-to, with no queue to create.
     var rabbitMq = route66.UseRabbitMq(rabbitMqConnectionString, rabbitMq =>
     {
         rabbitMq.Send<OrderDrinks>().To("bar-orders");
         rabbitMq.Receive<DrinksAreReady>().From("front-of-house").BoundTo("bar-events", "drinks.ready");
+
+        rabbitMq.QueryTimeout = TimeSpan.FromSeconds(5);
+        rabbitMq.Query<GetDrinks>().To("bar-queries");
     });
 
     if (builder.Environment.IsDevelopment())
@@ -103,6 +113,21 @@ orders.MapGet("/{orderId:guid}", async (Guid orderId, IQueryRouter router, Cance
         ? Results.Ok(order)
         : Results.NotFound());
 
+// Queries over the brokers: the same IQueryRouter, answered by the kitchen over Service Bus, by the bar over RabbitMQ,
+// or by both at once. Each caller gets the answer to its own query.
+var menu = app.MapGroup("/menu");
+menu.MapGet("/dishes", (IQueryRouter router, CancellationToken cancellationToken) =>
+    Ask(() => router.QueryAsync<GetDishes, IReadOnlyList<Dish>>(new GetDishes(), cancellationToken)));
+menu.MapGet("/drinks", (IQueryRouter router, CancellationToken cancellationToken) =>
+    Ask(() => router.QueryAsync<GetDrinks, IReadOnlyList<Drink>>(new GetDrinks(), cancellationToken)));
+menu.MapGet("/", (IQueryRouter router, CancellationToken cancellationToken) => Ask(async () =>
+{
+    var dishes = router.QueryAsync<GetDishes, IReadOnlyList<Dish>>(new GetDishes(), cancellationToken);
+    var drinks = router.QueryAsync<GetDrinks, IReadOnlyList<Drink>>(new GetDrinks(), cancellationToken);
+
+    return new { dishes = await dishes, drinks = await drinks };
+}));
+
 // The table saga's stored state, while it waits.
 orders.MapGet("/{orderId:guid}/saga", async (Guid orderId, ISagaStateStore store, CancellationToken cancellationToken) =>
     await store.FindAsync(TableSaga.Name, orderId.ToString(), cancellationToken) is { State: { } state }
@@ -110,5 +135,22 @@ orders.MapGet("/{orderId:guid}/saga", async (Guid orderId, ISagaStateStore store
         : Results.NotFound(new { error = "No table saga is running for it: it was never ordered, or the table has been served." }));
 
 app.Run();
+
+// No answer in time, or a failure in the application that answers, is the other application's problem: 504 or 502.
+static async Task<IResult> Ask<TAnswer>(Func<Task<TAnswer>> ask)
+{
+    try
+    {
+        return Results.Ok(await ask());
+    }
+    catch (QueryTimeoutException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (QueryFailedException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+}
 
 public sealed record OrderRequest(int Table, string Dish, string Drink);

@@ -60,4 +60,24 @@ internal static class RabbitMqMessageFactory
             Headers = headers
         };
     }
+
+    // A query, which expires from its queue once nobody is waiting for its answer. Not persistent: it's no use after a
+    // broker restart. RabbitMqQueryChannel adds the reply_to.
+    public static BasicProperties CreateQueryProperties(MessageEnvelope envelope, TimeSpan timeout)
+    {
+        var properties = CreateProperties(envelope);
+        properties.Persistent = false;
+        properties.Expiration = ((long)Math.Ceiling(timeout.TotalMilliseconds)).ToString(CultureInfo.InvariantCulture);
+
+        return properties;
+    }
+
+    // An answer, which direct reply-to delivers straight to the waiting channel, never to a queue.
+    public static BasicProperties CreateAnswerProperties(MessageEnvelope envelope)
+    {
+        var properties = CreateProperties(envelope);
+        properties.Persistent = false;
+
+        return properties;
+    }
 }

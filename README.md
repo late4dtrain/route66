@@ -5,8 +5,8 @@ Route66 is a message routing library for .NET that decouples message senders fro
 Each transport has its own guide, listing all of its options:
 
 - [InProcess](src/Late4dTrain.Route66.InProcess/README.md): commands, queries and events handled in the same process
-- [Azure Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md): commands to queues, events to topics
-- [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md): commands to queues, events to exchanges
+- [Azure Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md): commands and queries to queues, events to topics
+- [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md): commands and queries to queues, events to exchanges
 
 [Sagas](src/Late4dTrain.Route66.Sagas/README.md) coordinate processes that span several messages, on any transport.
 
@@ -260,8 +260,11 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66
       "ConnectionString": "Endpoint=sb://…;SharedAccessKeyName=…;SharedAccessKey=…",
       "MaxConcurrentMessages": 4,
       "EnsureCreated": true,
+      "AnswerQueue": "dinners-answers",
+      "QueryTimeout": "00:00:10",
       "Send":    [ { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" } ],
       "Publish": [ { "MessageType": "com.late4dtrain.dinner_is_ready", "Topic": "dinner-events" } ],
+      "Query":   [ { "MessageType": "com.late4dtrain.get_stock", "Queue": "stock-queries" } ],
       "Receive": [
         { "MessageType": "com.late4dtrain.make_dinner", "Queue": "make-dinner" },
         { "MessageType": "com.late4dtrain.order_placed", "Topic": "order-events", "Subscription": "kitchen" }
@@ -301,8 +304,8 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 |---|---|---|
 | `Route66` | `Source`, `MessageTypePrefix`, `RememberHandledMessagesFor` (a `TimeSpan`, such as `01:00:00`), `MessageTypeAssemblies` | `Source`, `MessageTypePrefix`, `RememberHandledMessages(…)`, `AddMessageTypesFrom(…)` |
 | `Route66:InProcess` | `MessageTypes`: names | `RegisterHandlersFor<T>()` |
-| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
-| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
+| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` (not for a query) | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
+| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, and a section for the store: `SqlServer`, `PostgreSql`, `MongoDb` or `AzureTables` | [Sagas guide](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
 
 ### Rules
@@ -419,7 +422,7 @@ services.AddRoute66(options =>
 });
 ```
 
-- **Handlers:** a received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. A received event goes to all of its `IEventHandler`s. Queries can't be received.
+- **Handlers:** a received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. A received event goes to all of its `IEventHandler`s. A received query needs exactly one `IQueryHandler`, and its answer goes back to the application that asked; see [Queries over brokers](#queries-over-brokers).
 - **Same path as in-process:** received messages run through the same handler pipeline as in-process dispatch: a DI scope per message, an `IMessageContext`, and the same conversation rules. A handler's context carries the message's own `id`, `correlationid` and `causationid` from the CloudEvent, so a conversation continues across the broker, and anything the handler sends carries it on.
 - **Type names:** each message's CloudEvents `type` picks the .NET type, using the same naming rules as sending (see [Naming message types](#naming-message-types)). A queue only accepts the types configured to be received from it.
 - **Hosting:** a hosted service starts receiving when the host starts and stops when it stops, after the messages being handled have finished. Run the application on the .NET Generic Host (or ASP.NET Core) to receive.
@@ -430,8 +433,9 @@ What happens to each message:
 | Outcome | Azure Service Bus | RabbitMQ |
 |---|---|---|
 | Handled | Completed | Acknowledged |
+| A query: answered, or its handler threw | The answer, or the failure, is sent back; then completed | The answer, or the failure, is sent back; then acknowledged |
 | Can never be handled: not a CloudEvent, an unknown type, a different content type, or data that can't be read | Dead-lettered, reason `Route66.Rejected`, with the cause as its description | Rejected without requeue: dead-lettered if the queue has a dead-letter exchange, dropped otherwise |
-| A handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
+| A command's or event's handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
 
 ### Messages delivered more than once
 
@@ -467,6 +471,53 @@ services.AddRoute66(options =>
 
 To keep the IDs somewhere else, register your own `IHandledMessageStore` in place of `RememberHandledMessages`.
 
+## Queries over brokers
+
+A query can go to another application over Azure Service Bus or RabbitMQ, and `QueryAsync` returns its answer as if the handler were in-process. The asking application routes the query with `Query<T>().To(queue)`; the answering application receives it like any other message, with an ordinary `IQueryHandler`:
+
+```csharp
+// The front of house asks the bar over RabbitMQ, and the kitchen over Service Bus.
+options.UseRabbitMq(rabbitMqConnectionString, rabbitMq =>
+{
+    rabbitMq.Query<GetDrinks>().To("bar-queries");
+});
+
+options.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
+{
+    serviceBus.AnswerQueue = "front-of-house-answers";
+    serviceBus.Query<GetDishes>().To("kitchen-queries");
+});
+
+// In the bar:
+options.UseRabbitMq(rabbitMqConnectionString, rabbitMq => rabbitMq.Receive<GetDrinks>().From("bar-queries"));
+```
+
+```csharp
+IReadOnlyList<Drink> drinks = await queryRouter.QueryAsync<GetDrinks, IReadOnlyList<Drink>>(new GetDrinks());
+```
+
+**Where answers come back:**
+- **RabbitMQ:** through direct reply-to. The asking application consumes the pseudo-queue `amq.rabbitmq.reply-to` on the channel it sends its queries on, and the broker hands each answer straight back to that channel. There's no queue to create, and nothing is left behind when the application stops.
+- **Service Bus:** to `AnswerQueue`, a queue with sessions. Each instance of the asking application receives a session of its own, so instances can share the queue and each gets its own answers. `EnsureCreated()` creates it with sessions; created any other way, it needs `RequiresSession`. A query route without an `AnswerQueue` fails at `AddRoute66`.
+
+**Timeouts:** `QueryAsync` waits up to the transport's `QueryTimeout`, 30 seconds by default, then throws `QueryTimeoutException`, a `TimeoutException`. The query expires from its queue at the same time (RabbitMQ's `expiration`, Service Bus's time to live), so it isn't answered after nobody is waiting. Cancelling `QueryAsync`'s token stops waiting at once.
+
+**Failures:**
+- **The handler throws:** its exception's type and message come back, and `QueryAsync` throws `QueryFailedException`, with `ErrorType`, `ErrorMessage` and `AnsweredBy`, the answering application's [source](#setting-the-source). The stack trace stays in the answering application's log (event 1006). The query isn't delivered again: it has been answered.
+- **The answering application can't read the query, or doesn't receive it on that queue:** `QueryFailedException` too, with `ErrorType` `route66.rejected`, and the query is dead-lettered or rejected like any message that can never be handled.
+- **Nothing receives from the queue:** the query times out.
+- **The queue doesn't exist:** sending fails at once. RabbitMQ throws `PublishException`, because queries are mandatory; Service Bus throws a `ServiceBusException`.
+
+**The answer** is a CloudEvent too:
+- `type`: the query's type, followed by `.answered`, or `.failed` for a failure;
+- `causationid`: the query's ID, which is how the asking application matches the answer to the caller waiting for it;
+- `correlationid`: the query's conversation, which the answering handler runs in, as any received message's handler does;
+- the data: the result, serialized with the answering application's serializer, or nothing for a null result. A failure's data is a `QueryFailure`: `ErrorType` and `Message`.
+
+**Not skipped:** `RememberHandledMessages` never skips a query. One delivered again is answered again.
+
+**Queues only:** queries are received from queues, never from topic subscriptions, where every subscription would answer.
+
 ## Creating queues, topics and subscriptions
 
 In a developer environment, Route66 can create what the routes use when the application starts, so nothing has to be set up by hand first. Call `EnsureCreated()` on what `UseAzureServiceBus` or `UseRabbitMq` returns:
@@ -489,7 +540,7 @@ services.AddRoute66(options =>
 });
 ```
 
-- **What's created:** only what's missing, before anything starts receiving. Service Bus gets queues, topics, and subscriptions that only select the types received from them. RabbitMQ gets quorum queues with dead-letter queues, topic exchanges, and bindings.
+- **What's created:** only what's missing, before anything starts receiving. Service Bus gets queues, topics, subscriptions that only select the types received from them, and the `AnswerQueue`, with sessions. RabbitMQ gets quorum queues with dead-letter queues, topic exchanges, and bindings. Queries' queues are created on both sides: where they're sent, and where they're received.
 - **What's left alone:** what already exists is never deleted or reconfigured.
 - **Production:** it doesn't replace infrastructure code. In production, create the entities with Terraform or similar, and leave out `EnsureCreated()` so that the application doesn't need permission to create them.
 - **Details:** see the [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#creating-queues-topics-and-subscriptions) and the [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#declaring-queues-exchanges-and-bindings). [Saga stores](src/Late4dTrain.Route66.Sagas/README.md#creating-the-schema) have an `EnsureCreated()` of their own.
@@ -517,10 +568,10 @@ Route66 logs through `Microsoft.Extensions.Logging`, the same `ILogger` the rest
 
 | Level | What's logged |
 |---|---|
-| Debug | Every message sent, published, scheduled or handled (with how long handling took), and sagas starting and finishing |
+| Debug | Every message sent, published, scheduled or handled (with how long handling took), queries' answers sent and received, and sagas starting and finishing |
 | Information | Receiving starting and stopping, entities `EnsureCreated()` created, messages skipped as already handled, and saga messages the resender recovered |
-| Warning | Messages Route66 rejects or dead-letters, saga messages that couldn't be sent yet (they're kept and sent again), event queues bound to nothing, and an unreachable handled-message cache |
-| Error | A handler failing on a received or scheduled message, and receiving itself failing |
+| Warning | Messages Route66 rejects or dead-letters, answers with nowhere to go or that can't be read, saga messages that couldn't be sent yet (they're kept and sent again), event queues bound to nothing, and an unreachable handled-message cache |
+| Error | A handler failing on a received or scheduled message (for a query, its failure is also sent back), and receiving itself failing |
 
 **The message's scope:** while a message's handlers run, Route66 opens a logging scope with four properties: `MessageType`, `MessageId`, `CorrelationId` and `CausationId`.
 - **What carries it:** everything logged inside the scope, by Route66 or by your handlers' own `ILogger`s. So you can find a whole conversation's logs, across applications, by its `CorrelationId`.
@@ -533,6 +584,7 @@ Route66 logs through `Microsoft.Extensions.Logging`, the same `ILogger` the rest
 
 **Exceptions:** each exception is logged once, where Route66 deals with it:
 - in a receive loop, which hands the message back to the broker to be delivered again;
+- where a received query's handler fails, and the failure is sent back to the application that asked;
 - in the in-process scheduler, where nobody awaits the handler;
 - in the saga resender.
 
@@ -551,6 +603,9 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 1003 | `MessageAlreadyHandled` | Information | `Receiving.ReceivedMessageProcessor` | A received message was skipped: this application already handled it |
 | 1004 | `HandledMessageCheckFailed` | Warning | `Receiving.ReceivedMessageProcessor` | The handled-message store couldn't be read; the message is handled |
 | 1005 | `HandledMessageNotRemembered` | Warning | `Receiving.ReceivedMessageProcessor` | A handled message couldn't be remembered; a redelivery would be handled again |
+| 1006 | `QueryAnswerFailed` | Error | `Receiving.ReceivedMessageProcessor` | A received query's handler threw; the failure is sent back to the application that asked |
+| 1007 | `QueryAnswered` | Debug | `Querying.PendingQueries` | A query sent over a broker got its answer, with `ElapsedMilliseconds` |
+| 1008 | `AnswerNotExpected` | Debug | `Querying.PendingQueries` | An answer arrived for a query that had stopped waiting, usually because it timed out |
 | 2001 | `MessageScheduled` | Debug | `InProcess.InProcessScheduler` | An in-process message was scheduled |
 | 2002 | `ScheduledMessageCancelled` | Debug | `InProcess.InProcessScheduler` | It was cancelled before its handlers started |
 | 2003 | `ScheduledMessageFailed` | Error | `InProcess.InProcessScheduler` | A scheduled message's handler threw |
@@ -560,24 +615,34 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 3003 | `MessageScheduled` | Debug | `AzureServiceBus.ServiceBus{Command,Event}Transport` | A message was scheduled, with its sequence number |
 | 3004 | `ScheduledMessageCancelled` | Debug | `AzureServiceBus.ServiceBus{Command,Event}Transport` | A scheduled message was cancelled |
 | 3005 | `ScheduledMessageNotCancelled` | Debug | `AzureServiceBus.ServiceBus{Command,Event}Transport` | Cancelling found nothing to cancel |
+| 3006 | `QuerySent` | Debug | `AzureServiceBus.ServiceBusQueryTransport` | A query was sent to its queue, naming the answer queue and session |
+| 3007 | `AnswerSent` | Debug | `AzureServiceBus.ServiceBusReceiveLoop` | A received query's answer was sent to the asking application's answer queue |
 | 3010 | `ReceivingStarted` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | Receiving from a queue or subscription started |
 | 3011 | `ReceivingStopped` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | It stopped |
 | 3012 | `MessageHandlingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | A handler threw; the message is abandoned, to be delivered again |
 | 3013 | `MessageDeadLettered` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A message that can never be handled was dead-lettered, with the reason |
-| 3014 | `ReceivingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | The Service Bus processor reported an error |
+| 3014 | `ReceivingFailed` | Error | `AzureServiceBus.ServiceBus{ReceiveLoop,AnswerReceiver}` | The Service Bus processor reported an error |
+| 3015 | `AnswerNotSent` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A query was answered, but had no `ReplyTo` to send the answer to |
+| 3016 | `ReceivingAnswersStarted` | Information | `AzureServiceBus.ServiceBusAnswerReceiver` | Receiving answers from the answer queue started, on the first query |
+| 3017 | `UnreadableAnswer` | Warning | `AzureServiceBus.ServiceBusAnswerReceiver` | A message on the answer queue wasn't a CloudEvent, and was ignored |
 | 3020 | `QueueCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | `EnsureCreated()` created a queue |
 | 3021 | `TopicCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created a topic |
 | 3022 | `SubscriptionCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created a subscription |
 | 3023 | `SubscriptionRuleAdded` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It added a type rule to an existing subscription |
+| 3024 | `AnswerQueueCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created the answer queue, with sessions |
 | 4001 | `CommandSent` | Debug | `RabbitMq.RabbitMqCommandTransport` | A command was sent to its queue |
 | 4002 | `EventPublished` | Debug | `RabbitMq.RabbitMqEventTransport` | An event was published to its exchange |
 | 4003 | `CommandScheduled` | Debug | `RabbitMq.RabbitMqCommandTransport` | A command was scheduled |
 | 4004 | `EventScheduled` | Debug | `RabbitMq.RabbitMqEventTransport` | An event was scheduled |
 | 4005 | `ScheduledMessageNotCancelled` | Debug | `RabbitMq.RabbitMq{Command,Event}Transport` | Cancelling was asked for; RabbitMQ can't withdraw a scheduled message |
+| 4006 | `QuerySent` | Debug | `RabbitMq.RabbitMqQueryTransport` | A query was sent to its queue; its answer comes back by direct reply-to |
+| 4007 | `AnswerSent` | Debug | `RabbitMq.RabbitMqReceiveLoop` | A received query's answer was sent to its `reply_to` |
 | 4010 | `ReceivingStarted` | Information | `RabbitMq.RabbitMqReceiveLoop` | Consuming a queue started |
 | 4011 | `ReceivingStopped` | Information | `RabbitMq.RabbitMqReceiveLoop` | It stopped |
 | 4012 | `MessageHandlingFailed` | Error | `RabbitMq.RabbitMqReceiveLoop` | A handler threw; the message goes back to the queue |
 | 4013 | `MessageRejected` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A message that can never be handled was rejected, with the reason |
+| 4014 | `AnswerNotSent` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A query was answered, but had no `reply_to` to send the answer to |
+| 4015 | `UnreadableAnswer` | Warning | `RabbitMq.RabbitMqQueryChannel` | A message that arrived as an answer wasn't a CloudEvent, and was ignored |
 | 4020 | `QueueCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | `EnsureCreated()` declared a queue and its dead-letter queue |
 | 4021 | `ExchangeCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | It declared an exchange |
 | 4022 | `BindingCreated` | Debug | `RabbitMq.RabbitMqEntityCreator` | It bound a queue to an exchange |
@@ -610,8 +675,8 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 
 | Span | Kind | Covers |
 |---|---|---|
-| `send {queue or topic}`, `schedule {queue or topic}` | Producer | A Service Bus send or schedule |
-| `publish {destination}` | Producer | A RabbitMQ publish, immediate or scheduled |
+| `send {queue or topic}`, `schedule {queue or topic}` | Producer | A Service Bus send or schedule, including a query and its answer |
+| `publish {destination}` | Producer | A RabbitMQ publish, immediate or scheduled, including a query and its answer |
 | `process {destination}` | Consumer | A received message, from its arrival until it's settled |
 | `handle {message type}` | Internal | A message's handlers running, whether the message arrived in-process or from a broker |
 
@@ -631,7 +696,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | Broker | Sending | Processing |
 |---|---|---|
 | Service Bus | The queue or topic | The queue or topic, with `messaging.destination.subscription.name` for a subscription |
-| RabbitMQ | `{exchange}:{routing key}`. A command, through the default exchange, is just its queue. | `{exchange}:{routing key}:{queue}`, leaving out empty parts, and the queue when it equals the routing key |
+| RabbitMQ | `{exchange}:{routing key}`. A command or a query, through the default exchange, is just its queue. An answer is `amq.rabbitmq.reply-to`, with `messaging.destination.temporary`. | `{exchange}:{routing key}:{queue}`, leaving out empty parts, and the queue when it equals the routing key |
 
 **Attributes:**
 - **All messaging spans:**
@@ -660,6 +725,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `messaging.client.consumed.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `messaging.destination.subscription.name` | Messages received from a broker |
 | `messaging.process.duration` | Histogram | `s` | The same, and `error.type` | How long processing a received message took, until it was settled |
 | `route66.handler.duration` | Histogram | `s` | `route66.message.type`, `route66.message.kind`, `error.type` | How long a message's handlers took, in-process or received |
+| `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
 | `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`) | Received messages skipped because the application had already handled them; see [Messages delivered more than once](#messages-delivered-more-than-once) |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled` or `not_running`) | Messages a saga skipped |
@@ -801,6 +867,9 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 | Cancelling a message that can't be withdrawn | `false` returned; nothing thrown |
 | Same message type routed by more than one transport | `InvalidOperationException` thrown at `AddRoute66` time |
 | Two brokered message types with the same type name | `InvalidOperationException` thrown when the router is first resolved |
+| A query sent over a broker gets no answer within `QueryTimeout` | `QueryTimeoutException` (a `TimeoutException`) thrown from `QueryAsync` |
+| A query sent over a broker fails in the answering application | `QueryFailedException` thrown from `QueryAsync`, with the answering handler's error type and message |
+| A Service Bus query route without an `AnswerQueue` | `InvalidOperationException` thrown at `AddRoute66` time |
 
 Error messages follow the pattern:
 
@@ -930,8 +999,15 @@ Late4dTrain.Route66.Core/
     CoreLog.cs                  The core's log events (1000–1999), source-generated with [LoggerMessage]
     MessageLogScope.cs          The logging scope around a message's handlers: MessageType, MessageId, CorrelationId, CausationId
   Receiving/
-    ReceivedMessageProcessor.cs Turns a received CloudEvent back into a message and runs its handlers
-    ReceiveResult.cs            Handled, or rejected with a reason
+    ReceivedMessageProcessor.cs Turns a received CloudEvent back into a message and runs its handlers, or answers a query
+    ReceiveResult.cs            Handled, or rejected with a reason, and a query's answer
+    ReceivableMessages.cs       What a broker can deliver: commands, events and queries
+  Querying/
+    PendingQueries.cs           The queries sent over a broker that are waiting for their answers, matched by causation ID
+    QueryAnswers.cs             How an answer is typed: the query's type and .answered or .failed
+    QueryFailure.cs             A failed answer's data: the error type and message
+    Query{Failed,Timeout}Exception.cs   What QueryAsync throws when the answer is a failure, or doesn't come in time
+    QueryTypes.cs               Recognises query types at run time, and their result types
   Routing/
     Route66Router.cs          The single router; dispatches each message type to its transport
 
@@ -959,6 +1035,8 @@ Late4dTrain.Route66.Core.Tests/
   MessageScopeTests.cs
   MessageEnvelopeFactoryTests.cs
   MessageTypeNamesTests.cs
+  PendingQueriesTests.cs
+  QueryAnsweringTests.cs
   Route66EnvelopeSettingsTests.cs
   Fixtures/
 

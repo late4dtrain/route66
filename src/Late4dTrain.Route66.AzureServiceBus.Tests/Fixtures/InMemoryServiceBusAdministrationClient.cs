@@ -13,6 +13,7 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
     private static readonly Response OkResponse = new EmptyResponse();
 
     public HashSet<string> Queues { get; } = new();
+    public HashSet<string> SessionQueues { get; } = new();
     public HashSet<string> Topics { get; } = new();
     public Dictionary<(string Topic, string Subscription), List<RuleProperties>> Subscriptions { get; } = new();
     public List<string> Created { get; } = new();
@@ -47,6 +48,27 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
         Queues.Add(name);
         RecordCreated($"queue {name}");
         return Task.FromResult(Response.FromValue<QueueProperties>(null!, OkResponse));
+    }
+
+    public override Task<Response<QueueProperties>> CreateQueueAsync(CreateQueueOptions options, CancellationToken cancellationToken = default)
+    {
+        Queues.Add(options.Name);
+        if (options.RequiresSession)
+        {
+            SessionQueues.Add(options.Name);
+        }
+
+        RecordCreated(options.RequiresSession ? $"queue {options.Name} with sessions" : $"queue {options.Name}");
+        return Task.FromResult(Response.FromValue<QueueProperties>(null!, OkResponse));
+    }
+
+    public override Task<Response<QueueProperties>> GetQueueAsync(string name, CancellationToken cancellationToken = default)
+    {
+        var queue = ServiceBusModelFactory.QueueProperties(
+            name, TimeSpan.FromMinutes(1), 1024, false, SessionQueues.Contains(name), TimeSpan.MaxValue, TimeSpan.MaxValue, false,
+            TimeSpan.FromMinutes(10), 10, true, EntityStatus.Active, null, null, string.Empty, false);
+
+        return Task.FromResult(Response.FromValue(queue, OkResponse));
     }
 
     public override Task<Response<TopicProperties>> CreateTopicAsync(string name, CancellationToken cancellationToken = default)

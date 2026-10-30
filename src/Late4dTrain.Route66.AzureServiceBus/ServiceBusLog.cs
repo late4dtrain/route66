@@ -26,6 +26,14 @@ internal static partial class ServiceBusLog
         Message = "Didn't cancel scheduled message {ScheduledMessageId} on {EntityPath}: it was already enqueued or cancelled, or isn't a sequence number from there.")]
     public static partial void ScheduledMessageNotCancelled(ILogger logger, string scheduledMessageId, string entityPath);
 
+    [LoggerMessage(EventId = 3006, EventName = "QuerySent", Level = LogLevel.Debug,
+        Message = "Sent {MessageType} {MessageId} to queue {QueueName}; its answer comes back to {AnswerQueue}, session {SessionId}.")]
+    public static partial void QuerySent(ILogger logger, string? messageType, string messageId, string queueName, string answerQueue, string sessionId);
+
+    [LoggerMessage(EventId = 3007, EventName = "AnswerSent", Level = LogLevel.Debug,
+        Message = "Sent the answer to {QueryMessageId} from {EntityPath} to {AnswerQueue}, session {SessionId}.")]
+    public static partial void AnswerSent(ILogger logger, string queryMessageId, string entityPath, string answerQueue, string? sessionId);
+
     [LoggerMessage(EventId = 3010, EventName = "ReceivingStarted", Level = LogLevel.Information,
         Message = "Receiving from {EntityPath}.")]
     public static partial void ReceivingStarted(ILogger logger, string entityPath);
@@ -46,6 +54,18 @@ internal static partial class ServiceBusLog
         Message = "Receiving from {EntityPath} failed ({ErrorSource}).")]
     public static partial void ReceivingFailed(ILogger logger, Exception exception, string entityPath, string errorSource);
 
+    [LoggerMessage(EventId = 3015, EventName = "AnswerNotSent", Level = LogLevel.Warning,
+        Message = "Answered query {MessageId} from {EntityPath}, but it has no ReplyTo, so the answer can't be sent anywhere.")]
+    public static partial void AnswerNotSent(ILogger logger, string messageId, string entityPath);
+
+    [LoggerMessage(EventId = 3016, EventName = "ReceivingAnswersStarted", Level = LogLevel.Information,
+        Message = "Receiving answers to queries from {AnswerQueue}, session {SessionId}.")]
+    public static partial void ReceivingAnswersStarted(ILogger logger, string answerQueue, string sessionId);
+
+    [LoggerMessage(EventId = 3017, EventName = "UnreadableAnswer", Level = LogLevel.Warning,
+        Message = "Ignoring message {MessageId} that arrived on {AnswerQueue} as an answer: {Reason}")]
+    public static partial void UnreadableAnswer(ILogger logger, string messageId, string answerQueue, string? reason);
+
     [LoggerMessage(EventId = 3020, EventName = "QueueCreated", Level = LogLevel.Information,
         Message = "Created queue {QueueName}.")]
     public static partial void QueueCreated(ILogger logger, string queueName);
@@ -61,4 +81,8 @@ internal static partial class ServiceBusLog
     [LoggerMessage(EventId = 3023, EventName = "SubscriptionRuleAdded", Level = LogLevel.Information,
         Message = "Added a rule for {MessageType} to subscription {SubscriptionName} on topic {TopicName}.")]
     public static partial void SubscriptionRuleAdded(ILogger logger, string messageType, string subscriptionName, string topicName);
+
+    [LoggerMessage(EventId = 3024, EventName = "AnswerQueueCreated", Level = LogLevel.Information,
+        Message = "Created queue {QueueName}, with sessions, for answers to queries.")]
+    public static partial void AnswerQueueCreated(ILogger logger, string queueName);
 }

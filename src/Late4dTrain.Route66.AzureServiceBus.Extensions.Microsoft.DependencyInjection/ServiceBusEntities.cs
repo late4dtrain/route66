@@ -4,8 +4,8 @@ using System.Linq;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// What one UseAzureServiceBus(…).EnsureCreated() creates: every queue and topic its routes send to, publish to or receive
-// from, and every subscription it receives from, with the message types received there.
+// What one UseAzureServiceBus(…).EnsureCreated() creates: every queue and topic its routes send, publish or query to or
+// receive from, every subscription it receives from, with the message types received there, and its answer queue.
 internal class ServiceBusEntities
 {
     public ServiceBusEntities(Route66AzureServiceBusOptions options)
@@ -13,9 +13,12 @@ internal class ServiceBusEntities
         ConnectionString = options.ConnectionString;
 
         QueueNames = options.CommandRoutes.Select(route => route.QueueName)
+            .Concat(options.QueryRoutes.Select(route => route.QueueName))
             .Concat(options.ReceiveRoutes.Where(route => route.SubscriptionName is null).Select(route => route.QueueOrTopicName))
             .Distinct()
             .ToList();
+
+        AnswerQueueName = string.IsNullOrWhiteSpace(options.AnswerQueue) ? null : options.AnswerQueue;
 
         TopicNames = options.EventRoutes.Select(route => route.TopicName)
             .Concat(options.ReceiveRoutes.Where(route => route.SubscriptionName is not null).Select(route => route.QueueOrTopicName))
@@ -34,6 +37,9 @@ internal class ServiceBusEntities
 
     public string ConnectionString { get; }
     public IReadOnlyList<string> QueueNames { get; }
+
+    // Created with sessions; null without one.
+    public string? AnswerQueueName { get; }
     public IReadOnlyList<string> TopicNames { get; }
     public IReadOnlyList<Subscription> Subscriptions { get; }
 

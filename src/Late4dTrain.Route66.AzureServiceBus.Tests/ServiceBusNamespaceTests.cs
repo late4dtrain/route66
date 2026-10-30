@@ -18,4 +18,27 @@ public class ServiceBusNamespaceTests
             .And(_ => fixture.ThenDinnerCancelledShouldNeverHaveReachedTheSubscription())
             .BDDfy();
     }
+
+    [ServiceBusNamespaceTheory]
+    [AutoData]
+    public void Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue(ServiceBusQueryNamespaceFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates())
+            .And(_ => fixture.GivenAFrontOfHouseThatQueriesItWithAnAnswerQueueItCreates())
+            .When(_ => fixture.WhenTheFrontOfHouseAsksForTwoDinnersOneAfterTheOther())
+            .Then(_ => fixture.ThenItShouldGetBothDinners())
+            .And(_ => fixture.ThenTheAnswerQueueShouldRequireSessions())
+            .BDDfy();
+    }
+
+    [ServiceBusNamespaceTheory]
+    [AutoData]
+    public void Query_WhoseHandlerThrows_FailsWithQueryFailedException(ServiceBusQueryNamespaceFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates())
+            .And(_ => fixture.GivenAFrontOfHouseThatQueriesItWithAnAnswerQueueItCreates())
+            .When(_ => fixture.WhenTheFrontOfHouseAsksWhileTheKitchenIsClosed())
+            .Then(_ => fixture.ThenItShouldFailWithTheKitchensError())
+            .BDDfy();
+    }
 }

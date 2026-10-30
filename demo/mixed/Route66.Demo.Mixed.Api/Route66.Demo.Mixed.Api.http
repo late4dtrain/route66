@@ -16,3 +16,12 @@ GET {{host}}/orders/{{order.response.body.$.orderId}}
 
 ### The table saga, while it waits for the bar and the kitchen.
 GET {{host}}/orders/{{order.response.body.$.orderId}}/saga
+
+### The bar's drinks, asked over RabbitMQ: how many of each it has poured.
+GET {{host}}/menu/drinks
+
+### The kitchen's dishes, asked over Service Bus: the portions left of each.
+GET {{host}}/menu/dishes
+
+### Both at once: the two queries go out together, one over each broker.
+GET {{host}}/menu

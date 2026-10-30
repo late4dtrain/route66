@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Late4dTrain.Route66.RabbitMq;
@@ -8,6 +9,7 @@ internal static class RabbitMqTelemetry
     public const string MessagingSystem = "rabbitmq";
     public const string RoutingKeyTag = "messaging.rabbitmq.destination.routing_key";
     public const string DeliveryTagTag = "messaging.rabbitmq.message.delivery_tag";
+    public const string TemporaryDestinationTag = "messaging.destination.temporary";
 
     private const string DefaultExchange = "amq.default";
 
@@ -23,6 +25,15 @@ internal static class RabbitMqTelemetry
     public static string ProcessDestination(string exchangeName, string routingKey, string queueName)
     {
         return Join(exchangeName, routingKey, routingKey == queueName ? null : queueName);
+    }
+
+    // Where an answer goes: a reply_to address. Direct reply-to's are a different name for every channel, so they all go
+    // by the pseudo-queue's name, as OpenTelemetry advises for temporary destinations.
+    public static string AnswerDestination(string replyTo, out bool temporary)
+    {
+        temporary = replyTo.StartsWith(RabbitMqQueryChannel.DirectReplyTo, StringComparison.Ordinal);
+
+        return temporary ? RabbitMqQueryChannel.DirectReplyTo : replyTo;
     }
 
     private static string Join(string exchangeName, string routingKey, string? queueName)

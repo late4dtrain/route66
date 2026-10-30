@@ -43,6 +43,28 @@ public class ServiceBusEntityCreator
         }
     }
 
+    // The queue an application's answers come back to, which needs sessions: each instance of the application receives
+    // its own. An existing queue without sessions can't be used, and fails here rather than on the first query.
+    public async Task EnsureAnswerQueueCreatedAsync(string queueName, CancellationToken cancellationToken = default)
+    {
+        if (await _administrationClient.QueueExistsAsync(queueName, cancellationToken))
+        {
+            QueueProperties queue = await _administrationClient.GetQueueAsync(queueName, cancellationToken);
+            if (!queue.RequiresSession)
+            {
+                throw new InvalidOperationException(
+                    $"Queue {queueName} is the answer queue, but it doesn't have sessions, which answers need. Delete it to have it created again, or choose another AnswerQueue.");
+            }
+
+            return;
+        }
+
+        if (await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateQueueAsync(new CreateQueueOptions(queueName) { RequiresSession = true }, cancellationToken)))
+        {
+            ServiceBusLog.AnswerQueueCreated(_logger, queueName);
+        }
+    }
+
     public async Task EnsureTopicCreatedAsync(string topicName, CancellationToken cancellationToken = default)
     {
         if (await _administrationClient.TopicExistsAsync(topicName, cancellationToken))

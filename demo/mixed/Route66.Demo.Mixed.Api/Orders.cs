@@ -50,9 +50,13 @@ public sealed class OrderBoard
         _orders[order.OrderId] = new OrderView(order.OrderId, order.Table, order.Dish, order.Drink, "ordered", null, null);
     }
 
+    // An order taken before this API last started is gone from memory, so there's nothing to change; throwing would only
+    // have the broker deliver the event again and again.
     public void Change(Guid orderId, Func<OrderView, OrderView> change)
     {
-        _orders.AddOrUpdate(orderId, _ => throw new InvalidOperationException($"Order {orderId} wasn't taken here."), (_, order) => change(order));
+        while (_orders.TryGetValue(orderId, out var order) && !_orders.TryUpdate(orderId, change(order), order))
+        {
+        }
     }
 }
 

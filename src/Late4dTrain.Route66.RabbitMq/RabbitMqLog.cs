@@ -26,6 +26,14 @@ internal static partial class RabbitMqLog
         Message = "Didn't cancel scheduled message {ScheduledMessageId}: quorum queues can't withdraw a waiting message, so it will still be delivered.")]
     public static partial void ScheduledMessageNotCancelled(ILogger logger, string scheduledMessageId);
 
+    [LoggerMessage(EventId = 4006, EventName = "QuerySent", Level = LogLevel.Debug,
+        Message = "Sent {MessageType} {MessageId} to queue {QueueName}; its answer comes back by direct reply-to.")]
+    public static partial void QuerySent(ILogger logger, string? messageType, string messageId, string queueName);
+
+    [LoggerMessage(EventId = 4007, EventName = "AnswerSent", Level = LogLevel.Debug,
+        Message = "Sent the answer to {QueryMessageId} from queue {QueueName} to {ReplyTo}.")]
+    public static partial void AnswerSent(ILogger logger, string queryMessageId, string queueName, string replyTo);
+
     [LoggerMessage(EventId = 4010, EventName = "ReceivingStarted", Level = LogLevel.Information,
         Message = "Receiving from queue {QueueName}.")]
     public static partial void ReceivingStarted(ILogger logger, string queueName);
@@ -41,6 +49,14 @@ internal static partial class RabbitMqLog
     [LoggerMessage(EventId = 4013, EventName = "MessageRejected", Level = LogLevel.Warning,
         Message = "Rejecting message {MessageId} from queue {QueueName}: {Reason}")]
     public static partial void MessageRejected(ILogger logger, string? messageId, string queueName, string? reason);
+
+    [LoggerMessage(EventId = 4014, EventName = "AnswerNotSent", Level = LogLevel.Warning,
+        Message = "Answered query {MessageId} from queue {QueueName}, but it has no reply_to, so the answer can't be sent anywhere.")]
+    public static partial void AnswerNotSent(ILogger logger, string? messageId, string queueName);
+
+    [LoggerMessage(EventId = 4015, EventName = "UnreadableAnswer", Level = LogLevel.Warning,
+        Message = "Ignoring message {MessageId} that arrived as an answer: {Reason}")]
+    public static partial void UnreadableAnswer(ILogger logger, string? messageId, string? reason);
 
     [LoggerMessage(EventId = 4020, EventName = "QueueCreated", Level = LogLevel.Information,
         Message = "Created queue {QueueName}, dead-lettering to {DeadLetterQueueName}.")]

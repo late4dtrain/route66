@@ -30,7 +30,7 @@ public static class Route66Setup
                 serviceBus.EnsureCreated();
             }
 
-            // Queries are always in-process: this one runs here, beside the commands and events going over Service Bus.
+            // GetDinner is answered in-process, here, beside the commands and events going over Service Bus.
             route66.UseInProcess(inProcess => inProcess.RegisterHandlersFor<GetDinner>());
         });
     }

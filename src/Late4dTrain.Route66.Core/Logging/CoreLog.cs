@@ -24,4 +24,16 @@ internal static partial class CoreLog
     [LoggerMessage(EventId = 1005, EventName = "HandledMessageNotRemembered", Level = LogLevel.Warning,
         Message = "Handled {MessageType} {MessageId}, but couldn't remember it; a redelivery of it would be handled again.")]
     public static partial void HandledMessageNotRemembered(ILogger logger, Exception exception, string? messageType, string messageId);
+
+    [LoggerMessage(EventId = 1006, EventName = "QueryAnswerFailed", Level = LogLevel.Error,
+        Message = "Answering {MessageType} {MessageId} failed; sending the failure back to the application that asked.")]
+    public static partial void QueryAnswerFailed(ILogger logger, Exception exception, string? messageType, string messageId);
+
+    [LoggerMessage(EventId = 1007, EventName = "QueryAnswered", Level = LogLevel.Debug,
+        Message = "Got the answer to {MessageType} {MessageId} in {ElapsedMilliseconds:0.0} ms.")]
+    public static partial void QueryAnswered(ILogger logger, string? messageType, string messageId, double elapsedMilliseconds);
+
+    [LoggerMessage(EventId = 1008, EventName = "AnswerNotExpected", Level = LogLevel.Debug,
+        Message = "Ignoring {AnswerType} {MessageId}: no query is waiting for an answer to {QueryMessageId}; it may have timed out.")]
+    public static partial void AnswerNotExpected(ILogger logger, string answerType, string messageId, string? queryMessageId);
 }

@@ -1,9 +1,13 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
+using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Logging;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Querying;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -12,10 +16,14 @@ namespace Late4dTrain.Route66.Receiving;
 // The transport-independent half of receiving: turns a CloudEvent read from a broker back into a message and runs its
 // handlers, with the message's own id, correlation id and causation id. The broker half reads the envelope and settles
 // the message by the result. With an IHandledMessageStore, a message this application has already handled is skipped, and
-// settled as handled.
+// settled as handled. A query is answered: its result, or the failure if its handler throws, comes back as the result's
+// Answer, for the broker half to send to the application that asked. Queries are never skipped: a query delivered again
+// is answered again.
 public class ReceivedMessageProcessor
 {
     private const string AlreadyHandled = "already_handled";
+
+    private static readonly ConcurrentDictionary<Type, Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>>> AnswerersByType = new();
 
     private readonly IReadOnlyDictionary<string, Type> _messageTypes;
     private readonly IMessageSerializer _serializer;
@@ -23,15 +31,18 @@ public class ReceivedMessageProcessor
     private readonly IHandledMessageStore? _handledMessages;
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
+    private readonly MessageEnvelopeFactory _answerFactory;
 
-    // messageTypes maps each type name accepted here to its .NET type.
+    // messageTypes maps each type name accepted here to its .NET type. answerFactory creates the answers to queries, as
+    // this application; without it, they name the entry assembly as their source.
     public ReceivedMessageProcessor(
         IReadOnlyDictionary<string, Type> messageTypes,
         IMessageSerializer serializer,
         HandlerRunner handlerRunner,
         IHandledMessageStore? handledMessages = null,
         ILogger<ReceivedMessageProcessor>? logger = null,
-        Route66Metrics? metrics = null)
+        Route66Metrics? metrics = null,
+        MessageEnvelopeFactory? answerFactory = null)
     {
         _messageTypes = messageTypes;
         _serializer = serializer;
@@ -39,22 +50,27 @@ public class ReceivedMessageProcessor
         _handledMessages = handledMessages;
         _logger = logger ?? (ILogger)NullLogger.Instance;
         _metrics = metrics ?? Route66Metrics.Shared;
+        _answerFactory = answerFactory ?? new MessageEnvelopeFactory(new Uri(
+            Uri.EscapeDataString(Assembly.GetEntryAssembly()?.GetName().Name ?? AppDomain.CurrentDomain.FriendlyName), UriKind.Relative));
     }
 
-    // Rejects a message it can never handle. Throws when a handler throws, so the broker can deliver it again.
+    // Rejects a message it can never handle. Throws when a handler throws, so the broker can deliver it again; a query's
+    // handler is the exception, whose failure is answered instead.
     public async Task<ReceiveResult> ProcessAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
     {
         if (!_messageTypes.TryGetValue(envelope.Type, out var messageType))
         {
-            return ReceiveResult.Rejected($"No message type is received here under the name \"{envelope.Type}\".");
+            // It may be a query sent to the wrong queue, whose sender is waiting for an answer.
+            return await RejectAsync(envelope, $"No message type is received here under the name \"{envelope.Type}\".", isQuery: true, cancellationToken);
         }
 
+        var isQuery = QueryTypes.TryGetResultType(messageType, out _);
         if (!IsSameMediaType(envelope.DataContentType, _serializer.ContentType))
         {
-            return ReceiveResult.Rejected($"The content type \"{envelope.DataContentType}\" can't be read here; expected \"{_serializer.ContentType}\".");
+            return await RejectAsync(envelope, $"The content type \"{envelope.DataContentType}\" can't be read here; expected \"{_serializer.ContentType}\".", isQuery, cancellationToken);
         }
 
-        if (await WasHandledAsync(envelope.Id, messageType, cancellationToken))
+        if (!isQuery && await WasHandledAsync(envelope.Id, messageType, cancellationToken))
         {
             CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, envelope.Id);
             _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
@@ -69,13 +85,69 @@ public class ReceivedMessageProcessor
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return ReceiveResult.Rejected($"The data couldn't be read as {messageType.FullName}: {exception.Message}");
+            return await RejectAsync(envelope, $"The data couldn't be read as {messageType.FullName}: {exception.Message}", isQuery, cancellationToken);
+        }
+
+        if (isQuery)
+        {
+            return await AnswerAsync(message, messageType, envelope, cancellationToken);
         }
 
         await _handlerRunner.RunAsync(message, new MessageMetadata(envelope.Id, envelope.CorrelationId, envelope.CausationId), cancellationToken);
         await RememberAsync(envelope.Id, messageType, cancellationToken);
 
         return ReceiveResult.Handled;
+    }
+
+    // A query's handler runs like any other, in the query's conversation; whatever it throws goes back as the answer.
+    private async Task<ReceiveResult> AnswerAsync(object query, Type queryType, MessageEnvelope envelope, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var answer = AnswerersByType.GetOrAdd(queryType, CreateAnswerer);
+
+            return ReceiveResult.Answered(await answer(this, query, envelope, cancellationToken));
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            CoreLog.QueryAnswerFailed(_logger, exception, queryType.FullName, envelope.Id);
+            var failedAnswer = await _answerFactory.CreateFailedAnswerAsync(
+                envelope, exception.GetType().FullName ?? exception.GetType().Name, exception.Message, _serializer, cancellationToken);
+
+            return ReceiveResult.Answered(failedAnswer);
+        }
+    }
+
+    private async Task<ReceiveResult> RejectAsync(MessageEnvelope envelope, string reason, bool isQuery, CancellationToken cancellationToken)
+    {
+        var failedAnswer = isQuery
+            ? await _answerFactory.CreateFailedAnswerAsync(envelope, QueryAnswers.RejectedErrorType, reason, _serializer, cancellationToken)
+            : null;
+
+        return ReceiveResult.Rejected(reason, failedAnswer);
+    }
+
+    private static Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>> CreateAnswerer(Type queryType)
+    {
+        QueryTypes.TryGetResultType(queryType, out var resultType);
+
+        return (Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>>)typeof(ReceivedMessageProcessor)
+            .GetMethod(nameof(Answer), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(queryType, resultType)
+            .CreateDelegate(typeof(Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>>));
+    }
+
+    private static async Task<MessageEnvelope> Answer<TQuery, TResult>(
+        ReceivedMessageProcessor processor,
+        object query,
+        MessageEnvelope envelope,
+        CancellationToken cancellationToken)
+        where TQuery : IQuery<TResult>
+    {
+        var metadata = new MessageMetadata(envelope.Id, envelope.CorrelationId, envelope.CausationId);
+        var result = await processor._handlerRunner.RunQueryHandlerAsync<TQuery, TResult>((TQuery)query, metadata, cancellationToken);
+
+        return await processor._answerFactory.CreateAnswerAsync(envelope, result, processor._serializer, cancellationToken);
     }
 
     // A store that can't be reached doesn't stop messages being handled: the message is handled, as it would be without one.
