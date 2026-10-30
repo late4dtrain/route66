@@ -24,6 +24,7 @@ public class ServiceBusReceiveFixture
     private IServiceCollection _services = new ServiceCollection();
     private ServiceProvider? _serviceProvider;
     private string? _sentMessageId;
+    private ServiceBusMessage? _sentMessage;
     private Action? _registerAction;
 
     public void GivenAnApplicationThatReceivesMakeDinnerFromAQueue()
@@ -36,6 +37,32 @@ public class ServiceBusReceiveFixture
             route66Options.UseAzureServiceBus(ConnectionString, serviceBus => serviceBus.Receive<MakeDinner>().From("make-dinner"));
         });
         _serviceProvider = _services.BuildServiceProvider();
+    }
+
+    public void GivenAnApplicationThatRemembersHandledMessagesInAMemoryCache()
+    {
+        _services = new ServiceCollection();
+        _services.AddDistributedMemoryCache();
+        _services.AddSingleton(_handled);
+        _services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
+        _services.AddRoute66(route66Options =>
+        {
+            route66Options.RememberHandledMessages(TimeSpan.FromHours(1));
+            route66Options.UseAzureServiceBus(ConnectionString, serviceBus => serviceBus.Receive<MakeDinner>().From("make-dinner"));
+        });
+        _serviceProvider = _services.BuildServiceProvider();
+    }
+
+    public void WhenTheSameMakeDinnerArrivesTwice()
+    {
+        WhenAMakeDinnerSentFromAnotherHandlerArrives();
+        Deliver(AsReceived(_sentMessage!));
+    }
+
+    public void ThenItsHandlerShouldHaveRunOnceAndBothDeliveriesBeCompleted()
+    {
+        _handled.Should().ContainSingle();
+        _receiver.Settlements.Should().Equal("completed", "completed");
     }
 
     public void GivenReceiveRoutesForAQueueAndATopicSubscription()
@@ -78,7 +105,8 @@ public class ServiceBusReceiveFixture
         }
 
         _sentMessageId = envelope.Id;
-        Deliver(AsReceived(ServiceBusMessageFactory.Create(envelope)));
+        _sentMessage = ServiceBusMessageFactory.Create(envelope);
+        Deliver(AsReceived(_sentMessage));
     }
 
     public void WhenAMakeDinnerItsHandlerRefusesArrives()

@@ -118,6 +118,7 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 - **Processing:** each queue or subscription gets a `ServiceBusProcessor`, started and stopped by a hosted service, with `MaxConcurrentMessages` as its `MaxConcurrentCalls`. Messages are received in peek-lock mode and settled by Route66.
 - **Handled:** the message is completed.
 - **Can never be handled:** the message is dead-lettered with the reason `Route66.Rejected` and the cause as its description. That covers a message that isn't a CloudEvent, has a type this queue doesn't receive, has a different content type, or has data that can't be read.
+- **Already handled:** with [`RememberHandledMessages`](../../README.md#messages-delivered-more-than-once), a message this application has already handled is completed without running its handlers again.
 - **A handler throws:** the message is abandoned and delivered again. After the queue's or subscription's `MaxDeliveryCount`, Service Bus dead-letters it itself.
 - **Handlers:** a received command needs exactly one handler, checked during `AddRoute66`. A received event goes to all of its handlers, each with the CloudEvent's IDs on its context. See [Receiving from brokers](../../README.md#receiving-from-brokers).
 - **Hosting:** run the application on the .NET Generic Host or ASP.NET Core, whose hosted services start the processors.

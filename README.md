@@ -329,7 +329,39 @@ What happens to each message:
 | Can never be handled: not a CloudEvent, an unknown type, a different content type, or data that can't be read | Dead-lettered, reason `Route66.Rejected`, with the cause as its description | Rejected without requeue: dead-lettered if the queue has a dead-letter exchange, dropped otherwise |
 | A handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
 
-A broker can deliver a message more than once, under the same message ID. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#consistency) recognise and skip a message they have already handled. Ordinary handlers run again, so make them safe to repeat, for example by recording `context.MessageId` with the change they make.
+### Messages delivered more than once
+
+A broker can deliver a message more than once, under the same message ID. For example, if the connection drops just after a message's handlers finish, its acknowledgement is lost and the broker delivers it again. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#consistency) always recognise and skip a message they've already handled. Ordinary handlers can do the same:
+
+```csharp
+services.AddStackExchangeRedisCache(redis => redis.Configuration = configuration.GetConnectionString("Redis"));
+services.AddRoute66(options =>
+{
+    options.RememberHandledMessages(TimeSpan.FromHours(1));
+    options.UseRabbitMq(connectionString, rabbitMq => rabbitMq.Receive<MakeDinner>().From("make-dinner"));
+});
+```
+
+**How it works:**
+- **Remembering:** after a received message's handlers have all succeeded, its ID is remembered in the registered `IDistributedCache` for the given time.
+- **Skipping:** a delivery of a remembered ID is settled as handled without running the handlers. It's logged (event 1003) and counted in `route66.skipped_messages`.
+- **Failed handlers:** a message whose handler failed isn't remembered, so its redelivery runs the handlers again.
+
+**Which cache:**
+- **Any `IDistributedCache`:** Redis (`AddStackExchangeRedisCache`), SQL Server (`AddDistributedSqlServerCache`), Cosmos DB, or `AddDistributedMemoryCache()` for a single instance.
+- **Shared between instances:** every instance of the application sees the same remembered IDs.
+- **Shared between applications:** keys include the application's CloudEvents [source](#setting-the-source), so applications sharing a cache never skip each other's messages. Give each application its own `Source`.
+- **Missing cache:** without an `IDistributedCache` registered, the application fails at startup with a message saying so.
+
+**How long:** longer than the broker would take to deliver a message again. One hour comfortably covers the usual cases.
+
+**If the cache can't be reached:** messages are still handled, as they would be without it, and a warning is logged (events 1004 and 1005). A cache outage never stops messages being processed.
+
+**What it doesn't catch:** two deliveries of the same message handled at the very same moment, by different instances, both run, because the ID is only remembered once the handlers finish. That's rare, but a handler whose effects mustn't happen twice should still check, for example by recording `context.MessageId` in the same database transaction as its change.
+
+**In-process messages** are never delivered twice, so they aren't checked.
+
+To keep the IDs somewhere else, register your own `IHandledMessageStore` in place of `RememberHandledMessages`.
 
 ## Creating queues, topics and subscriptions
 
@@ -382,8 +414,8 @@ Route66 logs through `Microsoft.Extensions.Logging`, the same `ILogger` the rest
 | Level | What's logged |
 |---|---|
 | Debug | Every message sent, published, scheduled or handled (with how long handling took), and sagas starting and finishing |
-| Information | Receiving starting and stopping, entities `EnsureCreated()` created, messages a saga skips, and saga messages the resender recovered |
-| Warning | Messages Route66 rejects or dead-letters, saga messages that couldn't be sent yet (they're kept and sent again), and event queues bound to nothing |
+| Information | Receiving starting and stopping, entities `EnsureCreated()` created, messages skipped as already handled, and saga messages the resender recovered |
+| Warning | Messages Route66 rejects or dead-letters, saga messages that couldn't be sent yet (they're kept and sent again), event queues bound to nothing, and an unreachable handled-message cache |
 | Error | A handler failing on a received or scheduled message, and receiving itself failing |
 
 **The message's scope:** while a message's handlers run, Route66 opens a logging scope with four properties: `MessageType`, `MessageId`, `CorrelationId` and `CausationId`.
@@ -412,6 +444,9 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 |---|---|---|---|---|
 | 1001 | `HandlingMessage` | Debug | `Handling.HandlerRunner` | A message's handlers are about to run |
 | 1002 | `MessageHandled` | Debug | `Handling.HandlerRunner` | They finished, with `ElapsedMilliseconds` |
+| 1003 | `MessageAlreadyHandled` | Information | `Receiving.ReceivedMessageProcessor` | A received message was skipped: this application already handled it |
+| 1004 | `HandledMessageCheckFailed` | Warning | `Receiving.ReceivedMessageProcessor` | The handled-message store couldn't be read; the message is handled |
+| 1005 | `HandledMessageNotRemembered` | Warning | `Receiving.ReceivedMessageProcessor` | A handled message couldn't be remembered; a redelivery would be handled again |
 | 2001 | `MessageScheduled` | Debug | `InProcess.InProcessScheduler` | An in-process message was scheduled |
 | 2002 | `ScheduledMessageCancelled` | Debug | `InProcess.InProcessScheduler` | It was cancelled before its handlers started |
 | 2003 | `ScheduledMessageFailed` | Error | `InProcess.InProcessScheduler` | A scheduled message's handler threw |
@@ -521,6 +556,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `messaging.client.consumed.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `messaging.destination.subscription.name` | Messages received from a broker |
 | `messaging.process.duration` | Histogram | `s` | The same, and `error.type` | How long processing a received message took, until it was settled |
 | `route66.handler.duration` | Histogram | `s` | `route66.message.type`, `route66.message.kind`, `error.type` | How long a message's handlers took, in-process or received |
+| `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`) | Received messages skipped because the application had already handled them; see [Messages delivered more than once](#messages-delivered-more-than-once) |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled` or `not_running`) | Messages a saga skipped |
 

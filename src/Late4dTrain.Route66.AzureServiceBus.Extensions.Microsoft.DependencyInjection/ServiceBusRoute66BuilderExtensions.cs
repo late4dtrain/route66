@@ -79,7 +79,13 @@ public static class ServiceBusRoute66BuilderExtensions
             builder.Services.AddSingleton(serviceProvider => new ServiceBusReceiveLoop(
                 serviceProvider.GetRequiredService<ServiceBusClientCache>()
                     .CreateProcessor(options.ConnectionString, entity.Key.QueueOrTopicName, entity.Key.SubscriptionName, maxConcurrentMessages),
-                new ReceivedMessageProcessor(serviceProvider.GetMessageTypesByName(messageTypes), serializer, serviceProvider.GetRequiredService<HandlerRunner>()),
+                new ReceivedMessageProcessor(
+                    serviceProvider.GetMessageTypesByName(messageTypes),
+                    serializer,
+                    serviceProvider.GetRequiredService<HandlerRunner>(),
+                    serviceProvider.GetService<IHandledMessageStore>(),
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
+                    serviceProvider.GetRequiredService<Route66Metrics>()),
                 serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance,
                 serviceProvider.GetRequiredService<Route66Metrics>()));
         }

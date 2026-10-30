@@ -67,4 +67,14 @@ public class ServiceBusReceiveTests
             .Then(_ => fixture.ThenRegistrationShouldFailBecauseTheCommandHasNoHandler())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void HandleAsync_WhenRememberingHandledMessages_CompletesARedeliveryWithoutRunningItsHandlerAgain(ServiceBusReceiveFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnApplicationThatRemembersHandledMessagesInAMemoryCache())
+            .When(_ => fixture.WhenTheSameMakeDinnerArrivesTwice())
+            .Then(_ => fixture.ThenItsHandlerShouldHaveRunOnceAndBothDeliveriesBeCompleted())
+            .BDDfy();
+    }
 }

@@ -80,7 +80,13 @@ public static class RabbitMqRoute66BuilderExtensions
                 serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),
                 queue.Key,
                 maxConcurrentMessages,
-                new ReceivedMessageProcessor(serviceProvider.GetMessageTypesByName(messageTypes), serializer, serviceProvider.GetRequiredService<HandlerRunner>()),
+                new ReceivedMessageProcessor(
+                    serviceProvider.GetMessageTypesByName(messageTypes),
+                    serializer,
+                    serviceProvider.GetRequiredService<HandlerRunner>(),
+                    serviceProvider.GetService<IHandledMessageStore>(),
+                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
+                    serviceProvider.GetRequiredService<Route66Metrics>()),
                 serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance,
                 serviceProvider.GetRequiredService<Route66Metrics>()));
         }

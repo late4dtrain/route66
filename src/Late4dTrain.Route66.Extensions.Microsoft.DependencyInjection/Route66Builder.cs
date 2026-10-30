@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -33,6 +37,26 @@ public class Route66Builder
     {
         get => _routes.MessageTypePrefix;
         set => _routes.MessageTypePrefix = value;
+    }
+
+    // Skips a received message this application has already handled within window. Brokers deliver at least once: a
+    // message whose acknowledgement was lost, for instance when a connection dropped just after its handlers finished, is
+    // delivered again under the same ID. Remembered in the registered IDistributedCache, which every instance of the
+    // application shares: register one, such as AddStackExchangeRedisCache(…), or AddDistributedMemoryCache() for a
+    // single instance. In-process messages are never delivered twice, so they aren't checked.
+    public void RememberHandledMessages(TimeSpan window)
+    {
+        if (window <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(window), window, "The time to remember handled messages for must be positive.");
+        }
+
+        Services.RemoveAll<IHandledMessageStore>();
+        Services.AddSingleton<IHandledMessageStore>(serviceProvider => new DistributedCacheHandledMessageStore(
+            serviceProvider.GetService<IDistributedCache>() ?? throw new InvalidOperationException(
+                "RememberHandledMessages needs an IDistributedCache. Register one, such as AddStackExchangeRedisCache(…), or AddDistributedMemoryCache() for a single instance."),
+            serviceProvider.GetRequiredService<MessageEnvelopeFactory>().Source,
+            window));
     }
 
     // Runs check once this AddRoute66 call's configuration has finished, so the order of the Use… calls inside it doesn't
