@@ -13,7 +13,7 @@ options.UseSagas(sagas =>
     {
         postgreSql.Schema = "messaging";   // optional
         postgreSql.TableName = "sagas";    // optional
-    });
+    }).EnsureCreated();                    // optional: create the table at startup
     sagas.Add<CheckoutSaga, CheckoutState>() /* … */;
 });
 ```
@@ -26,7 +26,11 @@ options.UseSagas(sagas =>
 
 ## The table
 
-Create the table before the application runs. `PostgreSqlSagaStateStore.GetCreateTableScript(options)` returns an idempotent script for your migrations:
+The table has to exist before the application handles messages. Either:
+- call `EnsureCreated()` as above, and the store creates the schema (if missing), the table and its index when the application starts. The application's role needs permission to create them; or
+- create them in your migrations: `PostgreSqlSagaStateStore.GetCreateTableScript(options)` returns the idempotent script `EnsureCreated()` runs (`CREATE SCHEMA IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`).
+
+The table and its index:
 
 ```sql
 CREATE TABLE IF NOT EXISTS "public"."route66_sagas" (

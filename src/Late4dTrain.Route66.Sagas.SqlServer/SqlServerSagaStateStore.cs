@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 
 // Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
 // in one row, so they are written together, with a version counter that every update and delete checks.
-public class SqlServerSagaStateStore : ISagaStateStore
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
     private const int PrimaryKeyViolation = 2627;
@@ -19,11 +19,13 @@ public class SqlServerSagaStateStore : ISagaStateStore
     private const int SagaNameLength = 200;
     private const int SagaKeyLength = 250;
 
+    private readonly SqlServerSagaStoreOptions _options;
     private readonly string _connectionString;
     private readonly string _table;
 
     public SqlServerSagaStateStore(SqlServerSagaStoreOptions options)
     {
+        _options = options;
         _connectionString = options.ConnectionString;
         _table = options.QualifiedTableName;
     }
@@ -36,7 +38,9 @@ public class SqlServerSagaStateStore : ISagaStateStore
         var table = options.QualifiedTableName;
         var tableName = options.TableName.Replace("]", "]]");
 
-        return $@"IF OBJECT_ID(N'{table.Replace("'", "''")}', N'U') IS NULL
+        return $@"IF SCHEMA_ID(N'{options.Schema.Replace("'", "''")}') IS NULL
+EXEC(N'CREATE SCHEMA {options.QualifiedSchemaName.Replace("'", "''")}');
+IF OBJECT_ID(N'{table.Replace("'", "''")}', N'U') IS NULL
 CREATE TABLE {table} (
     [SagaName] NVARCHAR({SagaNameLength}) NOT NULL,
     [SagaKey] NVARCHAR({SagaKeyLength}) NOT NULL,
@@ -50,6 +54,15 @@ CREATE TABLE {table} (
 );
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{tableName.Replace("'", "''")}_Unsent' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
 CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;";
+    }
+
+    // Runs GetCreateTableScript: creates the schema, the table and its index if they don't exist. Needs permission to
+    // create them.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(GetCreateTableScript(_options), connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)

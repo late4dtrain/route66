@@ -25,22 +25,24 @@ public class Route66SagaOptions
     public int HandledMessageIdsToKeep { get; set; } = 100;
 
     // For tests and local development: state is lost when the application stops and isn't shared between its instances.
-    public void UseInMemoryStore()
+    public SagaStoreBuilder UseInMemoryStore()
     {
-        UseStore<InMemorySagaStateStore>();
+        return UseStore<InMemorySagaStateStore>();
     }
 
     // For a store of your own. The application has one saga store; the last one chosen wins.
-    public void UseStore<TStore>() where TStore : class, ISagaStateStore
+    public SagaStoreBuilder UseStore<TStore>() where TStore : class, ISagaStateStore
     {
         _services.Replace(ServiceDescriptor.Singleton<ISagaStateStore, TStore>());
+        return new SagaStoreBuilder(_services);
     }
 
     // For a store built from its own options; how the durable stores' Use… methods register themselves. The container
     // owns the store and disposes it.
-    public void UseStore(Func<IServiceProvider, ISagaStateStore> createStore)
+    public SagaStoreBuilder UseStore(Func<IServiceProvider, ISagaStateStore> createStore)
     {
         _services.Replace(ServiceDescriptor.Singleton(createStore));
+        return new SagaStoreBuilder(_services);
     }
 
     // Registers TSaga, a class implementing ISagaHandler<TState, TMessage> for each message it maps. TState is stored as

@@ -13,7 +13,7 @@ options.UseSagas(sagas =>
     {
         mongoDb.DatabaseName = "dinners";     // optional
         mongoDb.CollectionName = "sagas";     // optional
-    });
+    }).EnsureCreated();                       // optional: create the collection and its index at startup
     sagas.Add<CheckoutSaga, CheckoutState>() /* … */;
 });
 ```
@@ -22,7 +22,7 @@ options.UseSagas(sagas =>
 |---|---|---|
 | `ConnectionString` | The `connectionString` argument | Any MongoDB connection string |
 | `DatabaseName` | `route66` | The database |
-| `CollectionName` | `route66_sagas` | The collection; MongoDB creates it on first use |
+| `CollectionName` | `route66_sagas` | The collection. MongoDB creates it on first use; `EnsureCreated()` also creates the resender's index. |
 
 A saga's document:
 
@@ -44,7 +44,7 @@ A saga's document:
 |---|---|---|
 | State is stored as JSON text, not as a BSON document | No value changes on the way through BSON: decimals keep their precision | Nothing, but the state can't be queried field by field |
 | A saga document up to 16 MB, including the state and a step's unsent messages | MongoDB's document size limit | MongoDB rejects the write |
-| The resender's search scans the collection | There is no index on `updatedAt` yet | Slower searches in very large collections; add an index on `{ updatedAt: 1 }` with a partial filter on `unsentMessages` if needed |
+| Without `EnsureCreated()`, the resender's search scans the collection | `EnsureCreated()` creates the partial index `unsent` on `{ updatedAt: 1 }`, holding only documents with unsent messages | Slower searches in very large collections; create the index yourself if you don't use `EnsureCreated()` |
 
 The store keeps one `MongoClient`, which pools connections, and disposes it with the container.
 

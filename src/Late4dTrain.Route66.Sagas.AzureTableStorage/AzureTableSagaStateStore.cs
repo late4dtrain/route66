@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
 // Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
 // the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
 // keys. The entity's ETag is the version, so Azure itself rejects stale updates.
-public class AzureTableSagaStateStore : ISagaStateStore
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema
 {
     // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
     // separate properties, so each has this limit.
@@ -32,9 +32,9 @@ public class AzureTableSagaStateStore : ISagaStateStore
     }
 
     // Creates the table if it doesn't exist yet.
-    public Task CreateTableIfNotExistsAsync(CancellationToken cancellationToken = default)
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
     {
-        return _table.CreateIfNotExistsAsync(cancellationToken);
+        await _table.CreateIfNotExistsAsync(cancellationToken);
     }
 
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)

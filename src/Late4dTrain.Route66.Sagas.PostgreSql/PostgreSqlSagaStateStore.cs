@@ -12,13 +12,15 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
 // Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
-public class PostgreSqlSagaStateStore : ISagaStateStore
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema
 {
+    private readonly PostgreSqlSagaStoreOptions _options;
     private readonly string _connectionString;
     private readonly string _table;
 
     public PostgreSqlSagaStateStore(PostgreSqlSagaStoreOptions options)
     {
+        _options = options;
         _connectionString = options.ConnectionString;
         _table = options.QualifiedTableName;
     }
@@ -30,7 +32,8 @@ public class PostgreSqlSagaStateStore : ISagaStateStore
         var table = options.QualifiedTableName;
         var index = $"\"{(options.TableName + "_unsent").Replace("\"", "\"\"")}\"";
 
-        return $@"CREATE TABLE IF NOT EXISTS {table} (
+        return $@"CREATE SCHEMA IF NOT EXISTS {options.QualifiedSchemaName};
+CREATE TABLE IF NOT EXISTS {table} (
     saga_name varchar(200) NOT NULL,
     saga_key varchar(250) NOT NULL,
     state jsonb NULL,
@@ -42,6 +45,15 @@ public class PostgreSqlSagaStateStore : ISagaStateStore
     PRIMARY KEY (saga_name, saga_key)
 );
 CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages IS NOT NULL;";
+    }
+
+    // Runs GetCreateTableScript: creates the schema, the table and its index if they don't exist. Needs permission to
+    // create them.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(GetCreateTableScript(_options), connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)

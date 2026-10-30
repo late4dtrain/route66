@@ -12,7 +12,7 @@ options.UseSagas(sagas =>
     sagas.UseAzureTableStore(connectionString, tables =>
     {
         tables.TableName = "DinnerSagas";   // optional
-    });
+    }).EnsureCreated();                     // optional: create the table at startup
     sagas.Add<CheckoutSaga, CheckoutState>() /* … */;
 });
 ```
@@ -24,7 +24,7 @@ options.UseSagas(sagas =>
 
 ## The table
 
-Create the table before the application runs, for example in your infrastructure or with `AzureTableSagaStateStore.CreateTableIfNotExistsAsync()`.
+The table has to exist before the application handles messages. Either call `EnsureCreated()` as above, and the store creates it when the application starts, or create it in your infrastructure.
 
 ## Limits
 

@@ -11,6 +11,8 @@ public class PostgreSqlSagaStoreOptions
     // "schema"."table", with quotes escaped.
     internal string QualifiedTableName => $"{Quote(Schema)}.{Quote(TableName)}";
 
+    internal string QualifiedSchemaName => Quote(Schema);
+
     private static string Quote(string identifier)
     {
         if (string.IsNullOrWhiteSpace(identifier))

@@ -13,7 +13,7 @@ options.UseSagas(sagas =>
     {
         sqlServer.Schema = "messaging";   // optional
         sqlServer.TableName = "Sagas";    // optional
-    });
+    }).EnsureCreated();                   // optional: create the table at startup
     sagas.Add<CheckoutSaga, CheckoutState>() /* … */;
 });
 ```
@@ -26,7 +26,11 @@ options.UseSagas(sagas =>
 
 ## The table
 
-Create the table before the application runs. `SqlServerSagaStateStore.GetCreateTableScript(options)` returns an idempotent script (`IF OBJECT_ID … IS NULL CREATE TABLE …`, `IF NOT EXISTS … CREATE INDEX …`) for your migrations:
+The table has to exist before the application handles messages. Either:
+- call `EnsureCreated()` as above, and the store creates the schema (if it isn't `dbo` and is missing), the table and its index when the application starts. The application's login needs permission to create them; or
+- create them in your migrations: `SqlServerSagaStateStore.GetCreateTableScript(options)` returns the idempotent script `EnsureCreated()` runs (`IF SCHEMA_ID … IS NULL`, `IF OBJECT_ID … IS NULL CREATE TABLE …`, `IF NOT EXISTS … CREATE INDEX …`).
+
+The table and its index:
 
 ```sql
 CREATE TABLE [dbo].[Route66Sagas] (
@@ -58,4 +62,4 @@ The store opens a connection per operation and relies on SqlClient's connection 
 
 ## Testing
 
-The contract tests in `Late4dTrain.Route66.Sagas.Tests` run against SQL Server when `ROUTE66_SQLSERVER_CONNECTION_STRING` names a database the tests can create the table in, and are skipped otherwise.
+The contract tests in `Late4dTrain.Route66.Sagas.Tests` run against SQL Server when `ROUTE66_SQLSERVER_CONNECTION_STRING` names a database the tests can create schemas and tables in, and are skipped otherwise.

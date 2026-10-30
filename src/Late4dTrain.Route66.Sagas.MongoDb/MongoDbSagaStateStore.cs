@@ -12,15 +12,44 @@ namespace Late4dTrain.Route66.Sagas.MongoDb;
 // Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
 // message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
-public class MongoDbSagaStateStore : ISagaStateStore, IDisposable
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposable
 {
+    // MongoDB's error code when a collection that already exists is created.
+    private const int NamespaceExists = 48;
+
     private readonly MongoClient _client;
+    private readonly IMongoDatabase _database;
+    private readonly string _collectionName;
     private readonly IMongoCollection<BsonDocument> _sagas;
 
     public MongoDbSagaStateStore(MongoDbSagaStoreOptions options)
     {
         _client = new MongoClient(options.ConnectionString);
-        _sagas = _client.GetDatabase(options.DatabaseName).GetCollection<BsonDocument>(options.CollectionName);
+        _database = _client.GetDatabase(options.DatabaseName);
+        _collectionName = options.CollectionName;
+        _sagas = _database.GetCollection<BsonDocument>(options.CollectionName);
+    }
+
+    // Creates the collection if it doesn't exist, and the partial index on updatedAt that keeps the resender's search for
+    // unsent messages cheap: it only holds the rare documents with something to send.
+    public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _database.CreateCollectionAsync(_collectionName, cancellationToken: cancellationToken);
+        }
+        catch (MongoCommandException exception) when (exception.Code == NamespaceExists)
+        {
+        }
+
+        var unsentIndex = new CreateIndexModel<BsonDocument>(
+            Builders<BsonDocument>.IndexKeys.Ascending("updatedAt"),
+            new CreateIndexOptions<BsonDocument>
+            {
+                Name = "unsent",
+                PartialFilterExpression = Builders<BsonDocument>.Filter.Type("unsentMessages", BsonType.String)
+            });
+        await _sagas.Indexes.CreateOneAsync(unsentIndex, cancellationToken: cancellationToken);
     }
 
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)

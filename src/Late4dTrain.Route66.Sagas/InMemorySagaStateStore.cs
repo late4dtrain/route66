@@ -9,9 +9,15 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
 // shared between instances of it.
-public class InMemorySagaStateStore : ISagaStateStore
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
+
+    // There is nothing to create in memory.
+    public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        return Task.CompletedTask;
+    }
 
     public Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {

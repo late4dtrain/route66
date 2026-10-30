@@ -93,6 +93,7 @@ State is stored as JSON with System.Text.Json's default settings, so it needs a 
 | `Route66SagaOptions` member | What it does |
 |---|---|
 | `UseInMemoryStore()` | Keeps state in memory: for tests and local development. It is lost when the application stops and isn't shared between instances. |
+| `….EnsureCreated()` | On the `SagaStoreBuilder` every store method returns: creates the store's tables or collections at startup. See [Creating the schema](#creating-the-schema). |
 | `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
 | `UseStore<TStore>()`, `UseStore(serviceProvider => store)` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
 | `UnsentMessageResendInterval` | How often the resender looks for messages sagas stored but couldn't send, and how long such messages wait before it sends them. Default: 30 seconds. See [Consistency](#consistency). |
@@ -156,13 +157,29 @@ What duplicate detection doesn't cover:
 
 Pick the store that matches the database the application already uses. It holds every saga, whichever transport delivers its messages.
 
-| Store | Where | Version checked on every change | Create first |
+| Store | Where | Version checked on every change | What `EnsureCreated()` creates |
 |---|---|---|---|
-| `UseInMemoryStore()` | Memory | A counter | Nothing |
-| `UseSqlServerStore(connectionString)` | Table `[dbo].[Route66Sagas]` | A `BIGINT` counter | The table: `SqlServerSagaStateStore.GetCreateTableScript(options)` |
-| `UsePostgreSqlStore(connectionString)` | Table `"public"."route66_sagas"`, state as `jsonb` | A `bigint` counter | The table: `PostgreSqlSagaStateStore.GetCreateTableScript(options)` |
-| `UseMongoDbStore(connectionString)` | Collection `route66_sagas` in database `route66` | A `version` field | Nothing: the saga's name and key are the document's `_id`, so MongoDB keeps them unique without an index |
-| `UseAzureTableStore(connectionString)` | Table `Route66Sagas`: saga name as partition key, saga key as row key | The entity's ETag | The table: `AzureTableSagaStateStore.CreateTableIfNotExistsAsync()` |
+| `UseInMemoryStore()` | Memory | A counter | Nothing; there is nothing to create |
+| `UseSqlServerStore(connectionString)` | Table `[dbo].[Route66Sagas]` | A `BIGINT` counter | The schema if it isn't `dbo` and is missing, the table, and its filtered index |
+| `UsePostgreSqlStore(connectionString)` | Table `"public"."route66_sagas"`, state as `jsonb` | A `bigint` counter | The schema if missing, the table, and its partial index |
+| `UseMongoDbStore(connectionString)` | Collection `route66_sagas` in database `route66` | A `version` field | The collection, and a partial index on `updatedAt` for the resender. The saga's name and key are the document's `_id`, so MongoDB keeps them unique without an index. |
+| `UseAzureTableStore(connectionString)` | Table `Route66Sagas`: saga name as partition key, saga key as row key | The entity's ETag | The table |
+
+### Creating the schema
+
+Each `Use…Store` returns a `SagaStoreBuilder`. Call `EnsureCreated()` on it to have the store create what it needs when the application starts:
+
+```csharp
+sagas.UseSqlServerStore(connectionString).EnsureCreated();
+```
+
+- **Startup order:** it runs in a hosted service registered first among the hosted services, so the tables exist before anything starts receiving.
+- **Safe to repeat:** it only creates what is missing and leaves existing tables, indexes and data alone, so it can run on every start.
+- **Permissions:** the application's credentials need permission to create schemas, tables and indexes. Where they shouldn't have that, as is common in production, leave `EnsureCreated()` out and create the schema in your migrations. `SqlServerSagaStateStore.GetCreateTableScript(options)` and `PostgreSqlSagaStateStore.GetCreateTableScript(options)` return the same idempotent scripts it runs.
+- **Without the Generic Host,** for example in a console application or a test, call `await serviceProvider.EnsureSagaStoreCreatedAsync()` instead.
+- **Your own store:** it can take part by implementing `ISagaStoreSchema`. Calling `EnsureCreated()` for a store that doesn't implement it fails at startup.
+
+### Options
 
 Each `Use…Store` takes an optional `configure` callback to change the defaults:
 
@@ -181,7 +198,7 @@ sagas.UseSqlServerStore(connectionString, sqlServer =>
 | `MongoDbSagaStoreOptions` | `ConnectionString`, `DatabaseName` (`route66`), `CollectionName` (`route66_sagas`) |
 | `AzureTableSagaStoreOptions` | `ConnectionString`, `TableName` (`Route66Sagas`) |
 
-The SQL scripts are idempotent (`IF OBJECT_ID … IS NULL` and `CREATE TABLE IF NOT EXISTS`), so they can run in your migrations. For example, the SQL Server table:
+The SQL Server table, as `GetCreateTableScript` and `EnsureCreated()` create it:
 
 ```sql
 CREATE TABLE [dbo].[Route66Sagas] (
@@ -248,6 +265,7 @@ The version is whatever suits the store, such as a counter or an Azure Table ETa
 | A saga maps a query | During `AddRoute66` | `A saga can only handle commands and events; <Message> is neither.` |
 | A command handled by both a saga and an `ICommandHandler` | During `AddRoute66` | `Multiple command handlers registered for command type <FullName>. Exactly one handler is required.` |
 | Five saves in a row lost a race | When handling | `SagaConflictException` |
+| `EnsureCreated()` or `EnsureSagaStoreCreatedAsync()` for a store that doesn't implement `ISagaStoreSchema` | At startup | `InvalidOperationException`: `The saga store <Type> can't create its own schema: …` |
 | An Azure Table store's state, or its unsent messages, over 32,768 characters | When saving | `InvalidOperationException` |
 
 All but the last are `InvalidOperationException`.
