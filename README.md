@@ -182,20 +182,21 @@ public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 Direct keeps `Receive<TMessage>()` for local routes and handler registration. Pair `WithHandler<THandler>()` only with `Receive`; it registers the selected handler as transient. `Send<TCommand>()`, `Publish<TEvent>()`, and `Query<TQuery>()` declare route intent, while `ScheduleSend<TCommand>()` and `SchedulePublish<TEvent>()` make scheduled intent visible. These operation declarations do not register handlers. `ScheduleSend` and `Send` share one command route; `SchedulePublish` and `Publish` share one event route, so either route supports immediate and scheduled dispatch. A saga mapping already registers its own handler adapter, so its Direct route uses `Receive<T>()` without `WithHandler`.
 
 ```csharp
-services.AddRoute66(route66 => route66.UseDirect(direct =>
-{
-    direct.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>();
-    direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
-    direct.Receive<DinnerCreated>()
-        .WithHandler<DinnerCreatedAuditHandler>()
-        .WithHandler<DinnerCreatedProjectionHandler>();
+services.AddRoute66(route66 => 
+  route66.UseDirect(direct =>
+  {
+      direct.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>();
+      direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
+      direct.Receive<DinnerCreated>()
+          .WithHandler<DinnerCreatedAuditHandler>()
+          .WithHandler<DinnerCreatedProjectionHandler>();
 
-    direct.Send<CreateDinner>();
-    direct.ScheduleSend<CreateDinner>();
-    direct.Query<GetDinner>();
-    direct.Publish<DinnerCreated>();
-    direct.SchedulePublish<DinnerCreated>();
-}));
+      direct.Send<CreateDinner>();
+      direct.ScheduleSend<CreateDinner>();
+      direct.Query<GetDinner>();
+      direct.Publish<DinnerCreated>();
+      direct.SchedulePublish<DinnerCreated>();
+  }));
 ```
 
 Broker receives use `WithHandler` before their source methods: `serviceBus.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().From("orders")`, or `rabbitMq.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().From("orders")`. Broker receives declare incoming messages; their outgoing routes use `Send`, `Publish`, and `Query` with explicit destinations.
