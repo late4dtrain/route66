@@ -6,14 +6,42 @@ Two applications talking over Service Bus:
 
 They share their messages through **Route66.Demo.ServiceBus.Contracts**. Both set Route66 up with the fluent API, and each also has the same setup in its `appsettings.json`, as a working example of [configuration](#two-ways-to-set-it-up).
 
-```
-API ──OrderDinner──▶ [order-dinner] ──▶ Kitchen ──DinnerIsReady (scheduled, 5 s)──▶ (dinner-events) ─┬─ [api] ─────▶ API: board "ready"
-API ──ChaseDinner (scheduled)──▶ [chase-dinner] ──▶ Kitchen                                          └─ [kitchen] ─▶ Kitchen: clears the station
+```mermaid
+sequenceDiagram
+    actor Guest
+    participant API
+    participant SB as Azure Service Bus
+    participant Kitchen
+    participant Board as API dinner board
+
+    Guest->>API: POST /dinners
+    API->>SB: Send OrderDinner
+    SB->>Kitchen: Deliver OrderDinner from order-dinner
+    Kitchen->>SB: Schedule DinnerIsReady (5 s)
+    Note over SB: Publish when the scheduled delivery is due
+    par API subscription
+        SB-->>API: DinnerIsReady from dinner-events
+        API->>Board: Mark dinner ready
+    and Kitchen subscription
+        SB-->>Kitchen: DinnerIsReady from dinner-events
+        Kitchen->>Kitchen: Clear station
+    end
+
+    opt Chase scheduled
+        Guest->>API: POST /dinners/{id}/chase?inSeconds=30
+        API->>SB: Schedule ChaseDinner in chase-dinner
+        alt Cancelled before delivery
+            Guest->>API: DELETE /dinners/chases/{scheduledMessageId}
+            API->>SB: Cancel scheduled ChaseDinner
+        else Chase is due
+            SB->>Kitchen: Deliver ChaseDinner
+        end
+    end
 ```
 
 ## What you need
 
-A Service Bus namespace, Standard tier or above (topics need it), and a connection string with Manage, Send and Listen. Manage is there because in Development, both applications create the queues, topic and subscriptions they use at startup, with `EnsureCreated`. Either:
+A Service Bus namespace, Standard tier or above (topics need it), and a connection string with Manage, Send and Listen. `EnsureCreated` uses Manage to create the queues, topic and subscriptions. Either:
 - **Use this repository's Terraform:** it creates a namespace and a suitable connection string. See [deploy/azure/terraform](../../deploy/azure/terraform/README.md).
 
   ```sh
@@ -76,13 +104,13 @@ curl -i -X DELETE localhost:5067/dinners/chases/<scheduledMessageId>            
 
 Each application's [Route66Setup.cs](Route66.Demo.ServiceBus.Api/Route66Setup.cs) sets Route66 up twice, to the same effect.
 
-**In code, with the fluent API.** This is the default: `AddRoute66InCode` routes each message type with `Send<T>().To(…)`, `Publish<T>().To(…)` and `Receive<T>().From(…)`, and calls `EnsureCreated()` in Development. The kitchen also calls `RememberHandledMessages`, so a redelivered order it has already cooked is completed without cooking it again; the cache is in-memory here, which suits one instance.
+**In code, with the fluent API.** This is the default: `AddRoute66InCode` routes each message type with `Send<T>().To(…)`, `Publish<T>().To(…)` and `Receive<T>().From(…)`, then calls `EnsureCreated()`. The kitchen also calls `RememberHandledMessages`, so a redelivered order it has already cooked is completed without cooking it again; the cache is in-memory here, which suits one instance.
 
 **From `appsettings.json`.** `AddRoute66FromAppSettings` reads the same setup from the `Route66` section of `appsettings.json`; see [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables).
 - **The routes:** they name each message by its CloudEvents type, such as `com.late4dtrain.dinners.order_dinner`, formed from the `MessageTypePrefix` and the class name.
 - **The API's message types:** the API only sends `OrderDinner` and `ChaseDinner` and handles neither, so its `MessageTypeAssemblies` lists the contracts assembly, where they're found.
 - **Duplicate skipping:** the kitchen sets `RememberHandledMessagesFor`.
-- **EnsureCreated:** it's in `appsettings.Development.json`, so only Development creates entities. Elsewhere they would come from infrastructure code.
+- **EnsureCreated:** the appsettings setup enables it in `appsettings.Development.json`; the fluent setup calls it directly. Elsewhere, entities would come from infrastructure code.
 - **The connection string:** it belongs in that section too, as `Route66:AzureServiceBus:ConnectionString`.
 
 To run with it, use the `appsettings` launch profile:

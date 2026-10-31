@@ -16,6 +16,7 @@ public class Route66AzureServiceBusOptions
     internal List<ServiceBusEventRoute> EventRoutes { get; } = new();
     internal List<ServiceBusQueryRoute> QueryRoutes { get; } = new();
     internal List<ServiceBusReceiveRoute> ReceiveRoutes { get; } = new();
+    internal List<Route66HandlerRegistration> HandlerRegistrations { get; } = new();
 
     // How many received messages each queue or subscription handles at once.
     public int MaxConcurrentMessages { get; set; } = 1;
@@ -51,7 +52,6 @@ public class Route66AzureServiceBusOptions
     public ServiceBusReceiveRouteBuilder Receive<TMessage>() where TMessage : IMessage
     {
         ReceivableMessages.EnsureReceivable(typeof(TMessage));
-
         return new ServiceBusReceiveRouteBuilder(typeof(TMessage), this);
     }
 }

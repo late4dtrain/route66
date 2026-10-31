@@ -18,9 +18,19 @@ public class Route66InProcessOptions
 
     private readonly HashSet<Type> _registeredMessageTypes = new();
 
+    internal List<Route66HandlerRegistration> HandlerRegistrations { get; } = new();
+
     internal List<Type> CommandTypes { get; } = new();
     internal List<(Type QueryType, Type ResultType)> Queries { get; } = new();
     internal List<Type> EventTypes { get; } = new();
+
+    // Selects local dispatch and optionally registers its handler implementations as transient.
+    public InProcessReceiveRouteBuilder Receive<TMessage>() where TMessage : IMessage
+    {
+        var registration = new Route66HandlerRegistration(typeof(TMessage));
+        HandlerRegistrations.Add(registration);
+        return new InProcessReceiveRouteBuilder(this, registration);
+    }
 
     public void RegisterHandlersFor<TMessage>()
     {

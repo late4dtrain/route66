@@ -16,6 +16,7 @@ public class Route66RabbitMqOptions
     internal List<RabbitMqEventRoute> EventRoutes { get; } = new();
     internal List<RabbitMqQueryRoute> QueryRoutes { get; } = new();
     internal List<RabbitMqReceiveRoute> ReceiveRoutes { get; } = new();
+    internal List<Route66HandlerRegistration> HandlerRegistrations { get; } = new();
 
     // How many received messages each queue handles at once; also the number unacknowledged messages it prefetches.
     public ushort MaxConcurrentMessages { get; set; } = 1;
@@ -48,7 +49,6 @@ public class Route66RabbitMqOptions
     public RabbitMqReceiveRouteBuilder Receive<TMessage>() where TMessage : IMessage
     {
         ReceivableMessages.EnsureReceivable(typeof(TMessage));
-
         return new RabbitMqReceiveRouteBuilder(typeof(TMessage), this);
     }
 }

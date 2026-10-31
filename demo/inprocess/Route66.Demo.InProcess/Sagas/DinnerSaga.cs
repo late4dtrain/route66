@@ -20,7 +20,8 @@ public sealed class DinnerSaga(ILogger<DinnerSaga> logger) :
     private static readonly TimeSpan CheckAfter = TimeSpan.FromSeconds(20);
     private const int MaxChecks = 3;
 
-    public async Task HandleAsync(ISagaContext<DinnerSagaState, DinnerOrdered> context, CancellationToken cancellationToken = default)
+    public async Task HandleAsync(ISagaContext<DinnerSagaState, DinnerOrdered> context,
+        CancellationToken cancellationToken = default)
     {
         context.State.Dish = context.Message.Dish;
         context.State.Status = "ordered";
@@ -29,44 +30,41 @@ public sealed class DinnerSaga(ILogger<DinnerSaga> logger) :
         await context.SendAsync(new CookDinner(context.Message.DinnerId, context.Message.Dish), cancellationToken);
 
         // Scheduled straight away; its ID cancels it.
-        var check = await context.ScheduleSendAsync(new CheckOnDinner(context.Message.DinnerId), CheckAfter, cancellationToken);
+        var check = await context.ScheduleSendAsync(new CheckOnDinner(context.Message.DinnerId), CheckAfter,
+            cancellationToken);
         context.State.ScheduledCheckId = check.Id;
     }
 
-    public Task HandleAsync(ISagaContext<DinnerSagaState, DinnerCooked> context, CancellationToken cancellationToken = default)
+    public Task HandleAsync(ISagaContext<DinnerSagaState, DinnerCooked> context,
+        CancellationToken cancellationToken = default)
     {
         context.State.Status = "cooked";
         return Task.CompletedTask;
     }
 
-    public async Task HandleAsync(ISagaContext<DinnerSagaState, DinnerServed> context, CancellationToken cancellationToken = default)
+    public async Task HandleAsync(ISagaContext<DinnerSagaState, DinnerServed> context,
+        CancellationToken cancellationToken = default)
     {
         if (context.State.ScheduledCheckId is { } scheduledCheckId)
         {
             await context.CancelScheduledSendAsync<CheckOnDinner>(scheduledCheckId, cancellationToken);
         }
 
-        logger.LogInformation("{Dish} served after {Checks} checks; the saga is done.", context.State.Dish, context.State.Checks);
+        logger.LogInformation("{Dish} served after {Checks} checks; the saga is done.", context.State.Dish,
+            context.State.Checks);
         context.Finish();
     }
 
-    public async Task HandleAsync(ISagaContext<DinnerSagaState, CheckOnDinner> context, CancellationToken cancellationToken = default)
+    public async Task HandleAsync(ISagaContext<DinnerSagaState, CheckOnDinner> context,
+        CancellationToken cancellationToken = default)
     {
         context.State.Checks++;
         logger.LogWarning("The table is still waiting for {Dish}, which is {Status} (check {Check} of {MaxChecks}).",
             context.State.Dish, context.State.Status, context.State.Checks, MaxChecks);
 
         context.State.ScheduledCheckId = context.State.Checks < MaxChecks
-            ? (await context.ScheduleSendAsync(new CheckOnDinner(context.Message.DinnerId), CheckAfter, cancellationToken)).Id
+            ? (await context.ScheduleSendAsync(new CheckOnDinner(context.Message.DinnerId), CheckAfter,
+                cancellationToken)).Id
             : null;
     }
-}
-
-// Stored as JSON between steps.
-public sealed class DinnerSagaState
-{
-    public string Dish { get; set; } = string.Empty;
-    public string Status { get; set; } = string.Empty;
-    public string? ScheduledCheckId { get; set; }
-    public int Checks { get; set; }
 }
