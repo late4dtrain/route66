@@ -1,4 +1,3 @@
-using Route66.Demo.ServiceBus.Contracts;
 using Route66.Demo.ServiceBus.Kitchen;
 
 var builder = Host.CreateApplicationBuilder(args);

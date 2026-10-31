@@ -5,6 +5,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -119,6 +120,16 @@ public class ServiceBusReceiveFixture
         Deliver(AsReceived(ServiceBusMessageFactory.Create(envelope)));
     }
 
+    public void WhenAMakeDinnerItsHandlerPermanentlyRejectsArrives()
+    {
+        var envelope = new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests"))
+            .CreateAsync(new MakeDinner(Guid.NewGuid(), Refuse: false, DeadLetter: true), new SystemTextJsonMessageSerializer())
+            .GetAwaiter()
+            .GetResult();
+
+        Deliver(AsReceived(ServiceBusMessageFactory.Create(envelope)));
+    }
+
     public void WhenACloudEventOfAnotherTypeArrives()
     {
         var envelope = new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests"))
@@ -188,7 +199,7 @@ public class ServiceBusReceiveFixture
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]
-    public sealed record MakeDinner(Guid DinnerId, bool Refuse) : ICommand;
+    public sealed record MakeDinner(Guid DinnerId, bool Refuse, bool DeadLetter = false) : ICommand;
 
     [MessageType("com.late4dtrain.dinner.cancel.v1")]
     public sealed record CancelDinner(Guid DinnerId) : ICommand;
@@ -206,6 +217,11 @@ public class ServiceBusReceiveFixture
 
         public Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
         {
+            if (context.Message.DeadLetter)
+            {
+                throw new DeadLetterMessageException("No dinner today.");
+            }
+
             if (context.Message.Refuse)
             {
                 throw new InvalidOperationException("No dinner today.");

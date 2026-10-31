@@ -49,7 +49,7 @@ internal static class UnsentMessages
         return messages.Count == 0 ? null : JsonSerializer.Serialize(messages);
     }
 
-    // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a finished
+    // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal
     // saga is deleted, any other keeps its state with nothing left to send. A conflict while clearing means another
     // message for the saga loaded it in the meantime, and that one sends them itself, so it is ignored.
     public static async Task SendAndClearAsync(

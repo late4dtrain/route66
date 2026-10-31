@@ -59,7 +59,7 @@ public class Route66Builder
     // message whose acknowledgement was lost, for instance when a connection dropped just after its handlers finished, is
     // delivered again under the same ID. Remembered in the registered IDistributedCache, which every instance of the
     // application shares: register one, such as AddStackExchangeRedisCache(…), or AddDistributedMemoryCache() for a
-    // single instance. In-process messages are never delivered twice, so they aren't checked.
+    // single instance. Direct messages are never delivered twice, so they aren't checked.
     public void RememberHandledMessages(TimeSpan window)
     {
         if (window <= TimeSpan.Zero)

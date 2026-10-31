@@ -11,7 +11,7 @@ public class SagaRecord
         HandledMessageIds = handledMessageIds;
     }
 
-    // The saga's state as JSON. Null once the saga has finished but its last messages haven't all been sent yet.
+    // The saga's state as JSON. Null once it has finished or been cancelled but its last messages haven't all been sent yet.
     public string? State { get; }
 
     // JSON written by the saga engine: messages a step sent that haven't gone out yet. Null when there are none.

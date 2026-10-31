@@ -2,20 +2,22 @@
 
 Status: implemented after approval, 31 October 2026.
 
+This records the first unified registration API (`Receive<T>()` for Direct). The follow-on keeps `Receive<T>()` as the only handler-registration method, removes `FromDirect()`, and adds route-only dispatch declarations; see [explicit Direct dispatch registration](explicit-direct-dispatch-registration.md) for the current API and implementation.
+
 Date: 31 October 2026.
 
 Scope: unified fluent receive declarations and automatic transient handler registration, with existing shared DI dispatch.
 
 ## Outcome
 
-The concern is valid. Route66 now provides a consistent `Receive<TMessage>()` vocabulary for in-process, Azure Service Bus, and RabbitMQ, and lets an explicit receive declaration register its handler as transient. It reuses the existing router, handler runner, and registration checks.
+The concern is valid. Route66 now provides a consistent `Receive<TMessage>()` vocabulary for Direct, Azure Service Bus, and RabbitMQ, and lets an explicit receive declaration register its handler as transient. It reuses the existing router, handler runner, and registration checks.
 
 Two qualifications determine the design:
 
 - `TMessage` identifies a message, not its implementation. Automatic handler registration needs an explicit handler type or an explicitly selected discovery mechanism. A bare `Receive<TMessage>()` cannot choose the handler reliably.
 - Handlers currently belong to the application's shared DI container. Placing their declarations inside a transport block makes configuration easier to understand, but does not restrict a handler to messages arriving through that transport. Strict transport-specific dispatch is a separate, larger feature.
 
-Saga handler registration is already automatic. The confusing extra in-process declaration in the demo selects the message route; it does not register the saga handler again.
+Saga handler registration is already automatic. The confusing extra Direct declaration in the demo selects the message route; it does not register the saga handler again.
 
 The implemented version adds unified receive naming and explicit automatic transient registration, retains the existing shared dispatch semantics and handler-count rules, and keeps saga routing explicit. Transport-specific handler isolation remains a separate decision.
 
@@ -23,7 +25,7 @@ The implemented version adds unified receive naming and explicit automatic trans
 
 | Area | Current behavior | Consequence |
 | --- | --- | --- |
-| In-process | `Receive<T>().FromLocal()` selects a local route and may declare handlers. | Explicit message routes make transport ownership clear in mixed setups. |
+| Direct | `Receive<T>().FromDirect()` selects a Direct route and may declare handlers. | Explicit message routes make transport ownership clear in mixed setups. |
 | Azure Service Bus | `Receive<T>().From(queue)` or `.From(topic, subscription)` declares incoming messages and endpoints. | Handler services must already exist by the end of that `AddRoute66` call. |
 | RabbitMQ | `Receive<T>().From(queue).BoundTo(exchange, key)` declares an incoming route and optional topology. | It has the same separate handler-registration requirement. |
 | Sagas | `Add<TSaga, TState>()` registers the saga class; each `StartsWith`/`ContinuesWith` registers a command/event adapter as transient. | No separate `AddTransient` is needed for saga handlers. A route is still needed for each incoming message. |
@@ -33,8 +35,8 @@ The implemented version adds unified receive naming and explicit automatic trans
 
 Evidence:
 
-- [In-process demo](../demo/inprocess/Route66.Demo.InProcess/Program.cs), [Service Bus setup](../demo/servicebus/Route66.Demo.ServiceBus.Kitchen/Route66Setup.cs), [RabbitMQ demo](../demo/rabbitmq/Route66.Demo.RabbitMq.Kitchen/Program.cs), and [mixed demo](../demo/mixed/Route66.Demo.Mixed.Api/Program.cs).
-- [Route66InProcessOptions](../src/Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/Route66InProcessOptions.cs) and [InProcessRoute66BuilderExtensions](../src/Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/InProcessRoute66BuilderExtensions.cs).
+- [Direct demo](../demo/direct/Route66.Demo.Direct/Program.cs), [Service Bus setup](../demo/servicebus/Route66.Demo.ServiceBus.Kitchen/Route66Setup.cs), [RabbitMQ demo](../demo/rabbitmq/Route66.Demo.RabbitMq.Kitchen/Program.cs), and [mixed demo](../demo/mixed/Route66.Demo.Mixed.Api/Program.cs).
+- [Route66DirectOptions](../src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/Route66DirectOptions.cs) and [DirectRoute66BuilderExtensions](../src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/DirectRoute66BuilderExtensions.cs).
 - [ServiceBusReceiveRouteBuilder](../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/ServiceBusReceiveRouteBuilder.cs) and [ServiceBusRoute66BuilderExtensions](../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/ServiceBusRoute66BuilderExtensions.cs).
 - [RabbitMqReceiveRouteBuilder](../src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/RabbitMqReceiveRouteBuilder.cs) and [RabbitMqRoute66BuilderExtensions](../src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/RabbitMqRoute66BuilderExtensions.cs).
 - [SagaRegistration](../src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/SagaRegistration.cs), [Route66SagaOptions](../src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/Route66SagaOptions.cs), and [SagaMessageHandlers](../src/Late4dTrain.Route66.Sagas/SagaMessageHandlers.cs).
@@ -47,23 +49,23 @@ The following examples use the implemented syntax. `WithHandler<THandler>()` sup
 ```csharp
 services.AddRoute66(route66 =>
 {
-    route66.UseInProcess(inProcess =>
+    route66.UseDirect(direct =>
     {
-        inProcess.Receive<OrderDinner>()
+        direct.Receive<OrderDinner>()
             .WithHandler<OrderDinnerHandler>()
-            .FromLocal();
+            .FromDirect();
 
-        inProcess.Receive<GetDinner>()
+        direct.Receive<GetDinner>()
             .WithHandler<GetDinnerHandler>()
-            .FromLocal();
+            .FromDirect();
 
-        inProcess.Receive<DinnerReviewed>()
+        direct.Receive<DinnerReviewed>()
             .WithHandler<DinnerBoardProjection>()
             .WithHandler<ChefHandler>()
-            .FromLocal();
+            .FromDirect();
 
         // The saga mapping below provides this command's handler.
-        inProcess.Receive<CheckOnDinner>().FromLocal();
+        direct.Receive<CheckOnDinner>().FromDirect();
     });
 
     route66.UseSagas(sagas =>
@@ -104,17 +106,17 @@ rabbitMq.Receive<DinnerIsReady>()
 
 These are alternatives in their respective applications, not instructions to register two different command handlers in one container.
 
-`FromLocal()` names the local source directly. Handlers are still resolved through DI, while broker receive chains choose a queue or subscription with `From(...)`.
+`FromDirect()` identifies the Direct transport. Handlers are still resolved through DI, while broker receive chains choose a queue or subscription with `From(...)`.
 
-An in-process receive declaration must also establish the local send/publish/query route. Broker receive declarations remain incoming-only; they do not create outgoing `Send`, `Publish`, or `Query` routes.
+A direct receive declaration must also establish the Direct send/publish/query route. Broker receive declarations remain incoming-only; they do not create outgoing `Send`, `Publish`, or `Query` routes.
 
 ### Existing DI registrations remain supported
 
 ```csharp
 services.AddScoped<ICommandHandler<OrderDinner>, OrderDinnerHandler>();
 
-services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
-    inProcess.Receive<OrderDinner>().FromLocal()));
+services.AddRoute66(route66 => route66.UseDirect(direct =>
+    direct.Receive<OrderDinner>().FromDirect()));
 ```
 
 Leaving out `WithHandler` means use the registered handler services, including saga adapters, factories, decorators, or custom lifetimes. The existing broker form `Receive<T>().From(...)` keeps that meaning. No handler implementations are inferred implicitly.
@@ -128,12 +130,12 @@ Leaving out `WithHandler` means use the registered handler services, including s
 5. Make repeated automatic registration of the same closed contract/implementation pair idempotent. Reuse an existing typed descriptor for that exact pair without changing its lifetime. Preserve existing duplicate descriptors so command/query checks still expose them.
 6. Do not use a service-type-only `TryAddTransient` policy: it would hide a second command/query implementation and discard additional event handlers. Distinct implementations must remain visible to validation and event dispatch.
 7. Do not execute factories or guess their implementation identity. Applications using factories, instances, or decorators should use the existing-DI form. Mixing an opaque descriptor with an automatic registration must not silently suppress either; normal handler-count rules still apply.
-8. Repeated in-process declarations inside the same options block select one local route, while allowing several event implementations to be registered. Preserve duplicate-route errors across distinct transport registrations and `AddRoute66` calls.
+8. Repeated Direct declarations inside the same options block select one Direct route, while allowing several event implementations to be registered. Preserve duplicate-route errors across distinct transport registrations and `AddRoute66` calls.
 9. Handler declarations take effect only for a completed receive binding. For the new API, diagnose a `WithHandler` chain that never chooses a source rather than silently adding an unused handler.
 
 ## Mixed transports: configuration ownership and execution
 
-The proposed fluent shape places the message, implementation, and source together. For example, `TakeOrderHandler` can appear under `UseInProcess`, `DinnerIsReady` under Service Bus, and `DrinksAreReady` under RabbitMQ, matching the mixed demo.
+The proposed fluent shape places the message, implementation, and source together. For example, `TakeOrderHandler` can appear under `UseDirect`, `DinnerIsReady` under Service Bus, and `DrinksAreReady` under RabbitMQ, matching the mixed demo.
 
 However, a service registered as `IEventHandler<DinnerIsReady>` currently runs whenever this process dispatches that event, regardless of which configured receive endpoint supplied it. If the same event arrives over both brokers, each arrival resolves the same collection of handlers. Adding `WithHandler<A>()` under one transport and `WithHandler<B>()` under another would register both globally; it would not choose A for one source and B for the other.
 
@@ -149,18 +151,18 @@ The requested DI behavior already exists:
 - `StartsWith<T>()` and `ContinuesWith<T>()` validate `ISagaHandler<TState, T>` and add transient `SagaCommandHandler` or `SagaEventHandler` adapters.
 - The adapters participate in normal dispatch and handler-count checks. Do not register the saga class as an ordinary `ICommandHandler<T>`/`IEventHandler<T>` or add a second adapter from `Receive`.
 
-The in-process demo declares the `CheckOnDinner` route with `Receive<CheckOnDinner>().FromLocal()`; the saga mapping supplies its handler adapter.
+The Direct demo declares the `CheckOnDinner` route with `Receive<CheckOnDinner>().FromDirect()`; the saga mapping supplies its handler adapter.
 
-Keep routing explicit in the first version. Saga mappings cannot infer a broker, namespace, queue, subscription, or binding, and the mixed demo deliberately receives different saga messages over different transports. Automatically routing every saga message in-process could also conflict with an existing outgoing broker route.
+Keep routing explicit in the first version. Saga mappings cannot infer a broker, namespace, queue, subscription, or binding, and the mixed demo deliberately receives different saga messages over different transports. Automatically routing every saga message through Direct could also conflict with an existing outgoing broker route.
 
-A future convenience could attach an explicit receive binding to each saga mapping, or opt an entirely local saga into local routes. It must reuse the same registration pipeline, require explicit broker endpoints, avoid duplicate adapters/routes, and preserve command-handler uniqueness. This is optional routing convenience, not missing saga DI support.
+A future convenience could attach an explicit receive binding to each saga mapping, or opt an entirely Direct saga into Direct routes. It must reuse the same registration pipeline, require explicit broker endpoints, avoid duplicate adapters/routes, and preserve command-handler uniqueness. This is optional routing convenience, not missing saga DI support.
 
 ## Rules to preserve
 
 | Case | Required behavior |
 | --- | --- |
-| Locally handled or broker-received command | Exactly one registered `ICommandHandler<T>`; zero or multiple fails during registration checks. |
-| Locally handled or broker-received query | Exactly one registered `IQueryHandler<T, TResult>`; zero or multiple fails. |
+| Directly handled or broker-received command | Exactly one registered `ICommandHandler<T>`; zero or multiple fails during registration checks. |
+| Directly handled or broker-received query | Exactly one registered `IQueryHandler<T, TResult>`; zero or multiple fails. |
 | Event | Zero, one, or multiple handlers allowed; dispatch invokes all registered handlers. |
 | Saga command plus an ordinary command handler, or two saga command adapters | Counts as multiple command handlers and fails when that command is configured for handling. |
 | Saga event plus ordinary handlers or other sagas | Allowed; all applicable adapters and handlers participate. |
@@ -190,9 +192,9 @@ The common DI package should own contract selection, implementation validation, 
 
 ## Compatibility and migration
 
-- Add in-process `Receive<T>()` and a receive builder. Remove the legacy in-process registration APIs because the package is not published; explicit receives keep route ownership clear in mixed configurations.
+- Add Direct `Receive<T>()` and a receive builder. Remove the legacy registration APIs because the package is not published; explicit receives keep route ownership clear in mixed configurations.
 - Add `WithHandler<T>()` to the existing broker receive builders before `From(...)`. This avoids changing Service Bus's public `void From(...)` return types or RabbitMQ's existing queue builder and `BoundTo` chain.
-- Use explicit receive declarations for local routes. Do not infer a transport from the handler's assembly: one handler class can process a broker-delivered event as well as a local message.
+- Use explicit receive declarations for Direct routes. Do not infer a transport from the handler's assembly: one handler class can process a broker-delivered event as well as a direct message.
 - Keep appsettings schemas intact. Configuration currently names messages and endpoints, not implementation types. Configuration-only users can keep manual DI; this first version does not infer implementations from wire names or add CLR type names to JSON.
 - Preserve the Service Bus demo's appsettings branch when migrating its fluent branch. Move manual registrations into that branch or a shared explicit helper as appropriate; do not delete registrations that configuration-only startup still needs.
 - Migrate fluent demos to the new receive/handler declarations and remove their redundant handler `AddTransient` calls. Keep application dependency registrations. Update transport and saga guides to distinguish services from routes.
@@ -202,10 +204,10 @@ The common DI package should own contract selection, implementation validation, 
 
 Existing coverage to retain includes:
 
-- In-process command/query/event registration tests, including duplicate handler rejection, repeated local route declaration, scoped handlers, events with no handlers, and handlers added after `AddRoute66`.
+- Direct command/query/event registration tests, including duplicate handler rejection, repeated Direct route declaration, scoped handlers, events with no handlers, and handlers added after `AddRoute66`.
 - Service Bus and RabbitMQ registration, receive, query, and configuration tests.
 - Both `MixedTransportRoutingTests` suites: shared router behavior, independent routes, conflicting outgoing routes, and additive `AddRoute66` calls where currently covered.
-- Saga registration/configuration/runtime tests, including the existing ordinary-handler conflict and the fixture that deliberately registers saga mappings after in-process routes.
+- Saga registration/configuration/runtime tests, including the existing ordinary-handler conflict and the fixture that deliberately registers saga mappings after Direct routes.
 - Core configuration tests for message-name lookup through handler contracts and named assemblies.
 
 Add focused behavioral coverage during implementation:
@@ -224,10 +226,10 @@ Add focused behavioral coverage during implementation:
 
 ### Investigation results
 
-On 31 October 2026, the targeted existing suites passed: **113 passed, 0 failed, 0 skipped** (in-process 20, Service Bus 38, RabbitMQ 22, core 8, sagas 25).
+On 31 October 2026, the targeted existing suites passed: **113 passed, 0 failed, 0 skipped** (Direct 20, Service Bus 38, RabbitMQ 22, core 8, sagas 25).
 
 ```bash
-dotnet test src/Route66.sln --no-restore \
+dotnet test src/Route66.slnx --no-restore \
   --filter 'FullyQualifiedName~RegistrationTests|FullyQualifiedName~ConfigurationTests|FullyQualifiedName~MixedTransportRoutingTests|FullyQualifiedName~ServiceBusReceiveTests|FullyQualifiedName~RabbitMqReceiveTests|FullyQualifiedName~ServiceBusQueryTests|FullyQualifiedName~Sagas.Tests.SagaTests' \
   --verbosity minimal -m:1 -nr:false
 ```
@@ -236,10 +238,10 @@ The initial sandboxed invocation was blocked by MSBuild's local interprocess soc
 
 ## Implementation
 
-The shared registration phase now runs before configured message name lookup and before the existing handler checks. In-process exposes `Receive<T>().FromLocal()`. All three transports accept `WithHandler<THandler>()` on receive declarations and register that implementation as transient when the receive source is completed. Existing DI registrations and saga adapters still work through the forms without `WithHandler`.
+The shared registration phase now runs before configured message name lookup and before the existing handler checks. Direct exposes `Receive<T>().FromDirect()`. All three transports accept `WithHandler<THandler>()` on receive declarations and register that implementation as transient when the receive source is completed. Existing DI registrations and saga adapters still work through the forms without `WithHandler`.
 
 The fluent demos and transport guides use the new API. The Service Bus appsettings demo keeps manual DI registration in its configuration branch because the JSON describes messages and endpoints without implementation types.
 
-The final affected test run passed **128 tests, 0 failed, 0 skipped** across core, in-process, Service Bus, RabbitMQ, and sagas. It covers the new fluent receive tests and the existing registration, configuration, mixed routing, receive, and saga behavior. The full solution build, including the demos, completed with zero warnings and errors.
+The final affected test run passed **128 tests, 0 failed, 0 skipped** across core, Direct, Service Bus, RabbitMQ, and sagas. It covers the new fluent receive tests and the existing registration, configuration, mixed routing, receive, and saga behavior. The full solution build, including the demos, completed with zero warnings and errors.
 
 The implemented API keeps shared DI dispatch. Strict per-transport handler selection remains a separate design decision.

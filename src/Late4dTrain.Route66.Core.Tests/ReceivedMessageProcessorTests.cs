@@ -80,4 +80,14 @@ public class ReceivedMessageProcessorTests
             .Then(_ => fixture.ThenProcessingShouldThrowTheHandlersException())
             .BDDfy();
     }
+
+    [Theory]
+    [AutoData]
+    public void ProcessAsync_WhenAHandlerThrowsDeadLetterMessageException_RejectsTheMessageWithoutRetry(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
+            .When(_ => fixture.WhenProcessingAPlaceOrderThatItsHandlerPermanentlyRejects())
+            .Then(_ => fixture.ThenItShouldBeRejectedBecause("This order can no longer be accepted."))
+            .BDDfy();
+    }
 }

@@ -6,6 +6,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
@@ -62,6 +63,22 @@ public class RabbitMqReceiveBrokerFixture
         GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue();
     }
 
+    public void GivenAMakeDinnerQueueWithDeadLetterRouting()
+    {
+        OpenTestChannel();
+        DeclareQueue(_deadLetterQueueName);
+        DeclareQueue(_queueName, new Dictionary<string, object?>
+        {
+            ["x-dead-letter-exchange"] = string.Empty,
+            ["x-dead-letter-routing-key"] = _deadLetterQueueName
+        });
+        StartApplication(rabbitMq =>
+        {
+            rabbitMq.Send<MakeDinner>().To(_queueName);
+            rabbitMq.Receive<MakeDinner>().From(_queueName);
+        });
+    }
+
     public void GivenAQueueWithADeadLetterQueueThatOnlyMakeDinnerIsReceivedFrom()
     {
         OpenTestChannel();
@@ -77,6 +94,11 @@ public class RabbitMqReceiveBrokerFixture
     public void WhenSendingMakeDinner()
     {
         Router.SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
+    }
+
+    public void WhenSendingMakeDinnerThatItsHandlerMustRejectPermanently()
+    {
+        Router.SendAsync(new MakeDinner(Guid.NewGuid(), Reject: true)).GetAwaiter().GetResult();
     }
 
     public void WhenSendingMakeDinnerInAConversationBegunAtAnEntryPoint()
@@ -162,6 +184,23 @@ public class RabbitMqReceiveBrokerFixture
         _handled.Attempts.Should().Be(0);
     }
 
+    public void ThenItShouldEndUpInTheDeadLetterQueueAfterOneDelivery()
+    {
+        BasicGetResult? deadLettered = null;
+        var waited = Stopwatch.StartNew();
+        while (deadLettered is null && waited.Elapsed < WaitLimit)
+        {
+            Thread.Sleep(50);
+            deadLettered = _testChannel!.BasicGetAsync(_deadLetterQueueName, autoAck: true).GetAwaiter().GetResult();
+        }
+
+        StopApplication();
+        CloseTestChannel();
+
+        deadLettered.Should().NotBeNull();
+        _handled.Attempts.Should().Be(1);
+    }
+
     private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();
 
     private void StartApplication(Action<Route66RabbitMqOptions> configureRabbitMq)
@@ -229,7 +268,7 @@ public class RabbitMqReceiveBrokerFixture
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]
-    public sealed record MakeDinner(Guid DinnerId) : ICommand;
+    public sealed record MakeDinner(Guid DinnerId, bool Reject = false) : ICommand;
 
     public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
 
@@ -262,7 +301,13 @@ public class RabbitMqReceiveBrokerFixture
 
         public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
         {
-            if (_handled.ShouldFail())
+            var shouldFail = _handled.ShouldFail();
+            if (context.Message.Reject)
+            {
+                throw new DeadLetterMessageException("This dinner cannot be cooked.");
+            }
+
+            if (shouldFail)
             {
                 throw new InvalidOperationException("The oven isn't hot yet.");
             }

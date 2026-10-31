@@ -70,7 +70,7 @@ public class RabbitMqBrokerFixture
         BuildRoute66(rabbitMqOptions => rabbitMqOptions.Publish<DinnerIsReady>().To(_exchangeName));
     }
 
-    public void GivenAnInProcessMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue()
+    public void GivenADirectMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue()
     {
         OpenTestChannel();
         DeclareQueue();
@@ -82,7 +82,7 @@ public class RabbitMqBrokerFixture
         services.AddRoute66(route66Options =>
         {
             route66Options.Source = new Uri(Source);
-            route66Options.UseInProcess(inProcessOptions => inProcessOptions.Receive<MakeDinner>().FromLocal());
+            route66Options.UseDirect(directOptions => directOptions.Send<MakeDinner>());
             route66Options.UseRabbitMq(_connectionString, rabbitMqOptions => rabbitMqOptions.Publish<DinnerIsReady>().To(_exchangeName));
         });
 

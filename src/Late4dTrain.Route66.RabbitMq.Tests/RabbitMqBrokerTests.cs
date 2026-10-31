@@ -30,9 +30,9 @@ public class RabbitMqBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
-    public void PublishAsync_WhenAnInProcessCommandHandlerPublishesThroughAnInjectedRouter_ContinuesTheCommandsConversation(RabbitMqBrokerFixture fixture)
+    public void PublishAsync_WhenADirectCommandHandlerPublishesThroughAnInjectedRouter_ContinuesTheCommandsConversation(RabbitMqBrokerFixture fixture)
     {
-        this.Given(_ => fixture.GivenAnInProcessMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue())
+        this.Given(_ => fixture.GivenADirectMakeDinnerHandlerPublishesDinnerIsReadyToAnExchangeWithABoundQueue())
             .When(_ => fixture.WhenSendingMakeDinnerCommand())
             .Then(_ => fixture.ThenTheBoundQueueShouldReceiveTheEventInTheCommandsConversation())
             .And(_ => fixture.ThenRoute66ShouldShutDownCleanly())

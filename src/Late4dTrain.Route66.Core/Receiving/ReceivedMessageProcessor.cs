@@ -54,8 +54,9 @@ public class ReceivedMessageProcessor
             Uri.EscapeDataString(Assembly.GetEntryAssembly()?.GetName().Name ?? AppDomain.CurrentDomain.FriendlyName), UriKind.Relative));
     }
 
-    // Rejects a message it can never handle. Throws when a handler throws, so the broker can deliver it again; a query's
-    // handler is the exception, whose failure is answered instead.
+    // Rejects a message it can never handle. Ordinary command/event handler exceptions escape so the broker can retry;
+    // DeadLetterMessageException rejects permanently. Query failures are answered, with that exception also rejecting
+    // the query permanently.
     public async Task<ReceiveResult> ProcessAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
     {
         if (!_messageTypes.TryGetValue(envelope.Type, out var messageType))
@@ -93,7 +94,15 @@ public class ReceivedMessageProcessor
             return await AnswerAsync(message, messageType, envelope, cancellationToken);
         }
 
-        await _handlerRunner.RunAsync(message, new MessageMetadata(envelope.Id, envelope.CorrelationId, envelope.CausationId), cancellationToken);
+        try
+        {
+            await _handlerRunner.RunAsync(message, new MessageMetadata(envelope.Id, envelope.CorrelationId, envelope.CausationId), cancellationToken);
+        }
+        catch (DeadLetterMessageException exception)
+        {
+            return ReceiveResult.Rejected(exception.Message);
+        }
+
         await RememberAsync(envelope.Id, messageType, cancellationToken);
 
         return ReceiveResult.Handled;
@@ -107,6 +116,14 @@ public class ReceivedMessageProcessor
             var answer = AnswerersByType.GetOrAdd(queryType, CreateAnswerer);
 
             return ReceiveResult.Answered(await answer(this, query, envelope, cancellationToken));
+        }
+        catch (DeadLetterMessageException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            CoreLog.QueryAnswerFailed(_logger, exception, queryType.FullName, envelope.Id);
+            var failedAnswer = await _answerFactory.CreateFailedAnswerAsync(
+                envelope, exception.GetType().FullName ?? exception.GetType().Name, exception.Message, _serializer, cancellationToken);
+
+            return ReceiveResult.Rejected(exception.Message, failedAnswer);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {

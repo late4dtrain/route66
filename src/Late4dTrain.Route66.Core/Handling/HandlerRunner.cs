@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Late4dTrain.Route66.Handling;
 
 // Runs the handlers for one message: in a new DI scope, inside the message's scope, logging scope and span, each handed a
-// context. The in-process transports and messages received from brokers both go through here, so handlers behave the
+// context. The Direct transports and messages received from brokers both go through here, so handlers behave the
 // same whichever way their message arrived.
 public class HandlerRunner
 {

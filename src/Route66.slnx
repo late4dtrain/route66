@@ -1,0 +1,59 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/Core/">
+    <Project Path="Late4dTrain.Route66.Core.Tests/Late4dTrain.Route66.Core.Tests.csproj" />
+    <Project Path="Late4dTrain.Route66.Core/Late4dTrain.Route66.Core.csproj" />
+  </Folder>
+  <Folder Name="/demo/" />
+  <Folder Name="/demo/direct/">
+    <Project Path="../demo/direct/Route66.Demo.Direct/Route66.Demo.Direct.csproj" />
+  </Folder>
+  <Folder Name="/demo/mixed/">
+    <Project Path="../demo/mixed/Route66.Demo.Mixed.Api/Route66.Demo.Mixed.Api.csproj" />
+    <Project Path="../demo/mixed/Route66.Demo.Mixed.Bar/Route66.Demo.Mixed.Bar.csproj" />
+    <Project Path="../demo/mixed/Route66.Demo.Mixed.Contracts/Route66.Demo.Mixed.Contracts.csproj" />
+    <Project Path="../demo/mixed/Route66.Demo.Mixed.Kitchen/Route66.Demo.Mixed.Kitchen.csproj" />
+  </Folder>
+  <Folder Name="/demo/rabbitmq/">
+    <Project Path="../demo/rabbitmq/Route66.Demo.RabbitMq.Api/Route66.Demo.RabbitMq.Api.csproj" />
+    <Project Path="../demo/rabbitmq/Route66.Demo.RabbitMq.Contracts/Route66.Demo.RabbitMq.Contracts.csproj" />
+    <Project Path="../demo/rabbitmq/Route66.Demo.RabbitMq.Kitchen/Route66.Demo.RabbitMq.Kitchen.csproj" />
+  </Folder>
+  <Folder Name="/demo/servicebus/">
+    <Project Path="../demo/servicebus/Route66.Demo.ServiceBus.Api/Route66.Demo.ServiceBus.Api.csproj" />
+    <Project Path="../demo/servicebus/Route66.Demo.ServiceBus.Contracts/Route66.Demo.ServiceBus.Contracts.csproj" />
+    <Project Path="../demo/servicebus/Route66.Demo.ServiceBus.Kitchen/Route66.Demo.ServiceBus.Kitchen.csproj" />
+  </Folder>
+  <Folder Name="/Extensions/">
+    <Project Path="Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection.csproj" />
+    <Project Path="Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection.csproj" />
+    <Project Path="Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+    <Project Path="Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection.csproj" />
+  </Folder>
+  <Folder Name="/Sagas/">
+    <Project Path="Late4dTrain.Route66.Sagas.AzureTableStorage/Late4dTrain.Route66.Sagas.AzureTableStorage.csproj" />
+    <Project Path="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />
+    <Project Path="Late4dTrain.Route66.Sagas.MongoDb/Late4dTrain.Route66.Sagas.MongoDb.csproj" />
+    <Project Path="Late4dTrain.Route66.Sagas.PostgreSql/Late4dTrain.Route66.Sagas.PostgreSql.csproj" />
+    <Project Path="Late4dTrain.Route66.Sagas.SqlServer/Late4dTrain.Route66.Sagas.SqlServer.csproj" />
+    <Project Path="Late4dTrain.Route66.Sagas.Tests/Late4dTrain.Route66.Sagas.Tests.csproj" />
+    <Project Path="Late4dTrain.Route66.Sagas/Late4dTrain.Route66.Sagas.csproj" />
+  </Folder>
+  <Folder Name="/Serialization/">
+    <Project Path="Late4dTrain.Route66.Serialization.SystemTextJson/Late4dTrain.Route66.Serialization.SystemTextJson.csproj" />
+  </Folder>
+  <Folder Name="/Transports.Tests/">
+    <Project Path="Late4dTrain.Route66.AzureServiceBus.Tests/Late4dTrain.Route66.AzureServiceBus.Tests.csproj" />
+    <Project Path="Late4dTrain.Route66.Direct.Tests/Late4dTrain.Route66.Direct.Tests.csproj" />
+    <Project Path="Late4dTrain.Route66.RabbitMq.Tests/Late4dTrain.Route66.RabbitMq.Tests.csproj" />
+  </Folder>
+  <Folder Name="/Transports/">
+    <Project Path="Late4dTrain.Route66.AzureServiceBus/Late4dTrain.Route66.AzureServiceBus.csproj" />
+    <Project Path="Late4dTrain.Route66.Direct/Late4dTrain.Route66.Direct.csproj" />
+    <Project Path="Late4dTrain.Route66.RabbitMq/Late4dTrain.Route66.RabbitMq.csproj" />
+  </Folder>
+</Solution>

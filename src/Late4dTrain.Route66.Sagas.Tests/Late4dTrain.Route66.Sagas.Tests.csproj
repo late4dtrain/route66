@@ -24,7 +24,7 @@
     </ItemGroup>
 
     <ItemGroup>
-      <ProjectReference Include="..\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.AzureTableStorage\Late4dTrain.Route66.Sagas.AzureTableStorage.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.MongoDb\Late4dTrain.Route66.Sagas.MongoDb.csproj" />

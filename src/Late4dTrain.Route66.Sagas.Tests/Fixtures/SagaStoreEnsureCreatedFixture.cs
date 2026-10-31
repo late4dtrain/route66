@@ -100,7 +100,7 @@ public class SagaStoreEnsureCreatedFixture
         public int Guests { get; set; }
     }
 
-    public sealed class TableSaga : ISagaHandler<TableState, GuestSeated>
+    public sealed class TableSaga : IStartSagaHandler<TableState, GuestSeated>
     {
         public Task HandleAsync(ISagaContext<TableState, GuestSeated> context, CancellationToken cancellationToken = default)
         {

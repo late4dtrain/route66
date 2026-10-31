@@ -39,6 +39,16 @@ public class RabbitMqReceiveBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
+    public void ReceivedCommand_WhoseHandlerThrowsDeadLetterMessageException_IsDeadLetteredWithoutRetry(RabbitMqReceiveBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAMakeDinnerQueueWithDeadLetterRouting())
+            .When(_ => fixture.WhenSendingMakeDinnerThatItsHandlerMustRejectPermanently())
+            .Then(_ => fixture.ThenItShouldEndUpInTheDeadLetterQueueAfterOneDelivery())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
     public void ReceivedMessage_OfATypeNotReceivedHere_IsRejectedToTheDeadLetterQueue(RabbitMqReceiveBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenAQueueWithADeadLetterQueueThatOnlyMakeDinnerIsReceivedFrom())

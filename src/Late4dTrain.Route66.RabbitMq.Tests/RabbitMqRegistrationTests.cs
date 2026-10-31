@@ -58,9 +58,9 @@ public class RabbitMqRegistrationTests
 
     [Theory]
     [AutoData]
-    public void UseRabbitMq_WhenAnInProcessMessageHasTheSameClassName_DoesNotClash(RabbitMqRegistrationFixture fixture)
+    public void UseRabbitMq_WhenADirectMessageHasTheSameClassName_DoesNotClash(RabbitMqRegistrationFixture fixture)
     {
-        this.Given(_ => fixture.GivenOneEventIsPublishedToRabbitMqAndOneWithTheSameClassNameInProcess())
+        this.Given(_ => fixture.GivenOneEventIsPublishedToRabbitMqAndOneWithTheSameClassNameDirect())
             .When(_ => fixture.WhenBuildingTheServiceProvider())
             .Then(_ => fixture.ThenTheRouterShouldBuild())
             .BDDfy();

@@ -17,7 +17,7 @@ public static class SagaRoute66BuilderExtensions
     public const string ConfigurationSection = "Sagas";
 
     // Registers sagas and the store that keeps their state. A saga handles the messages it maps however they arrive, so
-    // those messages still need routes: in-process, or received from a broker. When AddRoute66 was given configuration,
+    // those messages still need routes: through Direct, or from a broker. When AddRoute66 was given configuration,
     // the Sagas section can hold UnsentMessageResendInterval, HandledMessageIdsToKeep and a section for the store;
     // configureOptions, which registers the sagas, can change them.
     public static void UseSagas(this Route66Builder builder, Action<Route66SagaOptions> configureOptions)

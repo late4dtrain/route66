@@ -17,10 +17,10 @@ public class SagaRegistrationTests
 
     [Theory]
     [AutoData]
-    public void StartsWith_WhenTheSagaDoesNotHandleTheMessage_Throws(SagaRegistrationFixture fixture)
+    public void ContinuesWith_WhenTheSagaDoesNotHandleTheMessage_Throws(SagaRegistrationFixture fixture)
     {
         this.When(_ => fixture.WhenMappingAMessageTheSagaHasNoStepFor())
-            .Then(_ => fixture.ThenRegistrationShouldFailWith("*TableSaga maps *DinnerServed but doesn't implement ISagaHandler<TableState, DinnerServed>."))
+            .Then(_ => fixture.ThenRegistrationShouldFailWith("*TableSaga maps *DinnerServed with Continue, but doesn't implement IContinueSagaHandler<TableState, DinnerServed>."))
             .BDDfy();
     }
 
@@ -35,10 +35,19 @@ public class SagaRegistrationTests
 
     [Theory]
     [AutoData]
+    public void ContinuesWith_WhenTheSagaImplementsTheWrongLifecycleRole_Throws(SagaRegistrationFixture fixture)
+    {
+        this.When(_ => fixture.WhenMappingAStartingHandlerAsAContinuation())
+            .Then(_ => fixture.ThenRegistrationShouldFailWith("*SeatingSaga maps *SeatGuest with Continue, but implements IStartSagaHandler<TableState, SeatGuest>; implement IContinueSagaHandler<TableState, SeatGuest>."))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void ContinuesWith_WhenTheMessageIsAlreadyMapped_Throws(SagaRegistrationFixture fixture)
     {
         this.When(_ => fixture.WhenMappingTheSameMessageTwice())
-            .Then(_ => fixture.ThenRegistrationShouldFailWith("*TableSaga already maps *GuestSeated. Each message type maps to a saga once, with StartsWith or ContinuesWith."))
+            .Then(_ => fixture.ThenRegistrationShouldFailWith("*TableSaga already maps *GuestSeated. Each message type maps to a saga once, with StartsWith, ContinuesWith, EndsWith or CancelsWith."))
             .BDDfy();
     }
 

@@ -1,5 +1,3 @@
-using Route66.Demo.Mixed.Api;
-
 namespace Route66.Demo.Mixed.Api.DataStores;
 
 public interface IOrderDataStore

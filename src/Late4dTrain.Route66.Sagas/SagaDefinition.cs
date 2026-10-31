@@ -4,7 +4,7 @@ using System.Globalization;
 
 namespace Late4dTrain.Route66.Sagas;
 
-// How one saga type is stored and which messages it handles. Built by its registration.
+// How one saga type is stored and each message's lifecycle role and key. Built by its registration.
 internal class SagaDefinition<TSaga, TState>
     where TSaga : class
     where TState : class, new()
@@ -23,15 +23,17 @@ internal class SagaDefinition<TSaga, TState>
 
     public IEnumerable<Type> MessageTypes => _mappings.Keys;
 
-    public void Map(Type messageType, Func<object, object> keyOf, bool starts)
+    public bool IsMapped(Type messageType) => _mappings.ContainsKey(messageType);
+
+    public void Map(Type messageType, Func<object, object> keyOf, SagaLifecycleRole role)
     {
         if (_mappings.ContainsKey(messageType))
         {
-            throw new InvalidOperationException($"{typeof(TSaga).FullName} already maps {messageType.FullName}. Each message type maps to a saga once, with StartsWith or ContinuesWith.");
+            throw new InvalidOperationException($"{typeof(TSaga).FullName} already maps {messageType.FullName}. Each message type maps to a saga once, with StartsWith, ContinuesWith, EndsWith or CancelsWith.");
         }
 
-        _mappings.Add(messageType, new SagaMessageMapping(message => FormatKey(keyOf(message)), starts));
-        HasStartingMessage |= starts;
+        _mappings.Add(messageType, new SagaMessageMapping(message => FormatKey(keyOf(message)), role));
+        HasStartingMessage |= role == SagaLifecycleRole.Start;
     }
 
     public SagaMessageMapping MappingFor(Type messageType)
@@ -54,14 +56,13 @@ internal class SagaDefinition<TSaga, TState>
 
 internal class SagaMessageMapping
 {
-    public SagaMessageMapping(Func<object, string> keyOf, bool starts)
+    public SagaMessageMapping(Func<object, string> keyOf, SagaLifecycleRole role)
     {
         KeyOf = keyOf;
-        Starts = starts;
+        Role = role;
     }
 
     public Func<object, string> KeyOf { get; }
 
-    // Whether this message begins the saga when none is running for its key.
-    public bool Starts { get; }
+    public SagaLifecycleRole Role { get; }
 }

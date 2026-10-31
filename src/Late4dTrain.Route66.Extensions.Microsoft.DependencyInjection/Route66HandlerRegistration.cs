@@ -9,29 +9,45 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// Shared by receive builders: a handler is registered only when its receive source is selected.
+// Shared by Direct and broker route builders: each fluent declaration registers handlers against one closed message contract.
 public sealed class Route66HandlerRegistration
 {
     private readonly List<Type> _handlers = new();
+    private readonly Type _handlerServiceType;
     private bool _completed;
 
     public Route66HandlerRegistration(Type messageType)
     {
         ReceivableMessages.EnsureReceivable(messageType);
         MessageType = messageType;
+        _handlerServiceType = GetServiceType(messageType);
+    }
+
+    public Route66HandlerRegistration(Type messageType, Type handlerServiceType)
+    {
+        ReceivableMessages.EnsureReceivable(messageType);
+        if (!IsHandlerContract(messageType, handlerServiceType))
+        {
+            throw new InvalidOperationException($"{handlerServiceType} is not a handler contract for {messageType.FullName}.");
+        }
+
+        MessageType = messageType;
+        _handlerServiceType = handlerServiceType;
     }
 
     public Type MessageType { get; }
+
+    internal Type HandlerServiceType => _handlerServiceType;
 
     public void WithHandler<THandler>() where THandler : class
     {
         if (_completed)
         {
-            throw new InvalidOperationException($"Receive<{MessageType.Name}>() has already selected its source.");
+            throw new InvalidOperationException($"The handler registration for {MessageType.Name} is complete and cannot accept another handler.");
         }
 
         var handlerType = typeof(THandler);
-        var serviceType = GetServiceType(MessageType);
+        var serviceType = _handlerServiceType;
         if (handlerType.IsAbstract || handlerType.ContainsGenericParameters || !serviceType.IsAssignableFrom(handlerType))
         {
             throw new InvalidOperationException($"{handlerType.FullName} must be a concrete, closed implementation of {serviceType} to handle {MessageType.FullName}.");
@@ -49,13 +65,13 @@ public sealed class Route66HandlerRegistration
         {
             if (!registration._completed && registration._handlers.Count > 0)
             {
-                throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().WithHandler(...) needs a source: call From(...) or FromLocal().");
+                throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().WithHandler(...) needs a source: call From(...).");
             }
         }
 
         foreach (var registration in completed.Where(registration => registration._completed))
         {
-            var serviceType = GetServiceType(registration.MessageType);
+            var serviceType = registration.HandlerServiceType;
             foreach (var handlerType in registration._handlers)
             {
                 // Keep a pre-existing typed registration and its lifetime. Do not hide distinct handlers.
@@ -82,5 +98,30 @@ public sealed class Route66HandlerRegistration
         }
 
         return typeof(IEventHandler<>).MakeGenericType(messageType);
+    }
+
+    private static bool IsHandlerContract(Type messageType, Type handlerServiceType)
+    {
+        if (!handlerServiceType.IsGenericType)
+        {
+            return false;
+        }
+
+        var definition = handlerServiceType.GetGenericTypeDefinition();
+        var arguments = handlerServiceType.GetGenericArguments();
+        if (definition == typeof(ICommandHandler<>))
+        {
+            return typeof(ICommand).IsAssignableFrom(messageType) && arguments[0] == messageType;
+        }
+
+        if (definition == typeof(IEventHandler<>))
+        {
+            return typeof(IEvent).IsAssignableFrom(messageType) && arguments[0] == messageType;
+        }
+
+        return definition == typeof(IQueryHandler<,>)
+            && QueryTypes.TryGetResultType(messageType, out var resultType)
+            && arguments[0] == messageType
+            && arguments[1] == resultType;
     }
 }

@@ -72,7 +72,7 @@ public class SagaConfigurationFixture
         public decimal Total { get; set; }
     }
 
-    public sealed class CheckoutSaga : ISagaHandler<CheckoutState, OrderPlaced>
+    public sealed class CheckoutSaga : IStartSagaHandler<CheckoutState, OrderPlaced>
     {
         public Task HandleAsync(ISagaContext<CheckoutState, OrderPlaced> context, CancellationToken cancellationToken = default)
         {
