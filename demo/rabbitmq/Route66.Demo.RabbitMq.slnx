@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Route66.Demo.RabbitMq.Api/Route66.Demo.RabbitMq.Api.csproj" />
+  <Project Path="Route66.Demo.RabbitMq.Contracts/Route66.Demo.RabbitMq.Contracts.csproj" />
+  <Project Path="Route66.Demo.RabbitMq.Kitchen/Route66.Demo.RabbitMq.Kitchen.csproj" />
+</Solution>
