@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Route66.Demo.ServiceBus.Api/Route66.Demo.ServiceBus.Api.csproj" />
+  <Project Path="Route66.Demo.ServiceBus.Contracts/Route66.Demo.ServiceBus.Contracts.csproj" />
+  <Project Path="Route66.Demo.ServiceBus.Kitchen/Route66.Demo.ServiceBus.Kitchen.csproj" />
+</Solution>

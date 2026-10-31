@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Route66.Demo.Mixed.Api/Route66.Demo.Mixed.Api.csproj" />
+  <Project Path="Route66.Demo.Mixed.Contracts/Route66.Demo.Mixed.Contracts.csproj" />
+  <Project Path="Route66.Demo.Mixed.Kitchen/Route66.Demo.Mixed.Kitchen.csproj" />
+  <Project Path="Route66.Demo.Mixed.Bar/Route66.Demo.Mixed.Bar.csproj" />
+</Solution>
