@@ -20,6 +20,7 @@ services.AddRoute66(options =>
         direct.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>();
         direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
         direct.Receive<DinnerCreated>().WithHandler<DinnerCreatedAuditHandler>();
+        direct.Receive<DinnerCreated>().WithHandler<DinnerCreatedProjectionHandler>();
 
         direct.Send<CreateDinner>();
         direct.ScheduleSend<CreateDinner>(); // Same route, explicitly declared for scheduled dispatch.
@@ -33,9 +34,13 @@ services.AddRoute66(options =>
 ```csharp
 // Inject ICommandRouter, IQueryRouter, IEventRouter, or IRoute66Router for all three.
 await commandRouter.SendAsync(new CreateDinner(dinnerId), cancellationToken);
+await commandRouter.ScheduleSendAsync(new CreateDinner(nextDinnerId), TimeSpan.FromMinutes(5), cancellationToken);
 DinnerDetails details = await queryRouter.QueryAsync<GetDinner, DinnerDetails>(new GetDinner(dinnerId), cancellationToken);
 await eventRouter.PublishAsync(new DinnerCreated(dinnerId), cancellationToken);
+await eventRouter.SchedulePublishAsync(new DinnerCreated(nextDinnerId), TimeSpan.FromMinutes(5), cancellationToken);
 ```
+
+Both `DinnerCreated` handlers run for each publication, in registration order. In Direct they are two handlers in the same process; a brokered publish can instead reach independent services through separate subscriptions or queues.
 
 ## Options
 

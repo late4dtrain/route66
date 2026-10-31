@@ -137,6 +137,15 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 
 `ScheduleSendAsync` and `SchedulePublishAsync` (see [Scheduling](../../README.md#scheduling)) use Service Bus [scheduled messages](https://learn.microsoft.com/azure/service-bus-messaging/message-sequencing#scheduled-messages). The message goes to Service Bus straight away with `ScheduleMessageAsync`, and Service Bus enqueues it, on the queue or on each of the topic's subscriptions, at the given time.
 
+Scheduling uses the same routes as immediate dispatch. A scheduled command arrives at the same queue, and a scheduled event is copied to the same subscriptions:
+
+```csharp
+// These types already have Send<MakeDinner>().To("make-dinner") and
+// Publish<DinnerIsReady>().To("dinner-is-ready") routes in this application.
+await commandRouter.ScheduleSendAsync(new MakeDinner(dinnerId), TimeSpan.FromMinutes(5));
+await eventRouter.SchedulePublishAsync(new DinnerIsReady(dinnerId), TimeSpan.FromMinutes(5));
+```
+
 - Service Bus stores scheduled messages, so they survive restarts of the application.
 - The message is the same as an immediate one. Its CloudEvents `time` is when it was scheduled, not when it's delivered.
 - A missing queue or topic fails when scheduling, as it does for an immediate send.
@@ -146,13 +155,29 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 
 ## Receiving
 
+The API's `Send<MakeDinner>().To("make-dinner")` route is paired with the kitchen's receive route:
+
 ```csharp
+// Route66.Demo.Kitchen, a separate application
 options.UseAzureServiceBus(connectionString, serviceBus =>
 {
     serviceBus.MaxConcurrentMessages = 4;
     serviceBus.Receive<MakeDinner>().WithHandler<MakeDinnerHandler>().From("make-dinner"); // queue
-    serviceBus.Receive<DinnerIsReady>().From("dinner-is-ready", "kitchen"); // topic subscription
 });
+```
+
+The kitchen publishes `DinnerIsReady` to the `dinner-is-ready` topic. Give each independent subscriber its own subscription so each receives every event:
+
+```csharp
+// Route66.Demo.OrderBoard, separate project/service
+options.UseAzureServiceBus(connectionString, serviceBus =>
+    serviceBus.Receive<DinnerIsReady>().WithHandler<OrderBoardProjection>()
+        .From("dinner-is-ready", "order-board"));
+
+// Route66.Demo.Notifications, another project/service or deployment
+options.UseAzureServiceBus(connectionString, serviceBus =>
+    serviceBus.Receive<DinnerIsReady>().WithHandler<DinnerReadyNotifier>()
+        .From("dinner-is-ready", "notifications"));
 ```
 
 `WithHandler<THandler>()` registers that handler as transient for the selected message. Omit it for a handler already registered in DI or supplied by a saga mapping. More than one `WithHandler` is valid for an event. Handler services are shared by all transports in the application; the receive declaration does not filter execution by transport.

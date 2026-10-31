@@ -40,6 +40,8 @@ sequenceDiagram
     end
 ```
 
+`DinnerIsReady` is published once to the `dinner-events` exchange. The API's `api-dinner-events` queue and the kitchen's `kitchen-dinner-events` queue are both bound to `dinner.ready`, so each separate application gets a copy. Pods sharing one queue divide that queue's deliveries.
+
 ## Running it
 
 Start RabbitMQ 4.4 with the [compose file](compose.yaml). The management UI is then at `http://localhost:15672`, with user and password `route66`.
