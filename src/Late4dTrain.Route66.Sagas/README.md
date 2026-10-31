@@ -54,9 +54,9 @@ services.AddRoute66(options =>
     // The saga's messages still need routes: in-process here, or received from a broker.
     options.UseInProcess(inProcess =>
     {
-        inProcess.Receive<OrderPlaced>().FromDependencyInjection();
-        inProcess.Receive<PaymentReceived>().FromDependencyInjection();
-        inProcess.Receive<PaymentDeadlinePassed>().FromDependencyInjection();
+        inProcess.Receive<OrderPlaced>().FromLocal();
+        inProcess.Receive<PaymentReceived>().FromLocal();
+        inProcess.Receive<PaymentDeadlinePassed>().FromLocal();
     });
 
     options.UseSagas(sagas =>

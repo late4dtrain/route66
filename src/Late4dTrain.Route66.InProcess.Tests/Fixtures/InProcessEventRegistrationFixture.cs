@@ -25,7 +25,7 @@ public class InProcessEventRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+                inProcessOptions.Receive<DinnerCreated>().FromLocal();
             });
         });
 
@@ -44,7 +44,7 @@ public class InProcessEventRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+                inProcessOptions.Receive<DinnerCreated>().FromLocal();
             });
         });
 
@@ -61,7 +61,7 @@ public class InProcessEventRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+                inProcessOptions.Receive<DinnerCreated>().FromLocal();
             });
         });
 
@@ -77,7 +77,7 @@ public class InProcessEventRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+                inProcessOptions.Receive<DinnerCreated>().FromLocal();
             });
         });
 
@@ -93,7 +93,7 @@ public class InProcessEventRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<DinnerCreated>();
+                inProcessOptions.Receive<DinnerCreated>().FromLocal();
             });
         });
 

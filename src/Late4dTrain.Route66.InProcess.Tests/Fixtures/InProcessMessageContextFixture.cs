@@ -39,9 +39,9 @@ public class InProcessMessageContextFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<MakeDinner>();
-                inProcessOptions.RegisterHandlersFor<DinnerIsReady>();
-                inProcessOptions.RegisterHandlersFor<GetDinner>();
+                inProcessOptions.Receive<MakeDinner>().FromLocal();
+                inProcessOptions.Receive<DinnerIsReady>().FromLocal();
+                inProcessOptions.Receive<GetDinner>().FromLocal();
             });
         });
 

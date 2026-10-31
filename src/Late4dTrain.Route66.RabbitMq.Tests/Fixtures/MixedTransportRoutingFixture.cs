@@ -29,7 +29,7 @@ public class MixedTransportRoutingFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CookDinner>();
+                inProcessOptions.Receive<CookDinner>().FromLocal();
             });
 
             route66Options.UseRabbitMq(ConnectionString, rabbitMqOptions =>
@@ -52,7 +52,7 @@ public class MixedTransportRoutingFixture
             {
                 route66Options.UseInProcess(inProcessOptions =>
                 {
-                    inProcessOptions.RegisterHandlersFor<CookDinner>();
+                    inProcessOptions.Receive<CookDinner>().FromLocal();
                 });
 
                 route66Options.UseRabbitMq(ConnectionString, rabbitMqOptions =>

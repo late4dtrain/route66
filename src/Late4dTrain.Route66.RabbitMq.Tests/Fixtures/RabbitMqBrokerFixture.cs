@@ -82,7 +82,7 @@ public class RabbitMqBrokerFixture
         services.AddRoute66(route66Options =>
         {
             route66Options.Source = new Uri(Source);
-            route66Options.UseInProcess(inProcessOptions => inProcessOptions.RegisterHandlersFor<MakeDinner>());
+            route66Options.UseInProcess(inProcessOptions => inProcessOptions.Receive<MakeDinner>().FromLocal());
             route66Options.UseRabbitMq(_connectionString, rabbitMqOptions => rabbitMqOptions.Publish<DinnerIsReady>().To(_exchangeName));
         });
 

@@ -18,9 +18,9 @@ public sealed class InProcessReceiveRouteBuilder
     }
 
     // Routes this message locally. Any handler declared above is added to DI when AddRoute66 finishes configuration.
-    public void FromDependencyInjection()
+    public void FromLocal()
     {
         _registration.Complete();
-        _options.RegisterHandlersFor(_registration.MessageType);
+        _options.AddLocalRoute(_registration.MessageType);
     }
 }

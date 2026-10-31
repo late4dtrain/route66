@@ -27,7 +27,7 @@ public class InProcessCommandRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+                inProcessOptions.Receive<CreateDinner>().FromLocal();
             });
         });
 
@@ -45,7 +45,7 @@ public class InProcessCommandRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+                inProcessOptions.Receive<CreateDinner>().FromLocal();
             });
         });
 
@@ -63,8 +63,8 @@ public class InProcessCommandRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+                inProcessOptions.Receive<CreateDinner>().FromLocal();
+                inProcessOptions.Receive<CreateDinner>().FromLocal();
             });
         });
 
@@ -82,7 +82,7 @@ public class InProcessCommandRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CreateDinner>();
+                inProcessOptions.Receive<CreateDinner>().FromLocal();
             });
         });
 
@@ -99,7 +99,7 @@ public class InProcessCommandRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<RejectDinner>();
+                inProcessOptions.Receive<RejectDinner>().FromLocal();
             });
         });
 
@@ -118,7 +118,7 @@ public class InProcessCommandRegistrationFixture
             {
                 route66Options.UseInProcess(inProcessOptions =>
                 {
-                    inProcessOptions.RegisterHandlersFor<CreateDinner>();
+                    inProcessOptions.Receive<CreateDinner>().FromLocal();
                 });
             });
     }

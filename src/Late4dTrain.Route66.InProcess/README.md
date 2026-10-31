@@ -17,9 +17,9 @@ services.AddRoute66(options =>
 {
     options.UseInProcess(inProcess =>
     {
-        inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromDependencyInjection();
-        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection();
-        inProcess.Receive<DinnerCreated>().WithHandler<DinnerCreatedAuditHandler>().FromDependencyInjection();
+        inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromLocal();
+        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal();
+        inProcess.Receive<DinnerCreated>().WithHandler<DinnerCreatedAuditHandler>().FromLocal();
     });
 });
 ```
@@ -39,20 +39,18 @@ When `AddRoute66` was given configuration, the routes are added only once the wh
 
 | `Route66InProcessOptions` member | What it does |
 |---|---|
-| `Receive<TMessage>().WithHandler<THandler>().FromDependencyInjection()` | Routes one message locally and registers the handler as transient; repeat `WithHandler` for events with several handlers |
-| `Receive<TMessage>().FromDependencyInjection()` | Routes one message locally using a handler already in DI, including a saga adapter |
-| `RegisterHandlersFor<TMessage>()` | Routes one message type in-process |
-| `RegisterHandlersFromAssembly(Assembly assembly)` | Routes every message type that a handler class in `assembly` handles |
+| `Receive<TMessage>().WithHandler<THandler>().FromLocal()` | Routes one message locally and registers the handler as transient; repeat `WithHandler` for events with several handlers |
+| `Receive<TMessage>().FromLocal()` | Routes one message locally using a handler already in DI, including a saga adapter |
 
-The receive and legacy registration methods can be combined. Within one `UseInProcess` call, registering a message type again is ignored — but only within that call. A second `UseInProcess`, or a second `AddRoute66`, adds to the same router, so registering the same type there is a second route for it, and fails with `Multiple routes registered for…`.
+Within one `UseInProcess` call, receiving the same message type again is ignored — but only within that call. A second `UseInProcess`, or a second `AddRoute66`, adds to the same router, so registering the same type there is a second route for it, and fails with `Multiple routes registered for…`.
 
-`Receive<T>()` uses the same local route rules. `WithHandler<THandler>()` registers only the handler contract for `T`; the handler must implement that contract. Repeating the same typed implementation does not add another service, and an existing typed registration retains its lifetime. A `WithHandler` declaration without `FromDependencyInjection()` fails during `AddRoute66`.
+`WithHandler<THandler>()` registers only the handler contract for `T`; the handler must implement that contract. Repeating the same typed implementation does not add another service, and an existing typed registration retains its lifetime. A `WithHandler` declaration without `FromLocal()` fails during `AddRoute66`.
 
 A type that implements two message interfaces, say `ICommand` and `IEvent`, is routed as both, because each is checked on its own. That's rarely what's wanted: pick one.
 
-### `RegisterHandlersFor<TMessage>()`
+### Handler rules
 
-What it checks depends on the kind of message:
+For each local receive, the required handler count depends on the message kind:
 
 | `TMessage` is | Handlers required | When they must be registered |
 |---|---|---|
@@ -65,23 +63,9 @@ What it checks depends on the kind of message:
 - A type that isn't a command, query or event adds no route.
 - Event handlers run in the order the container enumerates them, which is registration order for ordinary registrations. Decorators or open-generic registrations can change it, so don't depend on the order for correctness.
 
-### `RegisterHandlersFromAssembly(Assembly assembly)`
-
-```csharp
-options.UseInProcess(inProcess =>
-{
-    inProcess.RegisterHandlersFromAssembly(typeof(CreateDinnerHandler).Assembly);
-});
-```
-
-- Finds every concrete, non-generic class in `assembly` that implements `ICommandHandler<>`, `IQueryHandler<,>` or `IEventHandler<>`. It then calls `RegisterHandlersFor` for each message type those classes handle, so the same checks apply.
-- It only adds routes. The handlers must still be registered in the container, by hand or with a scanning library. A handler class that's in the assembly but not in the container fails the check for commands and queries.
-- It reflects over every type in the assembly, so an assembly with types it can't load throws `ReflectionTypeLoadException` here rather than at first use.
-- Message types with no handler class in the assembly aren't routed. That leaves them free for a broker transport, for example commands that another service handles.
-
 ### From configuration
 
-When `AddRoute66` was given configuration, `UseInProcess()` also reads its `InProcess` section. There `MessageTypes` lists messages to dispatch in-process, by their CloudEvents type names, like `RegisterHandlersFor<T>()` does in code:
+When `AddRoute66` was given configuration, `UseInProcess()` also reads its `InProcess` section. There `MessageTypes` explicitly lists messages to dispatch in-process, by their CloudEvents type names:
 
 ```json
 "InProcess": { "MessageTypes": [ "com.late4dtrain.get_menu", "com.late4dtrain.dinner_is_ready" ] }
@@ -122,7 +106,8 @@ In-process routes share one router with the broker transports. Each message type
 ```csharp
 services.AddRoute66(options =>
 {
-    options.UseInProcess(inProcess => inProcess.RegisterHandlersFromAssembly(typeof(CreateDinnerHandler).Assembly));
+    options.UseInProcess(inProcess =>
+        inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromLocal());
 
     options.UseRabbitMq(rabbitMqConnectionString, rabbitMq =>
     {
@@ -163,4 +148,3 @@ All of these are `InvalidOperationException`.
 | Scheduling after the scheduler is disposed | When scheduling | `ObjectDisposedException` |
 | A key under `InProcess` other than `MessageTypes` | During `AddRoute66` | `InvalidOperationException` naming the setting's path |
 | A `MessageTypes` name matching no type, or several | During `AddRoute66` | `InvalidOperationException` naming the setting and the names it matched |
-| `RegisterHandlersFromAssembly` on an assembly with unloadable types | During `AddRoute66` | `ReflectionTypeLoadException` |

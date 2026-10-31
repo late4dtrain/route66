@@ -15,7 +15,7 @@ public class InProcessFluentReceiveTests
         services.AddSingleton<Recorder>();
         services.AddScoped<ScopeMarker>();
         services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
-            inProcess.Receive<Ping>().WithHandler<PingHandler>().FromDependencyInjection()));
+            inProcess.Receive<Ping>().WithHandler<PingHandler>().FromLocal()));
 
         Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(ICommandHandler<Ping>)
             && descriptor.ImplementationType == typeof(PingHandler)
@@ -38,11 +38,11 @@ public class InProcessFluentReceiveTests
         services.AddSingleton<Recorder>();
         services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
         {
-            inProcess.Receive<ReadCount>().WithHandler<ReadCountHandler>().FromDependencyInjection();
+            inProcess.Receive<ReadCount>().WithHandler<ReadCountHandler>().FromLocal();
             inProcess.Receive<Pong>()
                 .WithHandler<FirstPongHandler>()
                 .WithHandler<SecondPongHandler>()
-                .FromDependencyInjection();
+                .FromLocal();
         }));
 
         using var provider = services.BuildServiceProvider();
@@ -58,8 +58,8 @@ public class InProcessFluentReceiveTests
         services.AddScoped<IEventHandler<Pong>, FirstPongHandler>();
         services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
         {
-            inProcess.Receive<Pong>().WithHandler<FirstPongHandler>().FromDependencyInjection();
-            inProcess.Receive<Pong>().WithHandler<FirstPongHandler>().FromDependencyInjection();
+            inProcess.Receive<Pong>().WithHandler<FirstPongHandler>().FromLocal();
+            inProcess.Receive<Pong>().WithHandler<FirstPongHandler>().FromLocal();
         }));
 
         var registration = Assert.Single(services, descriptor => descriptor.ServiceType == typeof(IEventHandler<Pong>));
@@ -74,7 +74,7 @@ public class InProcessFluentReceiveTests
             route66.UseInProcess(inProcess => inProcess.Receive<Ping>()
                 .WithHandler<PingHandler>()
                 .WithHandler<OtherPingHandler>()
-                .FromDependencyInjection())));
+                .FromLocal())));
 
         Assert.Contains("Multiple command handlers", exception.Message);
     }
@@ -96,7 +96,7 @@ public class InProcessFluentReceiveTests
         var services = new ServiceCollection();
         var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
             route66.UseInProcess(inProcess => inProcess.Receive<ReadCount>()
-                .WithHandler<PingHandler>().FromDependencyInjection())));
+                .WithHandler<PingHandler>().FromLocal())));
 
         Assert.Contains("IQueryHandler", exception.Message);
     }
@@ -109,7 +109,7 @@ public class InProcessFluentReceiveTests
 
         var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
             route66.UseInProcess(inProcess => inProcess.Receive<Ping>()
-                .WithHandler<PingHandler>().FromDependencyInjection())));
+                .WithHandler<PingHandler>().FromLocal())));
 
         Assert.Contains("Multiple command handlers", exception.Message);
     }
