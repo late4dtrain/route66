@@ -39,6 +39,8 @@ sequenceDiagram
     end
 ```
 
+`DinnerIsReady` is published once to the `dinner-events` topic. The API and kitchen are separate projects, each with its own subscription (`api` and `kitchen`), so both receive a copy. If either service runs several pods, those pods share their service's subscription and split its messages.
+
 ## What you need
 
 A Service Bus namespace, Standard tier or above (topics need it), and a connection string with Manage, Send and Listen. `EnsureCreated` uses Manage to create the queues, topic and subscriptions. Either:

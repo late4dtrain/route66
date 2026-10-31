@@ -187,6 +187,7 @@ services.AddRoute66(route66 =>
   {
       direct.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>();
       direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
+      // Both handlers receive every DinnerCreated event in this process.
       direct.Receive<DinnerCreated>()
           .WithHandler<DinnerCreatedAuditHandler>()
           .WithHandler<DinnerCreatedProjectionHandler>();
@@ -519,23 +520,61 @@ public async Task HandleAsync(IMessageContext<SendReminder> context, Cancellatio
 
 ## Receiving from brokers
 
-An application handles messages that arrive on a queue (or Service Bus subscription) with the same handlers it uses for Direct messages. Each broker transport configures them alongside sending:
+The send and receive routes belong to the applications that send and receive the message. A scheduled send or publish uses the same outgoing route and arrives at the same receiver as an immediate one.
+
+### Send a command, now or later
+
+The ordering API sends `MakeDinner` to the kitchen's queue and can schedule the same command through that route:
 
 ```csharp
 services.AddRoute66(options =>
 {
-    options.UseRabbitMq(connectionString, rabbitMq =>
-    {
-        rabbitMq.Receive<MakeDinner>().From("make-dinner");               // a command, from its queue
-        rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");  // an event, from a queue bound to its exchange
-    });
-
-    options.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
-    {
-        serviceBus.Receive<GuestArrived>().From("guest-arrived", "kitchen");   // an event, from a topic subscription
-    });
+    options.UseAzureServiceBus(connectionString, serviceBus =>
+        serviceBus.Send<MakeDinner>().To("make-dinner"));
 });
+
+await commandRouter.SendAsync(new MakeDinner(dinnerId));
+await commandRouter.ScheduleSendAsync(new MakeDinner(nextDinnerId), TimeSpan.FromMinutes(5));
 ```
+
+The kitchen is a separate application, with its own receive route:
+
+```csharp
+services.AddRoute66(options =>
+    options.UseAzureServiceBus(connectionString, serviceBus =>
+        serviceBus.Receive<MakeDinner>().WithHandler<CookDinnerHandler>().From("make-dinner")));
+```
+
+### Publish an event to multiple applications
+
+The kitchen publishes `DinnerIsReady` to a topic. Immediate and scheduled publications use this same topic route:
+
+```csharp
+services.AddRoute66(options =>
+    options.UseAzureServiceBus(connectionString, serviceBus =>
+        serviceBus.Publish<DinnerIsReady>().To("dinner-events")));
+
+await eventRouter.PublishAsync(dinnerIsReady);
+await eventRouter.SchedulePublishAsync(laterDinnerIsReady, TimeSpan.FromMinutes(5));
+```
+
+Each independent application gets its own subscription. These examples are separate projects or services; each subscription receives a copy of every published event:
+
+```csharp
+// Order board service
+services.AddRoute66(options =>
+    options.UseAzureServiceBus(connectionString, serviceBus =>
+        serviceBus.Receive<DinnerIsReady>().WithHandler<OrderBoardProjection>()
+            .From("dinner-events", "order-board")));
+
+// Notifications service or pod
+services.AddRoute66(options =>
+    options.UseAzureServiceBus(connectionString, serviceBus =>
+        serviceBus.Receive<DinnerIsReady>().WithHandler<DinnerReadyNotifier>()
+            .From("dinner-events", "notifications")));
+```
+
+An application handles broker messages with the same handler interfaces it uses for Direct messages. The receive route selects the queue or subscription; event handlers registered for that message run when a copy arrives.
 
 - **Handlers:** a received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. A received event goes to all of its `IEventHandler`s. A received query needs exactly one `IQueryHandler`, and its answer goes back to the application that asked; see [Queries over brokers](#queries-over-brokers).
 - **Same handler path:** received messages run through the same handler pipeline as direct dispatch: a DI scope per message, an `IMessageContext`, and the same conversation rules. A handler's context carries the message's own `id`, `correlationid` and `causationid` from the CloudEvent, so a conversation continues across the broker, and anything the handler sends carries it on.
@@ -616,8 +655,12 @@ options.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
     serviceBus.Query<GetDishes>().To("kitchen-queries");
 });
 
-// In the bar:
+// In the bar: receive the RabbitMQ query
 options.UseRabbitMq(rabbitMqConnectionString, rabbitMq => rabbitMq.Receive<GetDrinks>().From("bar-queries"));
+
+// In the kitchen: receive the Service Bus query
+options.UseAzureServiceBus(serviceBusConnectionString, serviceBus =>
+    serviceBus.Receive<GetDishes>().WithHandler<GetDishesHandler>().From("kitchen-queries"));
 ```
 
 ```csharp

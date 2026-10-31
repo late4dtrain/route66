@@ -103,6 +103,15 @@ A message's body is bounded by the broker's `max_message_size`, 128 MiB by defau
 
 `ScheduleSendAsync` and `SchedulePublishAsync` (see [Scheduling](../../README.md#scheduling)) use the delayed delivery that quorum queues gained in RabbitMQ 4.4. The message is published and routed straight away with an `x-opt-delivery-time` header (the delivery time in Unix milliseconds), and each quorum queue that receives it holds it until that time.
 
+Scheduling uses the same routes as immediate dispatch. A scheduled command reaches its queue; a scheduled event reaches every bound quorum queue:
+
+```csharp
+// These types already have Send<MakeDinner>().To("make-dinner") and
+// Publish<DinnerIsReady>().To("dinner-events", "dinner.ready") routes in this application.
+await commandRouter.ScheduleSendAsync(new MakeDinner(dinnerId), TimeSpan.FromMinutes(5));
+await eventRouter.SchedulePublishAsync(new DinnerIsReady(dinnerId), TimeSpan.FromMinutes(5));
+```
+
 **Requirements:**
 
 - RabbitMQ 4.4 or later.
@@ -129,14 +138,32 @@ Route66 doesn't use the `rabbitmq_delayed_message_exchange` plugin. Team RabbitM
 
 ## Receiving
 
+The API's `Send<MakeDinner>().To("make-dinner")` route is paired with the kitchen's receive route:
+
 ```csharp
+// Kitchen service
 options.UseRabbitMq(connectionString, rabbitMq =>
 {
     rabbitMq.MaxConcurrentMessages = 4;
     rabbitMq.Receive<MakeDinner>().WithHandler<MakeDinnerHandler>().From("make-dinner"); // the command's queue
-    rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");  // a queue this application bound to the event's exchange
 });
 ```
+
+The kitchen publishes `DinnerIsReady` to `dinner-events` with routing key `dinner.ready`. Each receiving service declares its own queue and binds it to that same exchange and key:
+
+```csharp
+// Order board service, in a separate project/process
+options.UseRabbitMq(connectionString, rabbitMq =>
+    rabbitMq.Receive<DinnerIsReady>().WithHandler<OrderBoardProjection>()
+        .From("order-board-events").BoundTo("dinner-events", "dinner.ready"));
+
+// Notifications service, independently deployed
+options.UseRabbitMq(connectionString, rabbitMq =>
+    rabbitMq.Receive<DinnerIsReady>().WithHandler<DinnerReadyNotifier>()
+        .From("notification-events").BoundTo("dinner-events", "dinner.ready"));
+```
+
+Both queues receive a copy of each matching event. Multiple instances sharing one queue divide that queue's messages; use a distinct queue per service that needs its own copy.
 
 `WithHandler<THandler>()` registers that handler as transient for the selected message. Omit it for a handler already registered in DI or supplied by a saga mapping. More than one `WithHandler` is valid for an event. Handler services are shared by all transports in the application; the receive declaration does not filter execution by transport.
 
@@ -185,6 +212,8 @@ options.UseRabbitMq(connectionString, rabbitMq =>
     rabbitMq.Receive<MakeDinner>().From("make-dinner");
     rabbitMq.Publish<DinnerIsReady>().To("dinner-events", "dinner.ready");
     rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");      // bound to dinner-events with "dinner.ready"
+    rabbitMq.Receive<DinnerIsReady>().From("order-board-events")           // a separate service gets its own copy
+        .BoundTo("dinner-events", "dinner.ready");
     rabbitMq.Receive<TableBooked>().From("kitchen-table-events")          // published by another application
         .BoundTo("table-events", "table.*");
 }).EnsureCreated();
