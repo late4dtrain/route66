@@ -1,6 +1,4 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
-using Route66.Demo.Mixed.Api;
-using Route66.Demo.Mixed.Contracts;
 
 namespace Route66.Demo.Mixed.Api.Handlers;
 

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- Released with the other Direct packages, by a tag direct/v<version>; see Releasing in the README. -->
+    <PropertyGroup>
+        <Route66Component>direct</Route66Component>
+        <Description>UseDirect for AddRoute66: routes messages to handlers in the same process.</Description>
+        <PackageTags>route66;messaging;direct;dependency-injection</PackageTags>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <RootNamespace>Late4dTrain.Route66.DependencyInjection</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Direct\Late4dTrain.Route66.Direct.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+    </ItemGroup>
+
+</Project>

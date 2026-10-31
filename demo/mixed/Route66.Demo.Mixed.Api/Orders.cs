@@ -1,9 +1,8 @@
 using Late4dTrain.Route66.Abstractions.Messages;
-using Route66.Demo.Mixed.Contracts;
 
 namespace Route66.Demo.Mixed.Api;
 
-// The messages that never leave the API: routed in-process.
+// The messages that never leave the API: routed through Direct.
 public sealed record TakeOrder(Guid OrderId, int Table, string Dish, string Drink) : ICommand;
 
 public sealed record OrderTaken(Guid OrderId, int Table, string Dish, string Drink) : IEvent;

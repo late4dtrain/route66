@@ -8,19 +8,19 @@ public class MixedTransportRoutingTests
 {
     [Theory]
     [AutoData]
-    public void SendAsync_WhenInProcessAndRabbitMqAreBothConfigured_HandlesInProcessCommandLocally(MixedTransportRoutingFixture fixture)
+    public void SendAsync_WhenDirectAndRabbitMqAreBothConfigured_HandlesDirectCommandDirectly(MixedTransportRoutingFixture fixture)
     {
-        this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToRabbitMq())
+        this.Given(_ => fixture.GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToRabbitMq())
             .When(_ => fixture.WhenSendingCookDinnerCommand())
-            .Then(_ => fixture.ThenTheInProcessHandlerShouldHandleCookDinner())
+            .Then(_ => fixture.ThenTheDirectHandlerShouldHandleCookDinner())
             .BDDfy();
     }
 
     [Theory]
     [AutoData]
-    public void SendAsync_WhenInProcessAndRabbitMqAreBothConfigured_SendsRabbitMqCommandThroughRabbitMq(MixedTransportRoutingFixture fixture)
+    public void SendAsync_WhenDirectAndRabbitMqAreBothConfigured_SendsRabbitMqCommandThroughRabbitMq(MixedTransportRoutingFixture fixture)
     {
-        this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToRabbitMq())
+        this.Given(_ => fixture.GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToRabbitMq())
             .When(_ => fixture.WhenSendingMakeDinnerCommand())
             .Then(_ => fixture.ThenMakeDinnerShouldReachTheRabbitMqTransport())
             .BDDfy();

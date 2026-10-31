@@ -28,14 +28,47 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
     public string SagaKey { get; }
     public TState State { get; }
     public bool IsNew { get; }
-    public bool IsFinished { get; private set; }
+    private SagaOutcome _outcome;
+
+    public bool IsFinished => _outcome == SagaOutcome.Finished;
+    public bool IsCancelled => _outcome == SagaOutcome.Cancelled;
 
     // Stored with the saga's state, then sent; see ISagaContext.
     public List<UnsentMessage> HeldMessages { get; } = new();
 
     public void Finish()
     {
-        IsFinished = true;
+        SetOutcome(SagaOutcome.Finished);
+    }
+
+    public void Cancel()
+    {
+        SetOutcome(SagaOutcome.Cancelled);
+    }
+
+    public void ApplyLifecycleRole(SagaLifecycleRole role)
+    {
+        var requiredOutcome = role switch
+        {
+            SagaLifecycleRole.End => SagaOutcome.Finished,
+            SagaLifecycleRole.Cancel => SagaOutcome.Cancelled,
+            _ => SagaOutcome.None
+        };
+
+        if (requiredOutcome != SagaOutcome.None)
+        {
+            SetOutcome(requiredOutcome);
+        }
+    }
+
+    private void SetOutcome(SagaOutcome outcome)
+    {
+        if (_outcome != SagaOutcome.None && _outcome != outcome)
+        {
+            throw new InvalidOperationException("A saga step can't finish and cancel in the same invocation.");
+        }
+
+        _outcome = outcome;
     }
 
     // Held until the state is saved; see ISagaContext. Each gets its identity now, as if sent from this step's handler.

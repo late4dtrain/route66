@@ -30,7 +30,7 @@ public class SagaTests
 
     [Theory]
     [AutoData]
-    public void Finish_StoresTheLastEventWithTheFinishedSagaSendsItThenDeletesTheSaga(SagaFixture fixture)
+    public void EndsWith_AutomaticallyFinishesAfterTheHandlerAndSendsItsLastEvent(SagaFixture fixture)
     {
         this.Given(_ => fixture.GivenTheCheckoutSaga())
             .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
@@ -43,7 +43,19 @@ public class SagaTests
 
     [Theory]
     [AutoData]
-    public void ContinuesWith_WhenNoSagaIsRunningForTheKey_IgnoresTheMessage(SagaFixture fixture)
+    public void CancelsWith_WhenTheHandlerReturns_ClearsTheSagaStateAndPublishesItsEvent(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.WhenAnOrderIsAbandoned())
+            .Then(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
+            .And(_ => fixture.ThenOrderCancelledShouldHaveBeenPublishedOnce())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void EndsWith_WhenNoSagaIsRunningForTheKey_IgnoresTheMessage(SagaFixture fixture)
     {
         this.Given(_ => fixture.GivenTheCheckoutSaga())
             .When(_ => fixture.WhenPaymentIsReceivedForAnOrderThatWasNeverPlaced())

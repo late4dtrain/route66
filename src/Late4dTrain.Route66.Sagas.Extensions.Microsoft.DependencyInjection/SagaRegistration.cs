@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Sagas;
@@ -32,24 +33,75 @@ public class SagaRegistration<TSaga, TState>
         return this;
     }
 
-    // TMessage begins the saga when none is running for its key, and continues it when one is.
+    // TMessage can begin the saga when none is running for its key.
     public SagaRegistration<TSaga, TState> StartsWith<TMessage>(Func<TMessage, object> sagaKey) where TMessage : IMessage
     {
-        return Map(sagaKey, starts: true);
+        return Map(sagaKey, SagaLifecycleRole.Start);
     }
 
     // TMessage continues a running saga; one that arrives when none is running for its key is logged and ignored.
     public SagaRegistration<TSaga, TState> ContinuesWith<TMessage>(Func<TMessage, object> sagaKey) where TMessage : IMessage
     {
-        return Map(sagaKey, starts: false);
+        return Map(sagaKey, SagaLifecycleRole.Continue);
     }
 
-    private SagaRegistration<TSaga, TState> Map<TMessage>(Func<TMessage, object> sagaKey, bool starts) where TMessage : IMessage
+    // TMessage completes a running saga after its handler returns successfully.
+    public SagaRegistration<TSaga, TState> EndsWith<TMessage>(Func<TMessage, object> sagaKey) where TMessage : IMessage
+    {
+        return Map(sagaKey, SagaLifecycleRole.End);
+    }
+
+    // TMessage cancels a running saga after its handler returns successfully.
+    public SagaRegistration<TSaga, TState> CancelsWith<TMessage>(Func<TMessage, object> sagaKey) where TMessage : IMessage
+    {
+        return Map(sagaKey, SagaLifecycleRole.Cancel);
+    }
+
+    private SagaRegistration<TSaga, TState> Map<TMessage>(Func<TMessage, object> sagaKey, SagaLifecycleRole role) where TMessage : IMessage
     {
         var messageType = typeof(TMessage);
-        if (!typeof(ISagaHandler<TState, TMessage>).IsAssignableFrom(typeof(TSaga)))
+        if (sagaKey is null)
         {
-            throw new InvalidOperationException($"{typeof(TSaga).FullName} maps {messageType.FullName} but doesn't implement ISagaHandler<{typeof(TState).Name}, {messageType.Name}>.");
+            throw new ArgumentNullException(nameof(sagaKey));
+        }
+
+        if (_definition.IsMapped(messageType))
+        {
+            throw new InvalidOperationException($"{typeof(TSaga).FullName} already maps {messageType.FullName}. Each message type maps to a saga once, with StartsWith, ContinuesWith, EndsWith or CancelsWith.");
+        }
+
+        var supportedRoles = new[]
+        {
+            (Role: SagaLifecycleRole.Start, Interface: typeof(IStartSagaHandler<,>)),
+            (Role: SagaLifecycleRole.Continue, Interface: typeof(IContinueSagaHandler<,>)),
+            (Role: SagaLifecycleRole.End, Interface: typeof(IEndSagaHandler<,>)),
+            (Role: SagaLifecycleRole.Cancel, Interface: typeof(ICancelSagaHandler<,>))
+        };
+        var implementedRoles = supportedRoles
+            .Where(candidate => candidate.Interface.MakeGenericType(typeof(TState), messageType).IsAssignableFrom(typeof(TSaga)))
+            .Select(candidate => candidate.Role)
+            .ToArray();
+
+        if (implementedRoles.Length != 1)
+        {
+            var requiredInterface = InterfaceName(
+                supportedRoles.Single(candidate => candidate.Role == role).Interface,
+                typeof(TState), messageType);
+            var reason = implementedRoles.Length == 0
+                ? $"doesn't implement {requiredInterface}."
+                : $"implements more than one saga lifecycle interface for {messageType.Name}: {string.Join(", ", implementedRoles)}.";
+            throw new InvalidOperationException($"{typeof(TSaga).FullName} maps {messageType.FullName} with {role}, but {reason}");
+        }
+
+        if (implementedRoles[0] != role)
+        {
+            var actualInterface = InterfaceName(
+                supportedRoles.Single(candidate => candidate.Role == implementedRoles[0]).Interface,
+                typeof(TState), messageType);
+            var requiredInterface = InterfaceName(
+                supportedRoles.Single(candidate => candidate.Role == role).Interface,
+                typeof(TState), messageType);
+            throw new InvalidOperationException($"{typeof(TSaga).FullName} maps {messageType.FullName} with {role}, but implements {actualInterface}; implement {requiredInterface}.");
         }
 
         Type handlerType;
@@ -69,9 +121,15 @@ public class SagaRegistration<TSaga, TState>
             throw new InvalidOperationException($"A saga can only handle commands and events; {messageType.FullName} is neither.");
         }
 
-        _definition.Map(messageType, message => sagaKey((TMessage)message), starts);
+        _definition.Map(messageType, message => sagaKey((TMessage)message), role);
         _services.AddTransient(handlerType, adapterType);
 
         return this;
+    }
+
+    private static string InterfaceName(Type interfaceType, Type stateType, Type messageType)
+    {
+        var name = interfaceType.Name.Split('`')[0];
+        return $"{name}<{stateType.Name}, {messageType.Name}>";
     }
 }

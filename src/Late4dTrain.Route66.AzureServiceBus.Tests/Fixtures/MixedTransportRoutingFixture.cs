@@ -24,8 +24,8 @@ public class MixedTransportRoutingFixture
     private IEventRouter? _eventRouter;
     private IQueryRouter? _queryRouter;
 
-    // In-process is configured first on purpose: each transport used to register its own router, and the last one won.
-    public void GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToServiceBus()
+    // Direct is configured first on purpose: each transport used to register its own router, and the last one won.
+    public void GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToServiceBus()
     {
         _services = new ServiceCollection();
         _services.AddSingleton<CookDinnerRecorder>();
@@ -33,9 +33,9 @@ public class MixedTransportRoutingFixture
 
         _services.AddRoute66(route66Options =>
         {
-            route66Options.UseInProcess(inProcessOptions =>
+            route66Options.UseDirect(directOptions =>
             {
-                inProcessOptions.Receive<CookDinner>().FromLocal();
+                directOptions.Send<CookDinner>();
             });
 
             route66Options.UseAzureServiceBus(ConnectionString, azureServiceBusOptions =>
@@ -57,9 +57,9 @@ public class MixedTransportRoutingFixture
 
         _services.AddRoute66(route66Options =>
         {
-            route66Options.UseInProcess(inProcessOptions =>
+            route66Options.UseDirect(directOptions =>
             {
-                inProcessOptions.Receive<CookDinner>().FromLocal();
+                directOptions.Send<CookDinner>();
             });
         });
 
@@ -82,9 +82,9 @@ public class MixedTransportRoutingFixture
         _configureAction = () =>
             _services.AddRoute66(route66Options =>
             {
-                route66Options.UseInProcess(inProcessOptions =>
+                route66Options.UseDirect(directOptions =>
                 {
-                    inProcessOptions.Receive<CookDinner>().FromLocal();
+                    directOptions.Send<CookDinner>();
                 });
 
                 route66Options.UseAzureServiceBus(ConnectionString, azureServiceBusOptions =>
@@ -122,7 +122,7 @@ public class MixedTransportRoutingFixture
         // Intentionally empty. Assertion is in Then.
     }
 
-    public void ThenTheInProcessHandlerShouldHandleCookDinner()
+    public void ThenTheDirectHandlerShouldHandleCookDinner()
     {
         var recorder = _serviceProvider!.GetRequiredService<CookDinnerRecorder>();
 

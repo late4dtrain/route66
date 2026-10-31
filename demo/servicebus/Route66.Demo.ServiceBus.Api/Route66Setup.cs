@@ -27,9 +27,12 @@ public static class Route66Setup
                         .From("dinner-events", "api");
                 }).EnsureCreated();
 
-            // GetDinner is answered in-process, here, beside the commands and events going over Service Bus.
-            route66.UseInProcess(inProcess =>
-                inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal());
+            // GetDinner is answered directly, here, beside the commands and events going over Service Bus.
+            route66.UseDirect(direct =>
+            {
+                direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
+                direct.Query<GetDinner>();
+            });
         });
     }
 
@@ -41,8 +44,11 @@ public static class Route66Setup
         builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66 =>
         {
             route66.UseAzureServiceBus();
-            route66.UseInProcess(inProcess =>
-                inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal());
+            route66.UseDirect(direct =>
+            {
+                direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
+                direct.Query<GetDinner>();
+            });
         });
     }
 }

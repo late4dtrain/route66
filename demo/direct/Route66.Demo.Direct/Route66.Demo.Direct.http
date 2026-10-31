@@ -1,0 +1,55 @@
+# Requests for the Direct demo: run it with `dotnet run`, then send these from Visual Studio, Rider or VS Code
+# (REST Client). Each response's X-Correlation-Id is the conversation its messages belong to; the console logs show it.
+
+@host = http://localhost:5066
+
+### A command: order a dinner. The dinner saga starts, the kitchen cooks it, and it's cooked three seconds later.
+# @name order
+POST {{host}}/dinners
+Content-Type: application/json
+X-Correlation-Id: table-12
+
+{ "dish": "Risotto", "guests": 2 }
+
+### A query: the dinner, from the dinner board. "ordered" at first, then "cooked".
+GET {{host}}/dinners/{{order.response.body.$.dinnerId}}
+
+### The saga's state while it runs: the dish, its status, and the CheckOnDinner it has scheduled.
+GET {{host}}/dinners/{{order.response.body.$.dinnerId}}/saga
+
+### Schedule serving for delivery in five seconds.
+# @name serveForDelivery
+POST {{host}}/dinners/{{order.response.body.$.dinnerId}}/serve?inSeconds=5
+X-Correlation-Id: table-12
+
+### Check after five seconds to see the served dinner and completed saga.
+GET {{host}}/dinners/{{order.response.body.$.dinnerId}}
+
+### Cancellation flow: order a separate dinner.
+# @name orderToCancel
+POST {{host}}/dinners
+Content-Type: application/json
+X-Correlation-Id: table-13
+
+{ "dish": "Ravioli", "guests": 2 }
+
+### Wait three seconds, then confirm this dinner is cooked before scheduling serving.
+GET {{host}}/dinners/{{orderToCancel.response.body.$.dinnerId}}
+
+### Schedule serving one minute ahead so there is time to cancel it.
+# @name serveToCancel
+POST {{host}}/dinners/{{orderToCancel.response.body.$.dinnerId}}/serve?inSeconds=60
+X-Correlation-Id: table-13
+
+### Cancel the scheduled serving before it is delivered.
+DELETE {{host}}/dinners/{{orderToCancel.response.body.$.dinnerId}}/serve/{{serveToCancel.response.body.$.scheduledMessageId}}
+
+### The separate dinner remains cooked because serving was cancelled.
+GET {{host}}/dinners/{{orderToCancel.response.body.$.dinnerId}}
+
+### An event with two handlers: the dinner board records the stars, and the chef reads the review.
+POST {{host}}/dinners/{{order.response.body.$.dinnerId}}/reviews
+Content-Type: application/json
+X-Correlation-Id: table-12
+
+{ "stars": 5, "comment": "Perfectly al dente." }

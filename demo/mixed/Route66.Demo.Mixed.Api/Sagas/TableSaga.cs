@@ -1,16 +1,15 @@
 using Late4dTrain.Route66.Sagas;
-using Route66.Demo.Mixed.Api;
 using Route66.Demo.Mixed.Contracts;
 
 namespace Route66.Demo.Mixed.Api.Sagas;
 
 // Serves a table its drinks and dinner together, keyed by the order's ID. Its messages each go where their type is
-// routed: it starts from an in-process event, orders over RabbitMQ and Service Bus, waits for an event from each broker,
-// and finishes with an in-process event. The saga only sees messages; the routes decide the transports.
+// routed: it starts from a direct event, orders over RabbitMQ and Service Bus, waits for an event from each broker,
+// and finishes with a direct event. The saga only sees messages; the routes decide the transports.
 public sealed class TableSaga(ILogger<TableSaga> logger) :
-    ISagaHandler<TableSagaState, OrderTaken>,
-    ISagaHandler<TableSagaState, DrinksAreReady>,
-    ISagaHandler<TableSagaState, DinnerIsReady>
+    IStartSagaHandler<TableSagaState, OrderTaken>,
+    IContinueSagaHandler<TableSagaState, DrinksAreReady>,
+    IContinueSagaHandler<TableSagaState, DinnerIsReady>
 {
     public const string Name = "table";
 

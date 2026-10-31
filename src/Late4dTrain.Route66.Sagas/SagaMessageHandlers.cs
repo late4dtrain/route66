@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Late4dTrain.Route66.Sagas;
 
 // A saga takes part in dispatch as an ordinary handler of each message it maps, so it works for messages dispatched
-// in-process and received from brokers alike.
+// Direct and received from brokers alike.
 internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCommand>
     where TSaga : class
     where TState : class, new()

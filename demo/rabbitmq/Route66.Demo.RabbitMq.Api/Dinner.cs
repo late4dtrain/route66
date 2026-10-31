@@ -9,5 +9,5 @@ public sealed record DinnerView(
     DateTimeOffset OrderedAt,
     DateTimeOffset? ReadyAt);
 
-// A query answered in-process, here, beside the messages going over RabbitMQ.
+// A query answered directly, here, beside the messages going over RabbitMQ.
 public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerView?>;

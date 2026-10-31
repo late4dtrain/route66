@@ -9,7 +9,7 @@ namespace Late4dTrain.Route66.Sagas;
 public interface ISagaContext<TState, out TMessage> : IMessageContext<TMessage>
     where TState : class
 {
-    // The key this saga instance is found by, taken from the message by its StartsWith or ContinuesWith mapping.
+    // The key this saga instance is found by, taken from the message's lifecycle mapping.
     string SagaKey { get; }
 
     // Loaded before the step and saved after it. Change it in place.
@@ -20,7 +20,11 @@ public interface ISagaContext<TState, out TMessage> : IMessageContext<TMessage>
 
     bool IsFinished { get; }
 
-    // The saga is done: its state is deleted once this step has finished. Later messages for it are ignored, unless one
-    // of its starting messages begins it again.
+    bool IsCancelled { get; }
+
+    // The saga completed successfully. Its state is removed after buffered messages have been sent.
     void Finish();
+
+    // The saga ended without completing. This does not undo earlier work; send compensating messages as needed.
+    void Cancel();
 }

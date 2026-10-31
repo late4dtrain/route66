@@ -67,6 +67,11 @@ public class SagaFixture
         WhenAnOrderIsPlacedFor(0m);
     }
 
+    public void WhenAnOrderIsAbandoned()
+    {
+        Router.PublishAsync(new OrderAbandoned(_orderId)).GetAwaiter().GetResult();
+    }
+
     public void AndTheOrderIsCancelled()
     {
         Router.SendAsync(new CancelOrder(_orderId)).GetAwaiter().GetResult();
@@ -279,7 +284,7 @@ public class SagaFixture
         return sagaLogs;
     }
 
-    // The saga is registered after the in-process routes on purpose: handler checks run once AddRoute66 has finished.
+    // The saga is registered after the Direct routes on purpose: handler checks run once AddRoute66 has finished.
     private void Build(ISagaStateStore store, int handledMessageIdsToKeep = 100)
     {
         _store = store;
@@ -293,13 +298,14 @@ public class SagaFixture
 
         services.AddRoute66(route66Options =>
         {
-            route66Options.UseInProcess(inProcess =>
+            route66Options.UseDirect(direct =>
             {
-                inProcess.Receive<OrderPlaced>().FromLocal();
-                inProcess.Receive<PaymentReceived>().FromLocal();
-                inProcess.Receive<CancelOrder>().FromLocal();
-                inProcess.Receive<OrderConfirmed>().FromLocal();
-                inProcess.Receive<OrderCancelled>().FromLocal();
+                direct.Publish<OrderPlaced>();
+                direct.Publish<PaymentReceived>();
+                direct.Send<CancelOrder>();
+                direct.Publish<OrderConfirmed>();
+                direct.Publish<OrderCancelled>();
+                direct.Publish<OrderAbandoned>();
             });
 
             route66Options.UseSagas(sagas =>
@@ -309,8 +315,9 @@ public class SagaFixture
                 sagas.Add<CheckoutSaga, CheckoutState>()
                     .Named(SagaName)
                     .StartsWith<OrderPlaced>(message => message.OrderId)
-                    .ContinuesWith<PaymentReceived>(message => message.OrderId)
-                    .ContinuesWith<CancelOrder>(message => message.OrderId);
+                    .EndsWith<PaymentReceived>(message => message.OrderId)
+                    .ContinuesWith<CancelOrder>(message => message.OrderId)
+                    .CancelsWith<OrderAbandoned>(message => message.OrderId);
             });
         });
 
@@ -327,6 +334,8 @@ public class SagaFixture
     public sealed record PaymentReceived(Guid OrderId) : IEvent;
 
     public sealed record CancelOrder(Guid OrderId) : ICommand;
+
+    public sealed record OrderAbandoned(Guid OrderId) : IEvent;
 
     public sealed record OrderConfirmed(Guid OrderId) : IEvent;
 
@@ -364,9 +373,10 @@ public class SagaFixture
     }
 
     public sealed class CheckoutSaga :
-        ISagaHandler<CheckoutState, OrderPlaced>,
-        ISagaHandler<CheckoutState, PaymentReceived>,
-        ISagaHandler<CheckoutState, CancelOrder>
+        IStartSagaHandler<CheckoutState, OrderPlaced>,
+        IEndSagaHandler<CheckoutState, PaymentReceived>,
+        IContinueSagaHandler<CheckoutState, CancelOrder>,
+        ICancelSagaHandler<CheckoutState, OrderAbandoned>
     {
         private readonly Recorder _recorder;
 
@@ -397,13 +407,20 @@ public class SagaFixture
             context.State.Status = "paid";
 
             await context.PublishAsync(new OrderConfirmed(context.Message.OrderId), cancellationToken);
-            context.Finish();
         }
 
         public async Task HandleAsync(ISagaContext<CheckoutState, CancelOrder> context, CancellationToken cancellationToken = default)
         {
             _recorder.StepRan();
             _recorder.CancelStepRan();
+            context.State.Status = "cancelled";
+
+            await context.PublishAsync(new OrderCancelled(context.Message.OrderId), cancellationToken);
+        }
+
+        public async Task HandleAsync(ISagaContext<CheckoutState, OrderAbandoned> context, CancellationToken cancellationToken = default)
+        {
+            _recorder.StepRan();
             context.State.Status = "cancelled";
 
             await context.PublishAsync(new OrderCancelled(context.Message.OrderId), cancellationToken);

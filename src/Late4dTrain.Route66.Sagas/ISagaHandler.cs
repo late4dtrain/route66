@@ -4,8 +4,8 @@ using Late4dTrain.Route66.Abstractions.Messages;
 
 namespace Late4dTrain.Route66.Sagas;
 
-// One step of a saga: what it does when TMessage arrives. A saga is a class implementing this once per message it
-// handles; it keeps nothing in fields, because its state is loaded into the context before each step and saved after.
+// Shared step contract inherited by each lifecycle-specific saga handler interface. Saga state is loaded into the
+// context before each step and saved after it.
 public interface ISagaHandler<TState, in TMessage>
     where TState : class, new()
     where TMessage : IMessage

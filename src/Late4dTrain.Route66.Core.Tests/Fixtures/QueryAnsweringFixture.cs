@@ -68,6 +68,11 @@ public class QueryAnsweringFixture
         Deliver(GetDinnerType, $$"""{"DinnerId":"{{DinnerId}}","KitchenClosed":true}""");
     }
 
+    public void WhenGetDinnerArrivesAndItsHandlerRequestsDeadLetter()
+    {
+        Deliver(GetDinnerType, $$"""{"DinnerId":"{{DinnerId}}","KitchenClosed":false,"DeadLetter":true}""");
+    }
+
     public void WhenGetDinnerArrivesWithDataThatIsntJson()
     {
         Deliver(GetDinnerType, "not json");
@@ -152,6 +157,19 @@ public class QueryAnsweringFixture
         failure.Message.Should().Be(result.RejectionReason);
     }
 
+    public void ThenItShouldBeRejectedWithAFailedAnswerFrom(string errorType, string message)
+    {
+        var result = _results.Should().ContainSingle().Subject;
+
+        result.IsHandled.Should().BeFalse();
+        result.RejectionReason.Should().Be(message);
+        result.Answer.Should().NotBeNull();
+        result.Answer!.Type.Should().Be(_query!.Type + ".failed");
+        var failure = JsonSerializer.Deserialize<QueryFailure>(result.Answer.Data.Span)!;
+        failure.ErrorType.Should().Be(errorType);
+        failure.Message.Should().Be(message);
+    }
+
     public void ThenItShouldBeRejectedWithoutAnAnswer()
     {
         var result = _results.Should().ContainSingle().Subject;
@@ -218,7 +236,7 @@ public class QueryAnsweringFixture
     }
 
     [MessageType(GetDinnerType)]
-    public sealed record GetDinner(Guid DinnerId, bool KitchenClosed) : IQuery<DinnerView?>;
+    public sealed record GetDinner(Guid DinnerId, bool KitchenClosed, bool DeadLetter = false) : IQuery<DinnerView?>;
 
     [MessageType(CookDinnerType)]
     public sealed record CookDinner(Guid DinnerId) : ICommand;
@@ -244,6 +262,11 @@ public class QueryAnsweringFixture
         public Task<DinnerView?> HandleAsync(IQueryContext<GetDinner> context, CancellationToken cancellationToken = default)
         {
             _asked.Queries.Add(new AskedQuery(context.MessageId, context.CorrelationId, context.CausationId));
+            if (context.Query.DeadLetter)
+            {
+                throw new DeadLetterMessageException("This dinner query cannot be fulfilled.");
+            }
+
             if (context.Query.KitchenClosed)
             {
                 throw new InvalidOperationException("The kitchen is closed.");

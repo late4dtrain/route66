@@ -29,6 +29,17 @@ public class ServiceBusReceiveTests
 
     [Theory]
     [AutoData]
+    public void HandleAsync_WhenTheHandlerThrowsDeadLetterMessageException_DeadLettersWithoutAbandoning(ServiceBusReceiveFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnApplicationThatReceivesMakeDinnerFromAQueue())
+            .When(_ => fixture.WhenAMakeDinnerItsHandlerPermanentlyRejectsArrives())
+            .Then(_ => fixture.ThenTheMessageShouldBe("dead-lettered"))
+            .And(_ => fixture.ThenItShouldBeDeadLetteredBecause("No dinner today."))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void HandleAsync_WhenTheTypeIsNotReceivedHere_DeadLettersTheMessageWithTheReason(ServiceBusReceiveFixture fixture)
     {
         this.Given(_ => fixture.GivenAnApplicationThatReceivesMakeDinnerFromAQueue())
