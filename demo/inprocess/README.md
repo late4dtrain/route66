@@ -1,6 +1,6 @@
 # In-process demo
 
-A minimal API whose messages never leave the process. It shows commands, a query, an event with two handlers, scheduling and cancelling, and a saga.
+An API whose messages never leave the process. It shows commands, a query, an event with two handlers, scheduling and cancelling, and a saga.
 
 ```sh
 dotnet run --project demo/inprocess/Route66.Demo.InProcess
@@ -10,14 +10,60 @@ It listens on `http://localhost:5066`. The requests below are also in [Route66.D
 
 ## What happens to a dinner
 
-```
-POST /dinners ──OrderDinner──▶ OrderDinnerHandler ──DinnerOrdered──┬─▶ DinnerBoardProjection   (board: ordered)
-                                                                   └─▶ DinnerSaga starts ──CookDinner──▶ CookDinnerHandler
-                                                                         │ schedules CheckOnDinner (20 s)     │ schedules DinnerCooked (3 s)
-                                                                         ▼                                    ▼
-POST /dinners/{id}/serve ──ServeDinner (scheduled)──▶ ServeDinnerHandler ──DinnerServed──┐      DinnerCooked ──▶ board: cooked; saga: cooked
-                                                                                         ├─▶ board: served
-                                                                                         └─▶ saga cancels CheckOnDinner, and finishes
+```mermaid
+sequenceDiagram
+    actor Guest
+    participant API
+    participant Router as In-process router
+    participant Order as OrderDinnerHandler
+    participant Board as DinnerBoardProjection
+    participant Saga as DinnerSaga
+    participant Cook as CookDinnerHandler
+    participant Serve as ServeDinnerHandler
+    participant Chef as ChefHandler
+    participant Query as GetDinnerHandler
+
+    Guest->>API: POST /dinners
+    API->>Router: Send OrderDinner
+    Router->>Order: OrderDinner
+    Order->>Router: Publish DinnerOrdered
+    Router-->>Board: DinnerOrdered
+    Router-->>Saga: DinnerOrdered (starts saga)
+    Saga->>Router: Send CookDinner; schedule CheckOnDinner (20 s)
+    Router->>Cook: CookDinner
+    Cook->>Router: Schedule DinnerCooked (3 s)
+    Router-->>Board: DinnerCooked
+    Router-->>Saga: DinnerCooked
+
+    opt Dinner status requested
+        Guest->>API: GET /dinners/{id}
+        API->>Router: Query GetDinner
+        Router->>Query: GetDinner
+        Query-->>Router: DinnerView from board
+        Router-->>API: DinnerView
+        API-->>Guest: Dinner status
+    end
+
+    Guest->>API: POST /dinners/{id}/serve?inSeconds=5
+    API->>Router: Schedule ServeDinner (5 s)
+    alt Cancelled before delivery
+        Guest->>API: DELETE /dinners/{id}/serve/{scheduledMessageId}
+        API->>Router: Cancel scheduled ServeDinner
+        Router-->>API: NoContent
+    else Serve is delivered
+        Router->>Serve: ServeDinner (when due)
+        Serve->>Router: Publish DinnerServed
+        Router-->>Board: DinnerServed
+        Router-->>Saga: DinnerServed
+        Saga->>Router: Cancel CheckOnDinner; finish saga
+    end
+
+    opt Review posted
+        Guest->>API: POST /dinners/{id}/reviews
+        API->>Router: Publish DinnerReviewed
+        Router-->>Board: DinnerReviewed
+        Router-->>Chef: DinnerReviewed
+    end
 ```
 
 | Endpoint | Message | What it shows |
@@ -50,7 +96,7 @@ curl localhost:5066/dinners/<dinnerId>                     # "served"; the saga 
 | File | What it is |
 |---|---|
 | [Program.cs](Route66.Demo.InProcess/Program.cs) | Handlers in the container, `UseInProcess` and `UseSagas`, and the conversation per request |
-| [DinnerEndpoints.cs](Route66.Demo.InProcess/DinnerEndpoints.cs) | The endpoints: send, query, schedule, cancel, publish |
+| [Controllers/DinnersController.cs](Route66.Demo.InProcess/Controllers/DinnersController.cs) | The endpoints: send, query, schedule, cancel, publish |
 | [Messages/](Route66.Demo.InProcess/Messages) | The commands, events and query |
 | [Handlers/](Route66.Demo.InProcess/Handlers) | One handler per command and query, and two for events |
 | [Sagas/DinnerSaga.cs](Route66.Demo.InProcess/Sagas/DinnerSaga.cs) | The saga: what it sends and schedules at each step, and its state |

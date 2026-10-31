@@ -8,8 +8,11 @@ public sealed class OrderDinnerHandler(ILogger<OrderDinnerHandler> logger) : ICo
 {
     public async Task HandleAsync(IMessageContext<OrderDinner> context, CancellationToken cancellationToken = default)
     {
-        logger.LogInformation("Taking an order for {Dish}, for {Guests}.", context.Message.Dish, context.Message.Guests);
+        logger.LogInformation("Taking an order for {Dish}, for {Guests}.", context.Message.Dish,
+            context.Message.Guests);
 
-        await context.PublishAsync(new DinnerOrdered(context.Message.DinnerId, context.Message.Dish, context.Message.Guests), cancellationToken);
+        await context.PublishAsync(
+            new DinnerOrdered(context.Message.DinnerId, context.Message.Dish, context.Message.Guests),
+            cancellationToken);
     }
 }

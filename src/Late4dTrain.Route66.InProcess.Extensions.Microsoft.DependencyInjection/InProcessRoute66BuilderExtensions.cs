@@ -20,6 +20,7 @@ public static class InProcessRoute66BuilderExtensions
     {
         var inProcessOptions = new Route66InProcessOptions();
         configureOptions?.Invoke(inProcessOptions);
+        builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, inProcessOptions.HandlerRegistrations));
 
         if (builder.Configuration is null)
         {

@@ -1,10 +1,10 @@
 using System.Collections.Concurrent;
 using Route66.Demo.InProcess.Messages;
 
-namespace Route66.Demo.InProcess;
+namespace Route66.Demo.InProcess.DataStores;
 
-// The dinners and where each one is, as the event handlers record them; GetDinner reads it. In memory, for the demo.
-public sealed class DinnerBoard
+// Replace this registration with a database-backed IDinnerDataStore when the application needs persistent data.
+public sealed class InMemoryDinnerDataStore : IDinnerDataStore
 {
     private readonly ConcurrentDictionary<Guid, DinnerView> _dinners = new();
 
@@ -20,6 +20,8 @@ public sealed class DinnerBoard
 
     public void Change(Guid dinnerId, Func<DinnerView, DinnerView> change)
     {
-        _dinners.AddOrUpdate(dinnerId, _ => throw new InvalidOperationException($"Dinner {dinnerId} was never ordered."), (_, dinner) => change(dinner));
+        _dinners.AddOrUpdate(dinnerId,
+            _ => throw new InvalidOperationException($"Dinner {dinnerId} was never ordered."),
+            (_, dinner) => change(dinner));
     }
 }

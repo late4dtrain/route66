@@ -1,29 +1,17 @@
-using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
-using Route66.Demo.InProcess;
+using Route66.Demo.InProcess.DataStores;
 using Route66.Demo.InProcess.Handlers;
 using Route66.Demo.InProcess.Messages;
 using Route66.Demo.InProcess.Sagas;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Keeps the console readable: each log line then shows just Route66's scope, the message being handled and its
-// conversation. A real application would usually keep trace IDs in its logs.
 builder.Logging.Configure(logging => logging.ActivityTrackingOptions = ActivityTrackingOptions.None);
 
-builder.Services.AddSingleton<DinnerBoard>();
-
-// Handlers go into the container. Commands and queries need exactly one each, events any number.
-builder.Services.AddTransient<ICommandHandler<OrderDinner>, OrderDinnerHandler>();
-builder.Services.AddTransient<ICommandHandler<CookDinner>, CookDinnerHandler>();
-builder.Services.AddTransient<ICommandHandler<ServeDinner>, ServeDinnerHandler>();
-builder.Services.AddTransient<IQueryHandler<GetDinner, DinnerView?>, GetDinnerHandler>();
-builder.Services.AddTransient<IEventHandler<DinnerOrdered>, DinnerBoardProjection>();
-builder.Services.AddTransient<IEventHandler<DinnerCooked>, DinnerBoardProjection>();
-builder.Services.AddTransient<IEventHandler<DinnerServed>, DinnerBoardProjection>();
-builder.Services.AddTransient<IEventHandler<DinnerReviewed>, DinnerBoardProjection>();
-builder.Services.AddTransient<IEventHandler<DinnerReviewed>, ChefHandler>();
+// Replace the in-memory implementation here when the application needs persistent data.
+builder.Services.AddSingleton<IDinnerDataStore, InMemoryDinnerDataStore>();
+builder.Services.AddControllers();
 
 builder.Services.AddRoute66(route66 =>
 {
@@ -31,11 +19,20 @@ builder.Services.AddRoute66(route66 =>
 
     route66.UseInProcess(inProcess =>
     {
-        // Every message a handler in this assembly handles…
-        inProcess.RegisterHandlersFromAssembly(typeof(Program).Assembly);
+        inProcess.Receive<OrderDinner>().WithHandler<OrderDinnerHandler>().FromDependencyInjection();
+        inProcess.Receive<CookDinner>().WithHandler<CookDinnerHandler>().FromDependencyInjection();
+        inProcess.Receive<ServeDinner>().WithHandler<ServeDinnerHandler>().FromDependencyInjection();
+        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection();
+        inProcess.Receive<DinnerOrdered>().WithHandler<DinnerBoardProjection>().FromDependencyInjection();
+        inProcess.Receive<DinnerCooked>().WithHandler<DinnerBoardProjection>().FromDependencyInjection();
+        inProcess.Receive<DinnerServed>().WithHandler<DinnerBoardProjection>().FromDependencyInjection();
+        inProcess.Receive<DinnerReviewed>()
+            .WithHandler<DinnerBoardProjection>()
+            .WithHandler<ChefHandler>()
+            .FromDependencyInjection();
 
-        // …and the one only the saga handles.
-        inProcess.RegisterHandlersFor<CheckOnDinner>();
+        // The saga mapping below registers this command's handler.
+        inProcess.Receive<CheckOnDinner>().FromDependencyInjection();
     });
 
     route66.UseSagas(sagas =>
@@ -66,6 +63,6 @@ app.Use(async (context, next) =>
     }
 });
 
-app.MapDinnerEndpoints();
+app.MapControllers();
 
 app.Run();

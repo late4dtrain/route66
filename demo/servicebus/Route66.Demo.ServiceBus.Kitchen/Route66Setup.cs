@@ -1,5 +1,7 @@
+using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.DependencyInjection;
 using Route66.Demo.ServiceBus.Contracts;
+using Route66.Demo.ServiceBus.Kitchen.Handlers;
 
 namespace Route66.Demo.ServiceBus.Kitchen;
 
@@ -10,7 +12,8 @@ public static class Route66Setup
     public static void AddRoute66InCode(this HostApplicationBuilder builder)
     {
         var connectionString = builder.Configuration.GetConnectionString("ServiceBus")
-            ?? throw new InvalidOperationException("Set ConnectionStrings:ServiceBus, for example as the environment variable ConnectionStrings__ServiceBus.");
+                               ?? throw new InvalidOperationException(
+                                   "Set ConnectionStrings:ServiceBus, for example as the environment variable ConnectionStrings__ServiceBus.");
 
         builder.Services.AddRoute66(route66 =>
         {
@@ -20,19 +23,15 @@ public static class Route66Setup
             // A redelivered message this kitchen has already handled is completed without cooking twice.
             route66.RememberHandledMessages(TimeSpan.FromHours(1));
 
-            var serviceBus = route66.UseAzureServiceBus(connectionString, serviceBus =>
+            route66.UseAzureServiceBus(connectionString, serviceBus =>
             {
                 serviceBus.MaxConcurrentMessages = 4;
-                serviceBus.Receive<OrderDinner>().From("order-dinner");
-                serviceBus.Receive<ChaseDinner>().From("chase-dinner");
+                serviceBus.Receive<OrderDinner>().WithHandler<OrderDinnerHandler>().From("order-dinner");
+                serviceBus.Receive<ChaseDinner>().WithHandler<ChaseDinnerHandler>().From("chase-dinner");
                 serviceBus.Publish<DinnerIsReady>().To("dinner-events");
-                serviceBus.Receive<DinnerIsReady>().From("dinner-events", "kitchen");
-            });
-
-            if (builder.Environment.IsDevelopment())
-            {
-                serviceBus.EnsureCreated();
-            }
+                serviceBus.Receive<DinnerIsReady>().WithHandler<DinnerIsReadyHandler>()
+                    .From("dinner-events", "kitchen");
+            }).EnsureCreated();
         });
     }
 
@@ -40,6 +39,11 @@ public static class Route66Setup
     // EnsureCreated from appsettings.Development.json. The connection string is Route66:AzureServiceBus:ConnectionString.
     public static void AddRoute66FromAppSettings(this HostApplicationBuilder builder)
     {
-        builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66 => route66.UseAzureServiceBus());
+        // appsettings.json declares sources; register its handlers in DI without repeating those routes.
+        builder.Services.AddTransient<ICommandHandler<OrderDinner>, OrderDinnerHandler>();
+        builder.Services.AddTransient<ICommandHandler<ChaseDinner>, ChaseDinnerHandler>();
+        builder.Services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
+        builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"),
+            route66 => route66.UseAzureServiceBus());
     }
 }
