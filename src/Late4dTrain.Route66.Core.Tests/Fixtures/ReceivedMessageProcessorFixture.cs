@@ -65,6 +65,11 @@ public class ReceivedMessageProcessorFixture
         _processAction = () => processor.ProcessAsync(CloudEvent("com.late4dtrain.order.place.v1", "application/json", """{"OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10","Refuse":true}"""));
     }
 
+    public void WhenProcessingAPlaceOrderThatItsHandlerPermanentlyRejects()
+    {
+        _result = Process(CloudEvent("com.late4dtrain.order.place.v1", "application/json", """{"OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10","Refuse":false,"DeadLetter":true}"""));
+    }
+
     public void ThenItShouldBeHandled()
     {
         _result.Should().NotBeNull();
@@ -135,7 +140,7 @@ public class ReceivedMessageProcessorFixture
             Encoding.UTF8.GetBytes(json));
     }
 
-    public sealed record PlaceOrder(Guid OrderId, bool Refuse) : ICommand;
+    public sealed record PlaceOrder(Guid OrderId, bool Refuse, bool DeadLetter = false) : ICommand;
 
     public sealed record OrderPlaced(Guid OrderId) : IEvent;
 
@@ -150,6 +155,11 @@ public class ReceivedMessageProcessorFixture
 
         public Task HandleAsync(IMessageContext<PlaceOrder> context, CancellationToken cancellationToken = default)
         {
+            if (context.Message.DeadLetter)
+            {
+                throw new DeadLetterMessageException("This order can no longer be accepted.");
+            }
+
             if (context.Message.Refuse)
             {
                 throw new InvalidOperationException("Out of stock.");

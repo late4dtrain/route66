@@ -41,6 +41,17 @@ public class QueryAnsweringTests
 
     [Theory]
     [AutoData]
+    public void ReceivedQuery_WhoseHandlerRequestsDeadLetter_IsRejectedAndReturnsTheFailureToItsCaller(QueryAnsweringFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnApplicationThatAnswersGetDinner())
+            .When(_ => fixture.WhenGetDinnerArrivesAndItsHandlerRequestsDeadLetter())
+            .Then(_ => fixture.ThenItShouldBeRejectedWithAFailedAnswerFrom(
+                "Late4dTrain.Route66.Receiving.DeadLetterMessageException", "This dinner query cannot be fulfilled."))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void ReceivedQuery_ThatCantBeRead_IsRejectedWithAFailedAnswer(QueryAnsweringFixture fixture)
     {
         this.Given(_ => fixture.GivenAnApplicationThatAnswersGetDinner())

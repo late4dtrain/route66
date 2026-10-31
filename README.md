@@ -547,9 +547,20 @@ What happens to each message:
 | Outcome | Azure Service Bus | RabbitMQ |
 |---|---|---|
 | Handled | Completed | Acknowledged |
-| A query: answered, or its handler threw | The answer, or the failure, is sent back; then completed | The answer, or the failure, is sent back; then acknowledged |
+| A query succeeds, or its handler throws an ordinary exception | The answer or failure is sent back; then completed | The answer or failure is sent back; then acknowledged |
 | Can never be handled: not a CloudEvent, an unknown type, a different content type, or data that can't be read | Dead-lettered, reason `Route66.Rejected`, with the cause as its description | Rejected without requeue: dead-lettered if the queue has a dead-letter exchange, dropped otherwise |
 | A command's or event's handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
+| A handler throws `DeadLetterMessageException` | Dead-lettered immediately, with the exception message as the description | Rejected without requeue; dead-lettered if the queue has a dead-letter exchange, dropped otherwise. A query also gets a failed answer |
+
+When a message can't succeed if retried, throw `DeadLetterMessageException` from its handler:
+
+```csharp
+using Late4dTrain.Route66.Receiving;
+
+throw new DeadLetterMessageException("This order has already been refunded.");
+```
+
+For a brokered query, Route66 returns the exception as a failed answer and dead-letters the query. Direct dispatch has no broker to settle, so the exception reaches its caller.
 
 ### Messages delivered more than once
 
@@ -738,7 +749,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 3010 | `ReceivingStarted` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | Receiving from a queue or subscription started |
 | 3011 | `ReceivingStopped` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | It stopped |
 | 3012 | `MessageHandlingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | A handler threw; the message is abandoned, to be delivered again |
-| 3013 | `MessageDeadLettered` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A message that can never be handled was dead-lettered, with the reason |
+| 3013 | `MessageDeadLettered` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A message was dead-lettered, with the reason |
 | 3014 | `ReceivingFailed` | Error | `AzureServiceBus.ServiceBus{ReceiveLoop,AnswerReceiver}` | The Service Bus processor reported an error |
 | 3015 | `AnswerNotSent` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A query was answered, but had no `ReplyTo` to send the answer to |
 | 3016 | `ReceivingAnswersStarted` | Information | `AzureServiceBus.ServiceBusAnswerReceiver` | Receiving answers from the answer queue started, on the first query |
@@ -758,7 +769,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 4010 | `ReceivingStarted` | Information | `RabbitMq.RabbitMqReceiveLoop` | Consuming a queue started |
 | 4011 | `ReceivingStopped` | Information | `RabbitMq.RabbitMqReceiveLoop` | It stopped |
 | 4012 | `MessageHandlingFailed` | Error | `RabbitMq.RabbitMqReceiveLoop` | A handler threw; the message goes back to the queue |
-| 4013 | `MessageRejected` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A message that can never be handled was rejected, with the reason |
+| 4013 | `MessageRejected` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A message was rejected without requeue, with the reason |
 | 4014 | `AnswerNotSent` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A query was answered, but had no `reply_to` to send the answer to |
 | 4015 | `UnreadableAnswer` | Warning | `RabbitMq.RabbitMqQueryChannel` | A message that arrived as an answer wasn't a CloudEvent, and was ignored |
 | 4020 | `QueueCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | `EnsureCreated()` declared a queue and its dead-letter queue |
