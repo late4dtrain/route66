@@ -68,8 +68,8 @@ public class Route66SagaOptions
         return new SagaStoreBuilder(_services);
     }
 
-    // Registers TSaga, a class implementing ISagaHandler<TState, TMessage> for each message it maps. TState is stored as
-    // JSON, so it needs a parameterless constructor and public settable properties.
+    // Registers TSaga, which implements the lifecycle handler interface matching each message mapping. TState is stored
+    // as JSON, so it needs a parameterless constructor and public settable properties.
     public SagaRegistration<TSaga, TState> Add<TSaga, TState>()
         where TSaga : class
         where TState : class, new()

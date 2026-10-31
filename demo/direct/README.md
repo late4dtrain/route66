@@ -73,7 +73,7 @@ sequenceDiagram
         Serve->>Router: Publish DinnerServed
         Router-->>Board: DinnerServed
         Router-->>Saga: DinnerServed
-        Saga->>Router: Cancel CheckOnDinner; finish saga
+        Saga->>Router: Cancel CheckOnDinner; EndsWith completes saga
     end
 
     opt Review posted

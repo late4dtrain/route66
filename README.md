@@ -102,7 +102,7 @@ And, where you need them:
 | `Late4dTrain.Route66.Querying` | `QueryTimeoutException`, `QueryFailedException`, `QueryFailure` |
 | `Late4dTrain.Route66.Receiving` | `IHandledMessageStore` |
 | `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, for the `ActivitySource` and `Meter` names |
-| `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>`, `ISagaContext<,>`, `ISagaStateStore` |
+| `Late4dTrain.Route66.Sagas` | Lifecycle saga handlers, `ISagaContext<,>`, `ISagaStateStore` |
 | `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer` |
 
 ---
@@ -771,6 +771,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 5004 | `NoSagaRunning` | Information | `Sagas.SagaRunner` | A message for a saga that isn't running was ignored |
 | 5005 | `SagaChangedMeanwhile` | Debug | `Sagas.SagaRunner` | Another message changed the saga first; the step runs again |
 | 5006 | `StepMessagesNotSent` | Warning | `Sagas.SagaRunner` | A step was saved but its messages couldn't be sent yet; they're kept with the saga |
+| 5007 | `SagaCancelled` | Debug | `Sagas.SagaRunner` | A saga was cancelled |
 | 5010 | `UnsentMessagesResent` | Information | `Sagas.SagaUnsentMessageResender` | The resender sent a saga's leftover messages |
 | 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
 | 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
@@ -1292,7 +1293,8 @@ Late4dTrain.Route66.Direct.Tests/
     DirectSchedulingFixture.cs
 
 Late4dTrain.Route66.Sagas/
-  ISagaHandler.cs, ISagaContext.cs   A saga's steps and what they receive
+  ISagaHandler.cs and lifecycle interfaces   A saga's steps and their roles
+  ISagaContext.cs                    The message context and conditional outcomes
   ISagaStateStore.cs                 The store contract: conditional inserts, updates and deletes
   InMemorySagaStateStore.cs          The store for tests and local development
   SagaRunner.cs                      Finds, runs and saves a step, retrying on conflicts and sending held messages after saving
@@ -1301,7 +1303,7 @@ Late4dTrain.Route66.Sagas/
 Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/
   SagaRoute66BuilderExtensions.cs    UseSagas
   Route66SagaOptions.cs              The store, and Add<TSaga, TState>
-  SagaRegistration.cs                StartsWith, ContinuesWith, Named
+  SagaRegistration.cs                StartsWith, ContinuesWith, EndsWith, CancelsWith, Named
 
 Late4dTrain.Route66.Sagas.{SqlServer,PostgreSql,MongoDb,AzureTableStorage}/
   *SagaStateStore.cs                 The store, with its table script or table creation

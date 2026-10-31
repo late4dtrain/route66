@@ -24,14 +24,19 @@ public class SagaRegistrationFixture
 
     public void WhenRegisteringASagaThatOnlyContinues()
     {
-        Register(sagas => sagas.Add<TableSaga, TableState>().ContinuesWith<GuestSeated>(message => message.TableNumber));
+        Register(sagas => sagas.Add<ContinueOnlySaga, TableState>().ContinuesWith<GuestSeated>(message => message.TableNumber));
+    }
+
+    public void WhenMappingAStartingHandlerAsAContinuation()
+    {
+        Register(sagas => sagas.Add<SeatingSaga, TableState>().ContinuesWith<SeatGuest>(message => message.TableNumber));
     }
 
     public void WhenMappingTheSameMessageTwice()
     {
         Register(sagas => sagas.Add<TableSaga, TableState>()
             .StartsWith<GuestSeated>(message => message.TableNumber)
-            .ContinuesWith<GuestSeated>(message => message.TableNumber));
+            .StartsWith<GuestSeated>(message => message.TableNumber));
     }
 
     public void WhenASagaStartsWithACommandThatAlreadyHasAHandler()
@@ -86,7 +91,7 @@ public class SagaRegistrationFixture
         public int Guests { get; set; }
     }
 
-    public sealed class TableSaga : ISagaHandler<TableState, GuestSeated>
+    public sealed class TableSaga : IStartSagaHandler<TableState, GuestSeated>
     {
         public Task HandleAsync(ISagaContext<TableState, GuestSeated> context, CancellationToken cancellationToken = default)
         {
@@ -95,9 +100,17 @@ public class SagaRegistrationFixture
         }
     }
 
-    public sealed class SeatingSaga : ISagaHandler<TableState, SeatGuest>
+    public sealed class SeatingSaga : IStartSagaHandler<TableState, SeatGuest>
     {
         public Task HandleAsync(ISagaContext<TableState, SeatGuest> context, CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class ContinueOnlySaga : IContinueSagaHandler<TableState, GuestSeated>
+    {
+        public Task HandleAsync(ISagaContext<TableState, GuestSeated> context, CancellationToken cancellationToken = default)
         {
             return Task.CompletedTask;
         }

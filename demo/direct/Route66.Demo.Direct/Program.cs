@@ -50,7 +50,7 @@ builder.Services.AddRoute66(route66 =>
             .Named(DinnerSaga.Name)
             .StartsWith<DinnerOrdered>(message => message.DinnerId)
             .ContinuesWith<DinnerCooked>(message => message.DinnerId)
-            .ContinuesWith<DinnerServed>(message => message.DinnerId)
+            .EndsWith<DinnerServed>(message => message.DinnerId)
             .ContinuesWith<CheckOnDinner>(message => message.DinnerId);
     });
 });

@@ -14,7 +14,7 @@ namespace Late4dTrain.Route66.Sagas;
 // Runs one saga step:
 // 1. find the saga by the message's key, and first send anything an earlier step left unsent;
 // 2. skip a message the saga already handled: a broker can deliver one again, and a resent message keeps its ID;
-// 3. start the saga or load its state, and run the step;
+// 3. start the saga or load its state, run the step, and apply its lifecycle outcome;
 // 4. save the state, the messages the step sent, and the message's ID, in one write (a transactional outbox);
 // 5. send those messages, then clear them.
 // If another message for the same saga saved first, the step runs again on the newer state. Once step 3 has succeeded the
@@ -65,7 +65,7 @@ internal static class SagaRunner
                 return;
             }
 
-            if (stored is null && !mapping.Starts)
+            if (stored is null && mapping.Role != SagaLifecycleRole.Start)
             {
                 SagaLog.NoSagaRunning(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.NotRunning);
@@ -75,6 +75,7 @@ internal static class SagaRunner
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
             var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew: stored is null);
             await step.HandleAsync(sagaContext, cancellationToken);
+            sagaContext.ApplyLifecycleRole(mapping.Role);
 
             var record = new SagaRecord(
                 sagaContext.IsFinished ? null : JsonSerializer.Serialize(sagaContext.State),
@@ -100,6 +101,10 @@ internal static class SagaRunner
             if (sagaContext.IsFinished)
             {
                 SagaLog.SagaFinished(logger, definition.Name, sagaKey, typeof(TMessage).FullName, context.MessageId);
+            }
+            else if (sagaContext.IsCancelled)
+            {
+                SagaLog.SagaCancelled(logger, definition.Name, sagaKey, typeof(TMessage).FullName, context.MessageId);
             }
 
             if (savedVersion is not null && record.UnsentMessages is not null)
@@ -127,7 +132,7 @@ internal static class SagaRunner
         return handledMessageIds.Skip(Math.Max(0, handledMessageIds.Count - keep));
     }
 
-    // Returns the saga's new version, or null when nothing is left to store: a finished saga with nothing to send.
+    // Returns the saga's new version, or null when a terminal saga has nothing left to send.
     private static async Task<string?> SaveAsync(
         ISagaStateStore store,
         string sagaName,

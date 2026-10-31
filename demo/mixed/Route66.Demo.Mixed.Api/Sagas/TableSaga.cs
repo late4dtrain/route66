@@ -7,9 +7,9 @@ namespace Route66.Demo.Mixed.Api.Sagas;
 // routed: it starts from a direct event, orders over RabbitMQ and Service Bus, waits for an event from each broker,
 // and finishes with a direct event. The saga only sees messages; the routes decide the transports.
 public sealed class TableSaga(ILogger<TableSaga> logger) :
-    ISagaHandler<TableSagaState, OrderTaken>,
-    ISagaHandler<TableSagaState, DrinksAreReady>,
-    ISagaHandler<TableSagaState, DinnerIsReady>
+    IStartSagaHandler<TableSagaState, OrderTaken>,
+    IContinueSagaHandler<TableSagaState, DrinksAreReady>,
+    IContinueSagaHandler<TableSagaState, DinnerIsReady>
 {
     public const string Name = "table";
 

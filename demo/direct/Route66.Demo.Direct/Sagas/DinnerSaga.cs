@@ -10,10 +10,10 @@ namespace Route66.Demo.Direct.Sagas;
 // - CheckOnDinner comes due first: warns, and checks again later, up to three times.
 // The state lives in the saga store between steps; GET /dinners/{id}/saga shows it.
 public sealed class DinnerSaga(ILogger<DinnerSaga> logger) :
-    ISagaHandler<DinnerSagaState, DinnerOrdered>,
-    ISagaHandler<DinnerSagaState, DinnerCooked>,
-    ISagaHandler<DinnerSagaState, DinnerServed>,
-    ISagaHandler<DinnerSagaState, CheckOnDinner>
+    IStartSagaHandler<DinnerSagaState, DinnerOrdered>,
+    IContinueSagaHandler<DinnerSagaState, DinnerCooked>,
+    IEndSagaHandler<DinnerSagaState, DinnerServed>,
+    IContinueSagaHandler<DinnerSagaState, CheckOnDinner>
 {
     public const string Name = "dinner";
 
@@ -52,7 +52,6 @@ public sealed class DinnerSaga(ILogger<DinnerSaga> logger) :
 
         logger.LogInformation("{Dish} served after {Checks} checks; the saga is done.", context.State.Dish,
             context.State.Checks);
-        context.Finish();
     }
 
     public async Task HandleAsync(ISagaContext<DinnerSagaState, CheckOnDinner> context,

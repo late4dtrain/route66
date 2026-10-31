@@ -4,7 +4,7 @@ A saga coordinates a process that spans several messages, such as an order that 
 
 | Package | Contains |
 |---|---|
-| `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>`, `ISagaContext<,>`, `ISagaStateStore`, the engine, and `InMemorySagaStateStore` |
+| `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>` and the start, continue, end and cancel handler interfaces; `ISagaContext<,>`, `ISagaStateStore`, the engine, and `InMemorySagaStateStore` |
 | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas`, `Route66SagaOptions` and `SagaRegistration<,>` |
 | `Late4dTrain.Route66.Sagas.SqlServer` | `UseSqlServerStore`: saga state in a SQL Server table ([guide](../Late4dTrain.Route66.Sagas.SqlServer/README.md)) |
 | `Late4dTrain.Route66.Sagas.PostgreSql` | `UsePostgreSqlStore`: saga state in a PostgreSQL table ([guide](../Late4dTrain.Route66.Sagas.PostgreSql/README.md)) |
@@ -23,9 +23,9 @@ public class CheckoutState
 }
 
 public class CheckoutSaga :
-    ISagaHandler<CheckoutState, OrderPlaced>,
-    ISagaHandler<CheckoutState, PaymentReceived>,
-    ISagaHandler<CheckoutState, PaymentDeadlinePassed>
+    IStartSagaHandler<CheckoutState, OrderPlaced>,
+    IEndSagaHandler<CheckoutState, PaymentReceived>,
+    ICancelSagaHandler<CheckoutState, PaymentDeadlinePassed>
 {
     public async Task HandleAsync(ISagaContext<CheckoutState, OrderPlaced> context, CancellationToken cancellationToken = default)
     {
@@ -37,13 +37,11 @@ public class CheckoutSaga :
     public async Task HandleAsync(ISagaContext<CheckoutState, PaymentReceived> context, CancellationToken cancellationToken = default)
     {
         await context.PublishAsync(new OrderConfirmed(context.Message.OrderId), cancellationToken);
-        context.Finish();
     }
 
     public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed> context, CancellationToken cancellationToken = default)
     {
         await context.PublishAsync(new OrderCancelled(context.Message.OrderId), cancellationToken);
-        context.Finish();
     }
 }
 ```
@@ -67,25 +65,26 @@ services.AddRoute66(options =>
         sagas.Add<CheckoutSaga, CheckoutState>()
             .Named("late4dtrain.checkout")
             .StartsWith<OrderPlaced>(message => message.OrderId)
-            .ContinuesWith<PaymentReceived>(message => message.OrderId)
-            .ContinuesWith<PaymentDeadlinePassed>(message => message.OrderId);
+            .EndsWith<PaymentReceived>(message => message.OrderId)
+            .CancelsWith<PaymentDeadlinePassed>(message => message.OrderId);
     });
 });
 ```
 
-`StartsWith` and `ContinuesWith` register the saga handler adapters as transient. Direct `Receive` calls select local routes for incoming saga messages. `ScheduleSend` marks the deadline command's route for scheduled use, and `Publish` declares the saga's outgoing event routes. These declarations do not need `WithHandler` or separate `AddTransient` calls for the saga adapters. For a broker, use `Receive<T>().From(queue)` or the Service Bus topic subscription form instead.
+The saga class declares each message's role through its handler interface, and the matching `StartsWith`, `ContinuesWith`, `EndsWith` or `CancelsWith` mapping registers its adapter as transient. End and cancel handlers automatically apply their outcome after returning successfully. Direct `Receive` calls select local routes for incoming saga messages. `ScheduleSend` marks the deadline command's route for scheduled use, and `Publish` declares the saga's outgoing event routes. These declarations do not need `WithHandler` or separate `AddTransient` calls for the saga adapters. For a broker, use `Receive<T>().From(queue)` or the Service Bus topic subscription form instead.
 
 ## Steps
 
-A saga is a class implementing `ISagaHandler<TState, TMessage>` once for each message it handles. It doesn't keep anything in fields: Route66 creates it per step, and the state lives on the context. `ISagaContext<TState, TMessage>` is the message context (see [Handlers](../../README.md#handlers)) with:
+A saga implements the lifecycle interface that matches each mapped message: `IStartSagaHandler`, `IContinueSagaHandler`, `IEndSagaHandler` or `ICancelSagaHandler`. Each inherits `ISagaHandler<TState, TMessage>`, which supplies `HandleAsync`. The class doesn't keep anything in fields: Route66 creates it per step, and the state lives on the context. `ISagaContext<TState, TMessage>` is the message context (see [Handlers](../../README.md#handlers)) with:
 
 | Member | What it is |
 |---|---|
 | `State` | The saga's state, loaded before the step and saved after it. Change it in place. |
 | `SagaKey` | The key this saga instance is found by |
 | `IsNew` | `true` when this message started the saga |
-| `Finish()` | The saga is done: its state is deleted once the step finishes |
-| `IsFinished` | Whether this step has called `Finish()` |
+| `Finish()` | Conditionally completes a start or continue step; state is removed after buffered messages are sent |
+| `Cancel()` | Conditionally cancels a start or continue step; this does not undo earlier work |
+| `IsFinished`, `IsCancelled` | Whether this step requested a terminal outcome; end and cancel roles apply theirs after the handler returns |
 | `Message`, `MessageId`, `CorrelationId`, `CausationId` | As on any handler's context |
 | `SendAsync`, `PublishAsync`, `ScheduleSendAsync`, `QueryAsync`, … | As on any handler's context; see [Consistency](#consistency) for when they happen |
 
@@ -125,10 +124,13 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 |---|---|
 | `StartsWith<TMessage>(message => key)` | `TMessage` begins the saga when none is running for its key, and continues it when one is |
 | `ContinuesWith<TMessage>(message => key)` | `TMessage` continues a running saga. If none is running for its key, the message is logged and ignored. |
+| `EndsWith<TMessage>(message => key)` | Runs for a running saga, then completes it after the handler returns successfully |
+| `CancelsWith<TMessage>(message => key)` | Runs for a running saga, then cancels it after the handler returns successfully |
 | `Named(string)` | The saga's name in the store. Set it so that renaming the class doesn't orphan stored sagas. Defaults to the class's full name. |
 
 - **Keys:** a key can be any value. A `Guid`, number or date is stored in the invariant culture, and anything else by its `ToString()`. Each message type maps to a saga once. A mapping that returns `null` throws when the message arrives, so map to something every message of that type has.
-- **Requirements:** a saga needs at least one `StartsWith`, and its class must implement `ISagaHandler` for every message it maps. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
+- **Requirements:** a saga needs at least one `StartsWith`, and its class must implement exactly the lifecycle interface matching every mapping. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
+- **Conditional outcomes:** start and continue handlers can call `Finish()` or `Cancel()` after checking the message and state. An end or cancel role applies its outcome automatically after the handler succeeds.
 - **Once each:** register a saga with `Add<TSaga, TState>()` once. Adding the same saga twice registers its handlers twice, which then fails as "multiple handlers" for any command it maps.
 - **Messages and handlers:** a saga can handle commands and events, but not queries. It handles them as their ordinary handler, so a command a saga maps can't also have an `ICommandHandler`. An event can still have other handlers, including other sagas.
 - **Routes:** the saga runs for its messages however they arrive, through Direct or received from a broker. They still need routes.
@@ -139,8 +141,8 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 2. **Already handled:** if the saga remembers the message's ID, the message was delivered again, and it is logged and skipped.
 3. **No saga is running:** a `StartsWith` message begins one with a new `TState`. A `ContinuesWith` message is logged and ignored.
 4. The step runs.
-5. **Saving:** the state is saved together with the commands and events the step sent or published, and the message's ID, in one write. A new saga is inserted, an existing one updated. When the step called `Finish()`, only its unsent messages remain, and with none it is deleted. A saga that starts and finishes in one step without sending anything is never stored.
-6. **Sending:** the stored messages go out, then they are cleared from the saga, and a finished saga is deleted.
+5. **Saving:** the state is saved together with the commands and events the step sent or published, and the message's ID, in one write. A new saga is inserted, an existing one updated. `EndsWith`, `CancelsWith`, `Finish()` or `Cancel()` clears the state; unsent messages remain until delivered, then the record is deleted. A saga that starts and terminates in one step without sending anything is never stored.
+6. **Sending:** the stored messages go out, then they are cleared from the saga, and a terminal saga is deleted.
 
 ## Consistency
 
@@ -181,7 +183,7 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 
 What duplicate detection doesn't cover:
 - **Ordinary handlers:** only sagas remember message IDs. An `ICommandHandler` or `IEventHandler` that a broker delivers to twice runs twice, so make those idempotent, for example by recording `context.MessageId` with the change it makes.
-- **After a saga finishes:** its record is deleted, IDs included. A duplicate of its starting message that arrives later starts it again. Starting messages are usually the first of a process, so this is rare. Where it matters, end the saga by marking its state as done instead of calling `Finish()`, and ignore later messages in that state.
+- **After a saga ends or is cancelled:** its record is deleted, IDs included. A duplicate of its starting message that arrives later starts it again. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
 - **An older message:** one delivered again after the saga has handled `HandledMessageIdsToKeep` newer ones runs again.
 - **Different IDs:** two separate sends of an equal message are two messages, and both run.
 
@@ -333,7 +335,7 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 | Situation | Thrown | Message |
 |---|---|---|
 | No store chosen in `UseSagas` | During `AddRoute66` | `Sagas need somewhere to keep their state: call UseInMemoryStore(), or a durable store's Use… method, inside UseSagas.` |
-| A saga maps a message but doesn't implement its `ISagaHandler` | During `AddRoute66` | `<Saga> maps <Message> but doesn't implement ISagaHandler<<State>, <Message>>.` |
+| A saga maps a message but doesn't implement the matching lifecycle handler interface | During `AddRoute66` | The error names the saga, role and required interface. |
 | A saga has no `StartsWith` | During `AddRoute66` | `<Saga> has no message it StartsWith, so it could never begin.` |
 | A message type mapped twice in one saga | During `AddRoute66` | `<Saga> already maps <Message>. …` |
 | A saga maps a query | During `AddRoute66` | `A saga can only handle commands and events; <Message> is neither.` |

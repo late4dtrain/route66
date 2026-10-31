@@ -14,6 +14,10 @@ internal static partial class SagaLog
         Message = "The {SagaName} saga with key {SagaKey} finished with {MessageType} {MessageId}.")]
     public static partial void SagaFinished(ILogger logger, string sagaName, string sagaKey, string? messageType, string messageId);
 
+    [LoggerMessage(EventId = 5007, EventName = "SagaCancelled", Level = LogLevel.Debug,
+        Message = "The {SagaName} saga with key {SagaKey} was cancelled with {MessageType} {MessageId}.")]
+    public static partial void SagaCancelled(ILogger logger, string sagaName, string sagaKey, string? messageType, string messageId);
+
     [LoggerMessage(EventId = 5003, EventName = "MessageAlreadyHandled", Level = LogLevel.Information,
         Message = "Ignoring {MessageType} {MessageId}: the {SagaName} saga with key {SagaKey} has already handled it.")]
     public static partial void MessageAlreadyHandled(ILogger logger, string? messageType, string messageId, string sagaName, string sagaKey);
