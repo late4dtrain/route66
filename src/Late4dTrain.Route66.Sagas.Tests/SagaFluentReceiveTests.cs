@@ -8,19 +8,19 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 public class SagaFluentReceiveTests
 {
     [Fact]
-    public void Receive_UsesTheAdapterRegisteredBySagaMapping()
+    public void Send_UsesTheAdapterRegisteredBySagaMapping()
     {
         var services = new ServiceCollection();
         services.AddRoute66(route66 =>
         {
-            route66.UseInProcess(inProcess =>
-                inProcess.Receive<SagaRegistrationFixture.SeatGuest>().FromLocal());
             route66.UseSagas(sagas =>
             {
                 sagas.UseInMemoryStore();
                 sagas.Add<SagaRegistrationFixture.SeatingSaga, SagaRegistrationFixture.TableState>()
                     .StartsWith<SagaRegistrationFixture.SeatGuest>(message => message.TableNumber);
             });
+            route66.UseDirect(direct =>
+                direct.Receive<SagaRegistrationFixture.SeatGuest>());
         });
 
         Assert.Single(services, descriptor =>
@@ -28,14 +28,17 @@ public class SagaFluentReceiveTests
     }
 
     [Fact]
-    public void Receive_OrdinaryCommandHandlerAndSagaAdapterStillConflict()
+    public void Send_OrdinaryCommandHandlerAndSagaAdapterStillConflict()
     {
         var services = new ServiceCollection();
         var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
         {
-            route66.UseInProcess(inProcess => inProcess.Receive<SagaRegistrationFixture.SeatGuest>()
-                .WithHandler<SagaRegistrationFixture.SeatGuestHandler>()
-                .FromLocal());
+            route66.UseDirect(direct =>
+            {
+                direct.Receive<SagaRegistrationFixture.SeatGuest>()
+                    .WithHandler<SagaRegistrationFixture.SeatGuestHandler>();
+                direct.Send<SagaRegistrationFixture.SeatGuest>();
+            });
             route66.UseSagas(sagas =>
             {
                 sagas.UseInMemoryStore();

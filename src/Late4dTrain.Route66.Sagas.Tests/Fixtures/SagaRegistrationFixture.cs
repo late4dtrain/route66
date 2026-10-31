@@ -42,7 +42,7 @@ public class SagaRegistrationFixture
             services.AddTransient<ICommandHandler<SeatGuest>, SeatGuestHandler>();
             services.AddRoute66(route66Options =>
             {
-                route66Options.UseInProcess(inProcess => inProcess.Receive<SeatGuest>().FromLocal());
+                route66Options.UseDirect(direct => direct.Send<SeatGuest>());
                 route66Options.UseSagas(sagas =>
                 {
                     sagas.UseInMemoryStore();

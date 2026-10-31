@@ -82,7 +82,7 @@ curl -i -X DELETE localhost:5068/dinners/chases/<scheduledMessageId>            
 | Endpoint | Message | RabbitMQ |
 |---|---|---|
 | `POST /dinners` | `OrderDinner`, a command | Published through the default exchange to the `order-dinner` queue |
-| `GET /dinners/{id}` | `GetDinner`, a query | None: the API answers it in-process. Queries can go over a broker too; the [mixed demo](../mixed/README.md) sends some. |
+| `GET /dinners/{id}` | `GetDinner`, a query | None: the API answers it directly. Queries can go over a broker too; the [mixed demo](../mixed/README.md) sends some. |
 | `POST /dinners/{id}/chase?inSeconds=10` | `ChaseDinner`, scheduled | Routed at once; the `chase-dinner` quorum queue holds it until it's due |
 | `DELETE /dinners/chases/{scheduledMessageId}` | | Always 409: quorum queues can't withdraw a particular waiting message |
 

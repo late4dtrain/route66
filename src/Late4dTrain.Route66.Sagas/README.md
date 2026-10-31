@@ -51,12 +51,14 @@ public class CheckoutSaga :
 ```csharp
 services.AddRoute66(options =>
 {
-    // The saga's messages still need routes: in-process here, or received from a broker.
-    options.UseInProcess(inProcess =>
+    // Receive messages through Direct; declare the saga's outgoing routes explicitly.
+    options.UseDirect(direct =>
     {
-        inProcess.Receive<OrderPlaced>().FromLocal();
-        inProcess.Receive<PaymentReceived>().FromLocal();
-        inProcess.Receive<PaymentDeadlinePassed>().FromLocal();
+        direct.Receive<OrderPlaced>();
+        direct.Receive<PaymentReceived>();
+        direct.ScheduleSend<PaymentDeadlinePassed>();
+        direct.Publish<OrderConfirmed>();
+        direct.Publish<OrderCancelled>();
     });
 
     options.UseSagas(sagas =>
@@ -71,7 +73,7 @@ services.AddRoute66(options =>
 });
 ```
 
-`StartsWith` and `ContinuesWith` register the saga handler adapters as transient. The `Receive` calls select in-process routes for those messages; they do not need `WithHandler` or separate `AddTransient` calls. For a broker, use `Receive<T>().From(queue)` or the Service Bus topic subscription form instead.
+`StartsWith` and `ContinuesWith` register the saga handler adapters as transient. Direct `Receive` calls select local routes for incoming saga messages. `ScheduleSend` marks the deadline command's route for scheduled use, and `Publish` declares the saga's outgoing event routes. These declarations do not need `WithHandler` or separate `AddTransient` calls for the saga adapters. For a broker, use `Receive<T>().From(queue)` or the Service Bus topic subscription form instead.
 
 ## Steps
 
@@ -129,7 +131,7 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 - **Requirements:** a saga needs at least one `StartsWith`, and its class must implement `ISagaHandler` for every message it maps. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
 - **Once each:** register a saga with `Add<TSaga, TState>()` once. Adding the same saga twice registers its handlers twice, which then fails as "multiple handlers" for any command it maps.
 - **Messages and handlers:** a saga can handle commands and events, but not queries. It handles them as their ordinary handler, so a command a saga maps can't also have an `ICommandHandler`. An event can still have other handlers, including other sagas.
-- **Routes:** the saga runs for its messages however they arrive, in-process or received from a broker. They still need routes.
+- **Routes:** the saga runs for its messages however they arrive, through Direct or received from a broker. They still need routes.
 
 ## How a step runs
 
@@ -144,7 +146,7 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 
 **Concurrent messages.** Two messages for the same saga can be handled at once, by parallel consumers or several instances. Every save is conditional on the version the step loaded. If another message saved first, the save fails with `SagaConflictException`, and the step runs again on the newer state. The same happens when two starting messages race: the second runs again as a continuation of the saga the first one created.
 
-A step gets five attempts in all, and sending a previous step's leftover messages uses one of them, so a step that finds leftovers has four attempts left for conflicts. After the last one the `SagaConflictException` leaves the handler. What happens then depends on how the message arrived: a broker delivers it again, and in-process it reaches whoever called `SendAsync` or `PublishAsync`, because the saga is an ordinary handler there and nothing redelivers it.
+A step gets five attempts in all, and sending a previous step's leftover messages uses one of them, so a step that finds leftovers has four attempts left for conflicts. After the last one the `SagaConflictException` leaves the handler. What happens then depends on how the message arrived: a broker delivers it again, and with Direct delivery it reaches whoever called `SendAsync` or `PublishAsync`, because the saga is an ordinary handler there and nothing redelivers it.
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 

@@ -55,7 +55,7 @@ terraform apply
 
 export ROUTE66_SERVICEBUS_CONNECTION_STRING="$(terraform output -raw servicebus_connection_string)"
 export ROUTE66_AZURE_TABLES_CONNECTION_STRING="$(terraform output -raw storage_connection_string)"
-dotnet test ../../../src/Route66.sln
+dotnet test ../../../src/Route66.slnx
 
 terraform destroy
 ```

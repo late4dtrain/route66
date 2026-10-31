@@ -18,12 +18,17 @@ builder.Services.AddRoute66(route66 =>
     route66.Source = new Uri("https://late4dtrain.com/demo/mixed/api");
     route66.MessageTypePrefix = "com.late4dtrain.restaurant";
 
-    route66.UseInProcess(inProcess =>
+    route66.UseDirect(direct =>
     {
-        inProcess.Receive<TakeOrder>().WithHandler<TakeOrderHandler>().FromLocal();
-        inProcess.Receive<OrderTaken>().WithHandler<OrderBoardProjection>().FromLocal();
-        inProcess.Receive<TableServed>().WithHandler<OrderBoardProjection>().FromLocal();
-        inProcess.Receive<GetOrder>().WithHandler<GetOrderHandler>().FromLocal();
+        direct.Receive<TakeOrder>().WithHandler<TakeOrderHandler>();
+        direct.Receive<OrderTaken>().WithHandler<OrderBoardProjection>();
+        direct.Receive<TableServed>().WithHandler<OrderBoardProjection>();
+        direct.Receive<GetOrder>().WithHandler<GetOrderHandler>();
+
+        direct.Send<TakeOrder>();
+        direct.Publish<OrderTaken>();
+        direct.Publish<TableServed>();
+        direct.Query<GetOrder>();
     });
 
     route66.UseAzureServiceBus(builder.Configuration.GetConnectionString("ServiceBus")

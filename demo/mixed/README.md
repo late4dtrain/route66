@@ -1,6 +1,6 @@
 # Mixed demo
 
-One restaurant on three transports at once. The front of house works in-process; it orders dinner from the kitchen over Azure Service Bus, and drinks from the bar over RabbitMQ:
+One restaurant on three transports at once. The front of house uses Direct routes; it orders dinner from the kitchen over Azure Service Bus, and drinks from the bar over RabbitMQ:
 - **Route66.Demo.Mixed.Api**, the front of house, takes orders over HTTP and keeps a board of them. A saga serves each table its drinks and dinner together.
 - **Route66.Demo.Mixed.Kitchen** speaks only Service Bus: it cooks dinners, publishes when each is ready, and answers queries about the portions it has left.
 - **Route66.Demo.Mixed.Bar** speaks only RabbitMQ: it pours drinks, publishes when they're ready, and answers queries about what it has poured.
@@ -11,7 +11,7 @@ They share their messages through **Route66.Demo.Mixed.Contracts**.
 sequenceDiagram
     actor Guest
     participant API as Front of house API
-    participant Router as In-process router
+    participant Router as Direct router
     participant Take as TakeOrderHandler
     participant Query as GetOrderHandler
     participant Saga as TableSaga
@@ -137,14 +137,14 @@ curl localhost:5069/menu                                     # both at once
 
 | Message | Kind | Transport | From → to |
 |---|---|---|---|
-| `TakeOrder` | Command | In-process | `POST /orders` → the API's handler |
-| `OrderTaken` | Event | In-process | The API → its board, and the table saga, which it starts |
+| `TakeOrder` | Command | Direct | `POST /orders` → the API's handler |
+| `OrderTaken` | Event | Direct | The API → its board, and the table saga, which it starts |
 | `OrderDrinks` | Command | RabbitMQ, the `bar-orders` queue | The table saga → the bar |
 | `DrinksAreReady` | Event, scheduled | RabbitMQ, exchange `bar-events` with routing key `drinks.ready` | The bar → the API's board and saga |
 | `OrderDinner` | Command | Service Bus, the `kitchen-orders` queue | The table saga → the kitchen |
 | `DinnerIsReady` | Event, scheduled | Service Bus, the `kitchen-events` topic | The kitchen → the API's board and saga |
-| `TableServed` | Event | In-process | The table saga → the API's board |
-| `GetOrder` | Query | In-process | `GET /orders/{id}` → the API's handler |
+| `TableServed` | Event | Direct | The table saga → the API's board |
+| `GetOrder` | Query | Direct | `GET /orders/{id}` → the API's handler |
 | `GetDishes` | Query | Service Bus, the `kitchen-queries` queue; the answer to `front-of-house-answers` | `GET /menu/dishes` → the kitchen, and back |
 | `GetDrinks` | Query | RabbitMQ, the `bar-queries` queue; the answer by direct reply-to | `GET /menu/drinks` → the bar, and back |
 
@@ -152,9 +152,9 @@ curl localhost:5069/menu                                     # both at once
 
 ## The code
 
-- **API:** [Program.cs](Route66.Demo.Mixed.Api/Program.cs) calls `UseInProcess`, `UseAzureServiceBus` and `UseRabbitMq` in one `AddRoute66`, and routes each message type to one of them. Its [controllers](Route66.Demo.Mixed.Api/Controllers) inject `ICommandRouter` and `IQueryRouter`, and don't know where anything goes.
+- **API:** [Program.cs](Route66.Demo.Mixed.Api/Program.cs) calls `UseDirect`, `UseAzureServiceBus` and `UseRabbitMq` in one `AddRoute66`, and routes each message type to one of them. Its [controllers](Route66.Demo.Mixed.Api/Controllers) inject `ICommandRouter` and `IQueryRouter`, and don't know where anything goes.
 - **Table saga:** [TableSaga.cs](Route66.Demo.Mixed.Api/Sagas/TableSaga.cs) holds its two orders until its state is saved, then sends them. If a send fails, the orders stay with the saga and go again with its next message. So the bar and the kitchen may see an order twice; they call `RememberHandledMessages`, and pour or cook it once.
-- **Queries:** the API's `IQueryRouter` sends `GetDishes` and `GetDrinks` like the in-process `GetOrder`. Only the routes differ: `Query<T>().To(queue)` on each broker, and Service Bus's `AnswerQueue`. The kitchen and the bar answer with ordinary `IQueryHandler`s, received with `Receive<T>().From(queue)`. See [Queries over brokers](../../README.md#queries-over-brokers).
+- **Queries:** the API's `IQueryRouter` sends `GetDishes` and `GetDrinks` like the API's Direct `GetOrder`. Only the routes differ: `Query<T>().To(queue)` on each broker, and Service Bus's `AnswerQueue`. The kitchen and the bar answer with ordinary `IQueryHandler`s, received with `Receive<T>().From(queue)`. See [Queries over brokers](../../README.md#queries-over-brokers).
 - **Kitchen and bar:** each uses only its own broker. Neither knows the other exists, or that the front of house uses both.
 - **EnsureCreated:** it runs at startup in these demos. Elsewhere, the queues, exchange, topic and subscription would come from infrastructure code.
 

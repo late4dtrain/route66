@@ -8,7 +8,6 @@ using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Testing;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 

@@ -96,7 +96,7 @@ curl -i -X DELETE localhost:5067/dinners/chases/<scheduledMessageId>            
 | Endpoint | Message | Service Bus |
 |---|---|---|
 | `POST /dinners` | `OrderDinner`, a command | Sent to the `order-dinner` queue |
-| `GET /dinners/{id}` | `GetDinner`, a query | None: the API answers it in-process. Queries can go over a broker too; the [mixed demo](../mixed/README.md) sends some. |
+| `GET /dinners/{id}` | `GetDinner`, a query | None: the API answers it directly. Queries can go over a broker too; the [mixed demo](../mixed/README.md) sends some. |
 | `POST /dinners/{id}/chase?inSeconds=30` | `ChaseDinner`, scheduled | Service Bus holds it and enqueues it when it's due; the ID is its sequence number |
 | `DELETE /dinners/chases/{scheduledMessageId}` | | Service Bus withdraws it, until it has been enqueued |
 

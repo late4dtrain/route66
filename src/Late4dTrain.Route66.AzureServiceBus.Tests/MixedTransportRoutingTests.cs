@@ -8,19 +8,19 @@ public class MixedTransportRoutingTests
 {
     [Theory]
     [AutoData]
-    public void SendAsync_WhenInProcessAndServiceBusAreBothConfigured_HandlesInProcessCommandLocally(MixedTransportRoutingFixture fixture)
+    public void SendAsync_WhenDirectAndServiceBusAreBothConfigured_HandlesDirectCommandDirectly(MixedTransportRoutingFixture fixture)
     {
-        this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToServiceBus())
+        this.Given(_ => fixture.GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToServiceBus())
             .When(_ => fixture.WhenSendingCookDinnerCommand())
-            .Then(_ => fixture.ThenTheInProcessHandlerShouldHandleCookDinner())
+            .Then(_ => fixture.ThenTheDirectHandlerShouldHandleCookDinner())
             .BDDfy();
     }
 
     [Theory]
     [AutoData]
-    public void SendAsync_WhenInProcessAndServiceBusAreBothConfigured_SendsServiceBusCommandThroughServiceBus(MixedTransportRoutingFixture fixture)
+    public void SendAsync_WhenDirectAndServiceBusAreBothConfigured_SendsServiceBusCommandThroughServiceBus(MixedTransportRoutingFixture fixture)
     {
-        this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToServiceBus())
+        this.Given(_ => fixture.GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToServiceBus())
             .When(_ => fixture.WhenSendingMakeDinnerCommand())
             .Then(_ => fixture.ThenMakeDinnerShouldReachTheServiceBusTransport())
             .BDDfy();
@@ -28,9 +28,9 @@ public class MixedTransportRoutingTests
 
     [Theory]
     [AutoData]
-    public void AddRoute66_WhenInProcessAndServiceBusAreBothConfigured_RegistersOneRouter(MixedTransportRoutingFixture fixture)
+    public void AddRoute66_WhenDirectAndServiceBusAreBothConfigured_RegistersOneRouter(MixedTransportRoutingFixture fixture)
     {
-        this.Given(_ => fixture.GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToServiceBus())
+        this.Given(_ => fixture.GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToServiceBus())
             .When(_ => fixture.WhenResolvingEveryRouterInterface())
             .Then(_ => fixture.ThenEveryRouterInterfaceShouldResolveToTheSameRouter())
             .BDDfy();
@@ -42,7 +42,7 @@ public class MixedTransportRoutingTests
     {
         this.Given(_ => fixture.GivenEachTransportIsConfiguredInItsOwnAddRoute66Call())
             .When(_ => fixture.WhenSendingCookDinnerCommand())
-            .Then(_ => fixture.ThenTheInProcessHandlerShouldHandleCookDinner())
+            .Then(_ => fixture.ThenTheDirectHandlerShouldHandleCookDinner())
             .BDDfy();
     }
 

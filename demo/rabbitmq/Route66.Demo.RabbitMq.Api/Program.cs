@@ -30,8 +30,11 @@ builder.Services.AddRoute66(route66 =>
                 .BoundTo("dinner-events", "dinner.ready");
         }).EnsureCreated();
 
-    route66.UseInProcess(inProcess =>
-        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal());
+    route66.UseDirect(direct =>
+    {
+        direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
+        direct.Query<GetDinner>();
+    });
 });
 
 var app = builder.Build();

@@ -1,7 +1,6 @@
 using Late4dTrain.Route66.Messaging;
 using Route66.Demo.ServiceBus.Api;
 using Route66.Demo.ServiceBus.Api.DataStores;
-using Route66.Demo.ServiceBus.Contracts;
 
 var builder = WebApplication.CreateBuilder(args);
 

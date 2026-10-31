@@ -279,7 +279,7 @@ public class SagaFixture
         return sagaLogs;
     }
 
-    // The saga is registered after the in-process routes on purpose: handler checks run once AddRoute66 has finished.
+    // The saga is registered after the Direct routes on purpose: handler checks run once AddRoute66 has finished.
     private void Build(ISagaStateStore store, int handledMessageIdsToKeep = 100)
     {
         _store = store;
@@ -293,13 +293,13 @@ public class SagaFixture
 
         services.AddRoute66(route66Options =>
         {
-            route66Options.UseInProcess(inProcess =>
+            route66Options.UseDirect(direct =>
             {
-                inProcess.Receive<OrderPlaced>().FromLocal();
-                inProcess.Receive<PaymentReceived>().FromLocal();
-                inProcess.Receive<CancelOrder>().FromLocal();
-                inProcess.Receive<OrderConfirmed>().FromLocal();
-                inProcess.Receive<OrderCancelled>().FromLocal();
+                direct.Publish<OrderPlaced>();
+                direct.Publish<PaymentReceived>();
+                direct.Send<CancelOrder>();
+                direct.Publish<OrderConfirmed>();
+                direct.Publish<OrderCancelled>();
             });
 
             route66Options.UseSagas(sagas =>

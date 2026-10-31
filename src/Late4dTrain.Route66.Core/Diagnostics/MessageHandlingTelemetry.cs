@@ -7,7 +7,7 @@ namespace Late4dTrain.Route66.Diagnostics;
 
 // Observes one message's handling, whichever transport it came by:
 // - a "handle {type}" span, the child of whatever span is current (a received message's process span, or the sender's
-//   span for an in-process message);
+//   span for a direct message);
 // - the message's logging scope, and Debug logs when its handlers start and finish;
 // - the route66.handler.duration metric, with error.type when a handler throws.
 // A handler's exception isn't logged here: it goes on to whoever sent or received the message, which logs it if it can't

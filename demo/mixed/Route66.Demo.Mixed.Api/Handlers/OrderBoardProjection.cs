@@ -1,11 +1,10 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
-using Route66.Demo.Mixed.Api;
 using Route66.Demo.Mixed.Api.DataStores;
 using Route66.Demo.Mixed.Contracts;
 
 namespace Route66.Demo.Mixed.Api.Handlers;
 
-// Keeps the board up to date from events arriving in-process, from RabbitMQ, and from Service Bus. To a handler,
+// Keeps the board up to date from events arriving through Direct, from RabbitMQ, and from Service Bus. To a handler,
 // they're all the same.
 public sealed class OrderBoardProjection(IOrderDataStore orders) :
     IEventHandler<OrderTaken>,

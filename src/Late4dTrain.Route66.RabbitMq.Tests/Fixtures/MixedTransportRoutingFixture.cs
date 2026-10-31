@@ -19,7 +19,7 @@ public class MixedTransportRoutingFixture
     private Func<Task>? _dispatchAction;
     private Action? _configureAction;
 
-    public void GivenCookDinnerIsHandledInProcessAndMakeDinnerIsSentToRabbitMq()
+    public void GivenCookDinnerIsHandledDirectAndMakeDinnerIsSentToRabbitMq()
     {
         _services = new ServiceCollection();
         _services.AddSingleton<CookDinnerRecorder>();
@@ -27,9 +27,9 @@ public class MixedTransportRoutingFixture
 
         _services.AddRoute66(route66Options =>
         {
-            route66Options.UseInProcess(inProcessOptions =>
+            route66Options.UseDirect(directOptions =>
             {
-                inProcessOptions.Receive<CookDinner>().FromLocal();
+                directOptions.Send<CookDinner>();
             });
 
             route66Options.UseRabbitMq(ConnectionString, rabbitMqOptions =>
@@ -50,9 +50,9 @@ public class MixedTransportRoutingFixture
         _configureAction = () =>
             _services.AddRoute66(route66Options =>
             {
-                route66Options.UseInProcess(inProcessOptions =>
+                route66Options.UseDirect(directOptions =>
                 {
-                    inProcessOptions.Receive<CookDinner>().FromLocal();
+                    directOptions.Send<CookDinner>();
                 });
 
                 route66Options.UseRabbitMq(ConnectionString, rabbitMqOptions =>
@@ -81,7 +81,7 @@ public class MixedTransportRoutingFixture
         // Intentionally empty. Assertion is in Then.
     }
 
-    public void ThenTheInProcessHandlerShouldHandleCookDinner()
+    public void ThenTheDirectHandlerShouldHandleCookDinner()
     {
         var recorder = _serviceProvider!.GetRequiredService<CookDinnerRecorder>();
 

@@ -2,7 +2,6 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.AspNetCore.Mvc;
 using Route66.Demo.Mixed.Api.Sagas;
-using Route66.Demo.Mixed.Contracts;
 
 namespace Route66.Demo.Mixed.Api.Controllers;
 
