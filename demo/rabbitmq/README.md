@@ -6,9 +6,38 @@ The [Service Bus demo](../servicebus/README.md)'s restaurant over RabbitMQ, set 
 
 They share their messages through **Route66.Demo.RabbitMq.Contracts**.
 
-```
-API ──OrderDinner──▶ [order-dinner] ──▶ Kitchen ──DinnerIsReady (scheduled, 5 s)──▶ (dinner-events, dinner.ready) ─┬─ [api-dinner-events] ─────▶ API: board "ready"
-API ──ChaseDinner (scheduled)──▶ [chase-dinner] ──▶ Kitchen                                                        └─ [kitchen-dinner-events] ─▶ Kitchen: clears the station
+```mermaid
+sequenceDiagram
+    actor Guest
+    participant API
+    participant RMQ as RabbitMQ
+    participant Kitchen
+    participant Board as API dinner board
+
+    Guest->>API: POST /dinners
+    API->>RMQ: Send OrderDinner through default exchange
+    RMQ->>Kitchen: Deliver from order-dinner
+    Kitchen->>RMQ: Schedule DinnerIsReady (5 s)
+    Note over RMQ: Publish to dinner-events with routing key dinner.ready when due
+    par API queue
+        RMQ-->>API: DinnerIsReady from api-dinner-events
+        API->>Board: Mark dinner ready
+    and Kitchen queue
+        RMQ-->>Kitchen: DinnerIsReady from kitchen-dinner-events
+        Kitchen->>Kitchen: Clear station
+    end
+
+    opt Chase scheduled
+        Guest->>API: POST /dinners/{id}/chase?inSeconds=10
+        API->>RMQ: Schedule ChaseDinner in chase-dinner
+        alt Cancellation attempted
+            Guest->>API: DELETE /dinners/chases/{scheduledMessageId}
+            API->>RMQ: Cancel scheduled ChaseDinner
+            RMQ-->>API: Not supported; chase remains scheduled
+        else Chase is due
+            RMQ->>Kitchen: Deliver ChaseDinner
+        end
+    end
 ```
 
 ## Running it
@@ -28,7 +57,7 @@ dotnet run --project demo/rabbitmq/Route66.Demo.RabbitMq.Api
 
 Both connect with `ConnectionStrings:RabbitMq` from their `appsettings.json`.
 - **Port 5672 is taken** (by another RabbitMQ, say): change the compose file's port mapping, and set the connection string in both terminals, for example `export ConnectionStrings__RabbitMq=amqp://route66:route66@localhost:5673/`.
-- **What's declared at startup:** in Development, both applications declare what they use, with `EnsureCreated`:
+- **What's declared at startup:** both applications call `EnsureCreated` and declare what they use:
   - quorum queues, each with a `.dead-letter` queue;
   - the topic exchange `dinner-events`;
   - the bindings.
@@ -65,7 +94,7 @@ The routes are in each application's [Program.cs](Route66.Demo.RabbitMq.Api/Prog
   - it publishes `DinnerIsReady` to `dinner-events` with routing key `dinner.ready`;
   - it receives it on its own queue too, and `EnsureCreated` works out that binding from the publish route, so the kitchen needs no `BoundTo`;
   - it calls `RememberHandledMessages`, so a redelivered order isn't cooked twice.
-- **EnsureCreated:** it runs in Development only. Elsewhere, the queues and exchange would come from infrastructure code.
+- **EnsureCreated:** it runs at startup in these demos. Elsewhere, the queues and exchange would come from infrastructure code.
 
 ## Afterwards
 

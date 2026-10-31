@@ -54,9 +54,9 @@ services.AddRoute66(options =>
     // The saga's messages still need routes: in-process here, or received from a broker.
     options.UseInProcess(inProcess =>
     {
-        inProcess.RegisterHandlersFor<OrderPlaced>();
-        inProcess.RegisterHandlersFor<PaymentReceived>();
-        inProcess.RegisterHandlersFor<PaymentDeadlinePassed>();
+        inProcess.Receive<OrderPlaced>().FromDependencyInjection();
+        inProcess.Receive<PaymentReceived>().FromDependencyInjection();
+        inProcess.Receive<PaymentDeadlinePassed>().FromDependencyInjection();
     });
 
     options.UseSagas(sagas =>
@@ -70,6 +70,8 @@ services.AddRoute66(options =>
     });
 });
 ```
+
+`StartsWith` and `ContinuesWith` register the saga handler adapters as transient. The `Receive` calls select in-process routes for those messages; they do not need `WithHandler` or separate `AddTransient` calls. For a broker, use `Receive<T>().From(queue)` or the Service Bus topic subscription form instead.
 
 ## Steps
 

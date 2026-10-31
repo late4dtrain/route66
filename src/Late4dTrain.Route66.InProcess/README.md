@@ -12,25 +12,20 @@ Messages, handlers and routers are described in the [main README](../../README.m
 ## Quick start
 
 ```csharp
-// 1. Register the handlers. Command and query handlers must be registered before AddRoute66.
-services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>();
-services.AddTransient<IQueryHandler<GetDinner, DinnerDetails>, GetDinnerHandler>();
-services.AddTransient<IEventHandler<DinnerCreated>, DinnerCreatedAuditHandler>();
-
-// 2. Route the messages in-process.
+// Select local routes and register their handlers as transient.
 services.AddRoute66(options =>
 {
     options.UseInProcess(inProcess =>
     {
-        inProcess.RegisterHandlersFor<CreateDinner>();
-        inProcess.RegisterHandlersFor<GetDinner>();
-        inProcess.RegisterHandlersFor<DinnerCreated>();
+        inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromDependencyInjection();
+        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection();
+        inProcess.Receive<DinnerCreated>().WithHandler<DinnerCreatedAuditHandler>().FromDependencyInjection();
     });
 });
 ```
 
 ```csharp
-// 3. Inject ICommandRouter, IQueryRouter, IEventRouter, or IRoute66Router for all three.
+// Inject ICommandRouter, IQueryRouter, IEventRouter, or IRoute66Router for all three.
 await commandRouter.SendAsync(new CreateDinner(dinnerId), cancellationToken);
 DinnerDetails details = await queryRouter.QueryAsync<GetDinner, DinnerDetails>(new GetDinner(dinnerId), cancellationToken);
 await eventRouter.PublishAsync(new DinnerCreated(dinnerId), cancellationToken);
@@ -44,10 +39,14 @@ When `AddRoute66` was given configuration, the routes are added only once the wh
 
 | `Route66InProcessOptions` member | What it does |
 |---|---|
+| `Receive<TMessage>().WithHandler<THandler>().FromDependencyInjection()` | Routes one message locally and registers the handler as transient; repeat `WithHandler` for events with several handlers |
+| `Receive<TMessage>().FromDependencyInjection()` | Routes one message locally using a handler already in DI, including a saga adapter |
 | `RegisterHandlersFor<TMessage>()` | Routes one message type in-process |
 | `RegisterHandlersFromAssembly(Assembly assembly)` | Routes every message type that a handler class in `assembly` handles |
 
-The two can be combined. Within one `UseInProcess` call, registering a message type again is ignored — but only within that call. A second `UseInProcess`, or a second `AddRoute66`, adds to the same router, so registering the same type there is a second route for it, and fails with `Multiple routes registered for…`.
+The receive and legacy registration methods can be combined. Within one `UseInProcess` call, registering a message type again is ignored — but only within that call. A second `UseInProcess`, or a second `AddRoute66`, adds to the same router, so registering the same type there is a second route for it, and fails with `Multiple routes registered for…`.
+
+`Receive<T>()` uses the same local route rules. `WithHandler<THandler>()` registers only the handler contract for `T`; the handler must implement that contract. Repeating the same typed implementation does not add another service, and an existing typed registration retains its lifetime. A `WithHandler` declaration without `FromDependencyInjection()` fails during `AddRoute66`.
 
 A type that implements two message interfaces, say `ICommand` and `IEvent`, is routed as both, because each is checked on its own. That's rarely what's wanted: pick one.
 

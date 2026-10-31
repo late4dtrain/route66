@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Late4dTrain.Route66.DependencyInjection;
 
 // Used wherever a command or query gets handled in this application, in-process or received from a broker: each needs
-// exactly one handler, registered before AddRoute66.
+// exactly one handler by the end of the AddRoute66 configuration call.
 public static class HandlerRegistrationChecks
 {
     public static void EnsureExactlyOneCommandHandler(IServiceCollection services, Type commandType)

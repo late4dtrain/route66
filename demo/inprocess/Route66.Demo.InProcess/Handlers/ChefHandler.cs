@@ -8,7 +8,8 @@ public sealed class ChefHandler(ILogger<ChefHandler> logger) : IEventHandler<Din
 {
     public Task HandleAsync(IMessageContext<DinnerReviewed> context, CancellationToken cancellationToken = default)
     {
-        logger.LogInformation("The chef reads a {Stars}-star review: \"{Comment}\"", context.Message.Stars, context.Message.Comment);
+        logger.LogInformation("The chef reads a {Stars}-star review: \"{Comment}\"", context.Message.Stars,
+            context.Message.Comment);
         return Task.CompletedTask;
     }
 }

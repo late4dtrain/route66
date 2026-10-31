@@ -7,6 +7,8 @@ public class ServiceBusReceiveRouteBuilder
 {
     private readonly Type _messageType;
     private readonly Route66AzureServiceBusOptions _options;
+    private Route66HandlerRegistration? _registration;
+    private bool _sourceSelected;
 
     public ServiceBusReceiveRouteBuilder(Type messageType, Route66AzureServiceBusOptions options)
     {
@@ -14,8 +16,27 @@ public class ServiceBusReceiveRouteBuilder
         _options = options;
     }
 
+    public ServiceBusReceiveRouteBuilder WithHandler<THandler>() where THandler : class
+    {
+        if (_sourceSelected)
+        {
+            throw new InvalidOperationException($"Receive<{_messageType.Name}>() has already selected its source.");
+        }
+
+        if (_registration is null)
+        {
+            _registration = new Route66HandlerRegistration(_messageType);
+            _options.HandlerRegistrations.Add(_registration);
+        }
+
+        _registration.WithHandler<THandler>();
+        return this;
+    }
+
     public void From(string queueName)
     {
+        _sourceSelected = true;
+        _registration?.Complete();
         _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, queueName, null));
     }
 
@@ -28,6 +49,8 @@ public class ServiceBusReceiveRouteBuilder
             throw new InvalidOperationException($"{_messageType.FullName} is a query, which is received from a queue, not from a topic subscription.");
         }
 
+        _sourceSelected = true;
+        _registration?.Complete();
         _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, topicName, subscriptionName));
     }
 }

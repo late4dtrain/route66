@@ -179,9 +179,27 @@ public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 
 ## Registration
 
+The fluent receive API keeps a message's route and handler registration together. `WithHandler<THandler>()` registers the matching closed handler interface as transient; event receives can chain several handlers. A saga mapping already registers its own handler adapter, so its receive route uses the form without `WithHandler`.
+
+```csharp
+services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
+{
+    inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromDependencyInjection();
+    inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection();
+    inProcess.Receive<DinnerCreated>()
+        .WithHandler<DinnerCreatedAuditHandler>()
+        .WithHandler<DinnerCreatedProjectionHandler>()
+        .FromDependencyInjection();
+}));
+```
+
+Broker receives use the same `WithHandler` step before their existing source methods: `serviceBus.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().From("orders")`, or `rabbitMq.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().From("orders")`. Broker receives declare incoming messages; outgoing routes still use `Send`, `Publish`, and `Query`.
+
+All transports use the application's shared handler collection. Grouping a declaration under one transport makes configuration clear, but does not restrict that handler to arrivals from that transport. A repeated automatic registration of the same typed handler is added once; distinct command/query handlers still fail the exactly-one check.
+
 ### 1. Add handlers to the DI container
 
-Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one once its configuration has finished, so the order of the `Use…` calls inside it doesn't matter. Event handlers are resolved when the event is published, so they can be registered at any point.
+For custom lifetimes, factories, decorators, or configuration-only receive routes, register handlers directly in DI. Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one once its configuration has finished, so the order of the `Use…` calls inside it doesn't matter. Event handlers are resolved when the event is published, so they can be registered at any point.
 
 Every dispatch resolves its handlers from a new DI scope, so scoped dependencies such as a `DbContext` work as expected. The scope is per *message*, not per handler: an event's handlers all run in one scope and share one `DbContext`, and one `IMessageContext` instance.
 

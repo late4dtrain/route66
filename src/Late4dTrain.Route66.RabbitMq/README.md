@@ -46,6 +46,7 @@ Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues,
 | `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` straight to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
 | `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's `expiration` |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
+| `Receive<TMessage>().WithHandler<THandler>().From(queue)` | | Registers the specified handler as transient; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue handles at once, and how many unacknowledged messages it prefetches. A `ushort`, so at most 65,535. |
 | `UseRabbitMq(…).EnsureCreated()` | Off | Declares the queues, exchanges and bindings this call's routes use at startup, if they don't exist; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings) |
@@ -132,10 +133,12 @@ Route66 doesn't use the `rabbitmq_delayed_message_exchange` plugin. Team RabbitM
 options.UseRabbitMq(connectionString, rabbitMq =>
 {
     rabbitMq.MaxConcurrentMessages = 4;
-    rabbitMq.Receive<MakeDinner>().From("make-dinner");               // the command's queue
+    rabbitMq.Receive<MakeDinner>().WithHandler<MakeDinnerHandler>().From("make-dinner"); // the command's queue
     rabbitMq.Receive<DinnerIsReady>().From("kitchen-dinner-events");  // a queue this application bound to the event's exchange
 });
 ```
+
+`WithHandler<THandler>()` registers that handler as transient for the selected message. Omit it for a handler already registered in DI or supplied by a saga mapping. More than one `WithHandler` is valid for an event. Handler services are shared by all transports in the application; the receive declaration does not filter execution by transport.
 
 - **Consuming:** each queue is consumed on its own channel, with prefetch and dispatch concurrency set to `MaxConcurrentMessages`. Receiving uses its own connection, named `Route66 (receiving)`, as RabbitMQ recommends, so flow control on publishing can't hold up consumers. A hosted service starts consuming when the host starts, failing the start if the broker can't be reached, and stops when the host stops, after the messages being handled have finished. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync`/`StopAsync` yourself.
 - **Handled:** the message is acknowledged.

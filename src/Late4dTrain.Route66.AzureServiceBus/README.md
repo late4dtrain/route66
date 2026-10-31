@@ -48,6 +48,7 @@ Returns a `Route66AzureServiceBusBuilder`, whose `EnsureCreated()` creates the q
 | `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's time to live |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage`, a command or event, when it arrives on the topic's subscription |
+| `Receive<TMessage>().WithHandler<THandler>().From(…)` | | Registers the specified handler as transient for the received message; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue or subscription handles at once |
 | `UseAzureServiceBus(…).EnsureCreated()` | Off | Creates the queues, topics and subscriptions this call's routes use at startup, if they don't exist; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
 
@@ -149,10 +150,12 @@ Since `MessageId` is unique per send, [duplicate detection](https://learn.micros
 options.UseAzureServiceBus(connectionString, serviceBus =>
 {
     serviceBus.MaxConcurrentMessages = 4;
-    serviceBus.Receive<MakeDinner>().From("make-dinner");                  // queue
+    serviceBus.Receive<MakeDinner>().WithHandler<MakeDinnerHandler>().From("make-dinner"); // queue
     serviceBus.Receive<DinnerIsReady>().From("dinner-is-ready", "kitchen"); // topic subscription
 });
 ```
+
+`WithHandler<THandler>()` registers that handler as transient for the selected message. Omit it for a handler already registered in DI or supplied by a saga mapping. More than one `WithHandler` is valid for an event. Handler services are shared by all transports in the application; the receive declaration does not filter execution by transport.
 
 - **Processing:** each queue or subscription gets a `ServiceBusProcessor`, started and stopped by a hosted service, with `MaxConcurrentMessages` as its `MaxConcurrentCalls`. Messages are received in peek-lock mode and settled by Route66.
 - **Concurrency and ordering:** above 1, a queue's handlers run concurrently and its messages are no longer handled in order. The setting applies to every queue and subscription in the same `UseAzureServiceBus` call, and to each instance of the application separately. Prefetch is left at the client's default.

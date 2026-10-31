@@ -19,6 +19,7 @@ public class Route66Builder
     private static readonly Type[] HandlerInterfaces = { typeof(ICommandHandler<>), typeof(IEventHandler<>), typeof(IQueryHandler<,>) };
 
     private readonly Route66RouteRegistry _routes;
+    private readonly List<Action> _handlerRegistrationSteps = new();
     private readonly List<Action> _configuredSteps = new();
     private readonly List<Action> _registrationChecks = new();
     private readonly List<Assembly> _messageTypeAssemblies = new();
@@ -88,6 +89,12 @@ public class Route66Builder
         _configuredSteps.Add(step);
     }
 
+    // Materialize fluent handler declarations before configured routes look up message types by name.
+    public void WhenRegisteringHandlers(Action step)
+    {
+        _handlerRegistrationSteps.Add(step);
+    }
+
     // Lets configured routes name the message types in these assemblies, such as a shared contracts assembly. Types with
     // registered handlers, and those in the entry assembly, can always be named.
     public void AddMessageTypesFrom(params Assembly[] assemblies)
@@ -121,6 +128,11 @@ public class Route66Builder
 
     internal void Finish()
     {
+        foreach (var step in _handlerRegistrationSteps)
+        {
+            step();
+        }
+
         // A step can add further steps and checks, such as the receive routes a configured transport registers.
         for (var index = 0; index < _configuredSteps.Count; index++)
         {
