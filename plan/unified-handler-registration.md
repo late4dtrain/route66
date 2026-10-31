@@ -23,7 +23,7 @@ The implemented version adds unified receive naming and explicit automatic trans
 
 | Area | Current behavior | Consequence |
 | --- | --- | --- |
-| In-process | `RegisterHandlersFor<T>()` and `RegisterHandlersFromAssembly(...)` select message types to route locally. Neither adds handler services. | The names suggest more DI registration than actually happens. Assembly scanning still requires separate DI registrations. |
+| In-process | `Receive<T>().FromLocal()` selects a local route and may declare handlers. | Explicit message routes make transport ownership clear in mixed setups. |
 | Azure Service Bus | `Receive<T>().From(queue)` or `.From(topic, subscription)` declares incoming messages and endpoints. | Handler services must already exist by the end of that `AddRoute66` call. |
 | RabbitMQ | `Receive<T>().From(queue).BoundTo(exchange, key)` declares an incoming route and optional topology. | It has the same separate handler-registration requirement. |
 | Sagas | `Add<TSaga, TState>()` registers the saga class; each `StartsWith`/`ContinuesWith` registers a command/event adapter as transient. | No separate `AddTransient` is needed for saga handlers. A route is still needed for each incoming message. |
@@ -51,19 +51,19 @@ services.AddRoute66(route66 =>
     {
         inProcess.Receive<OrderDinner>()
             .WithHandler<OrderDinnerHandler>()
-            .FromDependencyInjection();
+            .FromLocal();
 
         inProcess.Receive<GetDinner>()
             .WithHandler<GetDinnerHandler>()
-            .FromDependencyInjection();
+            .FromLocal();
 
         inProcess.Receive<DinnerReviewed>()
             .WithHandler<DinnerBoardProjection>()
             .WithHandler<ChefHandler>()
-            .FromDependencyInjection();
+            .FromLocal();
 
         // The saga mapping below provides this command's handler.
-        inProcess.Receive<CheckOnDinner>().FromDependencyInjection();
+        inProcess.Receive<CheckOnDinner>().FromLocal();
     });
 
     route66.UseSagas(sagas =>
@@ -104,9 +104,9 @@ rabbitMq.Receive<DinnerIsReady>()
 
 These are alternatives in their respective applications, not instructions to register two different command handlers in one container.
 
-`FromDependencyInjection()` is feasible as requested, with one naming caveat: DI supplies handlers, while queues and subscriptions supply incoming messages. All three transports use DI for execution. Document the method as selecting local dispatch through the container; do not add it to broker chains as though it were an alternative to choosing a queue.
+`FromLocal()` names the local source directly. Handlers are still resolved through DI, while broker receive chains choose a queue or subscription with `From(...)`.
 
-An in-process receive declaration must also establish the local send/publish/query route, preserving what `RegisterHandlersFor<T>()` does today. Broker receive declarations remain incoming-only; they do not create outgoing `Send`, `Publish`, or `Query` routes.
+An in-process receive declaration must also establish the local send/publish/query route. Broker receive declarations remain incoming-only; they do not create outgoing `Send`, `Publish`, or `Query` routes.
 
 ### Existing DI registrations remain supported
 
@@ -114,10 +114,10 @@ An in-process receive declaration must also establish the local send/publish/que
 services.AddScoped<ICommandHandler<OrderDinner>, OrderDinnerHandler>();
 
 services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
-    inProcess.Receive<OrderDinner>().FromDependencyInjection()));
+    inProcess.Receive<OrderDinner>().FromLocal()));
 ```
 
-Leaving out `WithHandler` means use the registered handler services, including saga adapters, factories, decorators, or custom lifetimes. The existing broker form `Receive<T>().From(...)` keeps that meaning. No assembly scan or implicit implementation choice occurs.
+Leaving out `WithHandler` means use the registered handler services, including saga adapters, factories, decorators, or custom lifetimes. The existing broker form `Receive<T>().From(...)` keeps that meaning. No handler implementations are inferred implicitly.
 
 ### Registration semantics
 
@@ -149,7 +149,7 @@ The requested DI behavior already exists:
 - `StartsWith<T>()` and `ContinuesWith<T>()` validate `ISagaHandler<TState, T>` and add transient `SagaCommandHandler` or `SagaEventHandler` adapters.
 - The adapters participate in normal dispatch and handler-count checks. Do not register the saga class as an ordinary `ICommandHandler<T>`/`IEventHandler<T>` or add a second adapter from `Receive`.
 
-The in-process demo previously used `RegisterHandlersFor<CheckOnDinner>()` because ordinary handler assembly scanning does not discover `ISagaHandler<,>` mappings. It now uses `Receive<CheckOnDinner>().FromDependencyInjection()`; the saga mapping continues to supply the adapter.
+The in-process demo declares the `CheckOnDinner` route with `Receive<CheckOnDinner>().FromLocal()`; the saga mapping supplies its handler adapter.
 
 Keep routing explicit in the first version. Saga mappings cannot infer a broker, namespace, queue, subscription, or binding, and the mixed demo deliberately receives different saga messages over different transports. Automatically routing every saga message in-process could also conflict with an existing outgoing broker route.
 
@@ -190,9 +190,9 @@ The common DI package should own contract selection, implementation validation, 
 
 ## Compatibility and migration
 
-- Add in-process `Receive<T>()` and a receive builder. Retain `RegisterHandlersFor<T>()` and `RegisterHandlersFromAssembly(...)` with their current behavior; deprecation can be decided later.
+- Add in-process `Receive<T>()` and a receive builder. Remove the legacy in-process registration APIs because the package is not published; explicit receives keep route ownership clear in mixed configurations.
 - Add `WithHandler<T>()` to the existing broker receive builders before `From(...)`. This avoids changing Service Bus's public `void From(...)` return types or RabbitMQ's existing queue builder and `BoundTo` chain.
-- Keep legacy assembly scanning route-only. Tests explicitly require a missing DI command handler to fail after scanning; silently turning that API into service discovery would change behavior. Automatic scanning, if desired later, needs an explicitly named API and assembly boundaries.
+- Use explicit receive declarations for local routes. Do not infer a transport from the handler's assembly: one handler class can process a broker-delivered event as well as a local message.
 - Keep appsettings schemas intact. Configuration currently names messages and endpoints, not implementation types. Configuration-only users can keep manual DI; this first version does not infer implementations from wire names or add CLR type names to JSON.
 - Preserve the Service Bus demo's appsettings branch when migrating its fluent branch. Move manual registrations into that branch or a shared explicit helper as appropriate; do not delete registrations that configuration-only startup still needs.
 - Migrate fluent demos to the new receive/handler declarations and remove their redundant handler `AddTransient` calls. Keep application dependency registrations. Update transport and saga guides to distinguish services from routes.
@@ -203,7 +203,6 @@ The common DI package should own contract selection, implementation validation, 
 Existing coverage to retain includes:
 
 - In-process command/query/event registration tests, including duplicate handler rejection, repeated local route declaration, scoped handlers, events with no handlers, and handlers added after `AddRoute66`.
-- `InProcessAssemblyScanTests`, especially the missing-DI-handler failure and leaving remote messages unrouted locally.
 - Service Bus and RabbitMQ registration, receive, query, and configuration tests.
 - Both `MixedTransportRoutingTests` suites: shared router behavior, independent routes, conflicting outgoing routes, and additive `AddRoute66` calls where currently covered.
 - Saga registration/configuration/runtime tests, including the existing ordinary-handler conflict and the fixture that deliberately registers saga mappings after in-process routes.
@@ -229,7 +228,7 @@ On 31 October 2026, the targeted existing suites passed: **113 passed, 0 failed,
 
 ```bash
 dotnet test src/Route66.sln --no-restore \
-  --filter 'FullyQualifiedName~RegistrationTests|FullyQualifiedName~ConfigurationTests|FullyQualifiedName~MixedTransportRoutingTests|FullyQualifiedName~InProcessAssemblyScanTests|FullyQualifiedName~ServiceBusReceiveTests|FullyQualifiedName~RabbitMqReceiveTests|FullyQualifiedName~ServiceBusQueryTests|FullyQualifiedName~Sagas.Tests.SagaTests' \
+  --filter 'FullyQualifiedName~RegistrationTests|FullyQualifiedName~ConfigurationTests|FullyQualifiedName~MixedTransportRoutingTests|FullyQualifiedName~ServiceBusReceiveTests|FullyQualifiedName~RabbitMqReceiveTests|FullyQualifiedName~ServiceBusQueryTests|FullyQualifiedName~Sagas.Tests.SagaTests' \
   --verbosity minimal -m:1 -nr:false
 ```
 
@@ -237,7 +236,7 @@ The initial sandboxed invocation was blocked by MSBuild's local interprocess soc
 
 ## Implementation
 
-The shared registration phase now runs before configured message name lookup and before the existing handler checks. In-process exposes `Receive<T>().FromDependencyInjection()`. All three transports accept `WithHandler<THandler>()` on receive declarations and register that implementation as transient when the receive source is completed. Existing DI registrations and saga adapters still work through the forms without `WithHandler`.
+The shared registration phase now runs before configured message name lookup and before the existing handler checks. In-process exposes `Receive<T>().FromLocal()`. All three transports accept `WithHandler<THandler>()` on receive declarations and register that implementation as transient when the receive source is completed. Existing DI registrations and saga adapters still work through the forms without `WithHandler`.
 
 The fluent demos and transport guides use the new API. The Service Bus appsettings demo keeps manual DI registration in its configuration branch because the JSON describes messages and endpoints without implementation types.
 

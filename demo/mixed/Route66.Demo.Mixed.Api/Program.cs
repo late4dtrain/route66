@@ -20,10 +20,10 @@ builder.Services.AddRoute66(route66 =>
 
     route66.UseInProcess(inProcess =>
     {
-        inProcess.Receive<TakeOrder>().WithHandler<TakeOrderHandler>().FromDependencyInjection();
-        inProcess.Receive<OrderTaken>().WithHandler<OrderBoardProjection>().FromDependencyInjection();
-        inProcess.Receive<TableServed>().WithHandler<OrderBoardProjection>().FromDependencyInjection();
-        inProcess.Receive<GetOrder>().WithHandler<GetOrderHandler>().FromDependencyInjection();
+        inProcess.Receive<TakeOrder>().WithHandler<TakeOrderHandler>().FromLocal();
+        inProcess.Receive<OrderTaken>().WithHandler<OrderBoardProjection>().FromLocal();
+        inProcess.Receive<TableServed>().WithHandler<OrderBoardProjection>().FromLocal();
+        inProcess.Receive<GetOrder>().WithHandler<GetOrderHandler>().FromLocal();
     });
 
     route66.UseAzureServiceBus(builder.Configuration.GetConnectionString("ServiceBus")

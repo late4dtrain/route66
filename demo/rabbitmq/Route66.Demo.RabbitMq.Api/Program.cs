@@ -31,7 +31,7 @@ builder.Services.AddRoute66(route66 =>
         }).EnsureCreated();
 
     route66.UseInProcess(inProcess =>
-        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection());
+        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal());
 });
 
 var app = builder.Build();

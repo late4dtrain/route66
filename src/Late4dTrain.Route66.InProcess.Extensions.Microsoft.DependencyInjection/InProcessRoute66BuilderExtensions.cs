@@ -36,7 +36,7 @@ public static class InProcessRoute66BuilderExtensions
         {
             foreach (var messageTypeName in section.GetEntries("MessageTypes"))
             {
-                inProcessOptions.RegisterHandlersFor(builder.GetMessageType(messageTypeName.Value ?? string.Empty, messageTypeName.Path));
+                inProcessOptions.AddLocalRoute(builder.GetMessageType(messageTypeName.Value ?? string.Empty, messageTypeName.Path));
             }
 
             AddRoutes(builder, inProcessOptions);

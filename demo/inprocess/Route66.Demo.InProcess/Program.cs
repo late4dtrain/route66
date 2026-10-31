@@ -19,20 +19,20 @@ builder.Services.AddRoute66(route66 =>
 
     route66.UseInProcess(inProcess =>
     {
-        inProcess.Receive<OrderDinner>().WithHandler<OrderDinnerHandler>().FromDependencyInjection();
-        inProcess.Receive<CookDinner>().WithHandler<CookDinnerHandler>().FromDependencyInjection();
-        inProcess.Receive<ServeDinner>().WithHandler<ServeDinnerHandler>().FromDependencyInjection();
-        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection();
-        inProcess.Receive<DinnerOrdered>().WithHandler<DinnerBoardProjection>().FromDependencyInjection();
-        inProcess.Receive<DinnerCooked>().WithHandler<DinnerBoardProjection>().FromDependencyInjection();
-        inProcess.Receive<DinnerServed>().WithHandler<DinnerBoardProjection>().FromDependencyInjection();
+        inProcess.Receive<OrderDinner>().WithHandler<OrderDinnerHandler>().FromLocal();
+        inProcess.Receive<CookDinner>().WithHandler<CookDinnerHandler>().FromLocal();
+        inProcess.Receive<ServeDinner>().WithHandler<ServeDinnerHandler>().FromLocal();
+        inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal();
+        inProcess.Receive<DinnerOrdered>().WithHandler<DinnerBoardProjection>().FromLocal();
+        inProcess.Receive<DinnerCooked>().WithHandler<DinnerBoardProjection>().FromLocal();
+        inProcess.Receive<DinnerServed>().WithHandler<DinnerBoardProjection>().FromLocal();
         inProcess.Receive<DinnerReviewed>()
             .WithHandler<DinnerBoardProjection>()
             .WithHandler<ChefHandler>()
-            .FromDependencyInjection();
+            .FromLocal();
 
         // The saga mapping below registers this command's handler.
-        inProcess.Receive<CheckOnDinner>().FromDependencyInjection();
+        inProcess.Receive<CheckOnDinner>().FromLocal();
     });
 
     route66.UseSagas(sagas =>

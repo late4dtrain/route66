@@ -295,11 +295,11 @@ public class SagaFixture
         {
             route66Options.UseInProcess(inProcess =>
             {
-                inProcess.RegisterHandlersFor<OrderPlaced>();
-                inProcess.RegisterHandlersFor<PaymentReceived>();
-                inProcess.RegisterHandlersFor<CancelOrder>();
-                inProcess.RegisterHandlersFor<OrderConfirmed>();
-                inProcess.RegisterHandlersFor<OrderCancelled>();
+                inProcess.Receive<OrderPlaced>().FromLocal();
+                inProcess.Receive<PaymentReceived>().FromLocal();
+                inProcess.Receive<CancelOrder>().FromLocal();
+                inProcess.Receive<OrderConfirmed>().FromLocal();
+                inProcess.Receive<OrderCancelled>().FromLocal();
             });
 
             route66Options.UseSagas(sagas =>

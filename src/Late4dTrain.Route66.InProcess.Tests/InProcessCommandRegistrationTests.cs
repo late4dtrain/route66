@@ -38,7 +38,7 @@ public class InProcessCommandRegistrationTests
 
     [Theory]
     [AutoData]
-    public void RegisterHandlersFor_WhenCalledTwiceForTheSameCommand_RoutesItOnce(InProcessCommandRegistrationFixture fixture)
+    public void Receive_WhenCalledTwiceForTheSameCommand_RoutesItOnce(InProcessCommandRegistrationFixture fixture)
     {
         this.Given(_ => fixture.GivenCreateDinnerIsRegisteredTwiceForInProcess())
             .When(_ => fixture.WhenSendingCreateDinnerCommand())
@@ -68,7 +68,7 @@ public class InProcessCommandRegistrationTests
 
     [Theory]
     [AutoData]
-    public void RegisterHandlersFor_WhenMultipleCommandHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessCommandRegistrationFixture fixture)
+    public void Receive_WhenMultipleCommandHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessCommandRegistrationFixture fixture)
     {
         this.Given(_ => fixture.GivenMultipleCreateDinnerHandlersAreRegisteredForInProcess())
             .When(_ => fixture.WhenConfiguringInProcessWithDuplicateCommandHandlers())

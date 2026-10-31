@@ -29,7 +29,7 @@ public static class Route66Setup
 
             // GetDinner is answered in-process, here, beside the commands and events going over Service Bus.
             route66.UseInProcess(inProcess =>
-                inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection());
+                inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal());
         });
     }
 
@@ -42,7 +42,7 @@ public static class Route66Setup
         {
             route66.UseAzureServiceBus();
             route66.UseInProcess(inProcess =>
-                inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection());
+                inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal());
         });
     }
 }

@@ -43,9 +43,9 @@ public class InProcessSchedulingFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<SendReminder>();
-                inProcessOptions.RegisterHandlersFor<BurnDinner>();
-                inProcessOptions.RegisterHandlersFor<DinnerIsReady>();
+                inProcessOptions.Receive<SendReminder>().FromLocal();
+                inProcessOptions.Receive<BurnDinner>().FromLocal();
+                inProcessOptions.Receive<DinnerIsReady>().FromLocal();
             });
         });
 
