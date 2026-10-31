@@ -35,7 +35,7 @@ public class MixedTransportRoutingFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CookDinner>();
+                inProcessOptions.Receive<CookDinner>().FromLocal();
             });
 
             route66Options.UseAzureServiceBus(ConnectionString, azureServiceBusOptions =>
@@ -59,7 +59,7 @@ public class MixedTransportRoutingFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<CookDinner>();
+                inProcessOptions.Receive<CookDinner>().FromLocal();
             });
         });
 
@@ -84,7 +84,7 @@ public class MixedTransportRoutingFixture
             {
                 route66Options.UseInProcess(inProcessOptions =>
                 {
-                    inProcessOptions.RegisterHandlersFor<CookDinner>();
+                    inProcessOptions.Receive<CookDinner>().FromLocal();
                 });
 
                 route66Options.UseAzureServiceBus(ConnectionString, azureServiceBusOptions =>

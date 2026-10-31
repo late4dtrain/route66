@@ -49,7 +49,7 @@ public sealed class Route66HandlerRegistration
         {
             if (!registration._completed && registration._handlers.Count > 0)
             {
-                throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().WithHandler(...) needs a source: call From(...) or FromDependencyInjection().");
+                throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().WithHandler(...) needs a source: call From(...) or FromLocal().");
             }
         }
 

@@ -28,7 +28,7 @@ public class InProcessQueryRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<GetDinner>();
+                inProcessOptions.Receive<GetDinner>().FromLocal();
             });
         });
 
@@ -45,7 +45,7 @@ public class InProcessQueryRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<GetDinner>();
+                inProcessOptions.Receive<GetDinner>().FromLocal();
             });
         });
 
@@ -62,7 +62,7 @@ public class InProcessQueryRegistrationFixture
         {
             route66Options.UseInProcess(inProcessOptions =>
             {
-                inProcessOptions.RegisterHandlersFor<FindDinner>();
+                inProcessOptions.Receive<FindDinner>().FromLocal();
             });
         });
 
@@ -81,7 +81,7 @@ public class InProcessQueryRegistrationFixture
             {
                 route66Options.UseInProcess(inProcessOptions =>
                 {
-                    inProcessOptions.RegisterHandlersFor<GetDinner>();
+                    inProcessOptions.Receive<GetDinner>().FromLocal();
                 });
             });
     }

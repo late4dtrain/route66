@@ -16,7 +16,7 @@ Each transport has its own guide, listing all of its options:
 
 | | |
 |---|---|
-| **Getting started** | [Packages](#packages) · [Installing](#installing) · [Message types](#message-types) · [Handlers](#handlers) · [Registration](#registration) · [Bulk registration via assembly scan](#bulk-registration-via-assembly-scan) |
+| **Getting started** | [Packages](#packages) · [Installing](#installing) · [Message types](#message-types) · [Handlers](#handlers) · [Registration](#registration) |
 | **Sending and receiving** | [Combining transports](#combining-transports) · [Scheduling](#scheduling) · [Receiving from brokers](#receiving-from-brokers) · [Queries over brokers](#queries-over-brokers) · [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
 | **Settings** | [Configuration: appsettings.json and environment variables](#configuration-appsettingsjson-and-environment-variables) |
 | **Operating it** | [Logging](#logging) · [Tracing and metrics](#tracing-and-metrics) · [Message format (CloudEvents)](#message-format-cloudevents) · [Routing constraints and error behaviour](#routing-constraints-and-error-behaviour) |
@@ -184,12 +184,12 @@ The fluent receive API keeps a message's route and handler registration together
 ```csharp
 services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
 {
-    inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromDependencyInjection();
-    inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromDependencyInjection();
+    inProcess.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().FromLocal();
+    inProcess.Receive<GetDinner>().WithHandler<GetDinnerHandler>().FromLocal();
     inProcess.Receive<DinnerCreated>()
         .WithHandler<DinnerCreatedAuditHandler>()
         .WithHandler<DinnerCreatedProjectionHandler>()
-        .FromDependencyInjection();
+        .FromLocal();
 }));
 ```
 
@@ -232,9 +232,9 @@ services.AddRoute66(options =>
 {
     options.UseInProcess(inProcess =>
     {
-        inProcess.RegisterHandlersFor<CreateDinner>();
-        inProcess.RegisterHandlersFor<GetDinner>();
-        inProcess.RegisterHandlersFor<DinnerCreated>();
+        inProcess.Receive<CreateDinner>().FromLocal();
+        inProcess.Receive<GetDinner>().FromLocal();
+        inProcess.Receive<DinnerCreated>().FromLocal();
     });
 });
 ```
@@ -274,25 +274,11 @@ The routers are safe to use from several threads at once, and can be injected in
 
 ---
 
-## Bulk registration via assembly scan
-
-To route every message handled in an assembly automatically:
-
-```csharp
-services.AddRoute66(options =>
-{
-    options.UseInProcess(inProcess =>
-    {
-        inProcess.RegisterHandlersFromAssembly(typeof(CreateDinnerHandler).Assembly);
-    });
-});
-```
-
-`RegisterHandlersFromAssembly` scans for concrete classes that implement `ICommandHandler<>`, `IQueryHandler<,>` or `IEventHandler<>`, and registers an in-process route for each message type they handle. Message types with no handler in the assembly, such as commands handled by another service over a broker, are left unrouted so another transport can route them. The handlers still need to be registered in the container, as described above.
-
 ---
 
 ## Combining transports
+
+Declare local receives individually with `Receive<T>().FromLocal()`. This keeps messages intended for a broker out of the in-process route set in mixed setups.
 
 Every transport adds its routes to one shared `Route66Router`, so transports can be mixed freely. `ICommandRouter`, `IEventRouter`, `IQueryRouter` and `IRoute66Router` all resolve to that router, which dispatches each message type to the transport it was routed to:
 
@@ -301,7 +287,7 @@ services.AddRoute66(options =>
 {
     options.UseInProcess(inProcess =>
     {
-        inProcess.RegisterHandlersFor<CreateDinner>();
+        inProcess.Receive<CreateDinner>().FromLocal();
     });
 
     options.UseAzureServiceBus(connectionString, serviceBus =>
@@ -424,7 +410,7 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 | Section | Settings | Same as in code |
 |---|---|---|
 | `Route66` | `Source`, `MessageTypePrefix`, `RememberHandledMessagesFor` (a `TimeSpan`, such as `01:00:00`), `MessageTypeAssemblies` | `Source`, `MessageTypePrefix`, `RememberHandledMessages(…)`, `AddMessageTypesFrom(…)` |
-| `Route66:InProcess` | `MessageTypes`: names | `RegisterHandlersFor<T>()` |
+| `Route66:InProcess` | `MessageTypes`: names | `Receive<T>().FromLocal()` |
 | `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` (not for a query) | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
 | `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, and a section for the store: `SqlServer`, `PostgreSql`, `MongoDb` or `AzureTables` | [Sagas guide](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
@@ -1091,8 +1077,8 @@ services.AddTransient<ICommandHandler<OrderDinner>, OrderDinnerHandler>();
 services.AddTransient<ICommandHandler<CookDinner>, CookDinnerHandler>();
 services.AddRoute66(route66 => route66.UseInProcess(inProcess =>
 {
-    inProcess.RegisterHandlersFor<OrderDinner>();
-    inProcess.RegisterHandlersFor<CookDinner>();
+    inProcess.Receive<OrderDinner>().FromLocal();
+    inProcess.Receive<CookDinner>().FromLocal();
 }));
 
 await using var provider = services.BuildServiceProvider();
@@ -1112,7 +1098,7 @@ using (MessageScope.BeginConversation("table-12"))
 ```csharp
 services.AddRoute66(route66 =>
 {
-    route66.UseInProcess(inProcess => inProcess.RegisterHandlersFor<DinnerOrdered>());
+    route66.UseInProcess(inProcess => inProcess.Receive<DinnerOrdered>().FromLocal());
     route66.UseSagas(sagas =>
     {
         sagas.UseInMemoryStore();
@@ -1275,7 +1261,7 @@ Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
 
 Late4dTrain.Route66.InProcess.Extensions.Microsoft.DependencyInjection/
   InProcessRoute66BuilderExtensions.cs    UseInProcess
-  Route66InProcessOptions.cs              RegisterHandlersFor, RegisterHandlersFromAssembly
+  Route66InProcessOptions.cs             Receive
 
 Late4dTrain.Route66.Core.Tests/
   MessageContextTests.cs
@@ -1288,14 +1274,12 @@ Late4dTrain.Route66.Core.Tests/
   Fixtures/
 
 Late4dTrain.Route66.InProcess.Tests/
-  InProcessAssemblyScanTests.cs
   InProcessCommandRegistrationTests.cs
   InProcessEventRegistrationTests.cs
   InProcessMessageContextTests.cs
   InProcessQueryRegistrationTests.cs
   InProcessSchedulingTests.cs
   Fixtures/
-    InProcessAssemblyScanFixture.cs
     InProcessCommandRegistrationFixture.cs
     InProcessEventRegistrationFixture.cs
     InProcessMessageContextFixture.cs
@@ -1319,8 +1303,6 @@ Late4dTrain.Route66.Sagas.{SqlServer,PostgreSql,MongoDb,AzureTableStorage}/
   *SagaStoreOptions.cs               Connection string and table or collection names
   *SagaStoreExtensions.cs            Use…Store on Route66SagaOptions
 
-Late4dTrain.Route66.InProcess.Tests.Scanning/
-  ScanTargets.cs              Messages and handlers in their own assembly for the assembly-scan tests
 ```
 
 Outside `src`:

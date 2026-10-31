@@ -27,9 +27,9 @@ public class InProcessTelemetryFixture
         services.AddTransient<ICommandHandler<BurnDinner>, BurnDinnerHandler>();
         services.AddRoute66(route66Options => route66Options.UseInProcess(inProcessOptions =>
         {
-            inProcessOptions.RegisterHandlersFor<MakeDinner>();
-            inProcessOptions.RegisterHandlersFor<DinnerIsReady>();
-            inProcessOptions.RegisterHandlersFor<BurnDinner>();
+            inProcessOptions.Receive<MakeDinner>().FromLocal();
+            inProcessOptions.Receive<DinnerIsReady>().FromLocal();
+            inProcessOptions.Receive<BurnDinner>().FromLocal();
         }));
         _serviceProvider = services.BuildServiceProvider();
         _handlerDurations = new MetricCollector<double>(

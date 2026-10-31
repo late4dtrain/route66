@@ -53,7 +53,7 @@ public class RabbitMqRegistrationFixture
         _services.AddRoute66(route66Options =>
         {
             route66Options.MessageTypePrefix = "com.late4dtrain";
-            route66Options.UseInProcess(inProcessOptions => inProcessOptions.RegisterHandlersFor<Orders.Created>());
+            route66Options.UseInProcess(inProcessOptions => inProcessOptions.Receive<Orders.Created>().FromLocal());
             route66Options.UseRabbitMq(ConnectionString, rabbitMqOptions =>
             {
                 rabbitMqOptions.Publish<Invoices.Created>().To("invoice-events");

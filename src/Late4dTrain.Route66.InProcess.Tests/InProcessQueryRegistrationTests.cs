@@ -38,7 +38,7 @@ public class InProcessQueryRegistrationTests
 
     [Theory]
     [AutoData]
-    public void RegisterHandlersFor_WhenMultipleQueryHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessQueryRegistrationFixture fixture)
+    public void Receive_WhenMultipleQueryHandlersAreRegistered_ThrowsExactlyOneRequired(InProcessQueryRegistrationFixture fixture)
     {
         this.Given(_ => fixture.GivenMultipleGetDinnerHandlersAreRegisteredForInProcess())
             .When(_ => fixture.WhenConfiguringInProcessWithDuplicateQueryHandlers())

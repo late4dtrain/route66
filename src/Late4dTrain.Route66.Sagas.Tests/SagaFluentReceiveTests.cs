@@ -14,7 +14,7 @@ public class SagaFluentReceiveTests
         services.AddRoute66(route66 =>
         {
             route66.UseInProcess(inProcess =>
-                inProcess.Receive<SagaRegistrationFixture.SeatGuest>().FromDependencyInjection());
+                inProcess.Receive<SagaRegistrationFixture.SeatGuest>().FromLocal());
             route66.UseSagas(sagas =>
             {
                 sagas.UseInMemoryStore();
@@ -35,7 +35,7 @@ public class SagaFluentReceiveTests
         {
             route66.UseInProcess(inProcess => inProcess.Receive<SagaRegistrationFixture.SeatGuest>()
                 .WithHandler<SagaRegistrationFixture.SeatGuestHandler>()
-                .FromDependencyInjection());
+                .FromLocal());
             route66.UseSagas(sagas =>
             {
                 sagas.UseInMemoryStore();

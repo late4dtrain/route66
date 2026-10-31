@@ -31,8 +31,8 @@ public class InProcessLoggingFixture
         services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
         services.AddRoute66(route66Options => route66Options.UseInProcess(inProcessOptions =>
         {
-            inProcessOptions.RegisterHandlersFor<MakeDinner>();
-            inProcessOptions.RegisterHandlersFor<DinnerIsReady>();
+            inProcessOptions.Receive<MakeDinner>().FromLocal();
+            inProcessOptions.Receive<DinnerIsReady>().FromLocal();
         }));
 
         _serviceProvider = services.BuildServiceProvider();
