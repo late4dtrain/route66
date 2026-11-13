@@ -1,0 +1,43 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "plan",
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp/oauth"
+      }
+    }
+  },
+  "plugins": ["open-codebase-index"],
+  "watcher": {
+    "ignore": [".opencode/index/**", ".codebase-index/**"]
+  },
+  "references": {
+    "dotnet-runtime": {
+      "repository": "dotnet/runtime",
+      "description": "Source for .NET runtime APIs and Microsoft.Extensions.DependencyInjection; check the relevant release for the project's package version."
+    },
+    "dotnet-docs": {
+      "repository": "dotnet/docs",
+      "description": "Official .NET and C# documentation, including dependency injection and testing guidance."
+    },
+    "azure-sdk-for-net": {
+      "repository": "Azure/azure-sdk-for-net",
+      "description": "Azure.Messaging.ServiceBus .NET SDK source, samples, and documentation; check the project's package version."
+    },
+    "xunit": {
+      "repository": "xunit/xunit",
+      "description": "xUnit source and examples; the test project currently uses xUnit 2."
+    }
+  },
+  "agents": {
+    "plan": {
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": ".agents/plans/feat/*.md", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "ask" }
+      ]
+    }
+  }
+}
