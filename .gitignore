@@ -18,3 +18,7 @@ crash.*.log
 
 # Packages from dotnet pack and the release script's dry runs.
 artifacts/
+
+# Local codebase index data
+.opencode/index/
+.codebase-index/
