@@ -15,7 +15,7 @@ public interface ISagaStateStore
     // Null when no saga with that name and key is stored.
     Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default);
 
-    // Returns the version the saga now has.
+    // Start a fresh version even when a deleted saga had the same name and key. Its old versions must no longer match.
     Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default);
 
     // Returns the version the saga now has.

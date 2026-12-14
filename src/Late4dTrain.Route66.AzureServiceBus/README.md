@@ -166,6 +166,8 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 });
 ```
 
+Group all message types received from one queue or topic subscription in the same `UseAzureServiceBus` call. Registering that receiver again in the same namespace throws during registration, even across `AddRoute66` calls. Otherwise competing processors could reject each other's messages.
+
 The kitchen publishes `DinnerIsReady` to the `dinner-is-ready` topic. Give each independent subscriber its own subscription so each receives every event:
 
 ```csharp

@@ -7,7 +7,9 @@ public sealed class InMemoryLarderDataStore : ILarderDataStore
 {
     private readonly Dictionary<string, int> _portionsLeft = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Risotto"] = 10, ["Lasagne"] = 8, ["Ramen"] = 12
+        ["Risotto"] = 10,
+        ["Lasagne"] = 8,
+        ["Ramen"] = 12
     };
 
     public void Use(string dish)

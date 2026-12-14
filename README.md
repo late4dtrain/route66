@@ -616,8 +616,8 @@ services.AddRoute66(options =>
 ```
 
 **How it works:**
-- **Remembering:** after a received message's handlers have all succeeded, its ID is remembered in the registered `IDistributedCache` for the given time.
-- **Skipping:** a delivery of a remembered ID is settled as handled without running the handlers. It's logged (event 1003) and counted in `route66.skipped_messages`.
+- After all handlers succeed, Route66 remembers the producer's CloudEvents `source` and `id` together in the registered `IDistributedCache` for the given time. Different producers can reuse the same ID. Messages without a source share the empty source.
+- A redelivery of the same pair is settled as handled without running the handlers. It's logged (event 1003) and counted in `route66.skipped_messages`. Handlers and logs still see the original message ID.
 - **Failed handlers:** a message whose handler failed isn't remembered, so its redelivery runs the handlers again.
 
 **Which cache:**
@@ -627,6 +627,8 @@ services.AddRoute66(options =>
 - **Missing cache:** without an `IDistributedCache` registered, the first thing to resolve the store fails with a message saying so. That's a broker receive loop, so it happens when the host starts, not during `AddRoute66`. An application that calls `RememberHandledMessages` but receives from no broker never resolves it, and so never fails.
 
 **How long:** longer than the broker would take to deliver a message again. One hour comfortably covers the usual cases.
+
+**Upgrading from ID-only duplicate detection.** The new cache keys use a separate namespace. Older entries lack the producer's source, so Route66 ignores them and lets them expire. A message first processed before the upgrade can run again if redelivered during the transition. Custom `IHandledMessageStore` implementations now receive an opaque 64-character key derived from both fields in the existing `messageId` parameter.
 
 **If the cache can't be reached:** messages are still handled, as they would be without it, and a warning is logged (events 1004 and 1005). A cache outage never stops messages being processed.
 

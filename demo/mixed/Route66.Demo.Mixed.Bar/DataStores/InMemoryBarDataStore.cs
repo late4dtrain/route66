@@ -7,7 +7,9 @@ public sealed class InMemoryBarDataStore : IBarDataStore
 {
     private readonly Dictionary<string, int> _poured = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Negroni"] = 0, ["Spritz"] = 0, ["Lemonade"] = 0
+        ["Negroni"] = 0,
+        ["Spritz"] = 0,
+        ["Lemonade"] = 0
     };
 
     public void Poured(string drink)

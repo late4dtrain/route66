@@ -17,6 +17,17 @@ public class RabbitMqReceiveTests
     }
 
     [Theory]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    public async Task Receive_WhenTheHandlerThrows_RejectsAndRequeuesOnlyRetryableFailures(
+        bool permanent, bool requeue, RabbitMqReceiveFixture fixture)
+    {
+        fixture.GivenAMessageSentFromInsideAnotherHandler();
+        await fixture.WhenDeliveringItToAFailingHandler(permanent);
+        fixture.ThenTheDeliveryShouldBeRejected(requeue);
+    }
+
+    [Theory]
     [AutoData]
     public void Receive_WhenRoutesAreConfigured_RegistersAReceiveLoopPerQueueAndOneHostedService(RabbitMqReceiveFixture fixture)
     {

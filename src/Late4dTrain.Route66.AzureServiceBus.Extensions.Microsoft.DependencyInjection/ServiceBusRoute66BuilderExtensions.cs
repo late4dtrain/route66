@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using Azure.Messaging.ServiceBus;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus;
 using Late4dTrain.Route66.Diagnostics;
@@ -233,6 +235,46 @@ public static class ServiceBusRoute66BuilderExtensions
         }
     }
 
+    // Shared across AddRoute66 calls. Competing processors with different type lists would reject each other's messages.
+    private sealed class ReceiveEntities : HashSet<((string Host, int Port) Endpoint, string QueueOrTopic, string? Subscription)>
+    {
+    }
+
+    private static (string Host, int Port)? GetReceiveEndpoint(string connectionString)
+    {
+        Uri? endpoint;
+        try
+        {
+            endpoint = ServiceBusConnectionStringProperties.Parse(connectionString).Endpoint;
+        }
+        catch (Exception exception) when (exception is FormatException or ArgumentException)
+        {
+            // As before, an invalid connection string fails when the client is resolved.
+            return null;
+        }
+
+        if (endpoint is null)
+        {
+            return null;
+        }
+
+        // The SDK uses the namespace host over AMQPS. Only its emulator honors a custom port.
+        // ServiceBusConnectionStringProperties does not expose the emulator flag publicly.
+        var emulator = false;
+        foreach (var setting in connectionString.Split(';'))
+        {
+            var separator = setting.IndexOf('=');
+            if (separator > 0 && setting.Substring(0, separator).Trim().Equals("UseDevelopmentEmulator", StringComparison.OrdinalIgnoreCase)
+                && bool.TryParse(setting.Substring(separator + 1), out var enabled))
+            {
+                emulator = enabled;
+            }
+        }
+
+        var port = emulator ? (endpoint.Port < 0 ? 5672 : endpoint.Port) : 5671;
+        return (endpoint.IdnHost.ToUpperInvariant(), port);
+    }
+
     // One receive loop per queue or subscription, started and stopped with the host.
     private static void AddReceiveLoops(Route66Builder builder, Route66AzureServiceBusOptions options)
     {
@@ -254,14 +296,34 @@ public static class ServiceBusRoute66BuilderExtensions
             }
         }
 
+        var registered = builder.Services.FirstOrDefault(service => service.ServiceType == typeof(ReceiveEntities))?.ImplementationInstance as ReceiveEntities;
+        if (registered is null)
+        {
+            registered = new ReceiveEntities();
+            builder.Services.AddSingleton(registered);
+        }
+
+        var endpoint = GetReceiveEndpoint(options.ConnectionString);
         var serializer = options.Serializer;
         var maxConcurrentMessages = options.MaxConcurrentMessages;
-        foreach (var entity in options.ReceiveRoutes.GroupBy(route => (route.QueueOrTopicName, route.SubscriptionName)))
+        // Service Bus entity names are case-insensitive. Keep the original spelling for the SDK and diagnostics.
+        foreach (var entity in options.ReceiveRoutes.GroupBy(route =>
+                     (QueueOrTopic: route.QueueOrTopicName.ToUpperInvariant(), Subscription: route.SubscriptionName?.ToUpperInvariant())))
         {
+            var first = entity.First();
+            if (endpoint is { } address && !registered.Add((address, entity.Key.QueueOrTopic, entity.Key.Subscription)))
+            {
+                var source = first.SubscriptionName is null
+                    ? $"queue '{first.QueueOrTopicName}'"
+                    : $"subscription '{first.SubscriptionName}' on topic '{first.QueueOrTopicName}'";
+                throw new InvalidOperationException(
+                    $"Service Bus {source} already has a receiver in this namespace. Configure all its receive routes in one UseAzureServiceBus call.");
+            }
+
             var messageTypes = entity.Select(route => route.MessageType).Distinct().ToList();
             builder.Services.AddSingleton(serviceProvider => new ServiceBusReceiveLoop(
                 serviceProvider.GetRequiredService<ServiceBusClientCache>()
-                    .CreateProcessor(options.ConnectionString, entity.Key.QueueOrTopicName, entity.Key.SubscriptionName, maxConcurrentMessages),
+                    .CreateProcessor(options.ConnectionString, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages),
                 new ReceivedMessageProcessor(
                     serviceProvider.GetMessageTypesByName(messageTypes),
                     serializer,

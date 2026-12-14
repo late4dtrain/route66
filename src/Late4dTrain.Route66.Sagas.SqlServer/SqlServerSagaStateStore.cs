@@ -87,10 +87,12 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"INSERT INTO {_table} ([SagaName], [SagaKey], [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt]) VALUES (@SagaName, @SagaKey, @State, @UnsentMessages, @HandledMessageIds, 1, SYSUTCDATETIME(), SYSUTCDATETIME())",
+            $"INSERT INTO {_table} ([SagaName], [SagaKey], [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt]) VALUES (@SagaName, @SagaKey, @State, @UnsentMessages, @HandledMessageIds, @Version, SYSUTCDATETIME(), SYSUTCDATETIME())",
             sagaName,
             sagaKey);
         AddRecord(command, record);
+        var initialVersion = SagaVersion.NewCounter();
+        command.Parameters.Add("@Version", SqlDbType.BigInt).Value = initialVersion;
 
         try
         {
@@ -101,7 +103,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
             throw new SagaConflictException(sagaName, sagaKey);
         }
 
-        return VersionText(1);
+        return VersionText(initialVersion);
     }
 
     public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)

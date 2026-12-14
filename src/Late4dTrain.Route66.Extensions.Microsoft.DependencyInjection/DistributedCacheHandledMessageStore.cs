@@ -19,7 +19,8 @@ internal sealed class DistributedCacheHandledMessageStore : IHandledMessageStore
     public DistributedCacheHandledMessageStore(IDistributedCache cache, string applicationSource, TimeSpan window)
     {
         _cache = cache;
-        _keyPrefix = $"route66:handled:{applicationSource}:";
+        // Old entries only identified a message by ID and cannot safely identify its producer.
+        _keyPrefix = $"route66:handled-v2:{applicationSource}:";
         _entryOptions = new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = window };
     }
 

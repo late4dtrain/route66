@@ -47,13 +47,13 @@ public static class AmqpCloudEventReader
 
         rejectionReason = null;
 
+        // A message without a correlation id starts its own conversation, as one sent outside a handler would.
         return new MessageEnvelope(
             id!,
             Read(CloudEventAttributes.Source) ?? string.Empty,
             type!,
             ReadTime(readProperty(CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time) ?? readProperty(ColonPrefix + CloudEventAttributes.Time)),
             contentType ?? string.Empty,
-            // A message without a correlation id starts its own conversation, as one sent outside a handler would.
             Read(CloudEventAttributes.CorrelationId) ?? id!,
             Read(CloudEventAttributes.CausationId),
             data,

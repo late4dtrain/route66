@@ -58,6 +58,98 @@ public class ServiceBusFluentReceiveTests
         Assert.Contains("Multiple command handlers", exception.Message);
     }
 
+    [Fact]
+    public void Receive_SplittingAQueueAcrossAddRoute66CallsFailsAtRegistration()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseAzureServiceBus(ConnectionString, bus =>
+            bus.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders")));
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+            route66.UseAzureServiceBus(ConnectionString, bus => bus.Receive<OrderPlaced>().From("ORDERS"))));
+
+        Assert.Contains("ORDERS", exception.Message);
+        Assert.Contains("one UseAzureServiceBus call", exception.Message);
+        Assert.DoesNotContain(ConnectionString, exception.Message);
+    }
+
+    [Fact]
+    public void Receive_ChangingConnectionParametersDoesNotCreateAnotherQueue()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseAzureServiceBus(ConnectionString, bus =>
+            bus.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders")));
+        var sameNamespace = ConnectionString.TrimEnd(';') + ";EntityPath=orders";
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+            route66.UseAzureServiceBus(sameNamespace, bus => bus.Receive<OrderPlaced>().From("orders"))));
+
+        Assert.Contains("one UseAzureServiceBus call", exception.Message);
+        Assert.DoesNotContain(ConnectionString, exception.Message);
+    }
+
+    [Fact]
+    public void Receive_UsesTheEffectivePortForEmulatorEndpoints()
+    {
+        var services = new ServiceCollection();
+        var emulator = ConnectionString.TrimEnd(';') + ";UseDevelopmentEmulator=true";
+        services.AddRoute66(route66 =>
+        {
+            route66.UseAzureServiceBus(emulator, bus => bus.Receive<OrderPlaced>().From("orders"));
+            route66.UseAzureServiceBus(emulator.Replace(".net/", ".net:5673/"), bus => bus.Receive<OrderPlaced>().From("orders"));
+        });
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+            route66.UseAzureServiceBus(emulator.Replace(".net/", ".net:5672/"), bus => bus.Receive<OrderCancelled>().From("orders"))));
+
+        Assert.Contains("one UseAzureServiceBus call", exception.Message);
+    }
+
+    [Fact]
+    public void Receive_InvalidConnectionIsStillValidatedWhenResolvingTheLoop()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseAzureServiceBus("placeholder", bus =>
+            bus.Receive<OrderPlaced>().From("orders")));
+
+        using var provider = services.BuildServiceProvider();
+        Assert.Throws<FormatException>(() => provider.GetRequiredService<ServiceBusReceiveLoop>());
+    }
+
+    [Fact]
+    public void Receive_SplittingASubscriptionAcrossCallsFailsAtRegistration()
+    {
+        var services = new ServiceCollection();
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+        {
+            route66.UseAzureServiceBus(ConnectionString, bus => bus.Receive<OrderPlaced>().From("events", "kitchen"));
+            route66.UseAzureServiceBus(ConnectionString, bus => bus.Receive<OrderCancelled>().From("events", "kitchen"));
+        }));
+
+        Assert.Contains("events", exception.Message);
+        Assert.Contains("kitchen", exception.Message);
+        Assert.DoesNotContain(ConnectionString, exception.Message);
+    }
+
+    [Fact]
+    public void Receive_GroupsTypesWithinOneCallAndKeepsSubscriptionsAndNamespacesSeparate()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 =>
+        {
+            route66.UseAzureServiceBus(ConnectionString, bus =>
+            {
+                bus.Receive<OrderPlaced>().From("events", "kitchen");
+                bus.Receive<OrderCancelled>().From("events", "KITCHEN");
+            });
+            route66.UseAzureServiceBus(ConnectionString, bus => bus.Receive<OrderPlaced>().From("events", "billing"));
+            route66.UseAzureServiceBus(ConnectionString.Replace("route66-tests.", "other-tests."), bus =>
+                bus.Receive<OrderPlaced>().From("events", "kitchen"));
+        });
+
+        Assert.Equal(3, services.Count(descriptor => descriptor.ServiceType == typeof(ServiceBusReceiveLoop)));
+    }
+
     private static void AssertRegistration<TService, TImplementation>(IServiceCollection services)
     {
         var registration = Assert.Single(services, descriptor => descriptor.ServiceType == typeof(TService));
@@ -68,6 +160,7 @@ public class ServiceBusFluentReceiveTests
     public sealed record PlaceOrder : ICommand;
     public sealed record FindOrder : IQuery<int>;
     public sealed record OrderPlaced : IEvent;
+    public sealed record OrderCancelled : IEvent;
 
     public sealed class PlaceOrderHandler : ICommandHandler<PlaceOrder>
     {
