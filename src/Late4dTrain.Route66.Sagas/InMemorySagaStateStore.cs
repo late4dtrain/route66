@@ -12,6 +12,8 @@ namespace Late4dTrain.Route66.Sagas;
 public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
+    // Allocate under the dictionary lock, across keys, so deleting a saga never resets its version.
+    private long _lastVersion;
 
     // There is nothing to create in memory.
     public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
@@ -38,8 +40,9 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
                 throw new SagaConflictException(sagaName, sagaKey);
             }
 
-            _sagas[(sagaName, sagaKey)] = (record, 1, DateTimeOffset.UtcNow);
-            return Task.FromResult(VersionText(1));
+            var version = checked(++_lastVersion);
+            _sagas[(sagaName, sagaKey)] = (record, version, DateTimeOffset.UtcNow);
+            return Task.FromResult(VersionText(version));
         }
     }
 
@@ -47,7 +50,8 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
     {
         lock (_sagas)
         {
-            var newVersion = StoredVersion(sagaName, sagaKey, version) + 1;
+            EnsureVersion(sagaName, sagaKey, version);
+            var newVersion = checked(++_lastVersion);
             _sagas[(sagaName, sagaKey)] = (record, newVersion, DateTimeOffset.UtcNow);
             return Task.FromResult(VersionText(newVersion));
         }
@@ -57,7 +61,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
     {
         lock (_sagas)
         {
-            StoredVersion(sagaName, sagaKey, version);
+            EnsureVersion(sagaName, sagaKey, version);
             _sagas.Remove((sagaName, sagaKey));
         }
 
@@ -80,14 +84,12 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
     }
 
     // Throws unless the saga is stored at exactly that version. Called inside the lock.
-    private long StoredVersion(string sagaName, string sagaKey, string version)
+    private void EnsureVersion(string sagaName, string sagaKey, string version)
     {
         if (!_sagas.TryGetValue((sagaName, sagaKey), out var saga) || VersionText(saga.Version) != version)
         {
             throw new SagaConflictException(sagaName, sagaKey);
         }
-
-        return saga.Version;
     }
 
     private static string VersionText(long version)

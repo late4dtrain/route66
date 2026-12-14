@@ -8,6 +8,8 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
+using Late4dTrain.Route66.Serialization.SystemTextJson;
 using System.Diagnostics.Metrics;
 using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -90,6 +92,19 @@ public class SagaFixture
         var delivery = new MessageMetadata("order-placed-delivery", "conversation", null);
         HandlerRunner.RunEventHandlersAsync(new OrderPlaced(_orderId, 42m), delivery).GetAwaiter().GetResult();
         HandlerRunner.RunEventHandlersAsync(new OrderPlaced(_orderId, 42m), delivery).GetAwaiter().GetResult();
+    }
+
+    public async Task WhenTwoProducersEachDeliverTheSameIdTwice()
+    {
+        var processor = new ReceivedMessageProcessor(
+            new Dictionary<string, Type> { ["order.placed"] = typeof(OrderPlaced) },
+            new SystemTextJsonMessageSerializer(), HandlerRunner);
+        foreach (var source in new[] { "urn:shop:a", "urn:shop:b", "urn:shop:a", "urn:shop:b" })
+        {
+            var envelope = new MessageEnvelope("42", source, "order.placed", DateTimeOffset.UtcNow,
+                "application/json", "conversation", null, JsonSerializer.SerializeToUtf8Bytes(new OrderPlaced(_orderId, 42m)));
+            (await processor.ProcessAsync(envelope)).IsHandled.Should().BeTrue();
+        }
     }
 
     public void AndCancelOrderIsDeliveredTwice()

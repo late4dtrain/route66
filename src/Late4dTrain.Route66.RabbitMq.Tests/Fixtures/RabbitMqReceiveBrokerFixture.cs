@@ -15,6 +15,7 @@ namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
 public class RabbitMqReceiveBrokerFixture
 {
+    private const int DeliveryLimit = 2;
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(15);
 
     private readonly string _connectionString =
@@ -69,6 +70,7 @@ public class RabbitMqReceiveBrokerFixture
         DeclareQueue(_deadLetterQueueName);
         DeclareQueue(_queueName, new Dictionary<string, object?>
         {
+            ["x-delivery-limit"] = DeliveryLimit,
             ["x-dead-letter-exchange"] = string.Empty,
             ["x-dead-letter-routing-key"] = _deadLetterQueueName
         });
@@ -77,6 +79,13 @@ public class RabbitMqReceiveBrokerFixture
             rabbitMq.Send<MakeDinner>().To(_queueName);
             rabbitMq.Receive<MakeDinner>().From(_queueName);
         });
+    }
+
+    public void GivenAFailingHandlerAndAQuorumQueueWithASmallDeliveryLimit()
+    {
+        // Bound the number of failures even if a regression causes the broker to retry indefinitely.
+        _handled.FailuresToGo = DeliveryLimit + 1;
+        GivenAMakeDinnerQueueWithDeadLetterRouting();
     }
 
     public void GivenAQueueWithADeadLetterQueueThatOnlyMakeDinnerIsReceivedFrom()
@@ -168,37 +177,44 @@ public class RabbitMqReceiveBrokerFixture
 
     public void ThenItShouldEndUpInTheDeadLetterQueueUnhandled()
     {
-        BasicGetResult? deadLettered = null;
-        var waited = Stopwatch.StartNew();
-        while (deadLettered is null && waited.Elapsed < WaitLimit)
-        {
-            Thread.Sleep(50);
-            deadLettered = _testChannel!.BasicGetAsync(_deadLetterQueueName, autoAck: true).GetAwaiter().GetResult();
-        }
-
-        StopApplication();
-        CloseTestChannel();
-
-        deadLettered.Should().NotBeNull();
-        deadLettered!.BasicProperties.MessageId.Should().Be("unknown-message");
+        WaitForDeadLetter().BasicProperties.MessageId.Should().Be("unknown-message");
         _handled.Attempts.Should().Be(0);
     }
 
     public void ThenItShouldEndUpInTheDeadLetterQueueAfterOneDelivery()
     {
+        WaitForDeadLetter();
+        _handled.Attempts.Should().Be(1);
+    }
+
+    public void ThenItShouldBeDeadLetteredAfterTheAllowedRetries()
+    {
+        WaitForDeadLetter();
+        _handled.Attempts.Should().Be(DeliveryLimit + 1);
+        _handled.Commands.Should().BeEmpty();
+    }
+
+    private BasicGetResult WaitForDeadLetter()
+    {
         BasicGetResult? deadLettered = null;
-        var waited = Stopwatch.StartNew();
-        while (deadLettered is null && waited.Elapsed < WaitLimit)
+        using var timeout = new CancellationTokenSource(WaitLimit);
+        try
         {
-            Thread.Sleep(50);
-            deadLettered = _testChannel!.BasicGetAsync(_deadLetterQueueName, autoAck: true).GetAwaiter().GetResult();
+            while (deadLettered is null && _handled.Commands.IsEmpty && !timeout.IsCancellationRequested)
+            {
+                Thread.Sleep(50);
+                deadLettered = _testChannel!.BasicGetAsync(_deadLetterQueueName, autoAck: true, cancellationToken: timeout.Token)
+                    .GetAwaiter().GetResult();
+            }
+        }
+        finally
+        {
+            StopApplication();
+            CloseTestChannel();
         }
 
-        StopApplication();
-        CloseTestChannel();
-
         deadLettered.Should().NotBeNull();
-        _handled.Attempts.Should().Be(1);
+        return deadLettered!;
     }
 
     private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();

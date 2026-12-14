@@ -62,6 +62,21 @@ public class HandledMessageFixture
         Deliver(_applications[1]);
     }
 
+    public void WhenBothOrdersAreDeliveredTwice(string firstSource, string firstId, string secondSource, string secondId)
+    {
+        Deliver(_applications[0], firstSource, firstId);
+        Deliver(_applications[0], secondSource, secondId);
+        Deliver(_applications[0], firstSource, firstId);
+        Deliver(_applications[0], secondSource, secondId);
+    }
+
+    public void ThenEachOrderShouldHaveBeenHandledOnce(string firstId, string secondId)
+    {
+        _handled.MessageIds.Should().Equal(firstId, secondId);
+        _results.Should().HaveCount(4).And.AllSatisfy(result => result.IsHandled.Should().BeTrue());
+        _cache.Entries.Should().HaveCount(2);
+    }
+
     public void WhenRememberHandledMessagesIsGivenAWindowOf(TimeSpan window)
     {
         var services = new ServiceCollection();
@@ -78,7 +93,7 @@ public class HandledMessageFixture
 
     public void ThenTheHandlerShouldHaveRun(int times)
     {
-        _handled.Count.Should().Be(times);
+        _handled.MessageIds.Should().HaveCount(times);
     }
 
     public void ThenBothDeliveriesShouldBeSettledAsHandled()
@@ -90,7 +105,7 @@ public class HandledMessageFixture
     {
         var entry = _cache.Entries.Should().ContainSingle().Subject;
 
-        entry.Key.Should().Be("route66:handled:https://late4dtrain.com/kitchen:order-message-1");
+        entry.Key.Should().StartWith("route66:handled-v2:https://late4dtrain.com/kitchen:");
         entry.Value.Options.AbsoluteExpirationRelativeToNow.Should().Be(Window);
     }
 
@@ -140,12 +155,11 @@ public class HandledMessageFixture
             metrics);
     }
 
-    // The same delivery each time: a broker redelivers a message under the same ID.
-    private void Deliver(ReceivedMessageProcessor application)
+    private void Deliver(ReceivedMessageProcessor application, string source = "https://late4dtrain.com/shop", string id = "order-message-1")
     {
         var envelope = new MessageEnvelope(
-            "order-message-1", "https://late4dtrain.com/shop", PlaceOrderType, DateTimeOffset.UtcNow, "application/json",
-            "order-message-1", null, Encoding.UTF8.GetBytes("""{"OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"}"""));
+            id, source, PlaceOrderType, DateTimeOffset.UtcNow, "application/json",
+            id, null, Encoding.UTF8.GetBytes("""{"OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"}"""));
         try
         {
             _results.Add(application.ProcessAsync(envelope).GetAwaiter().GetResult());
@@ -160,7 +174,7 @@ public class HandledMessageFixture
 
     public sealed class Handled
     {
-        public int Count { get; set; }
+        public List<string> MessageIds { get; } = new();
         public int FailuresToGo { get; set; }
         public bool Failed { get; set; }
     }
@@ -183,7 +197,7 @@ public class HandledMessageFixture
                 throw new InvalidOperationException("The till is closed.");
             }
 
-            _handled.Count++;
+            _handled.MessageIds.Add(context.MessageId);
             return Task.CompletedTask;
         }
     }

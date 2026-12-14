@@ -165,6 +165,8 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 
 Both queues receive a copy of each matching event. Multiple instances sharing one queue divide that queue's messages; use a distinct queue per service that needs its own copy.
 
+Group all message types received from one queue in the same `UseRabbitMq` call. Registering the same queue on the same broker and virtual host in separate calls throws during registration, even across `AddRoute66` calls. Otherwise competing consumers could reject each other's messages.
+
 `WithHandler<THandler>()` registers that handler as transient for the selected message. Omit it for a handler already registered in DI or supplied by a saga mapping. More than one `WithHandler` is valid for an event. Handler services are shared by all transports in the application; the receive declaration does not filter execution by transport.
 
 - **Consuming:** each queue is consumed on its own channel, with prefetch and dispatch concurrency set to `MaxConcurrentMessages`. Receiving uses its own connection, named `Route66 (receiving)`, as RabbitMQ recommends, so flow control on publishing can't hold up consumers. A hosted service starts consuming when the host starts, failing the start if the broker can't be reached, and stops when the host stops, after the messages being handled have finished. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync`/`StopAsync` yourself.

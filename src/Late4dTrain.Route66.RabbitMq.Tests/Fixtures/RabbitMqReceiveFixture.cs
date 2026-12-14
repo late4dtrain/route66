@@ -1,13 +1,16 @@
+using System.Reflection;
 using System.Text;
 using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -22,6 +25,8 @@ public class RabbitMqReceiveFixture
     private BasicProperties? _sentProperties;
     private MessageEnvelope? _read;
     private Action? _registerAction;
+    private FailingHandler? _failingHandler;
+    private RejectionChannel? _channel;
 
     public void GivenAMessageSentFromInsideAnotherHandler()
     {
@@ -78,6 +83,26 @@ public class RabbitMqReceiveFixture
         });
     }
 
+    public async Task WhenDeliveringItToAFailingHandler(bool permanent)
+    {
+        _failingHandler = new FailingHandler(permanent);
+        _services.AddSingleton<ICommandHandler<MakeDinner>>(_failingHandler);
+        _services.AddRoute66(options =>
+            options.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<MakeDinner>().From("make-dinner")));
+        await using var provider = _services.BuildServiceProvider();
+        var channel = DispatchProxy.Create<IChannel, RejectionChannel>();
+        _channel = (RejectionChannel)channel;
+        var delivery = new BasicDeliverEventArgs("consumer", 42, false, string.Empty, "make-dinner", _sentProperties!, _sent!.Data, CancellationToken.None);
+
+        await provider.GetRequiredService<RabbitMqReceiveLoop>().HandleAsync(channel, delivery);
+    }
+
+    public void ThenTheDeliveryShouldBeRejected(bool requeue)
+    {
+        _failingHandler!.Called.Should().BeTrue();
+        _channel!.Rejections.Should().ContainSingle().Which.Should().Be((42UL, requeue));
+    }
+
     public void ThenTheEnvelopeShouldMatchTheOneThatWasSent()
     {
         _read.Should().NotBeNull();
@@ -113,6 +138,39 @@ public class RabbitMqReceiveFixture
     public sealed record MakeDinner(Guid DinnerId) : ICommand;
 
     public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
+
+    private sealed class FailingHandler(bool permanent) : ICommandHandler<MakeDinner>
+    {
+        public bool Called { get; private set; }
+
+        public Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
+        {
+            Called = true;
+            if (permanent)
+            {
+                throw new DeadLetterMessageException("This dinner cannot be cooked.");
+            }
+
+            throw new InvalidOperationException("The oven isn't hot yet.");
+        }
+    }
+
+    // Exercise the receive loop without starting a consumer or connecting to RabbitMQ.
+    public class RejectionChannel : DispatchProxy
+    {
+        public List<(ulong DeliveryTag, bool Requeue)> Rejections { get; } = new();
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name != nameof(IChannel.BasicRejectAsync))
+            {
+                throw new InvalidOperationException($"Unexpected channel call: {targetMethod?.Name}");
+            }
+
+            Rejections.Add(((ulong)args![0]!, (bool)args[1]!));
+            return ValueTask.CompletedTask;
+        }
+    }
 
     public sealed class MakeDinnerHandler : ICommandHandler<MakeDinner>
     {

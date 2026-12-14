@@ -20,6 +20,21 @@ public class HandledMessageTests
     }
 
     [Theory]
+    [InlineData("urn:shop:a", "42", "urn:shop:b", "42")]
+    [InlineData("urn:shop", "a:42", "urn:shop:a", "42")]
+    [InlineData("", "42", "urn:shop", "42")]
+    [InlineData("urn:shop", "42", "urn:shop", "43")]
+    public void RememberHandledMessages_DistinguishesTheSourceAndIdOfEachDelivery(
+        string firstSource, string firstId, string secondSource, string secondId)
+    {
+        var fixture = new HandledMessageFixture();
+        this.Given(_ => fixture.GivenAnApplicationThatRemembersHandledMessages())
+            .When(_ => fixture.WhenBothOrdersAreDeliveredTwice(firstSource, firstId, secondSource, secondId))
+            .Then(_ => fixture.ThenEachOrderShouldHaveBeenHandledOnce(firstId, secondId))
+            .BDDfy();
+    }
+
+    [Theory]
     [AutoData]
     public void RememberHandledMessages_WhenTheHandlerFailed_HandlesTheRedelivery(HandledMessageFixture fixture)
     {

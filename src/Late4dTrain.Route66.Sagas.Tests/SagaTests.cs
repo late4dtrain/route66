@@ -55,6 +55,20 @@ public class SagaTests
 
     [Theory]
     [AutoData]
+    public void CancelsWith_WhenSendingFails_RetriesTheFinalEventAndIgnoresLatePayment(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.WhenAnOrderIsAbandoned())
+            .And(_ => fixture.AndPaymentIsReceived())
+            .Then(_ => fixture.ThenOrderCancelledShouldHaveGoneOutOnTheRetryUnderItsOriginalMessageId())
+            .And(_ => fixture.ThenTheEventsShouldHaveGoneOutInOrder("OrderCancelled"))
+            .And(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void EndsWith_WhenNoSagaIsRunningForTheKey_IgnoresTheMessage(SagaFixture fixture)
     {
         this.Given(_ => fixture.GivenTheCheckoutSaga())
@@ -157,6 +171,16 @@ public class SagaTests
             .When(_ => fixture.WhenOrderPlacedIsDeliveredTwice())
             .Then(_ => fixture.ThenTheStepShouldHaveSeenANewSaga())
             .And(_ => fixture.ThenTheStoredStateShouldBe(total: 42m, status: "awaiting payment"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void StartsWith_WhenDifferentProducersReuseAnId_HandlesEachProducersMessageOnce(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenTwoProducersEachDeliverTheSameIdTwice())
+            .Then(_ => fixture.ThenThePlaceOrderStepShouldHaveSeenANewSagaThenAnExistingOne())
             .BDDfy();
     }
 

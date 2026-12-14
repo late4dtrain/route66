@@ -13,6 +13,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas" />
       <PackageReference Include="Microsoft.Bcl.TimeProvider" Version="8.0.1" />
       <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
       <PackageReference Include="Microsoft.Extensions.Diagnostics.Abstractions" Version="8.0.1" />

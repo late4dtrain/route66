@@ -154,11 +154,13 @@ A step gets five attempts in all, and sending a previous step's leftover message
 
 **Sending after the save.** Once saved, the messages are sent and then cleared from the saga. If sending fails, the step still counts as done, and the message that triggered it isn't delivered again. The messages stay stored and go out either with the saga's next step, before it runs, or through the resender.
 
+**Direct calls back into the same saga.** A Direct command or event can reach the same saga key while its saved batch is going out. That step runs inline and saves its changes with any new messages appended to the batch. Route66 finishes the original batch before sending the new messages. A failed send leaves the outstanding batch available for retry with the original message IDs.
+
 **The resender.** A hosted service started by `UseSagas` looks for sagas whose messages have been unsent for longer than `UnsentMessageResendInterval`, and sends them. That covers a failed send and an application that stopped between saving and sending. Run the application on the .NET Generic Host or ASP.NET Core for it to run.
 
-- **When it runs:** it waits one interval before its first sweep, then waits again after each one, so the gap between sweeps is the interval plus however long the sweep took.
-- **How much it takes:** 100 sagas per sweep, which isn't configurable. A backlog larger than that drains at 100 per interval.
-- **Which clock decides "unsent for longer than":** the store's. SQL Server and PostgreSQL stamp the row on the database server; MongoDB uses the clock of whichever application wrote it; Azure Tables uses the service's timestamp. With the first two, clock skew between application hosts doesn't matter; with MongoDB it does.
+- **Timing.** The resender waits one interval before its first sweep and again after each sweep finishes. Each sweep processes up to 100 sagas.
+- **Retries.** When a sweep is full, the resender keeps the same cutoff for the next sweep. If a send fails, it conditionally writes the unchanged record back to refresh its modification time. That lets other eligible sagas go first, even when the store scans in key order. The failed messages keep their original IDs and become eligible again on a later pass. A concurrent change wins the version check. Custom stores should update the modification time on every successful write, even when the contents are unchanged.
+- **Clocks.** The resender calculates the cutoff using the application's clock. SQL Server, PostgreSQL and Azure Tables timestamp records on the server. MongoDB and the in-memory store use the writing application's clock. Clock differences can affect when a record becomes eligible.
 
 **At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
 
@@ -179,10 +181,12 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 }
 ```
 
-**Duplicates are skipped.** A broker can deliver a message more than once, and the resender can send one more than once, always under the same message ID. Each saga remembers the IDs of the last `HandledMessageIdsToKeep` messages it handled, stored in the same write as its state. A message it remembers is logged and skipped, so its step runs once.
+**Duplicates are skipped.** Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same write as its state. Direct deliveries use the message ID. Broker deliveries use the CloudEvents `source` and `id` together, so different producers can use the same ID. Handlers and logs still see the original ID.
+
+When upgrading from ID-only detection, existing sagas have no producer information for earlier broker deliveries. A redelivery of one of those messages can run again after the upgrade. No store schema change is needed.
 
 What duplicate detection doesn't cover:
-- **Ordinary handlers:** only sagas remember message IDs. An `ICommandHandler` or `IEventHandler` that a broker delivers to twice runs twice, so make those idempotent, for example by recording `context.MessageId` with the change it makes.
+- **Ordinary handlers** have separate, optional [duplicate detection for broker deliveries](../../README.md#messages-delivered-more-than-once). Make their effects idempotent even when that option is enabled.
 - **After a saga ends or is cancelled:** its record is deleted, IDs included. A duplicate of its starting message that arrives later starts it again. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
 - **An older message:** one delivered again after the saga has handled `HandledMessageIdsToKeep` newer ones runs again.
 - **Different IDs:** two separate sends of an equal message are two messages, and both run.
@@ -277,7 +281,9 @@ The stores open a connection per operation and rely on each driver's connection 
 | `DeleteAsync(name, key, version)` | Throw `SagaConflictException` unless the stored version is still `version` |
 | `FindWithUnsentMessagesAsync(changedBefore, maxCount)` | Return up to `maxCount` sagas that have unsent messages and were last changed before `changedBefore`, for the resender |
 
-The version is whatever suits the store, such as a counter or an Azure Table ETag. A store may reformat the JSON, as long as the values read back the same. Deleting a saga that is already gone is a conflict too, because another message finished it first.
+Treat versions as opaque. After deleting a saga and creating another with the same name and key, an update or delete using the old version must fail. The in-memory store uses one counter across all keys. SQL Server, PostgreSQL and MongoDB start each new counter at a random 62-bit offset, so existing records and schemas need no migration. Azure Table Storage uses its own ETag.
+
+A store may reformat the JSON, as long as the values read back the same. Deleting a saga that is already gone is a conflict too, because another message finished it first.
 
 `Late4dTrain.Route66.Sagas.Tests` has a contract test suite, `SagaStateStoreContractTests<TFixture>`, that every store passes. A store's fixture only says how to create it. The durable stores run it against real databases when these are set, and skip it otherwise:
 

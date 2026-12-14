@@ -30,6 +30,7 @@
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.MongoDb\Late4dTrain.Route66.Sagas.MongoDb.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.PostgreSql\Late4dTrain.Route66.Sagas.PostgreSql.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.SqlServer\Late4dTrain.Route66.Sagas.SqlServer.csproj" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Serialization.SystemTextJson\Late4dTrain.Route66.Serialization.SystemTextJson.csproj" />
     </ItemGroup>
 
     <ItemGroup>

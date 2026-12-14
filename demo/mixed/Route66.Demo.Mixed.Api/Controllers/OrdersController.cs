@@ -33,7 +33,7 @@ public sealed class OrdersController(ICommandRouter commands, IQueryRouter queri
         return saga is { State: { } state }
             ? Content(state, "application/json")
             : NotFound(new
-                { error = "No table saga is running for it: it was never ordered, or the table has been served." });
+            { error = "No table saga is running for it: it was never ordered, or the table has been served." });
     }
 }
 

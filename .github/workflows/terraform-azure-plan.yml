@@ -1,0 +1,74 @@
+name: Terraform Azure plan
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/azure/terraform/**'
+      - '.github/workflows/terraform-azure-*.yml'
+      - '.github/workflows/integration-tests.yml'
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: Stable deployment ID (use the original CI ID for recovery)
+        required: true
+        type: string
+      location:
+        description: Azure region
+        default: westeurope
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - name: Format and validate without a backend
+        working-directory: deploy/azure/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate -no-color
+
+  plan:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    needs: validate
+    runs-on: ubuntu-24.04
+    environment: integration-tests
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: terraform-azure-${{ inputs.deployment_id }}
+      cancel-in-progress: false
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_CLI: "false"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ vars.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ vars.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ vars.TERRAFORM_STATE_CONTAINER_NAME }}
+      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+      TF_VAR_location: ${{ inputs.location }}
+      TF_VAR_run_id: ${{ inputs.deployment_id }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - name: Plan
+        working-directory: deploy/azure/terraform
+        run: |
+          bash ./init-ci.sh
+          terraform plan -input=false -lock-timeout=5m

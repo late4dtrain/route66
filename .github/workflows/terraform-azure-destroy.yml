@@ -1,0 +1,57 @@
+name: Terraform Azure destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: Exact deployment ID to destroy
+        required: true
+        type: string
+      location:
+        description: Original Azure region
+        default: westeurope
+        type: string
+      confirmation:
+        description: Type DESTROY to remove this target
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  destroy:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'DESTROY' }}
+    runs-on: ubuntu-24.04
+    environment: integration-tests
+    concurrency:
+      group: terraform-azure-${{ inputs.deployment_id }}
+      cancel-in-progress: false
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_CLI: "false"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ vars.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ vars.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ vars.TERRAFORM_STATE_CONTAINER_NAME }}
+      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+      TF_VAR_location: ${{ inputs.location }}
+      TF_VAR_run_id: ${{ inputs.deployment_id }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - name: Plan and destroy
+        working-directory: deploy/azure/terraform
+        run: |
+          bash ./init-ci.sh
+          terraform validate -no-color
+          terraform plan -destroy -input=false -lock-timeout=5m -out=tfplan
+          terraform apply -input=false -lock-timeout=5m tfplan

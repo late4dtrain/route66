@@ -115,7 +115,8 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         {
             telemetry.Failed(exception);
             RabbitMqLog.MessageHandlingFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
-            await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true);
+            // RabbitMQ 4.3+ counts basic.reject toward a quorum queue's delivery limit. basic.nack would retry forever.
+            await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: true);
             return;
         }
 

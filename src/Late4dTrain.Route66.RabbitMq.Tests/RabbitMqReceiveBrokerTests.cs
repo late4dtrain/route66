@@ -39,6 +39,16 @@ public class RabbitMqReceiveBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
+    public void ReceivedCommand_WhoseHandlerKeepsFailing_IsDeadLetteredAfterTheQuorumQueueDeliveryLimit(RabbitMqReceiveBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAFailingHandlerAndAQuorumQueueWithASmallDeliveryLimit())
+            .When(_ => fixture.WhenSendingMakeDinner())
+            .Then(_ => fixture.ThenItShouldBeDeadLetteredAfterTheAllowedRetries())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
     public void ReceivedCommand_WhoseHandlerThrowsDeadLetterMessageException_IsDeadLetteredWithoutRetry(RabbitMqReceiveBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenAMakeDinnerQueueWithDeadLetterRouting())

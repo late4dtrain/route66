@@ -1,8 +1,14 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace Late4dTrain.Route66.Messaging;
 
 // Where one message sits in its conversation; sent as the CloudEvents id, correlationid and causationid.
 public class MessageMetadata
 {
+    private readonly string? _source;
+    private string? _handledKey;
+
     public MessageMetadata(string messageId, string correlationId, string? causationId)
     {
         MessageId = messageId;
@@ -13,6 +19,24 @@ public class MessageMetadata
     public string MessageId { get; }
     public string CorrelationId { get; }
     public string? CausationId { get; }
+
+    internal MessageMetadata(MessageEnvelope envelope)
+        : this(envelope.Id, envelope.CorrelationId, envelope.CausationId)
+    {
+        _source = envelope.Source ?? string.Empty;
+    }
+
+    // Direct deliveries use the original ID. A broker ID is unique within its producer's source.
+    // Compute the key only when the receiver or a saga actually checks for a duplicate.
+    internal string HandledKey => _source is null ? MessageId : _handledKey ??= BrokerKey(_source, MessageId);
+
+    private static string BrokerKey(string source, string id)
+    {
+        // The length makes separators in either value unambiguous. A fixed-length digest keeps cache keys bounded.
+        var identity = FormattableString.Invariant($"{source.Length}:{source}{id}");
+        using var sha256 = SHA256.Create();
+        return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", string.Empty);
+    }
 
     // For a message about to be sent. Inside a handler it continues the handled message's conversation and names that
     // message as its cause. Outside, it joins a conversation begun with MessageScope.BeginConversation, or starts its

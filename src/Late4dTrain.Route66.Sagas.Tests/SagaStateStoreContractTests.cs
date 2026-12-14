@@ -88,6 +88,38 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void UpdateAsync_WhenTheSagaWasReplacedUnderTheSameKey_ThrowsAConflictAndKeepsTheReplacement(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .When(_ => fixture.WhenAnotherMessageReplacesTheSagaWith("""{"Step":2}"""))
+            .And(_ => fixture.AndUpdatingTheSagaLoadedEarlierTo("""{"Step":3}"""))
+            .Then(_ => fixture.ThenItShouldFailWithAConflict())
+            .And(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":2}"""))
+            .And(_ => fixture.ThenTheReturnedVersionShouldBeTheStoredOne())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void UpdateAsync_WhenBothTheOriginalAndReplacementWereUpdatedOnce_RejectsTheOriginalVersion(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .And(_ => fixture.AndTheSagaIsUpdatedAndReloadedWith("""{"Step":2}"""))
+            .When(_ => fixture.WhenAnotherMessageReplacesTheSagaWith("""{"Step":3}"""))
+            .And(_ => fixture.AndUpdatingItWithTheReturnedVersion("""{"Step":4}"""))
+            .And(_ => fixture.AndUpdatingTheSagaLoadedEarlierTo("""{"Step":5}"""))
+            .Then(_ => fixture.ThenItShouldFailWithAConflict())
+            .And(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":4}"""))
+            .And(_ => fixture.ThenTheReturnedVersionShouldBeTheStoredOne())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void DeleteAsync_WithTheVersionThatWasLoaded_RemovesTheSaga(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();
@@ -128,6 +160,21 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void DeleteAsync_WhenTheSagaWasReplacedUnderTheSameKey_ThrowsAConflictAndKeepsTheReplacement(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .When(_ => fixture.WhenAnotherMessageReplacesTheSagaWith("""{"Step":2}"""))
+            .And(_ => fixture.AndDeletingTheSagaLoadedEarlier())
+            .Then(_ => fixture.ThenItShouldFailWithAConflict())
+            .And(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":2}"""))
+            .And(_ => fixture.ThenTheReturnedVersionShouldBeTheStoredOne())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void InsertAsync_WithTheLongestNameAndKeyEveryStoreHolds_StoresThemWhole(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();
@@ -158,7 +205,7 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
         this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
             .When(_ => fixture.WhenUpdatingTheLoadedSagaTo("""{"Step":2}"""))
-            .And(_ => fixture.AndUpdatingItAgainWithTheVersionTheUpdateReturned("""{"Step":3}"""))
+            .And(_ => fixture.AndUpdatingItWithTheReturnedVersion("""{"Step":3}"""))
             .Then(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":3}"""))
             .And(_ => fixture.ThenTheReturnedVersionShouldBeTheStoredOne())
             .BDDfy();

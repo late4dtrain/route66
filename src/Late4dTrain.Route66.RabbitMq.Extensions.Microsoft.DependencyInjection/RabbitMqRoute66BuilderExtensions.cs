@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Diagnostics;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using RabbitMQ.Client;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -204,6 +206,26 @@ public static class RabbitMqRoute66BuilderExtensions
         AddReceiveLoops(builder, options);
     }
 
+    // Shared across AddRoute66 calls. Competing consumers with different type lists would reject each other's messages.
+    private sealed class ReceiveQueues : HashSet<((string Host, int Port, string VirtualHost) Endpoint, string QueueName)>
+    {
+    }
+
+    private static (string Host, int Port, string VirtualHost)? GetReceiveEndpoint(string connectionString)
+    {
+        try
+        {
+            // Use the client's default port and decoded virtual host, independent of the credentials.
+            var factory = new ConnectionFactory { Uri = new Uri(connectionString) };
+            return (factory.HostName.ToUpperInvariant(), factory.Endpoint.Port, factory.VirtualHost);
+        }
+        catch (Exception exception) when (exception is FormatException or ArgumentException)
+        {
+            // As before, an invalid connection string fails when the connection is resolved.
+            return null;
+        }
+    }
+
     // One receive loop per queue, started and stopped with the host.
     private static void AddReceiveLoops(Route66Builder builder, Route66RabbitMqOptions options)
     {
@@ -225,10 +247,24 @@ public static class RabbitMqRoute66BuilderExtensions
             }
         }
 
+        var registered = builder.Services.FirstOrDefault(service => service.ServiceType == typeof(ReceiveQueues))?.ImplementationInstance as ReceiveQueues;
+        if (registered is null)
+        {
+            registered = new ReceiveQueues();
+            builder.Services.AddSingleton(registered);
+        }
+
+        var endpoint = GetReceiveEndpoint(options.ConnectionString);
         var serializer = options.Serializer;
         var maxConcurrentMessages = options.MaxConcurrentMessages;
         foreach (var queue in options.ReceiveRoutes.GroupBy(route => route.QueueName))
         {
+            if (endpoint is { } address && !registered.Add((address, queue.Key)))
+            {
+                throw new InvalidOperationException(
+                    $"RabbitMQ queue '{queue.Key}' already has a receiver on this broker and virtual host. Configure all its receive routes in one UseRabbitMq call.");
+            }
+
             var messageTypes = queue.Select(route => route.MessageType).Distinct().ToList();
             builder.Services.AddSingleton(serviceProvider => new RabbitMqReceiveLoop(
                 serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),

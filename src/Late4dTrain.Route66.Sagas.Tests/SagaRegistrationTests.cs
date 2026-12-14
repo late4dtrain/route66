@@ -29,7 +29,7 @@ public class SagaRegistrationTests
     public void Add_WhenTheSagaHasNoStartingMessage_Throws(SagaRegistrationFixture fixture)
     {
         this.When(_ => fixture.WhenRegisteringASagaThatOnlyContinues())
-            .Then(_ => fixture.ThenRegistrationShouldFailWith("*TableSaga has no message it StartsWith, so it could never begin."))
+            .Then(_ => fixture.ThenRegistrationShouldFailWith("*ContinueOnlySaga has no message it StartsWith, so it could never begin."))
             .BDDfy();
     }
 
