@@ -71,7 +71,8 @@ public class ReceivedMessageProcessor
             return await RejectAsync(envelope, $"The content type \"{envelope.DataContentType}\" can't be read here; expected \"{_serializer.ContentType}\".", isQuery, cancellationToken);
         }
 
-        if (!isQuery && await WasHandledAsync(envelope.Id, messageType, cancellationToken))
+        var metadata = isQuery ? null : new MessageMetadata(envelope);
+        if (metadata is not null && await WasHandledAsync(metadata, messageType, cancellationToken))
         {
             CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, envelope.Id);
             _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
@@ -89,21 +90,21 @@ public class ReceivedMessageProcessor
             return await RejectAsync(envelope, $"The data couldn't be read as {messageType.FullName}: {exception.Message}", isQuery, cancellationToken);
         }
 
-        if (isQuery)
+        if (metadata is null)
         {
             return await AnswerAsync(message, messageType, envelope, cancellationToken);
         }
 
         try
         {
-            await _handlerRunner.RunAsync(message, new MessageMetadata(envelope.Id, envelope.CorrelationId, envelope.CausationId), cancellationToken);
+            await _handlerRunner.RunAsync(message, metadata, cancellationToken);
         }
         catch (DeadLetterMessageException exception)
         {
             return ReceiveResult.Rejected(exception.Message);
         }
 
-        await RememberAsync(envelope.Id, messageType, cancellationToken);
+        await RememberAsync(metadata, messageType, cancellationToken);
 
         return ReceiveResult.Handled;
     }
@@ -168,7 +169,7 @@ public class ReceivedMessageProcessor
     }
 
     // A store that can't be reached doesn't stop messages being handled: the message is handled, as it would be without one.
-    private async Task<bool> WasHandledAsync(string messageId, Type messageType, CancellationToken cancellationToken)
+    private async Task<bool> WasHandledAsync(MessageMetadata metadata, Type messageType, CancellationToken cancellationToken)
     {
         if (_handledMessages is null)
         {
@@ -177,17 +178,17 @@ public class ReceivedMessageProcessor
 
         try
         {
-            return await _handledMessages.WasHandledAsync(messageId, cancellationToken);
+            return await _handledMessages.WasHandledAsync(metadata.HandledKey, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            CoreLog.HandledMessageCheckFailed(_logger, exception, messageType.FullName, messageId);
+            CoreLog.HandledMessageCheckFailed(_logger, exception, messageType.FullName, metadata.MessageId);
             return false;
         }
     }
 
     // The handlers have succeeded, so the message is settled as handled whether or not it could be remembered.
-    private async Task RememberAsync(string messageId, Type messageType, CancellationToken cancellationToken)
+    private async Task RememberAsync(MessageMetadata metadata, Type messageType, CancellationToken cancellationToken)
     {
         if (_handledMessages is null)
         {
@@ -196,11 +197,11 @@ public class ReceivedMessageProcessor
 
         try
         {
-            await _handledMessages.RememberAsync(messageId, cancellationToken);
+            await _handledMessages.RememberAsync(metadata.HandledKey, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            CoreLog.HandledMessageNotRemembered(_logger, exception, messageType.FullName, messageId);
+            CoreLog.HandledMessageNotRemembered(_logger, exception, messageType.FullName, metadata.MessageId);
         }
     }
 

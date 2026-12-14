@@ -68,13 +68,14 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposa
     public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
+        var initialVersion = SagaVersion.NewCounter();
         var saga = new BsonDocument
         {
             ["_id"] = Id(sagaName, sagaKey),
             ["state"] = (BsonValue?)record.State ?? BsonNull.Value,
             ["unsentMessages"] = (BsonValue?)record.UnsentMessages ?? BsonNull.Value,
             ["handledMessageIds"] = (BsonValue?)record.HandledMessageIds ?? BsonNull.Value,
-            ["version"] = 1L,
+            ["version"] = initialVersion,
             ["createdAt"] = now,
             ["updatedAt"] = now
         };
@@ -88,7 +89,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposa
             throw new SagaConflictException(sagaName, sagaKey);
         }
 
-        return VersionText(1);
+        return VersionText(initialVersion);
     }
 
     public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)

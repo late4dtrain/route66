@@ -18,6 +18,9 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.MongoDb" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.PostgreSql" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.SqlServer" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Tests" />
     </ItemGroup>
 

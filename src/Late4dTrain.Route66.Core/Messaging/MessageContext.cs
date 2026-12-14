@@ -23,6 +23,7 @@ public class MessageContext<TMessage> : IMessageContext<TMessage>
     public string MessageId => _metadata.MessageId;
     public string CorrelationId => _metadata.CorrelationId;
     public string? CausationId => _metadata.CausationId;
+    internal string HandledKey => _metadata.HandledKey;
 
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {

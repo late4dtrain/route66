@@ -41,7 +41,7 @@ public sealed class DinnersController(ICommandRouter commands, IQueryRouter quer
         await commands.CancelScheduledSendAsync<ChaseDinner>(scheduledMessageId, cancellationToken)
             ? NoContent()
             : Conflict(new
-                { error = "RabbitMQ can't withdraw a scheduled message: the kitchen will still be chased." });
+            { error = "RabbitMQ can't withdraw a scheduled message: the kitchen will still be chased." });
 }
 
 public sealed record OrderRequest(string Dish, int Guests);

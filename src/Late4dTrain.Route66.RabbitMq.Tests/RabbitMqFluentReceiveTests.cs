@@ -39,6 +39,82 @@ public class RabbitMqFluentReceiveTests
     }
 
     [Fact]
+    public void Receive_SplittingAQueueAcrossAddRoute66CallsFailsAtRegistration()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
+            rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders")));
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+            route66.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"))));
+
+        Assert.Contains("orders", exception.Message);
+        Assert.Contains("one UseRabbitMq call", exception.Message);
+        Assert.DoesNotContain(ConnectionString, exception.Message);
+    }
+
+    [Fact]
+    public void Receive_ChangingCredentialsOrSpellingTheDefaultVirtualHostDoesNotCreateAnotherQueue()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
+            rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders")));
+        var sameBroker = new UriBuilder(ConnectionString) { UserName = "", Password = "", Port = -1, Path = "/%2F" };
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+            route66.UseRabbitMq(sameBroker.Uri.AbsoluteUri, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"))));
+
+        Assert.Contains("one UseRabbitMq call", exception.Message);
+        Assert.DoesNotContain(ConnectionString, exception.Message);
+        Assert.DoesNotContain(sameBroker.Uri.AbsoluteUri, exception.Message);
+    }
+
+    [Fact]
+    public void Receive_GroupsTypesWithinOneCallAndAllowsTheSameQueueOnAnotherBroker()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 =>
+        {
+            route66.UseRabbitMq(ConnectionString, rabbitMq =>
+            {
+                rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders");
+                rabbitMq.Receive<OrderPlaced>().From("orders");
+            });
+            route66.UseRabbitMq(ConnectionString.Replace("localhost", "other.invalid"), rabbitMq =>
+                rabbitMq.Receive<OrderPlaced>().From("orders"));
+        });
+
+        Assert.Equal(2, services.Count(descriptor => descriptor.ServiceType == typeof(RabbitMqReceiveLoop)));
+    }
+
+    [Fact]
+    public void Receive_KeepsVirtualHostsPortsAndCaseSensitiveQueueNamesSeparate()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 =>
+        {
+            route66.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"));
+            route66.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("ORDERS"));
+            route66.UseRabbitMq(ConnectionString + "other", rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"));
+            route66.UseRabbitMq(new UriBuilder(ConnectionString) { Port = 5673 }.Uri.AbsoluteUri, rabbitMq =>
+                rabbitMq.Receive<OrderPlaced>().From("orders"));
+        });
+
+        Assert.Equal(4, services.Count(descriptor => descriptor.ServiceType == typeof(RabbitMqReceiveLoop)));
+    }
+
+    [Fact]
+    public void Receive_InvalidConnectionIsStillValidatedWhenResolvingTheLoop()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseRabbitMq("placeholder", rabbitMq =>
+            rabbitMq.Receive<OrderPlaced>().From("orders")));
+
+        using var provider = services.BuildServiceProvider();
+        Assert.Throws<UriFormatException>(() => provider.GetRequiredService<RabbitMqReceiveLoop>());
+    }
+
+    [Fact]
     public void Receive_UnfinishedHandlerDeclarationFails()
     {
         var services = new ServiceCollection();

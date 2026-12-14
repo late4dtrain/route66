@@ -97,7 +97,7 @@ public abstract class SagaStateStoreContractFixture
         _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), _loaded!.Version).GetAwaiter().GetResult();
     }
 
-    public void AndUpdatingItAgainWithTheVersionTheUpdateReturned(string state)
+    public void AndUpdatingItWithTheReturnedVersion(string state)
     {
         _returnedVersion = Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord(state, null, null), _returnedVersion!).GetAwaiter().GetResult();
     }
@@ -112,6 +112,18 @@ public abstract class SagaStateStoreContractFixture
     {
         var current = Find(_sagaKey)!;
         Store.DeleteAsync(SagaName, _sagaKey, current.Version).GetAwaiter().GetResult();
+    }
+
+    public void WhenAnotherMessageReplacesTheSagaWith(string state)
+    {
+        WhenAnotherMessageDeletesItFirst();
+        WhenInsertingTheSagaWith(state);
+    }
+
+    public void AndTheSagaIsUpdatedAndReloadedWith(string state)
+    {
+        WhenUpdatingTheLoadedSagaTo(state);
+        _loaded = Find(_sagaKey);
     }
 
     public void AndUpdatingTheSagaLoadedEarlierTo(string state)

@@ -36,6 +36,8 @@
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "edit", "resource": ".agents/plans/feat/*.md", "effect": "allow" },
+        { "action": "edit", "resource": "plan/*.md", "effect": "allow" },
+        { "action": "edit", "resource": "~/.opencode/plan/*.md", "effect": "allow" },
         { "action": "shell", "resource": "*", "effect": "ask" }
       ]
     }

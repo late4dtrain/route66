@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading;
@@ -44,9 +45,31 @@ internal static class UnsentMessages
         return Create(EventKind, @event, metadata);
     }
 
-    public static string? Serialize(IReadOnlyList<UnsentMessage> messages)
+    private static string? Serialize(IReadOnlyList<UnsentMessage> messages)
     {
         return messages.Count == 0 ? null : JsonSerializer.Serialize(messages);
+    }
+
+    public static string? Append(string? pending, IReadOnlyList<UnsentMessage> messages)
+    {
+        if (pending is null)
+        {
+            return Serialize(messages);
+        }
+
+        if (messages.Count == 0)
+        {
+            return pending;
+        }
+
+        var all = Read(pending);
+        all.AddRange(messages);
+        return Serialize(all);
+    }
+
+    private static List<UnsentMessage> Read(string messages)
+    {
+        return JsonSerializer.Deserialize<List<UnsentMessage>>(messages) ?? new List<UnsentMessage>();
     }
 
     // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal
@@ -60,25 +83,63 @@ internal static class UnsentMessages
         StoredSagaState stored,
         CancellationToken cancellationToken)
     {
-        foreach (var message in JsonSerializer.Deserialize<List<UnsentMessage>>(stored.UnsentMessages!) ?? new List<UnsentMessage>())
+        while (stored.UnsentMessages is not null)
         {
-            var send = Senders.GetOrAdd((message.Kind, message.Type), CreateSender);
-            await send(router, message, cancellationToken);
-        }
+            var batch = Read(stored.UnsentMessages);
+            var delivery = new OutboxDelivery(store, sagaName, sagaKey);
+            using (delivery)
+            {
+                foreach (var message in batch)
+                {
+                    var send = Senders.GetOrAdd((message.Kind, message.Type), CreateSender);
+                    await send(router, message, cancellationToken);
+                }
+            }
 
-        try
-        {
-            if (stored.State is null)
+            string? remaining = null;
+            if (delivery.WasReentered)
             {
-                await store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
+                // A nested step may have saved new state and appended messages during the send. Only remove
+                // our exact prefix. If another sender already removed it, that sender owns the next batch.
+                var latest = await store.FindAsync(sagaName, sagaKey, cancellationToken);
+                if (latest?.UnsentMessages is null)
+                {
+                    return;
+                }
+
+                var pending = Read(latest.UnsentMessages);
+                var sentIds = batch.Select(message => message.MessageId);
+                if (!sentIds.SequenceEqual(pending.Take(batch.Count).Select(message => message.MessageId)))
+                {
+                    return;
+                }
+
+                pending.RemoveRange(0, batch.Count);
+                remaining = Serialize(pending);
+                stored = latest;
             }
-            else
+
+            try
             {
-                await store.UpdateAsync(sagaName, sagaKey, new SagaRecord(stored.State, null, stored.HandledMessageIds), stored.Version, cancellationToken);
+                if (stored.State is null && remaining is null)
+                {
+                    await store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
+                    return;
+                }
+
+                var record = new SagaRecord(stored.State, remaining, stored.HandledMessageIds);
+                var version = await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
+                if (remaining is null)
+                {
+                    return;
+                }
+
+                stored = new StoredSagaState(record.State, remaining, record.HandledMessageIds, version);
             }
-        }
-        catch (SagaConflictException)
-        {
+            catch (SagaConflictException)
+            {
+                return;
+            }
         }
     }
 

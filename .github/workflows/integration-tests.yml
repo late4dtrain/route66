@@ -44,9 +44,15 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      deployment_id: ${{ steps.azure_target.outputs.deployment_id }}
+      target_hash: ${{ steps.azure_target.outputs.target_hash }}
     # Lets the Azure federated credential trust this environment rather than particular branches; it can also hold the
     # AZURE_* secrets and require approval.
     environment: integration-tests
+    concurrency:
+      group: terraform-azure-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      cancel-in-progress: false
     env:
       DOTNET_NOLOGO: "true"
       DOTNET_CLI_TELEMETRY_OPTOUT: "true"
@@ -54,6 +60,7 @@ jobs:
       ROUTE66_POSTGRESQL_CONNECTION_STRING: Host=localhost;Port=5432;Username=route66;Password=route66;Database=route66
       ROUTE66_MONGODB_CONNECTION_STRING: mongodb://localhost:27017
       ARM_USE_OIDC: "true"
+      ARM_USE_CLI: "false"
       ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -61,8 +68,23 @@ jobs:
       TF_INPUT: "false"
       TF_VAR_location: ${{ inputs.location }}
       TF_VAR_run_id: github-${{ github.run_id }}-${{ github.run_attempt }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ vars.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ vars.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ vars.TERRAFORM_STATE_CONTAINER_NAME }}
+      DEPLOYMENT_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
+      # A cleanup-only rerun has a new run_attempt. Record the target before any resources can be created.
+      - name: Record Azure cleanup target
+        id: azure_target
+        if: inputs.azure
+        shell: bash
+        run: |
+          target_hash=$(printf '%s\0' "$DEPLOYMENT_ID" "${ARM_SUBSCRIPTION_ID,,}" "$TERRAFORM_STATE_RESOURCE_GROUP_NAME" \
+            "$TERRAFORM_STATE_STORAGE_ACCOUNT_NAME" "$TERRAFORM_STATE_CONTAINER_NAME" | sha256sum)
+          echo "deployment_id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"
+          echo "target_hash=${target_hash%% *}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-dotnet@v6
@@ -102,14 +124,25 @@ jobs:
           terraform_version: 1.16.6
           terraform_wrapper: false
 
+      - name: Initialize Azure state
+        if: inputs.azure
+        working-directory: deploy/azure/terraform
+        run: |
+          bash ./init-ci.sh
+          terraform validate -no-color
+
       - name: Create the Azure resources
         if: inputs.azure
         working-directory: deploy/azure/terraform
         run: |
-          terraform init
-          terraform apply -auto-approve
+          terraform plan -input=false -lock-timeout=5m -out=tfplan
+          terraform apply -input=false -lock-timeout=5m tfplan
           servicebus="$(terraform output -raw servicebus_connection_string)"
           tables="$(terraform output -raw storage_connection_string)"
+          if [[ -z "$servicebus" || -z "$tables" ]]; then
+            echo '::error::Azure connection-string outputs must not be empty.'
+            exit 1
+          fi
           for secret in "$servicebus" "$tables" \
             "$(sed -n 's/.*SharedAccessKey=\([^;]*\).*/\1/p' <<<"$servicebus")" \
             "$(sed -n 's/.*AccountKey=\([^;]*\).*/\1/p' <<<"$tables")"; do
@@ -139,7 +172,11 @@ jobs:
           fi
 
       - name: Test
-        run: dotnet test src/Route66.sln --configuration Release --logger trx --results-directory test-results
+        run: dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results
+
+      - name: Verify real Azure tests ran
+        if: inputs.azure
+        run: python3 build/verify_azure_test_results.py test-results
 
       - name: Upload the test results
         if: always()
@@ -149,7 +186,49 @@ jobs:
           path: test-results
           if-no-files-found: ignore
 
-      - name: Destroy the Azure resources
-        if: always() && inputs.azure
+  cleanup:
+    needs: test
+    if: ${{ always() && inputs.azure }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: integration-tests
+    concurrency:
+      group: terraform-azure-${{ needs.test.outputs.deployment_id }}
+      cancel-in-progress: false
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_CLI: "false"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_location: ${{ inputs.location }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ vars.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ vars.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ vars.TERRAFORM_STATE_CONTAINER_NAME }}
+      DEPLOYMENT_ID: ${{ needs.test.outputs.deployment_id }}
+      ORIGINAL_TARGET_HASH: ${{ needs.test.outputs.target_hash }}
+    steps:
+      - name: Verify original Azure cleanup target
+        shell: bash
+        run: |
+          target_hash=$(printf '%s\0' "$DEPLOYMENT_ID" "${ARM_SUBSCRIPTION_ID,,}" "$TERRAFORM_STATE_RESOURCE_GROUP_NAME" \
+            "$TERRAFORM_STATE_STORAGE_ACCOUNT_NAME" "$TERRAFORM_STATE_CONTAINER_NAME" | sha256sum)
+          if [[ ! "$DEPLOYMENT_ID" =~ ^ci-${GITHUB_RUN_ID}-[1-9][0-9]*$ || "${target_hash%% *}" != "$ORIGINAL_TARGET_HASH" ]]; then
+            echo '::error::Original Azure target missing or changed. Check the provisioning summary and recover the original target manually.'
+            exit 1
+          fi
+          echo "TF_VAR_run_id=github-${DEPLOYMENT_ID#ci-}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - name: Initialize original state and destroy resources
         working-directory: deploy/azure/terraform
-        run: terraform destroy -auto-approve
+        run: |
+          bash ./init-ci.sh
+          terraform plan -destroy -input=false -lock-timeout=5m -out=tfplan
+          terraform apply -input=false -lock-timeout=5m tfplan

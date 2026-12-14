@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.Sagas;
@@ -17,8 +18,8 @@ namespace Late4dTrain.Route66.Sagas;
 // 3. start the saga or load its state, run the step, and apply its lifecycle outcome;
 // 4. save the state, the messages the step sent, and the message's ID, in one write (a transactional outbox);
 // 5. send those messages, then clear them.
-// If another message for the same saga saved first, the step runs again on the newer state. Once step 3 has succeeded the
-// step is done: a failure in step 4 is logged, and the messages go out with the saga's next step or the resender.
+// If another message for the same saga saved first, the step runs again on the newer state. Once step 4 has succeeded the
+// step is done: a failure in step 5 is logged, and the messages go out with the saga's next step or the resender.
 internal static class SagaRunner
 {
     // Saga steps log under Route66's category, not the saga's own, so one filter covers everything Route66 logs. Each
@@ -44,11 +45,14 @@ internal static class SagaRunner
         var mapping = definition.MappingFor(typeof(TMessage));
         var sagaKey = mapping.KeyOf(context.Message!);
         var step = (ISagaHandler<TState, TMessage>)saga;
+        var handledKey = context is MessageContext<TMessage> delivery ? delivery.HandledKey : context.MessageId;
 
         for (var attempt = 1; ; attempt++)
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
-            if (stored?.UnsentMessages is not null)
+            // Direct handlers can call back into this saga while its outbox is being sent. The outer sender
+            // still owns that batch. Save the nested step's messages behind it instead of sending it again.
+            if (stored?.UnsentMessages is not null && !OutboxDelivery.TryJoin(store, definition.Name, sagaKey))
             {
                 // An earlier step's messages go out before this step runs, so the saga's messages keep their order.
                 await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, stored, cancellationToken);
@@ -58,14 +62,16 @@ internal static class SagaRunner
             var handledMessageIds = stored?.HandledMessageIds is null
                 ? new List<string>()
                 : JsonSerializer.Deserialize<List<string>>(stored.HandledMessageIds) ?? new List<string>();
-            if (handledMessageIds.Contains(context.MessageId))
+            if (handledMessageIds.Contains(handledKey))
             {
                 SagaLog.MessageAlreadyHandled(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.AlreadyHandled);
                 return;
             }
 
-            if (stored is null && mapping.Role != SagaLifecycleRole.Start)
+            // A terminal saga can still have a record while its last messages are being delivered.
+            var isNew = stored?.State is null;
+            if (isNew && mapping.Role != SagaLifecycleRole.Start)
             {
                 SagaLog.NoSagaRunning(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.NotRunning);
@@ -73,14 +79,14 @@ internal static class SagaRunner
             }
 
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
-            var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew: stored is null);
+            var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew);
             await step.HandleAsync(sagaContext, cancellationToken);
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
             var record = new SagaRecord(
-                sagaContext.IsFinished ? null : JsonSerializer.Serialize(sagaContext.State),
-                UnsentMessages.Serialize(sagaContext.HeldMessages),
-                JsonSerializer.Serialize(Remember(handledMessageIds, context.MessageId, settings.HandledMessageIdsToKeep)));
+                sagaContext.IsFinished || sagaContext.IsCancelled ? null : JsonSerializer.Serialize(sagaContext.State),
+                UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages),
+                JsonSerializer.Serialize(Remember(handledMessageIds, handledKey, settings.HandledMessageIdsToKeep)));
             string? savedVersion;
             try
             {
@@ -93,7 +99,7 @@ internal static class SagaRunner
                 continue;
             }
 
-            if (stored is null)
+            if (isNew)
             {
                 SagaLog.SagaStarted(logger, definition.Name, sagaKey, typeof(TMessage).FullName, context.MessageId);
             }
@@ -107,7 +113,7 @@ internal static class SagaRunner
                 SagaLog.SagaCancelled(logger, definition.Name, sagaKey, typeof(TMessage).FullName, context.MessageId);
             }
 
-            if (savedVersion is not null && record.UnsentMessages is not null)
+            if (stored?.UnsentMessages is null && savedVersion is not null && record.UnsentMessages is not null)
             {
                 try
                 {

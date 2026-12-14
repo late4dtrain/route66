@@ -15,6 +15,9 @@ crash.log
 crash.*.log
 *.tfvars
 *.tfvars.json
+backend.hcl
+tfplan
+*.tfplan
 
 # Packages from dotnet pack and the release script's dry runs.
 artifacts/

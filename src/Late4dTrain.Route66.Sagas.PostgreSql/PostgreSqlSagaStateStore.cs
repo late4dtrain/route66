@@ -76,10 +76,12 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"INSERT INTO {_table} (saga_name, saga_key, state, unsent_messages, handled_message_ids, version, created_at, updated_at) VALUES (@saga_name, @saga_key, @state, @unsent_messages, @handled_message_ids, 1, now(), now())",
+            $"INSERT INTO {_table} (saga_name, saga_key, state, unsent_messages, handled_message_ids, version, created_at, updated_at) VALUES (@saga_name, @saga_key, @state, @unsent_messages, @handled_message_ids, @version, now(), now())",
             sagaName,
             sagaKey);
         AddRecord(command, record);
+        var initialVersion = SagaVersion.NewCounter();
+        command.Parameters.Add(new NpgsqlParameter("version", NpgsqlDbType.Bigint) { Value = initialVersion });
 
         try
         {
@@ -90,7 +92,7 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
             throw new SagaConflictException(sagaName, sagaKey);
         }
 
-        return VersionText(1);
+        return VersionText(initialVersion);
     }
 
     public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)

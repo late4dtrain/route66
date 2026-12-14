@@ -61,7 +61,7 @@ public sealed class DinnersController(
         return saga is { State: { } state }
             ? Content(state, "application/json")
             : NotFound(new
-                { error = "No dinner saga is running for it: it was never ordered, or it has been served." });
+            { error = "No dinner saga is running for it: it was never ordered, or it has been served." });
     }
 }
 
