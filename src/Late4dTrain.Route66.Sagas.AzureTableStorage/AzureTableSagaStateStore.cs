@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
 // Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
 // the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
 // keys. The entity's ETag is the version, so Azure itself rejects stale updates.
-public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
 {
     // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
     // separate properties, so each has this limit.
@@ -93,8 +93,25 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema
 
     // Scans every partition, using the entities' last-modified Timestamp. HasUnsentMessages is a separate flag because the
     // table service can't filter on whether a property is set.
-    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
+        return FindPendingAsync(null, changedBefore, maxCount, cancellationToken);
+    }
+
+    Task<IReadOnlyList<SagaIdentity>> ISagaOutboxQuery.FindWithUnsentMessagesAsync(
+        IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        return FindPendingAsync(new HashSet<string>(sagaNames, StringComparer.Ordinal), changedBefore, maxCount, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
+        HashSet<string>? sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        if (sagaNames is not null && (sagaNames.Count == 0 || maxCount <= 0))
+        {
+            return Array.Empty<SagaIdentity>();
+        }
+
         var sagas = new List<SagaIdentity>();
         var query = _table.QueryAsync<TableEntity>(
             TableClient.CreateQueryFilter($"HasUnsentMessages eq {true} and Timestamp lt {changedBefore}"),
@@ -103,7 +120,14 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema
 
         await foreach (var entity in query)
         {
-            sagas.Add(new SagaIdentity(Uri.UnescapeDataString(entity.PartitionKey), Uri.UnescapeDataString(entity.RowKey)));
+            // Filtering the stream avoids the service's limit on comparisons in a single query.
+            var sagaName = Uri.UnescapeDataString(entity.PartitionKey);
+            if (sagaNames is not null && !sagaNames.Contains(sagaName))
+            {
+                continue;
+            }
+
+            sagas.Add(new SagaIdentity(sagaName, Uri.UnescapeDataString(entity.RowKey)));
             if (sagas.Count == maxCount)
             {
                 break;

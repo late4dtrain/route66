@@ -132,7 +132,8 @@ public class SagaFixture
     public void AndTheResenderRuns()
     {
         Thread.Sleep(50);
-        new SagaUnsentMessageResender(_store!, Router, TimeProvider.System, NullLogger.Instance, TimeSpan.Zero).ResendAsync().GetAwaiter().GetResult();
+        new SagaUnsentMessageResender(_store!, Router, TimeProvider.System, NullLogger.Instance, TimeSpan.Zero,
+            _serviceProvider!.GetRequiredService<SagaSettings>()).ResendAsync().GetAwaiter().GetResult();
     }
 
     public void ThenTheStoredStateShouldBe(decimal total, string status)
@@ -578,9 +579,10 @@ public class SagaFixture
         // The competing write comes from a different message, so it records that message's ID, not the one being handled.
         private static string AnotherMessageHandled(string? handledMessageIds)
         {
-            var ids = handledMessageIds is null ? new List<string>() : JsonSerializer.Deserialize<List<string>>(handledMessageIds)!;
+            var history = handledMessageIds is null ? new JsonArray() : JsonNode.Parse(handledMessageIds)!;
+            var ids = history as JsonArray ?? history["MessageIds"]!.AsArray();
             ids.Add("another-message");
-            return JsonSerializer.Serialize(ids);
+            return history.ToJsonString();
         }
 
         public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)

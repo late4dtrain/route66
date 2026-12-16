@@ -90,6 +90,12 @@ public class ReceivedMessageProcessor
             return await RejectAsync(envelope, $"The data couldn't be read as {messageType.FullName}: {exception.Message}", isQuery, cancellationToken);
         }
 
+        if (!messageType.IsInstanceOfType(message))
+        {
+            var actualType = message?.GetType().FullName ?? "null";
+            return await RejectAsync(envelope, $"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.", isQuery, cancellationToken);
+        }
+
         if (metadata is null)
         {
             return await AnswerAsync(message, messageType, envelope, cancellationToken);
@@ -97,7 +103,7 @@ public class ReceivedMessageProcessor
 
         try
         {
-            await _handlerRunner.RunAsync(message, metadata, cancellationToken);
+            await _handlerRunner.RunAsync(messageType, message, metadata, cancellationToken);
         }
         catch (DeadLetterMessageException exception)
         {

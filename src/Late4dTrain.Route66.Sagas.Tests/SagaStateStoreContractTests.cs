@@ -261,6 +261,54 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void FindWithUnsentMessagesAsync_FiltersByRegisteredNameBeforeTakingThePage(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenOtherSagasHaveEnoughPendingMessagesToFillThePage())
+            .When(_ => fixture.WhenLookingForPendingCheckoutsAndRefunds(maxCount: 2))
+            .Then(_ => fixture.ThenOnlyThePendingCheckoutAndRefundShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void FindWithUnsentMessagesAsync_LimitsTheNumberOfMatchingSagas(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenOtherSagasHaveEnoughPendingMessagesToFillThePage())
+            .When(_ => fixture.WhenLookingForPendingCheckoutsAndRefunds(maxCount: 1))
+            .Then(_ => fixture.ThenOnePendingCheckoutOrRefundShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void FindWithUnsentMessagesAsync_FindsRegisteredNamesBeyondProviderParameterLimits(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenOtherSagasHaveEnoughPendingMessagesToFillThePage())
+            .When(_ => fixture.WhenLookingForPendingMessagesWithManyRegisteredNames())
+            .Then(_ => fixture.ThenOnlyThePendingCheckoutAndRefundShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void FindWithUnsentMessagesAsync_WithNoRegisteredNames_ReturnsNothing(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenOneSagaWithUnsentMessagesAndOneWithout())
+            .When(_ => fixture.WhenLookingForPendingMessagesWithNoRegisteredNames())
+            .Then(_ => fixture.ThenNoPendingMessagesShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void FindAsync_ForAnotherSagaNameWithTheSameKey_FindsNothing(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

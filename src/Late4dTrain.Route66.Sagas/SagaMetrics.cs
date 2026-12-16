@@ -11,6 +11,7 @@ internal sealed class SagaMetrics
 {
     public const string AlreadyHandled = "already_handled";
     public const string NotRunning = "not_running";
+    public const string InstanceChanged = "instance_changed";
 
     private const string SagaNameTag = "route66.saga.name";
     private const string SkipReasonTag = "route66.saga.skip_reason";
@@ -38,7 +39,6 @@ internal sealed class SagaMetrics
         _conflicts.Add(1, new KeyValuePair<string, object?>(SagaNameTag, sagaName));
     }
 
-    // reason is AlreadyHandled or NotRunning.
     public void Skipped(string sagaName, string reason)
     {
         _skippedMessages.Add(1, new TagList { { SagaNameTag, sagaName }, { SkipReasonTag, reason } });

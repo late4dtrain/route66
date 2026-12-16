@@ -4,7 +4,9 @@
 
 [Direct outbox tests](SagaDirectOutboxTests.cs) cover handlers that call back into a saga while its messages are being delivered. [Resender tests](SagaUnsentMessageResenderTests.cs) check that repeated failures cannot block later messages, concurrent changes survive and cancellation stops a sweep.
 
-Other suites cover [registration](SagaRegistrationTests.cs), [configuration](SagaConfigurationTests.cs), [schema setup](SagaStoreEnsureCreatedTests.cs), [logs](SagaLoggingTests.cs) and [metrics](SagaMetricsTests.cs).
+[Terminal redelivery](SagaTerminalRedeliveryTests.cs) checks duplicate starts while the final event is pending. [Instance retries](SagaInstanceRetryTests.cs) exercise key reuse during a conflict and legacy delivery histories. [Outbox ownership](SagaOutboxOwnershipTests.cs) exercises recovery by another replica and isolation between applications sharing a store.
+
+Other suites cover [registration](SagaRegistrationTests.cs), [definition collisions](SagaDefinitionRegistrationTests.cs), [configuration](SagaConfigurationTests.cs), [schema setup](SagaStoreEnsureCreatedTests.cs), [logs](SagaLoggingTests.cs) and [metrics](SagaMetricsTests.cs).
 
 ## Run locally
 

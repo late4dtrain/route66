@@ -14,6 +14,10 @@ internal class Route66RouteRegistry
     private readonly Dictionary<Type, Func<IServiceProvider, IEventTransport>> _eventRoutes = new();
     private readonly Dictionary<Type, Func<IServiceProvider, IQueryTransport>> _queryRoutes = new();
 
+    // Keep only the contracts handled locally. An outgoing broker route alone needs no handler here.
+    public HashSet<Type> RequiredCommandHandlers { get; } = new();
+    public HashSet<(Type QueryType, Type ResultType)> RequiredQueryHandlers { get; } = new();
+
     public Uri? Source { get; set; }
     public string? MessageTypePrefix { get; set; }
 

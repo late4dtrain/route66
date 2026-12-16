@@ -2,7 +2,9 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Late4dTrain.Route66.Direct.Tests;
 
@@ -181,19 +183,113 @@ public class DirectFluentDispatchTests
     }
 
     [Fact]
-    public void Send_KeyedRegistrationDoesNotHideTheAutomaticHandler()
+    public async Task Send_KeyedRegistrationDoesNotHideTheAutomaticHandler()
     {
         var services = new ServiceCollection();
+        services.AddSingleton<Recorder>();
+        services.AddScoped<ScopeMarker>();
         services.AddKeyedTransient<ICommandHandler<Ping>, PingHandler>("key");
+        services.AddRoute66(route66 => route66.UseDirect(direct =>
+            direct.Receive<Ping>().WithHandler<PingHandler>()));
 
-        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
-            route66.UseDirect(direct =>
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        await provider.GetRequiredService<ICommandRouter>().SendAsync(new Ping());
+        Assert.Single(provider.GetRequiredService<Recorder>().ScopeIds);
+    }
+
+    [Fact]
+    public void Send_KeyedHandlerAloneCannotHandleUnkeyedDispatch()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedTransient<ICommandHandler<Ping>, OtherPingHandler>("key");
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            services.AddRoute66(route66 => route66.UseDirect(direct => direct.Send<Ping>())));
+
+        Assert.Contains("No command handler", exception.Message);
+    }
+
+    [Fact]
+    public async Task AddRoute66_NestedCallDoesNotValidateOuterHandlersBeforeTheyAreRegistered()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<Recorder>();
+        services.AddScoped<ScopeMarker>();
+        services.AddRoute66(outer =>
+        {
+            outer.UseDirect(direct =>
             {
                 direct.Receive<Ping>().WithHandler<PingHandler>();
-                direct.Send<Ping>();
-            })));
+                direct.Receive<ReadCount>().WithHandler<ReadCountHandler>();
+            });
+            outer.Services.AddRoute66(inner => inner.UseDirect(direct =>
+                direct.Receive<Pong>().WithHandler<FirstPongHandler>()));
+        });
+
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        var router = provider.GetRequiredService<IRoute66Router>();
+        await router.SendAsync(new Ping());
+        await router.PublishAsync(new Pong());
+        Assert.Equal(7, await router.QueryAsync<ReadCount, int>(new ReadCount()));
+        var recorder = provider.GetRequiredService<Recorder>();
+        Assert.Single(recorder.ScopeIds);
+        Assert.Equal(new[] { "first" }, recorder.Events);
+    }
+
+    [Fact]
+    public void AddRoute66_RechecksAnEarlierCommandWhenAnotherHandlerIsAdded()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseDirect(direct =>
+            direct.Receive<Ping>().WithHandler<OtherPingHandler>()));
+        services.AddTransient<ICommandHandler<Ping>, PingHandler>();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            services.AddRoute66(new ConfigurationBuilder().Build()));
 
         Assert.Contains("Multiple command handlers", exception.Message);
+    }
+
+    [Fact]
+    public void AddRoute66_RechecksAnEarlierQueryWhenAnotherHandlerIsAdded()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(new ConfigurationBuilder().Build(), route66 => route66.UseDirect(direct =>
+            direct.Receive<ReadCount>().WithHandler<ReadCountHandler>()));
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            services.AddRoute66(route66 => route66.Services.AddTransient<IQueryHandler<ReadCount, int>, ReadCountHandler>()));
+
+        Assert.Contains("Multiple query handlers", exception.Message);
+    }
+
+    [Fact]
+    public void AddRoute66_RechecksAnEarlierQueryWhenOnlyAKeyedHandlerRemains()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(route66 => route66.UseDirect(direct =>
+            direct.Receive<ReadCount>().WithHandler<ReadCountHandler>()));
+        services.RemoveAll<IQueryHandler<ReadCount, int>>();
+        services.AddKeyedTransient<IQueryHandler<ReadCount, int>, ReadCountHandler>("key");
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(_ => { }));
+
+        Assert.Contains("No query handler", exception.Message);
+    }
+
+    [Fact]
+    public void AddRoute66_RunsCustomChecksOncePerRegistration()
+    {
+        var services = new ServiceCollection();
+        var calls = 0;
+        services.AddRoute66(route66 =>
+        {
+            route66.AddRegistrationCheck(() => calls++);
+            route66.UseDirect(direct => direct.Receive<Ping>().WithHandler<OtherPingHandler>());
+        });
+        services.AddRoute66(route66 => route66.UseDirect(direct => direct.Publish<Pong>()));
+
+        Assert.Equal(1, calls);
     }
 
     public sealed record Ping : ICommand;

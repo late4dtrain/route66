@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,7 +24,7 @@ public static class SagaRoute66BuilderExtensions
     public static void UseSagas(this Route66Builder builder, Action<Route66SagaOptions> configureOptions)
     {
         var section = builder.Configuration?.GetSection(ConfigurationSection);
-        var options = new Route66SagaOptions(builder.Services, section);
+        var options = new Route66SagaOptions(builder, section);
         if (section is not null)
         {
             section.EnsureOnlyKnownSettings("UnsentMessageResendInterval", "HandledMessageIdsToKeep", "SqlServer", "PostgreSql", "MongoDb", "AzureTables");
@@ -45,7 +46,12 @@ public static class SagaRoute66BuilderExtensions
             throw new ArgumentOutOfRangeException(nameof(options.HandledMessageIdsToKeep), options.HandledMessageIdsToKeep, "A saga has to remember at least the last message it handled.");
         }
 
-        builder.Services.TryAddSingleton(new SagaSettings(options.HandledMessageIdsToKeep));
+        // Resolve after all AddRoute66 calls so Named() and the final application source have taken effect.
+        var historySize = options.HandledMessageIdsToKeep;
+        builder.Services.TryAddSingleton(serviceProvider => new SagaSettings(
+            historySize,
+            serviceProvider.GetRequiredService<MessageEnvelopeFactory>().Source,
+            serviceProvider.GetServices<RegisteredSaga>().Select(saga => saga.Name)));
 
         // Sends what sagas stored but couldn't send, while the host runs.
         var resendInterval = options.UnsentMessageResendInterval;
@@ -54,7 +60,8 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetRequiredService<IRoute66Router>(),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResender>() ?? (ILogger)NullLogger.Instance,
-            resendInterval));
+            resendInterval,
+            serviceProvider.GetRequiredService<SagaSettings>()));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SagaUnsentMessageResendService>(serviceProvider => new SagaUnsentMessageResendService(
             serviceProvider.GetRequiredService<SagaUnsentMessageResender>(),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,

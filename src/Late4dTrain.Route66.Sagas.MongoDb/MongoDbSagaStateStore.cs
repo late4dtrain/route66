@@ -12,7 +12,7 @@ namespace Late4dTrain.Route66.Sagas.MongoDb;
 // Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
 // message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
-public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposable
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, IDisposable
 {
     // MongoDB's error code when a collection that already exists is created.
     private const int NamespaceExists = 48;
@@ -121,9 +121,32 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, IDisposa
         }
     }
 
-    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
-        var sagas = await _sagas.Find(UnsentChangedBefore(changedBefore))
+        return FindPendingAsync(null, changedBefore, maxCount, cancellationToken);
+    }
+
+    Task<IReadOnlyList<SagaIdentity>> ISagaOutboxQuery.FindWithUnsentMessagesAsync(
+        IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        return FindPendingAsync(sagaNames ?? throw new ArgumentNullException(nameof(sagaNames)), changedBefore, maxCount, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
+        IReadOnlyCollection<string>? sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        if (sagaNames is not null && (sagaNames.Count == 0 || maxCount <= 0))
+        {
+            return Array.Empty<SagaIdentity>();
+        }
+
+        var filter = UnsentChangedBefore(changedBefore);
+        if (sagaNames is not null)
+        {
+            filter &= Builders<BsonDocument>.Filter.In("_id.sagaName", sagaNames);
+        }
+
+        var sagas = await _sagas.Find(filter, sagaNames is null ? null : new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
             .Limit(maxCount)
             .Project(Builders<BsonDocument>.Projection.Include("_id"))

@@ -236,14 +236,14 @@ public static class RabbitMqRoute66BuilderExtensions
 
         foreach (var commandType in options.ReceiveRoutes.Select(route => route.MessageType).Where(typeof(ICommand).IsAssignableFrom).Distinct())
         {
-            builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType));
+            builder.RequireCommandHandler(commandType);
         }
 
         foreach (var queryType in options.ReceiveRoutes.Select(route => route.MessageType).Distinct())
         {
             if (QueryTypes.TryGetResultType(queryType, out var resultType))
             {
-                builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(builder.Services, queryType, resultType));
+                builder.RequireQueryHandler(queryType, resultType);
             }
         }
 

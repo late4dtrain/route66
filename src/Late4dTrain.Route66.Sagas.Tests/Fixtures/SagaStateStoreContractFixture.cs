@@ -12,6 +12,8 @@ public abstract class SagaStateStoreContractFixture
 
     private readonly string _sagaKey = Guid.NewGuid().ToString();
     private readonly string _otherSagaKey = Guid.NewGuid().ToString();
+    private readonly string _checkout = $"Shop's/Checkout/{Guid.NewGuid():N}";
+    private readonly string _refund = $"Shop's/Refund/{Guid.NewGuid():N}";
     private readonly string _longestName = ("Late4dTrain." + Guid.NewGuid().ToString("N")).PadRight(200, 'n');
     private readonly string _longestKey = Guid.NewGuid().ToString("N").PadRight(250, 'k');
     private ISagaStateStore? _store;
@@ -48,6 +50,22 @@ public abstract class SagaStateStoreContractFixture
         GivenAnEmptyStore();
         Store.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", UnsentMessages, null)).GetAwaiter().GetResult();
         Store.InsertAsync(SagaName, _otherSagaKey, new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
+    }
+
+    public void GivenOtherSagasHaveEnoughPendingMessagesToFillThePage()
+    {
+        GivenAnEmptyStore();
+        var pending = new SagaRecord(null, UnsentMessages, null);
+        // Earlier by insertion time and partition key. Case alone must also distinguish owners.
+        var foreignName = _checkout.ToUpperInvariant();
+        for (var i = 0; i < 3; i++)
+        {
+            Store.InsertAsync(foreignName, $"foreign-{i}", pending).GetAwaiter().GetResult();
+        }
+
+        Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", null, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, _sagaKey, pending).GetAwaiter().GetResult();
+        Store.InsertAsync(_refund, _otherSagaKey, new SagaRecord("{}", UnsentMessages, null)).GetAwaiter().GetResult();
     }
 
     public void WhenFindingTheSaga()
@@ -156,6 +174,25 @@ public abstract class SagaStateStoreContractFixture
         _withUnsentMessages = Store.FindWithUnsentMessagesAsync(DateTimeOffset.UtcNow.AddHours(-1), 1000).GetAwaiter().GetResult();
     }
 
+    public void WhenLookingForPendingCheckoutsAndRefunds(int maxCount)
+    {
+        _withUnsentMessages = ((ISagaOutboxQuery)Store).FindWithUnsentMessagesAsync(
+            new[] { _checkout, _refund }, DateTimeOffset.UtcNow.AddMinutes(1), maxCount).GetAwaiter().GetResult();
+    }
+
+    public void WhenLookingForPendingMessagesWithManyRegisteredNames()
+    {
+        var names = Enumerable.Range(0, 2100).Select(i => $"Unused-{i}").Append(_checkout).Append(_refund).ToArray();
+        _withUnsentMessages = ((ISagaOutboxQuery)Store).FindWithUnsentMessagesAsync(
+            names, DateTimeOffset.UtcNow.AddMinutes(1), 2).GetAwaiter().GetResult();
+    }
+
+    public void WhenLookingForPendingMessagesWithNoRegisteredNames()
+    {
+        _withUnsentMessages = ((ISagaOutboxQuery)Store).FindWithUnsentMessagesAsync(
+            Array.Empty<string>(), DateTimeOffset.UtcNow.AddMinutes(1), 2).GetAwaiter().GetResult();
+    }
+
     public void ThenNothingShouldBeFound()
     {
         _found.Should().BeNull();
@@ -223,6 +260,24 @@ public abstract class SagaStateStoreContractFixture
     public void ThenNeitherSagaShouldBeFound()
     {
         _withUnsentMessages.Should().NotContain(saga => saga.SagaKey == _sagaKey || saga.SagaKey == _otherSagaKey);
+    }
+
+    public void ThenOnlyThePendingCheckoutAndRefundShouldBeFound()
+    {
+        _withUnsentMessages.Should().HaveCount(2);
+        _withUnsentMessages.Should().Contain(saga => saga.SagaName == _checkout && saga.SagaKey == _sagaKey);
+        _withUnsentMessages.Should().Contain(saga => saga.SagaName == _refund && saga.SagaKey == _otherSagaKey);
+    }
+
+    public void ThenOnePendingCheckoutOrRefundShouldBeFound()
+    {
+        var saga = _withUnsentMessages.Should().ContainSingle().Subject;
+        saga.SagaName.Should().BeOneOf(_checkout, _refund);
+    }
+
+    public void ThenNoPendingMessagesShouldBeFound()
+    {
+        _withUnsentMessages.Should().BeEmpty();
     }
 
     public void ThenItShouldFailWithAConflict()

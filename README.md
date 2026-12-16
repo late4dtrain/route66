@@ -221,7 +221,7 @@ Every dispatch resolves its handlers from a new DI scope, so scoped dependencies
 | `AddTransient<CreateDinnerHandler>()` | No | `No command handler registered for command type …` at `AddRoute66` |
 | `AddTransient(typeof(ICommandHandler<>), typeof(Handler<>))` | No | Open generics aren't matched: same error |
 | The same handler registered twice | Counts twice | `Multiple command handlers registered…` at `AddRoute66`. For an *event*, nothing complains and the handler runs twice per publish. |
-| `AddKeyedTransient<ICommandHandler<CreateDinner>, …>("k")` | Yes | Passes the check, then fails at the first dispatch with `No service for type ICommandHandler\`1[…] has been registered`, because handlers are resolved without a key |
+| `AddKeyedTransient<ICommandHandler<CreateDinner>, …>("k")` | No | Dispatch uses unkeyed services. Register an unkeyed handler as well or registration fails. |
 
 ```csharp
 // Commands — exactly one handler required
@@ -280,7 +280,7 @@ await eventRouter.PublishAsync(new DinnerCreated(Guid.NewGuid()));
 
 The routers are safe to use from several threads at once, and can be injected into singletons and hosted services. The routes are fixed when the router is first resolved, so nothing is added after startup.
 
-**Calling `AddRoute66` more than once** adds to the same router rather than replacing it, which is how a transport in one module and a transport in another end up on one router. Each message type must still be routed exactly once across all of them.
+**Calling `AddRoute66` more than once** adds to the same router. Each call rechecks the command and query handler counts for all registered local and receive routes. An additional event subscriber is valid. A second command handler, including a saga adapter, fails registration.
 
 ---
 
@@ -823,6 +823,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 5005 | `SagaChangedMeanwhile` | Debug | `Sagas.SagaRunner` | Another message changed the saga first; the step runs again |
 | 5006 | `StepMessagesNotSent` | Warning | `Sagas.SagaRunner` | A step was saved but its messages couldn't be sent yet; they're kept with the saga |
 | 5007 | `SagaCancelled` | Debug | `Sagas.SagaRunner` | A saga was cancelled |
+| 5008 | `SagaInstanceChanged` | Information | `Sagas.SagaRunner` | A retry was skipped because its original saga instance was gone or replaced |
 | 5010 | `UnsentMessagesResent` | Information | `Sagas.SagaUnsentMessageResender` | The resender sent a saga's leftover messages |
 | 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
 | 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
@@ -898,7 +899,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
 | `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`) | Received messages skipped because the application had already handled them; see [Messages delivered more than once](#messages-delivered-more-than-once) |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
-| `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled` or `not_running`) | Messages a saga skipped |
+| `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled`, `not_running` or `instance_changed`) | Messages a saga skipped |
 
 - **Rejections and failures:** count `messaging.process.duration` measurements by `error.type`:
   - `route66.rejected` counts messages rejected or dead-lettered;

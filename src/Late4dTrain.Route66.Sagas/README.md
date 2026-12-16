@@ -197,14 +197,14 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 - **Keys:** a key can be any value. A `Guid`, number or date is stored in the invariant culture, and anything else by its `ToString()`. Each message type maps to a saga once. A mapping that returns `null` throws when the message arrives, so map to something every message of that type has.
 - **Requirements:** a saga needs at least one `StartsWith`, and its class must implement exactly the lifecycle interface matching every mapping. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
 - **Conditional outcomes:** start and continue handlers can call `Finish()` or `Cancel()` after checking the message and state. An end or cancel role applies its outcome automatically after the handler succeeds.
-- **Once each:** register a saga with `Add<TSaga, TState>()` once. Adding the same saga twice registers its handlers twice, which then fails as "multiple handlers" for any command it maps.
+- **Unique definitions.** Register each `Add<TSaga, TState>()` pair once. Each saga must have a distinct final storage name across all `UseSagas` calls in the service collection. A second registration of the same pair fails even if you give it a different name.
 - **Messages and handlers:** a saga can handle commands and events, but not queries. It handles them as their ordinary handler, so a command a saga maps can't also have an `ICommandHandler`. An event can still have other handlers, including other sagas.
 - **Routes:** the saga runs for its messages however they arrive, through Direct or received from a broker. They still need routes.
 
 ## How a step runs
 
-1. **Find the saga.** The runner looks up the saga by name and key. It sends pending messages first, except when a Direct handler calls back into the same saga during delivery. In that case the outer sender retains the batch.
-2. **Check for duplicates.** A remembered delivery key is logged and skipped. Broker keys include the producer’s source.
+1. **Find the saga and check its history.** The runner looks up the saga by name and key and remembers whether it already handled this delivery. Broker delivery keys include the producer’s source.
+2. **Send pending messages.** The runner retries pending deliveries before running a new step. If a Direct handler calls back into the same saga during delivery, the outer sender retains the batch. The runner skips an already handled message even if sending the final event just deleted the record.
 3. **Missing state.** A `StartsWith` message can begin a saga. The runner logs and ignores continuation, end and cancel messages for missing keys.
 4. The step runs.
 5. **Save.** The store writes state, pending messages and recent delivery keys together. `EndsWith`, `CancelsWith`, `Finish()` and `Cancel()` all clear live state. A saga that starts and ends in a single step with no pending messages needs no record.
@@ -214,7 +214,9 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 
 **Concurrent messages.** Two messages for the same saga can be handled at once, by parallel consumers or several instances. Every save is conditional on the version the step loaded. If another message saved first, the save fails with `SagaConflictException`, and the step runs again on the newer state. The same happens when two starting messages race: the second runs again as a continuation of the saga the first one created.
 
-The runner retries a conflicting save or delete if the attempt number is below five. Draining earlier pending messages also advances that counter. An exhausted `SagaConflictException` reaches the Direct caller or the broker receiver. A concurrent cancellation can remove the state before the retry. In that case a non-start message is ignored.
+The runner retries a conflicting save or delete if the attempt number is below five. Draining earlier pending messages also advances that counter. An exhausted `SagaConflictException` reaches the Direct caller or the broker receiver.
+
+Each new saga gets an instance ID that survives state updates and eviction of older delivery keys. When a retry finds that the original instance disappeared or another instance replaced it, the runner skips the stale step and logs `SagaInstanceChanged` (5008). A start that initially lost an insert race can still join the winning instance. For messages first arriving after key reuse, include a workflow run ID in the correlation key or check it in the handler.
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
@@ -259,6 +261,12 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 ```
 
 Use `CancelScheduledSendAsync<PaymentDeadlinePassed>(scheduled.Id, token)` to attempt withdrawal if the transport supports it. The scheduled message ID identifies a scheduled delivery. The deadline ID identifies the business decision and protects against an old delivery even after a new saga starts under the same order ID.
+
+### Outbox ownership and upgrades
+
+Set a stable [`Source`](../../README.md#setting-the-source) for each application. All replicas sharing saga work need the same source, saga names and outgoing routes. The default source is the entry assembly name. A background sweep only considers registered saga names, then checks the owning source before sending. A handler that encounters another source's record for the same name and key fails before changing that record. Keep storage names unique across independent applications or provision separate stores.
+
+The engine stores the instance ID, owning source and recent delivery keys together in the existing `HandledMessageIds` JSON field. No schema migration is required. The reader accepts earlier ID arrays and adds the metadata when it next saves a step or clears pending messages on an active saga. Pending legacy records have no owner and are matched by registered saga name alone. **Upgrade all writers and resenders together** because older runners expect an array and cannot read the new JSON object. Drain old outboxes before changing the source, and keep the source stable while any active saga still belongs to it.
 
 ### Duplicate delivery
 
@@ -367,6 +375,8 @@ Treat versions as opaque. After deleting a saga and creating another with the sa
 
 A store may reformat JSON if the values read back the same. Deleting an already removed record is a conflict. A record with null state and pending messages must remain discoverable by `FindWithUnsentMessagesAsync`. Refresh the modification time on every successful write, even if the contents are unchanged, so the resender can defer failed deliveries.
 
+The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
+
 The [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) explains how to run `SagaStateStoreContractTests<TFixture>` and which environment variables enable each durable store. For a new store, derive a fixture from `SagaStateStoreContractFixture` and a concrete test class from the generic suite.
 
 ## Configuration
@@ -414,7 +424,7 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 **Metrics:**
 - **Conflicts:** `route66.saga.conflicts` counts steps run again because another message changed the saga first.
 - **Skipped messages:** `route66.saga.skipped_messages` counts messages skipped as already handled, or because no saga was running for them.
-- **Attributes:** both carry the saga's name as `route66.saga.name`. `route66.saga.skipped_messages` also carries `route66.saga.skip_reason`, either `already_handled` or `not_running`. The saga's key isn't an attribute: keys would make too many distinct values.
+- Both counters carry `route66.saga.name`. Skipped deliveries also have `route66.saga.skip_reason` set to `already_handled`, `not_running` or `instance_changed`. Saga keys are omitted to limit cardinality.
 - **Spans:** a saga step runs inside its message's `handle` span. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
 ## Errors

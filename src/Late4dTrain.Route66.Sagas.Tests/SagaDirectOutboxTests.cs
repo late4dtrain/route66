@@ -55,7 +55,7 @@ public class SagaDirectOutboxTests
 
         var pending = await store.FindAsync("test", "one");
         pending!.UnsentMessages.Should().Contain(nameof(Continue)).And.Contain("started").And.Contain("continued");
-        await ResendAsync(store, router);
+        await ResendAsync(store, router, services.GetRequiredService<SagaSettings>());
         recorder.Continuations.Should().Be(1);
         recorder.Notices.Should().Equal("started", "continued");
         recorder.Attempts[0].Should().Be(recorder.Attempts[1]);
@@ -75,17 +75,17 @@ public class SagaDirectOutboxTests
         var pending = await store.FindAsync("test", "one");
         pending!.State.Should().BeNull();
         pending.UnsentMessages.Should().Contain("cancelled").And.NotContain(nameof(Continue)).And.NotContain("started");
-        await ResendAsync(store, router);
+        await ResendAsync(store, router, services.GetRequiredService<SagaSettings>());
         recorder.Continuations.Should().Be(1);
         recorder.Notices.Should().Equal("started", "cancelled");
         recorder.Attempts[1].Should().Be(recorder.Attempts[2]);
         (await store.FindAsync("test", "one")).Should().BeNull();
     }
 
-    private static Task ResendAsync(ISagaStateStore store, IRoute66Router router)
+    private static Task ResendAsync(ISagaStateStore store, IRoute66Router router, SagaSettings settings)
     {
         // Make even a write in the current clock tick eligible for a sweep.
-        return new SagaUnsentMessageResender(store, router, TimeProvider.System, NullLogger.Instance, TimeSpan.FromMinutes(-1)).ResendAsync();
+        return new SagaUnsentMessageResender(store, router, TimeProvider.System, NullLogger.Instance, TimeSpan.FromMinutes(-1), settings).ResendAsync();
     }
 
     private static ServiceProvider Build(Recorder recorder)

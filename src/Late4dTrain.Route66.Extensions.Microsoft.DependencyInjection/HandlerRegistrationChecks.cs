@@ -21,7 +21,8 @@ public static class HandlerRegistrationChecks
 
     private static void EnsureExactlyOneHandler(IServiceCollection services, Type handlerServiceType, string messageKind, Type messageType)
     {
-        var registrations = services.Count(serviceDescriptor => serviceDescriptor.ServiceType == handlerServiceType);
+        // HandlerRunner resolves the closed contract without a key.
+        var registrations = services.Count(descriptor => !descriptor.IsKeyedService && descriptor.ServiceType == handlerServiceType);
 
         if (registrations == 0)
         {

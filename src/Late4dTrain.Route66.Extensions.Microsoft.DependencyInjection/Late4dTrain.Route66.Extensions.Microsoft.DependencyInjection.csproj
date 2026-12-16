@@ -22,4 +22,11 @@
       <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection" />
+    </ItemGroup>
+
 </Project>

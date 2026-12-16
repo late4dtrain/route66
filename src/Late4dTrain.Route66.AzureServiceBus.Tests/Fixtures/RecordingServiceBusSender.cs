@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Azure.Messaging.ServiceBus;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
@@ -15,7 +16,7 @@ public sealed class RecordingServiceBusSender : ServiceBusSender
 
     public override string EntityPath => _entityPath;
 
-    public List<ServiceBusMessage> SentMessages { get; } = new();
+    public ConcurrentQueue<ServiceBusMessage> SentMessages { get; } = new();
     public List<(ServiceBusMessage Message, DateTimeOffset ScheduledEnqueueTime, long SequenceNumber)> ScheduledMessages { get; } = new();
     public List<long> CancelledSequenceNumbers { get; } = new();
 
@@ -32,7 +33,7 @@ public sealed class RecordingServiceBusSender : ServiceBusSender
             throw FailWith;
         }
 
-        SentMessages.Add(message);
+        SentMessages.Enqueue(message);
         return Task.CompletedTask;
     }
 

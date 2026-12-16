@@ -99,11 +99,15 @@ public class HandlerRunner
         return result;
     }
 
-    // For a message whose type is only known at run time, such as one received from a broker: a command goes to its
-    // handler, an event to all of its handlers.
     public Task RunAsync(object message, MessageMetadata metadata, CancellationToken cancellationToken = default)
     {
-        var run = RunnersByType.GetOrAdd(message.GetType(), CreateRunner);
+        return RunAsync(message.GetType(), message, metadata, cancellationToken);
+    }
+
+    // A broker route selects the handler contract even when the serializer returns a derived object.
+    internal Task RunAsync(Type messageType, object message, MessageMetadata metadata, CancellationToken cancellationToken)
+    {
+        var run = RunnersByType.GetOrAdd(messageType, CreateRunner);
 
         return run(this, message, metadata, cancellationToken);
     }
