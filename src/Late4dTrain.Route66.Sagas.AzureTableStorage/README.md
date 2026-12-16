@@ -29,8 +29,8 @@ Create the table before dispatch. Use `EnsureCreated()` with the Generic Host, c
 |---|---|
 | `PartitionKey`, `RowKey` | Saga name and key, each escaped with `Uri.EscapeDataString` |
 | `State` | Serialized saga state, omitted once the saga completes or is cancelled |
-| `UnsentMessages` | Pending commands and events, omitted when empty |
-| `HandledMessageIds` | Direct message IDs or hashes of broker source and ID, omitted when absent |
+| `UnsentMessages` | Pending commands and events with the input delivery identity, omitted when empty |
+| `HandledMessageIds` | Saga instance ID, owning source and recent delivery keys, omitted when absent |
 | `HasUnsentMessages` | Boolean written on every save so the resender can filter on it |
 | `Timestamp`, `ETag` | Service-managed last modification time and version |
 
@@ -43,6 +43,8 @@ Every update replaces the entity. Additional properties added by hand disappear 
 - Azure Table Storage scans across partitions for the resender. It filters by `HasUnsentMessages` and `Timestamp`, then returns keys for up to 100 matches per sweep. The scan cost can grow with the table even if very few messages are pending.
 
 ## Operating it
+
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) reads pending payloads in the matching saga partition and checks their `InputReceipt` values locally. Table Storage cannot filter inside the JSON. The existing property needs no migration, and its size limit includes this metadata.
 
 The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) uses the application's clock for the cutoff and the service's `Timestamp` for each entity. On a full sweep, it tries to rewrite failed entries with the same pending messages and a matching ETag. This refreshes the timestamp so later keys can be reached during the same pass.
 

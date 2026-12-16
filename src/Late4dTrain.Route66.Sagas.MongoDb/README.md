@@ -53,6 +53,8 @@ The entire BSON document, including the key, timestamps and all pending messages
 
 ## Operating it
 
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks pending documents for the exact saga name and a matching delivery identity. It reads `InputReceipt` from the existing `unsentMessages` JSON and also considers older batches that lack the field. No collection migration is required.
+
 The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updatedAt` and `version` for failed deliveries so later documents get a turn.
 
 When matching the entire `_id`, put `sagaName` before `sagaKey` to preserve BSON field order. These examples use the default database and collection.

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>inbox-mongodb</Route66Component>
+        <Description>MongoDB transaction and inbox support for Route66 message handlers.</Description>
+        <PackageTags>route66;messaging;inbox;mongodb</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+    <ItemGroup>
+        <PackageReference Include="MongoDB.Driver" Version="3.13.0" />
+        <ProjectReference Include="..\Late4dTrain.Route66.Inbox\Late4dTrain.Route66.Inbox.csproj" />
+    </ItemGroup>
+</Project>

@@ -167,10 +167,11 @@ jobs:
           wait_for rabbitmq "docker logs rabbitmq 2>&1 | grep -q 'Server startup complete'"
           wait_for postgres "docker exec postgres pg_isready -U route66 -d route66 >/dev/null 2>&1"
           wait_for mongo "docker logs mongo 2>&1 | grep -q 'Waiting for connections'"
-          # The handler outbox and the business collection share a MongoDB transaction.
+          # The inbox and outbox tests enlist business writes in MongoDB transactions.
           docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"route66",members:[{_id:0,host:"localhost:27017"}]})'
           wait_for mongo "docker exec mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'"
           echo "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
+          echo "ROUTE66_INBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
           if docker inspect azurite >/dev/null 2>&1; then
             wait_for azurite "docker logs azurite 2>&1 | grep -q 'successfully listening'"
           fi

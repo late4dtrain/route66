@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using MongoDB.Bson;
@@ -12,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.MongoDb;
 // Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
 // message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
-public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, IDisposable
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, IDisposable
 {
     // MongoDB's error code when a collection that already exists is created.
     private const int NamespaceExists = 48;
@@ -130,6 +131,23 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
     {
         return FindPendingAsync(sagaNames ?? throw new ArgumentNullException(nameof(sagaNames)), changedBefore, maxCount, cancellationToken);
+    }
+
+    async Task<IReadOnlyList<string>> ISagaPendingDeliveryQuery.FindPendingKeysAsync(
+        string sagaName, string receiptId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var filter = Builders<BsonDocument>.Filter;
+        var prefix = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix));
+        var receipt = new BsonRegularExpression(Regex.Escape(receiptId));
+        var candidates = HasUnsentMessages & filter.Eq("_id.sagaName", sagaName)
+            & (filter.Not(filter.Regex("unsentMessages", prefix)) | filter.Regex("unsentMessages", receipt));
+        var rows = await _sagas.Find(candidates, new FindOptions { Collation = Collation.Simple })
+            .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
+            .Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .ToListAsync(cancellationToken);
+
+        return rows.Select(row => row["_id"]["sagaKey"].AsString).ToList();
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

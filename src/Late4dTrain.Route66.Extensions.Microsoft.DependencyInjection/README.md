@@ -58,6 +58,7 @@ The program prints `placed`. Direct awaits the event projection before the comma
 | [`UseAzureServiceBus`](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and topics, receive from queues and subscriptions |
 | [`UseRabbitMq`](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and exchanges, consume from queues |
 | [`UseSagas`](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | Register saga adapters, shared state and redelivery of pending messages |
+| [`UseInbox`](../Late4dTrain.Route66.Inbox/README.md) | Commit a delivery receipt with SQL Server, PostgreSQL or [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) writes and keep sends immediate |
 | [`UseOutbox`](../Late4dTrain.Route66.Outbox/README.md) | Enlist ordinary command and event handlers in a transactional outbox with a scoped database session and hosted dispatcher |
 
 Each `AddRoute66` call rechecks every registered command and query handler requirement before returning. Custom checks run only for their own call. Put interdependent registrations together. Multiple calls on the same service collection add to one registry, sharing `Source` and `MessageTypePrefix`. A second outgoing route for the same message kind and type fails. A broker receive can coexist with a separate outgoing route.
@@ -104,11 +105,17 @@ A typed policy starts from the built-in defaults and replaces the global policy 
 
 Register an `IDistributedCache` for `RememberHandledMessages`. An in-memory cache covers one process. Replicas of a receiving application should share a cache and the same stable `Source`. Give each independent application a distinct `Source` so it has its own cache namespace.
 
-After all command or event handlers succeed, Route66 remembers the producer's CloudEvents `source` and `id` together. Producers can reuse IDs independently. Messages without a source share the empty source. Direct dispatch and queries bypass this cache.
+For cached deliveries, Route66 remembers the producer's CloudEvents `source` and `id` together after all handlers succeed. Producers can reuse IDs independently. Messages without a source share the empty source. Direct dispatch, queries, deliveries protected by an inbox receipt and outbox events shared by ordinary and saga subscribers bypass cache reads and writes.
+
+When only saga adapters handle a brokered command or event selected by `UseInbox` or `UseOutbox`, the configured cache remains active. A cache hit can recover pending sends for that delivery without running a saga step. Ordinary outbox handlers without saga subscribers retain the usual cache behavior.
 
 **Upgrading from ID-only detection** — The new cache namespace leaves old entries to expire. A redelivery during the transition can run again. A [custom store](../Late4dTrain.Route66.Core/README.md#broker-pipeline-and-extensions) receives an opaque 64-character key derived from the producer's source and ID.
 
 Concurrent deliveries can both reach handlers before the cache write. Cache failures are logged and processing continues. Keep handlers idempotent. Saga state also tracks a separate bounded [history of handled IDs](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery).
+
+Choose [`UseInbox`](../Late4dTrain.Route66.Inbox/README.md#settings-and-schema) for durable duplicate detection on Direct and broker deliveries. The `Inbox` section supplies cleanup and schema defaults. Select the store and optional `For<T>()` filters in code. An unavailable inbox fails the attempt. With `inbox.UseStore(instance)` the caller owns disposal. With `inbox.UseStore(factory)` DI owns the singleton the factory returns. If the same service collection uses [`UseOutbox`](../Late4dTrain.Route66.Outbox/README.md), specify disjoint incoming contracts on both registrations. The outbox already owns a receipt for its handlers.
+
+Route66 resolves event subscribers in the attempt scope before opening an inbox transaction. An empty list or a list of saga adapters alone creates no ordinary receipt. Keep subscriber constructors free of side effects. For [events shared with sagas](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), a committed receipt permits recovery of saved sends in saga registration order without repeating handler callbacks, decorators or key selection.
 
 ## Extend registration
 

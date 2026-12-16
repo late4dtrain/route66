@@ -1,3 +1,5 @@
+using Late4dTrain.Route66.Recoverability;
+
 namespace Late4dTrain.Route66.Messaging;
 
 // The conversation the running code belongs to, and the message it is handling, if any. Transports set it around a
@@ -17,6 +19,10 @@ public class MessageScope
 
     // Null outside any handler or conversation.
     public static MessageScope? Current => CurrentScope.Value;
+
+    // A decorator can replace the public context, which does not expose the
+    // producer's source or the retry state of this particular dispatch.
+    internal (MessageMetadata Metadata, HandlerAttempts? Attempts)? Delivery { get; private set; }
 
     public string CorrelationId { get; }
 
@@ -42,6 +48,11 @@ public class MessageScope
     public static IDisposable BeginHandling(MessageMetadata message)
     {
         return Begin(new MessageScope(message.CorrelationId, message.MessageId));
+    }
+
+    internal static IDisposable BeginHandlerAttempt(MessageMetadata message, HandlerAttempts? attempts)
+    {
+        return Begin(new MessageScope(message.CorrelationId, message.MessageId) { Delivery = (message, attempts) });
     }
 
     // A message sent inside the scope goes out as message: with its id, correlation id and causation id, rather than new

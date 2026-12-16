@@ -309,6 +309,30 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void FindPendingKeysAsync_MatchesTheExactSagaNameAndReceiptAndIncludesLegacyBatches(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenPendingDeliveriesForSeveralReceiptsAndOlderBatches())
+            .When(_ => fixture.WhenLookingForPendingKeysByReceipt())
+            .Then(_ => fixture.ThenOnlyTheMatchingAndLegacyKeysShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
+    public void FindPendingKeysAsync_WithACancelledToken_CancelsTheLookup(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenAnEmptyStore())
+            .When(_ => fixture.WhenLookingForPendingKeysWithACancelledToken())
+            .Then(_ => fixture.ThenTheLookupShouldBeCancelled())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void FindAsync_ForAnotherSagaNameWithTheSameKey_FindsNothing(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

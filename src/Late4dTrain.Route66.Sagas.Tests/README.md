@@ -10,6 +10,8 @@ Other suites cover [registration](SagaRegistrationTests.cs), [definition collisi
 
 [Handler retry tests](SagaRecoverabilityTests.cs) verify instance replacement, state and outbox isolation, and event replay after `Finish()` and `Cancel()`.
 
+The [inbox test project](../Late4dTrain.Route66.Inbox.Tests/README.md#coverage) checks recovery behind both receipt types. [Shared event tests](../Late4dTrain.Route66.Inbox.Tests/MixedSubscriberReceiptTests.cs) cover active and terminal sagas. [Receipt recovery](../Late4dTrain.Route66.Inbox.Tests/SagaReceiptRecoveryTests.cs) checks replacement safety, registration order and decorated keys. [Saga-only cache tests](../Late4dTrain.Route66.Inbox.Tests/SagaOnlyCacheTests.cs) verify that a hit can recover a pending send without restarting the saga. [Decorator tests](../Late4dTrain.Route66.Outbox.Tests/DecoratedSagaOutboxTests.cs) check that saga commands and events survive rollback of the surrounding handler transaction.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, run the runtime and in-memory store tests without contacting a database.
@@ -35,7 +37,7 @@ Set only the relevant environment variable privately and rerun the whole project
 | [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md) | `ROUTE66_MONGODB_CONNECTION_STRING` | `route66_tests`, fresh databases, collections and indexes |
 | [Azure Table Storage or Azurite](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | `Route66SagasTests` and fresh tables |
 
-[Store contract tests](SagaStateStoreContractTests.cs) check that stale updates and deletes cannot affect a replacement saga under the same key. They also cover pending messages without live state and the cutoff for resending. [Schema tests](SagaStoreSchemaTests.cs) call `EnsureCreatedAsync` twice to check that existing data survives. [MongoDB index tests](MongoDbSagaStoreIndexTests.cs) compare filters locally and use a real server to inspect the query plan.
+[Store contract tests](SagaStateStoreContractTests.cs) check that stale updates and deletes cannot affect a replacement saga under the same key. They also cover pending messages without live state, the cutoff for resending and the built-in stores' pending-delivery lookup by saga name and receipt, including older batches and cancellation. [Schema tests](SagaStoreSchemaTests.cs) call `EnsureCreatedAsync` twice to check that existing data survives. [MongoDB index tests](MongoDbSagaStoreIndexTests.cs) compare filters locally and use a real server to inspect the query plan.
 
 ### Local containers
 

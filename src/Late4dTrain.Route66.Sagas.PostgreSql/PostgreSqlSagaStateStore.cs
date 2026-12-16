@@ -13,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
 // Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
-public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
 {
     private readonly PostgreSqlSagaStoreOptions _options;
     private readonly string _connectionString;
@@ -131,6 +131,28 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
         IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
     {
         return FindPendingAsync(sagaNames ?? throw new ArgumentNullException(nameof(sagaNames)), changedBefore, maxCount, cancellationToken);
+    }
+
+    async Task<IReadOnlyList<string>> ISagaPendingDeliveryQuery.FindPendingKeysAsync(
+        string sagaName, string receiptId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var connection = await OpenAsync(cancellationToken);
+        // jsonb reorders properties. Inspect the first envelope directly to recognize older batches.
+        await using var command = new NpgsqlCommand($@"SELECT saga_key FROM {_table}
+WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
+  AND (unsent_messages -> 0 ->> 'InputReceipt' IS NULL
+       OR strpos(unsent_messages::text COLLATE ""C"", @receipt_id) > 0)", connection);
+        command.Parameters.Add(new NpgsqlParameter("saga_name", NpgsqlDbType.Varchar) { Value = sagaName });
+        command.Parameters.Add(new NpgsqlParameter("receipt_id", NpgsqlDbType.Text) { Value = receiptId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var keys = new List<string>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            keys.Add(reader.GetString(0));
+        }
+
+        return keys;
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

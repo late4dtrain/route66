@@ -61,6 +61,8 @@ WHERE unsent_messages IS NOT NULL;
 
 ## Operating it
 
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) searches pending rows by the exact saga name. It checks the `InputReceipt` property in `unsent_messages` to recognize older batches even when `jsonb` reorders the fields. The existing column needs no migration.
+
 The partial index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updated_at` and `version` for failed deliveries so later rows get a turn. Use these queries with the default table to check the backlog and inspect active checkout sagas.
 
 ```sql

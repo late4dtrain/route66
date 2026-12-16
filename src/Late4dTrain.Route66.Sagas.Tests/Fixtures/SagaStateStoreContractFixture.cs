@@ -1,5 +1,7 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using PendingBatch = Late4dTrain.Route66.Sagas.UnsentMessages;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -9,6 +11,8 @@ public abstract class SagaStateStoreContractFixture
     private const string SagaName = "Late4dTrain.Checkout";
     private const string UnsentMessages = """[{"Kind":"event","MessageId":"m-1"}]""";
     private const string HandledMessageIds = """["m-0","m-1"]""";
+    private const string ReceiptId = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+    private const string TerminalKey = "checkout/#?%";
 
     private readonly string _sagaKey = Guid.NewGuid().ToString();
     private readonly string _otherSagaKey = Guid.NewGuid().ToString();
@@ -21,6 +25,7 @@ public abstract class SagaStateStoreContractFixture
     private StoredSagaState? _found;
     private string? _returnedVersion;
     private IReadOnlyList<SagaIdentity> _withUnsentMessages = Array.Empty<SagaIdentity>();
+    private IReadOnlyList<string> _pendingKeys = Array.Empty<string>();
     private Func<Task>? _action;
 
     protected abstract ISagaStateStore CreateStore();
@@ -66,6 +71,27 @@ public abstract class SagaStateStoreContractFixture
         Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", null, null)).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout, _sagaKey, pending).GetAwaiter().GetResult();
         Store.InsertAsync(_refund, _otherSagaKey, new SagaRecord("{}", UnsentMessages, null)).GetAwaiter().GetResult();
+    }
+
+    public void GivenPendingDeliveriesForSeveralReceiptsAndOlderBatches()
+    {
+        GivenAnEmptyStore();
+        // Exercise the same serialized layout used by the runner and the text-store filters.
+        var body = JsonSerializer.SerializeToElement(new { OrderId = "order-1" });
+        var matching = new UnsentMessage { InputReceipt = ReceiptId, Kind = "event", MessageId = "m-1", Message = body };
+        var other = new UnsentMessage { InputReceipt = ReceiptId.ToLowerInvariant(), Kind = "command", MessageId = "m-2", Message = body };
+        var terminal = new SagaRecord(null, PendingBatch.Append(null, [matching]), null);
+        Store.InsertAsync(_checkout, TerminalKey, terminal).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, _sagaKey, new SagaRecord("{}", PendingBatch.Append(null, [other, matching]), null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "different", new SagaRecord("{}", PendingBatch.Append(null, [other]), null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "sent", new SagaRecord("{}", null, $"[\"{ReceiptId}\"]")).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout.ToUpperInvariant(), "case", terminal).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout + " ", "space", terminal).GetAwaiter().GetResult();
+
+        // A property on the application message is not a receipt on the envelope.
+        const string legacy = """[{"Kind":"event","Message":{"InputReceipt":"business value"}}]""";
+        Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", UnsentMessages, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "legacy-body", new SagaRecord(null, legacy, null)).GetAwaiter().GetResult();
     }
 
     public void WhenFindingTheSaga()
@@ -193,6 +219,18 @@ public abstract class SagaStateStoreContractFixture
             Array.Empty<string>(), DateTimeOffset.UtcNow.AddMinutes(1), 2).GetAwaiter().GetResult();
     }
 
+    public void WhenLookingForPendingKeysByReceipt()
+    {
+        _pendingKeys = ((ISagaPendingDeliveryQuery)Store).FindPendingKeysAsync(
+            _checkout, ReceiptId, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    public void WhenLookingForPendingKeysWithACancelledToken()
+    {
+        _action = () => ((ISagaPendingDeliveryQuery)Store).FindPendingKeysAsync(
+            _checkout, ReceiptId, new CancellationToken(canceled: true));
+    }
+
     public void ThenNothingShouldBeFound()
     {
         _found.Should().BeNull();
@@ -278,6 +316,16 @@ public abstract class SagaStateStoreContractFixture
     public void ThenNoPendingMessagesShouldBeFound()
     {
         _withUnsentMessages.Should().BeEmpty();
+    }
+
+    public void ThenOnlyTheMatchingAndLegacyKeysShouldBeFound()
+    {
+        _pendingKeys.Should().BeEquivalentTo(new[] { TerminalKey, _sagaKey, _otherSagaKey, "legacy-body" });
+    }
+
+    public void ThenTheLookupShouldBeCancelled()
+    {
+        _action!.Should().ThrowAsync<OperationCanceledException>().GetAwaiter().GetResult();
     }
 
     public void ThenItShouldFailWithAConflict()
