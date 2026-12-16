@@ -4,6 +4,8 @@
 
 Use the SQL Server or PostgreSQL provider in this package with the corresponding ADO.NET driver from your application. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
 
+The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
+
 ## PostgreSQL example
 
 Reference this project, `Npgsql` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). The example uses the .NET Generic Host with implicit usings. Supply `ConnectionStrings__Orders` privately and create an application table with `CREATE TABLE orders (id uuid PRIMARY KEY)`.

@@ -72,7 +72,9 @@ public class ReceivedMessageProcessor
         }
 
         var metadata = isQuery ? null : new MessageMetadata(envelope);
-        if (metadata is not null && await WasHandledAsync(metadata, messageType, cancellationToken))
+        // A cached key must never veto a transaction or outlive its receipt's retention policy.
+        var useCache = metadata is not null && _handledMessages is not null && !_handlerRunner.UsesInbox(messageType);
+        if (useCache && await WasHandledAsync(metadata!, messageType, cancellationToken))
         {
             CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, envelope.Id);
             _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
@@ -110,7 +112,10 @@ public class ReceivedMessageProcessor
             return ReceiveResult.Rejected(exception.Message);
         }
 
-        await RememberAsync(metadata, messageType, cancellationToken);
+        if (useCache)
+        {
+            await RememberAsync(metadata, messageType, cancellationToken);
+        }
 
         return ReceiveResult.Handled;
     }

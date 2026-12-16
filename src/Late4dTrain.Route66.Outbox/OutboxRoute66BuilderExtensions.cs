@@ -30,7 +30,9 @@ public static class OutboxRoute66BuilderExtensions
 
         configure(options);
         var factory = options.StoreFactory ?? throw new InvalidOperationException("UseOutbox requires an outbox store.");
-        services.AddSingleton(new OutboxSettings(options));
+        var settings = new OutboxSettings(options);
+        HandlerReceipts.Register(services, options.Contracts, inbox: false);
+        services.AddSingleton(settings);
         services.AddSingleton(factory);
         services.AddSingleton(provider => new OutboxDispatcher(
             provider.GetRequiredService<IOutboxStore>(),

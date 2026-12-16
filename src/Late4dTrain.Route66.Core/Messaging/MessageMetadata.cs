@@ -32,12 +32,23 @@ public class MessageMetadata
     // Compute the key only when the receiver or a saga actually checks for a duplicate.
     internal string HandledKey => _source is null ? MessageId : _handledKey ??= BrokerKey(_source, MessageId);
 
+    // Use the same identity convention for durable inbox and outbox receipts. Direct IDs
+    // cannot collide with producer-scoped broker keys, even if the ID looks like a digest.
+    internal string ReceiptId => Hash((IsBrokerDelivery ? "broker:" : "direct:") + HandledKey);
+
+    internal static string ReceiptOwner(string source) => Hash(source);
+
     private static string BrokerKey(string source, string id)
     {
         // The length makes separators in either value unambiguous. A fixed-length digest keeps cache keys bounded.
         var identity = FormattableString.Invariant($"{source.Length}:{source}{id}");
+        return Hash(identity);
+    }
+
+    private static string Hash(string value)
+    {
         using var sha256 = SHA256.Create();
-        return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", string.Empty);
+        return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", string.Empty);
     }
 
     // For a message about to be sent. Inside a handler it continues the handled message's conversation and names that

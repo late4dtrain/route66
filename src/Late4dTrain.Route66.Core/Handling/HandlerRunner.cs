@@ -28,6 +28,25 @@ public class HandlerRunner
     private readonly Func<Type, RecoverabilityPolicy?>? _policyFor;
     private readonly HandlerRecovery? _recovery;
 
+    private InboxSelection? _inbox;
+
+    // A receiver with a handled-message cache needs the same decision before it opens the handler scope.
+    internal bool UsesInbox(Type contract) => InboxFor(contract) != InboxMode.None;
+
+    private InboxMode InboxFor(Type contract, IServiceProvider? services = null)
+    {
+        if (_inbox is null)
+        {
+            services ??= _scopeFactory as IServiceProvider;
+            using var scope = services is null ? _scopeFactory.CreateScope() : null;
+            _inbox = (services ?? scope!.ServiceProvider).GetService<InboxSelection>() ?? NoInbox;
+        }
+
+        return _inbox(contract);
+    }
+
+    private static InboxMode NoInbox(Type contract) => InboxMode.None;
+
     public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger = null, Route66Metrics? metrics = null)
     {
         _scopeFactory = scopeFactory;
@@ -47,14 +66,14 @@ public class HandlerRunner
     public Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken = default)
         where TCommand : ICommand
     {
-        return ExecuteAsync(typeof(TCommand), "command", metadata, cancellationToken, (services, attempts) =>
+        return ExecuteAsync(typeof(TCommand), "command", metadata, cancellationToken, (services, attempts, inbox) =>
         {
             var handler = services.GetRequiredService<ICommandHandler<TCommand>>();
             var context = new MessageContext<TCommand>(command, metadata, services.GetRequiredService<IRoute66Router>())
             {
                 Attempts = attempts
             };
-            var outbox = handler is IManagesOwnOutbox ? null : services.GetService<IHandlerOutbox>();
+            var outbox = handler is IManagesOwnOutbox || inbox != InboxMode.None ? null : services.GetService<IHandlerOutbox>();
             return outbox is null
                 ? handler.HandleAsync(context, cancellationToken)
                 : outbox.ExecuteAsync(typeof(TCommand), metadata, () => handler.HandleAsync(context, cancellationToken), cancellationToken);
@@ -65,17 +84,27 @@ public class HandlerRunner
     public Task RunEventHandlersAsync<TEvent>(TEvent @event, MessageMetadata metadata, CancellationToken cancellationToken = default)
         where TEvent : IEvent
     {
-        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, (services, attempts) =>
+        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, (services, attempts, inbox) =>
         {
             var context = new MessageContext<TEvent>(@event, metadata, services.GetRequiredService<IRoute66Router>())
             {
                 Attempts = attempts
             };
             var handlers = services.GetServices<IEventHandler<TEvent>>().ToArray();
+            if (inbox == InboxMode.Reserve || !handlers.Any(handler => handler is not IManagesOwnOutbox))
+            {
+                return InvokeHandlersAsync();
+            }
+
+            if (inbox == InboxMode.CheckSubscribers)
+            {
+                return services.GetRequiredService<IHandlerInbox>().ExecuteAsync(typeof(TEvent), metadata, InvokeHandlersAsync, cancellationToken);
+            }
+
             var outbox = services.GetService<IHandlerOutbox>();
-            return outbox is not null && handlers.Any(handler => handler is not IManagesOwnOutbox)
-                ? outbox.ExecuteAsync(typeof(TEvent), metadata, InvokeHandlersAsync, cancellationToken)
-                : InvokeHandlersAsync();
+            return outbox is null
+                ? InvokeHandlersAsync()
+                : outbox.ExecuteAsync(typeof(TEvent), metadata, InvokeHandlersAsync, cancellationToken);
 
             async Task InvokeHandlersAsync()
             {
@@ -92,7 +121,7 @@ public class HandlerRunner
         where TQuery : IQuery<TResult>
     {
         TResult result = default!;
-        await ExecuteAsync(typeof(TQuery), "query", metadata, cancellationToken, async (services, _) =>
+        await ExecuteAsync(typeof(TQuery), "query", metadata, cancellationToken, async (services, _, _) =>
         {
             var handler = services.GetRequiredService<IQueryHandler<TQuery, TResult>>();
             var context = new QueryContext<TQuery>(query, metadata, services.GetRequiredService<IQueryRouter>());
@@ -102,7 +131,7 @@ public class HandlerRunner
     }
 
     private async Task ExecuteAsync(Type contract, string kind, MessageMetadata metadata, CancellationToken token,
-        Func<IServiceProvider, HandlerAttempts?, Task> handle)
+        Func<IServiceProvider, HandlerAttempts?, InboxMode, Task> handle)
     {
         using var independent = OutboxScope.Enter(null);
         var policy = _policyFor?.Invoke(contract);
@@ -123,7 +152,16 @@ public class HandlerRunner
                 using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, contract, kind, metadata);
                 try
                 {
-                    await handle(scope.ServiceProvider, attempts);
+                    var mode = kind == "query" ? InboxMode.None : InboxFor(contract, scope.ServiceProvider);
+                    if (mode == InboxMode.Reserve)
+                    {
+                        var inbox = scope.ServiceProvider.GetRequiredService<IHandlerInbox>();
+                        await inbox.ExecuteAsync(contract, metadata, () => handle(scope.ServiceProvider, attempts, mode), token);
+                    }
+                    else
+                    {
+                        await handle(scope.ServiceProvider, attempts, mode);
+                    }
                 }
                 catch (Exception exception)
                 {

@@ -58,6 +58,7 @@ The program prints `placed`. Direct awaits the event projection before the comma
 | [`UseAzureServiceBus`](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and topics, receive from queues and subscriptions |
 | [`UseRabbitMq`](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and exchanges, consume from queues |
 | [`UseSagas`](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | Register saga adapters, shared state and redelivery of pending messages |
+| [`UseInbox`](../Late4dTrain.Route66.Inbox/README.md) | Commit a delivery receipt with SQL Server, PostgreSQL or [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) writes and keep sends immediate |
 | [`UseOutbox`](../Late4dTrain.Route66.Outbox/README.md) | Enlist ordinary command and event handlers in a transactional outbox with a scoped database session and hosted dispatcher |
 
 Each `AddRoute66` call rechecks every registered command and query handler requirement before returning. Custom checks run only for their own call. Put interdependent registrations together. Multiple calls on the same service collection add to one registry, sharing `Source` and `MessageTypePrefix`. A second outgoing route for the same message kind and type fails. A broker receive can coexist with a separate outgoing route.
@@ -109,6 +110,8 @@ After all command or event handlers succeed, Route66 remembers the producer's Cl
 **Upgrading from ID-only detection** — The new cache namespace leaves old entries to expire. A redelivery during the transition can run again. A [custom store](../Late4dTrain.Route66.Core/README.md#broker-pipeline-and-extensions) receives an opaque 64-character key derived from the producer's source and ID.
 
 Concurrent deliveries can both reach handlers before the cache write. Cache failures are logged and processing continues. Keep handlers idempotent. Saga state also tracks a separate bounded [history of handled IDs](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery).
+
+Choose [`UseInbox`](../Late4dTrain.Route66.Inbox/README.md#settings-and-schema) for durable duplicate detection on Direct and broker deliveries. The `Inbox` section supplies cleanup and schema defaults. Select the store and optional `For<T>()` filters in code. Enrolled contracts bypass the cache and an unavailable store fails the attempt. If the same service collection uses [`UseOutbox`](../Late4dTrain.Route66.Outbox/README.md), specify disjoint incoming contracts on both registrations. The outbox already owns a receipt for its handlers.
 
 ## Extend registration
 
