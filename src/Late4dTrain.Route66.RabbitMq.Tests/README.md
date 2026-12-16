@@ -4,6 +4,8 @@ The [RabbitMQ transport](../Late4dTrain.Route66.RabbitMq/README.md) tests cover 
 
 [Channel lifecycle tests](RabbitMqChannelLifecycleTests.cs) use a fake client to check concurrency limits, acknowledgements and cleanup when consumer setup or shutdown fails or is cancelled.
 
+[Receive tests](RabbitMqReceiveTests.cs) exercise local retries within one broker delivery. The recorded channel must see exactly one acknowledgement after recovery or one rejection after exhaustion. The tests check the requeue flag for both exhaustion actions, permanent rejection and the default behaviour without a policy.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, exclude both the broker test classes and the live trace in [RabbitMqTelemetryTests](RabbitMqTelemetryTests.cs). This works even if a broker is configured.
@@ -21,3 +23,5 @@ dotnet test src/Late4dTrain.Route66.RabbitMq.Tests --filter 'FullyQualifiedName~
 ```
 
 The broker tests exercise actual delivery, [redelivery and dead-lettering](RabbitMqReceiveBrokerTests.cs), [Direct Reply-to](RabbitMqQueryBrokerTests.cs), logging and tracing. Omit the filter to run the full project. The [broker theory](Fixtures/RabbitMqBrokerTheoryAttribute.cs) skips live tests when the variable is missing or blank.
+
+In the receive fixture, a failing handler without a policy reaches the quorum queue's delivery limit after three attempts. With one local retry and the default exhaustion action, the dead-letter queue receives the message after two handler attempts.

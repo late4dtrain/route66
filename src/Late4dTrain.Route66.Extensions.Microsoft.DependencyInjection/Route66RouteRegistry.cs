@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Recoverability;
 using Late4dTrain.Route66.Routing;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -20,6 +21,21 @@ internal class Route66RouteRegistry
 
     public Uri? Source { get; set; }
     public string? MessageTypePrefix { get; set; }
+
+    public RecoverabilityPolicy? DefaultPolicy { get; set; }
+    public Dictionary<Type, RecoverabilityPolicy> ContractPolicies { get; } = new();
+
+    public Func<Type, RecoverabilityPolicy?>? BuildPolicySelector()
+    {
+        var fallback = DefaultPolicy;
+        if (fallback is null && ContractPolicies.Count == 0)
+        {
+            return null;
+        }
+
+        var policies = new Dictionary<Type, RecoverabilityPolicy>(ContractPolicies);
+        return contract => policies.TryGetValue(contract, out var policy) ? policy : fallback;
+    }
 
     public void AddCommandRoute(Type commandType, Func<IServiceProvider, ICommandTransport> transportFactory)
     {

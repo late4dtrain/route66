@@ -7,6 +7,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
+using Late4dTrain.Route66.Recoverability;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -28,7 +29,7 @@ public class RabbitMqReceiveFixture
     private MessageEnvelope? _read;
     private Action? _registerAction;
     private FailingHandler? _failingHandler;
-    private RejectionChannel? _channel;
+    private SettlementChannel? _channel;
 
     public void GivenAMessageSentFromInsideAnotherHandler()
     {
@@ -85,23 +86,52 @@ public class RabbitMqReceiveFixture
         });
     }
 
-    public async Task WhenDeliveringItToAFailingHandler(bool permanent)
+    public Task WhenDeliveringItToAFailingHandler(bool permanent)
     {
-        _failingHandler = new FailingHandler(permanent);
-        _services.AddSingleton<ICommandHandler<MakeDinner>>(_failingHandler);
-        _services.AddRoute66(options =>
-            options.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<MakeDinner>().From("make-dinner")));
+        return DeliverAsync(new FailingHandler(permanent, int.MaxValue));
+    }
+
+    public Task WhenDeliveringWithRetriesAsync(int failures, bool permanent = false, RetryExhaustionAction onExhaustion = RetryExhaustionAction.DeadLetter)
+    {
+        return DeliverAsync(new FailingHandler(permanent, failures), routes => routes.UseRecoverability(options =>
+        {
+            options.MaxRetries = 2;
+            options.InitialDelay = TimeSpan.Zero;
+            options.OnExhaustion = onExhaustion;
+        }));
+    }
+
+    private async Task DeliverAsync(FailingHandler handler, Action<Route66Builder>? configure = null)
+    {
+        _failingHandler = handler;
+        _services.AddSingleton<ICommandHandler<MakeDinner>>(handler);
+        _services.AddRoute66(routes =>
+        {
+            configure?.Invoke(routes);
+            routes.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<MakeDinner>().From("make-dinner"));
+        });
         await using var provider = _services.BuildServiceProvider();
-        var channel = DispatchProxy.Create<IChannel, RejectionChannel>();
-        _channel = (RejectionChannel)channel;
+        var channel = DispatchProxy.Create<IChannel, SettlementChannel>();
+        _channel = (SettlementChannel)channel;
         var delivery = new BasicDeliverEventArgs("consumer", 42, false, string.Empty, "make-dinner", _sentProperties!, _sent!.Data, CancellationToken.None);
 
         await provider.GetRequiredService<RabbitMqReceiveLoop>().HandleAsync(channel, delivery);
     }
 
+    public void ThenEachAttemptShouldHaveTheIncomingId(int attempts)
+    {
+        _failingHandler!.MessageIds.Should().Equal(Enumerable.Repeat(_sent!.Id, attempts));
+    }
+
+    public void ThenTheDeliveryShouldBeAcknowledged()
+    {
+        _channel!.Acknowledgements.Should().ContainSingle().Which.Should().Be((42UL, false));
+        _channel.Rejections.Should().BeEmpty();
+    }
+
     public void ThenTheDeliveryShouldBeRejected(bool requeue)
     {
-        _failingHandler!.Called.Should().BeTrue();
+        _channel!.Acknowledgements.Should().BeEmpty();
         _channel!.Rejections.Should().ContainSingle().Which.Should().Be((42UL, requeue));
     }
 
@@ -117,7 +147,7 @@ public class RabbitMqReceiveFixture
         var properties = RabbitMqMessageFactory.CreateQueryProperties(query, TimeSpan.FromSeconds(10));
         properties.ReplyTo = "amq.rabbitmq.reply-to.test";
         var delivery = new BasicDeliverEventArgs("consumer", 42, false, string.Empty, "queries", properties, query.Data, CancellationToken.None);
-        var channel = DispatchProxy.Create<IChannel, RejectionChannel>();
+        var channel = DispatchProxy.Create<IChannel, SettlementChannel>();
         var factory = DispatchProxy.Create<IConnectionFactory, UnavailableBroker>();
         await using var connection = new RabbitMqConnection(factory);
         var logger = new FakeLogger();
@@ -128,7 +158,8 @@ public class RabbitMqReceiveFixture
         await loop.HandleAsync(channel, delivery);
 
         handler.Calls.Should().Be(1);
-        ((RejectionChannel)channel).Rejections.Should().ContainSingle().Which.Should().Be((42UL, !permanent));
+        ((SettlementChannel)channel).Rejections.Should().ContainSingle().Which.Should().Be((42UL, !permanent));
+        ((SettlementChannel)channel).Acknowledgements.Should().BeEmpty();
         var logged = logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == (permanent ? 4016 : 4012)).Subject;
         logged.Exception.Should().BeSameAs(((UnavailableBroker)factory).Failure);
         logged.GetStructuredStateValue("MessageId").Should().Be(query.Id);
@@ -200,29 +231,41 @@ public class RabbitMqReceiveFixture
         }
     }
 
-    private sealed class FailingHandler(bool permanent) : ICommandHandler<MakeDinner>
+    private sealed class FailingHandler(bool permanent, int failures) : ICommandHandler<MakeDinner>
     {
-        public bool Called { get; private set; }
+        public List<string> MessageIds { get; } = new();
 
         public Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
         {
-            Called = true;
+            MessageIds.Add(context.MessageId);
             if (permanent)
             {
                 throw new DeadLetterMessageException("This dinner cannot be cooked.");
             }
 
-            throw new InvalidOperationException("The oven isn't hot yet.");
+            if (MessageIds.Count <= failures)
+            {
+                throw new InvalidOperationException("The oven isn't hot yet.");
+            }
+
+            return Task.CompletedTask;
         }
     }
 
     // Exercise the receive loop without starting a consumer or connecting to RabbitMQ.
-    public class RejectionChannel : DispatchProxy
+    public class SettlementChannel : DispatchProxy
     {
+        public List<(ulong DeliveryTag, bool Multiple)> Acknowledgements { get; } = new();
         public List<(ulong DeliveryTag, bool Requeue)> Rejections { get; } = new();
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == nameof(IChannel.BasicAckAsync))
+            {
+                Acknowledgements.Add(((ulong)args![0]!, (bool)args[1]!));
+                return ValueTask.CompletedTask;
+            }
+
             if (targetMethod?.Name != nameof(IChannel.BasicRejectAsync))
             {
                 throw new InvalidOperationException($"Unexpected channel call: {targetMethod?.Name}");

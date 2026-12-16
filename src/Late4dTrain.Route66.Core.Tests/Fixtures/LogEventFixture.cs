@@ -5,6 +5,7 @@ using Late4dTrain.Route66.AzureServiceBus;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Direct;
+using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.RabbitMq;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Logging;
@@ -20,7 +21,8 @@ public class LogEventFixture
         ("direct", 2000, 2999, new[] { typeof(DirectScheduler).Assembly }),
         ("Azure Service Bus", 3000, 3999, new[] { typeof(ServiceBusReceiveLoop).Assembly, typeof(Route66AzureServiceBusBuilder).Assembly }),
         ("RabbitMQ", 4000, 4999, new[] { typeof(RabbitMqReceiveLoop).Assembly, typeof(Route66RabbitMqBuilder).Assembly }),
-        ("sagas", 5000, 5999, new[] { typeof(ISagaStateStore).Assembly, typeof(Route66SagaOptions).Assembly })
+        ("sagas", 5000, 5999, new[] { typeof(ISagaStateStore).Assembly, typeof(Route66SagaOptions).Assembly }),
+        ("outbox", 6000, 6999, new[] { typeof(OutboxDispatcher).Assembly })
     };
 
     private List<LogEvent> _events = new();

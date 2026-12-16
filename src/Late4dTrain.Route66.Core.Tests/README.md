@@ -14,6 +14,7 @@ dotnet test src/Late4dTrain.Route66.Core.Tests
 |---|---|
 | CloudEvents headers, type names, correlation and tracing | [Reading AMQP properties](AmqpCloudEventReaderTests.cs), [creating envelopes](MessageEnvelopeFactoryTests.cs), [message names](MessageTypeNamesTests.cs), [tracing](CloudEventTracingTests.cs) |
 | Handler errors, rejection and duplicate deliveries | [Received messages](ReceivedMessageProcessorTests.cs), [remembering handled messages](HandledMessageTests.cs) |
+| Backoff, jitter, cancellation, classification, settlement and retries | [Policy and controlled clock](RecoverabilityPolicyTests.cs), [received commands, events and queries](ReceivedMessageRecoverabilityTests.cs) |
 | Query failures, timeouts and cancellation | [Answering queries](QueryAnsweringTests.cs), [waiting for answers](PendingQueriesTests.cs) |
 | Applying settings and resolving message types | [Configuration](Route66ConfigurationTests.cs), [envelope settings](Route66EnvelopeSettingsTests.cs) |
 

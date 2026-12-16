@@ -10,6 +10,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Connect a command, event and query | [Define the contracts](src/Late4dTrain.Route66.Core/README.md) and [register the application](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md) |
 | Use a broker | [Service Bus worker](src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ subscriber](src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) |
 | Complete or cancel a saga | [Decide inside the handler](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) or [map a final event](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation) |
+| Commit application data and messages together | [Ordinary handler outbox](src/Late4dTrain.Route66.Outbox/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) |
 | Run a complete application | [Demo setup and project guides](demo/README.md), including a [mixed workflow](demo/mixed/README.md) using all three transports |
 | Verify a change | [Build and test the solution](#running-the-tests) |
 
@@ -18,7 +19,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | | |
 |---|---|
 | **Getting started** | [Packages](#packages) · [Installing](#installing) · [Message types](#message-types) · [Handlers](#handlers) · [Registration](#registration) |
-| **Sending and receiving** | [Combining transports](#combining-transports) · [Scheduling](#scheduling) · [Receiving from brokers](#receiving-from-brokers) · [Queries over brokers](#queries-over-brokers) · [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
+| **Sending and receiving** | [Combining transports](#combining-transports) · [Scheduling](#scheduling) · [Receiving from brokers](#receiving-from-brokers) · [Recoverability](#handler-retries-and-recoverability) · [Queries over brokers](#queries-over-brokers) · [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
 | **Settings** | [Configuration: appsettings.json and environment variables](#configuration-appsettingsjson-and-environment-variables) |
 | **Operating it** | [Logging](#logging) · [Tracing and metrics](#tracing-and-metrics) · [Message format (CloudEvents)](#message-format-cloudevents) · [Routing constraints and error behaviour](#routing-constraints-and-error-behaviour) |
 | **Working on it** | [Testing your handlers](#testing-your-handlers) · [Running the tests](#running-the-tests) · [Releasing](#releasing) · [Project structure](#project-structure) |
@@ -39,6 +40,8 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | [`Late4dTrain.Route66.Sagas`](src/Late4dTrain.Route66.Sagas/README.md) | Lifecycle decisions, retries, buffered messages and in-memory storage |
 | [`Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | `UseSagas`, lifecycle mappings and store setup |
 | Durable saga stores | [SQL Server](src/Late4dTrain.Route66.Sagas.SqlServer/README.md) · [PostgreSQL](src/Late4dTrain.Route66.Sagas.PostgreSql/README.md) · [MongoDB](src/Late4dTrain.Route66.Sagas.MongoDb/README.md) · [Azure Tables](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) |
+| [`Late4dTrain.Route66.Outbox`](src/Late4dTrain.Route66.Outbox/README.md) | Transactional receipts and pending sends for ordinary handlers, SQL Server, PostgreSQL and in-memory tests |
+| [`Late4dTrain.Route66.Outbox.MongoDb`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) | Optional MongoDB driver, transaction session and outbox store |
 
 ## Installing
 
@@ -64,6 +67,8 @@ dotnet add package Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyI
 | Send and receive over RabbitMQ | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `.RabbitMq`, `.Serialization.SystemTextJson`, and the core packages |
 | Run sagas, with state in memory | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `.Sagas` and the core packages |
 | Keep saga state in a database | `Late4dTrain.Route66.Sagas.SqlServer`, `.Sagas.PostgreSql`, `.Sagas.MongoDb` or `.Sagas.AzureTableStorage` | the sagas packages, and the store's driver |
+| Commit messages with ordinary handler writes | `Late4dTrain.Route66.Outbox` plus your SQL driver | Core, DI and hosting abstractions |
+| Commit messages with MongoDB writes | `Late4dTrain.Route66.Outbox.MongoDb` | The outbox package and MongoDB driver |
 
 The `.Extensions.Microsoft.DependencyInjection` packages hold the `AddRoute66` and `Use…` methods. The packages beneath them — `Late4dTrain.Route66.Core`, `.Direct`, `.AzureServiceBus`, `.RabbitMq`, `.Sagas` — are the transports and abstractions themselves, for referencing from a project that shouldn't depend on a container, such as one that only defines messages and handlers.
 
@@ -74,12 +79,12 @@ The `.Extensions.Microsoft.DependencyInjection` packages hold the `AddRoute66` a
 | Package | Also depends on |
 |---|---|
 | `Late4dTrain.Route66.Core` | `System.Diagnostics.DiagnosticSource` 9.0.x, `Microsoft.Bcl.TimeProvider` |
-| `Late4dTrain.Route66.Serialization.SystemTextJson`, `.Sagas` | `System.Text.Json` 8.0.x |
+| `Late4dTrain.Route66.Serialization.SystemTextJson`, `.Sagas`, `.Outbox` | `System.Text.Json` 8.0.x |
 | `Late4dTrain.Route66.AzureServiceBus` | `Azure.Messaging.ServiceBus` 7.18.x |
 | `Late4dTrain.Route66.RabbitMq` | `RabbitMQ.Client` 7.2.x |
 | `Late4dTrain.Route66.Sagas.SqlServer` | `Microsoft.Data.SqlClient` 5.2.x |
 | `Late4dTrain.Route66.Sagas.PostgreSql` | `Npgsql` 8.0.x |
-| `Late4dTrain.Route66.Sagas.MongoDb` | `MongoDB.Driver` 3.13.x |
+| `Late4dTrain.Route66.Sagas.MongoDb`, `.Outbox.MongoDb` | `MongoDB.Driver` 3.13.x |
 | `Late4dTrain.Route66.Sagas.AzureTableStorage` | `Azure.Data.Tables` 12.13.x |
 
 **Versions:** each component is versioned on its own, so `Late4dTrain.Route66.RabbitMq` and `Late4dTrain.Route66.Core` don't share a version number. A transport package depends on the `core` version it was built against, and NuGet resolves that for you. See [Releasing](#releasing) for which packages make up each component.
@@ -106,6 +111,8 @@ And, where you need them:
 | `Late4dTrain.Route66.Receiving` | `IHandledMessageStore` |
 | `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, for the `ActivitySource` and `Meter` names |
 | `Late4dTrain.Route66.Sagas` | Lifecycle saga handlers, `ISagaContext<,>`, `ISagaStateStore` |
+| `Late4dTrain.Route66.Outbox` | `IOutboxSession`, `IOutboxStore`, `OutboxDispatcher` |
+| `Late4dTrain.Route66.Outbox.MongoDb` | `IMongoDbOutboxSession`, `MongoDbOutboxStore` |
 | `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer` |
 
 ---
@@ -211,7 +218,7 @@ All transports use the application's shared handler collection. Grouping a decla
 
 For custom lifetimes, factories, decorators, or configuration-only receive routes, register handlers directly in DI. Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one once its configuration has finished, so the order of the `Use…` calls inside it doesn't matter. Event handlers are resolved when the event is published, so they can be registered at any point.
 
-Every dispatch resolves its handlers from a new DI scope, so scoped dependencies such as a `DbContext` work as expected. The scope is per *message*, not per handler: an event's handlers all run in one scope and share one `DbContext`, and one `IMessageContext` instance.
+Each dispatch attempt resolves its handlers in a fresh DI scope. All subscribers to an event share one `IMessageContext` and the same scoped dependencies, such as a `DbContext`, for that attempt.
 
 **What counts as a handler.** The check looks for registrations whose service type is exactly the closed handler interface, so a few otherwise reasonable registrations don't count:
 
@@ -411,10 +418,12 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 | Section | Settings | Same as in code |
 |---|---|---|
 | `Route66` | `Source`, `MessageTypePrefix`, `RememberHandledMessagesFor` (a `TimeSpan`, such as `01:00:00`), `MessageTypeAssemblies` | `Source`, `MessageTypePrefix`, `RememberHandledMessages(…)`, `AddMessageTypesFrom(…)` |
+| `Route66:Recoverability` | `Enabled`, `MaxRetries`, `InitialDelay`, `MaxDelay`, `BackoffMultiplier`, `JitterRatio`, `OnExhaustion` | [`UseRecoverability(…)`](#handler-retries-and-recoverability) |
 | `Route66:Direct` | `MessageTypes`: names | `Send<T>()`, `Publish<T>()`, or `Query<T>()` for code-based routes |
 | `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` (not for a query) | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
 | `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, and a section for the store: `SqlServer`, `PostgreSql`, `MongoDb` or `AzureTables` | [Sagas guide](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
+| `Route66:Outbox` | `EnsureCreated`, `PollInterval`, `RetryDelay`, `LeaseDuration`, `Retention`, `BatchSize` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox/README.md#settings-and-provisioning) |
 
 ### Rules
 
@@ -571,12 +580,12 @@ services.AddRoute66(options =>
 An application handles broker messages with the same handler interfaces it uses for Direct messages. The receive route selects the queue or subscription; event handlers registered for that message run when a copy arrives.
 
 - **Handlers:** a received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. A received event goes to all of its `IEventHandler`s. A received query needs exactly one `IQueryHandler`, and its answer goes back to the application that asked; see [Queries over brokers](#queries-over-brokers).
-- **Same handler path:** received messages run through the same handler pipeline as direct dispatch: a DI scope per message, an `IMessageContext`, and the same conversation rules. A handler's context carries the message's own `id`, `correlationid` and `causationid` from the CloudEvent, so a conversation continues across the broker, and anything the handler sends carries it on.
+- **Same handler path** — Brokered messages and Direct dispatch share the handler pipeline. Each attempt has its own DI scope and context. The message’s `id`, `correlationid` and `causationid` come from the CloudEvent and preserve the conversation across the broker.
 - **Type names:** each message's CloudEvents `type` picks the .NET type, using the same naming rules as sending (see [Naming message types](#naming-message-types)). A queue only accepts the types configured to be received from it.
 - **Hosting:** a hosted service starts receiving when the host starts and stops when it stops, after the messages being handled have finished. Run the application on the .NET Generic Host (or ASP.NET Core) to receive.
 - **Concurrency:** each queue or subscription handles one message at a time unless `MaxConcurrentMessages` is raised on the transport's options.
 
-What happens to each message:
+The following table describes the default behavior. See [handler retries and recoverability](#handler-retries-and-recoverability) for configurable backoff and failure actions.
 
 | Outcome | Azure Service Bus | RabbitMQ |
 |---|---|---|
@@ -634,6 +643,100 @@ services.AddRoute66(options =>
 
 To keep the IDs somewhere else, register your own `IHandledMessageStore` in place of `RememberHandledMessages`. Don't do both: `RememberHandledMessages` removes any `IHandledMessageStore` already registered, and it runs from configuration (`RememberHandledMessagesFor`) before the `AddRoute66` callback, so a store registered before `AddRoute66` is dropped without a word. Register yours inside the callback, after any configuration has been applied.
 
+## Handler retries and recoverability
+
+Retries are **opt-in**. Without a policy, Route66 runs the handler once per delivery and leaves the existing [transport failure behavior](#receiving-from-brokers) in place. Configure the application that **handles** the message. You can start with a single contract whose effects are safe to repeat.
+
+```csharp
+using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Recoverability;
+
+services.AddRoute66(routes =>
+{
+    routes.UseRecoverability<PlaceOrder>(retry =>
+    {
+        retry.MaxRetries = 3;
+        retry.InitialDelay = TimeSpan.FromMilliseconds(200);
+        retry.BackoffMultiplier = 2;
+        retry.MaxDelay = TimeSpan.FromSeconds(2);
+        retry.JitterRatio = 0.25;
+        retry.ShouldRetry = error => error is TimeoutException or System.IO.IOException;
+        retry.OnExhaustion = RetryExhaustionAction.DeadLetter;
+    });
+
+    // Keep the application's handler and transport registrations here or in another AddRoute66 call.
+});
+```
+
+A timeout in this example permits **four attempts** including the original. Before the three retries, the base delays are 200, 400 and 800 ms. Independent jitter spreads them over 150–250, 300–500 and 600–1,000 ms. Success ends the sequence immediately. A failure outside the predicate stops it immediately.
+
+### Defaults and configuration
+
+Call `routes.UseRecoverability()` for application-wide defaults, or pass `AddRoute66(configuration.GetSection("Route66"), ...)` a `Recoverability` section. The following values are the defaults **when enabled**.
+
+```json
+{
+  "Route66": {
+    "Recoverability": {
+      "Enabled": true,
+      "MaxRetries": 3,
+      "InitialDelay": "00:00:00.100",
+      "MaxDelay": "00:00:10",
+      "BackoffMultiplier": 2,
+      "JitterRatio": 0.2,
+      "OnExhaustion": "DeadLetter"
+    }
+  }
+}
+```
+
+- `MaxRetries` counts additional attempts and must be nonnegative. Zero applies the final action on the first failure. Set `Enabled` to `false` to use ordinary transport behavior without applying a policy.
+- Retry number `n` starts at 1. The base delay is `min(MaxDelay, InitialDelay × BackoffMultiplier^(n - 1))`. Route66 multiplies it by a random factor from `1 - JitterRatio` to `1 + JitterRatio`, then caps the result at `MaxDelay`. Jitter still varies the delay at the cap.
+- Use `InitialDelay` of zero for immediate retries. Delays must satisfy `0 ≤ InitialDelay ≤ MaxDelay ≤ 4,294,967,294 ms`. The finite multiplier must be at least 1. A multiplier of 1 and zero jitter give fixed delays. `JitterRatio` must be finite and between 0 and 1.
+- `UseRecoverability(options => ...)` can override settings in the same configuration section. Across `AddRoute66` calls the last default wins. Each `UseRecoverability<TMessage>` starts with independent defaults and takes precedence for its exact mapped contract. The last registration of that contract wins. For example, `routes.UseRecoverability<PaymentCaptured>(p => p.Enabled = false)` excludes an event from global retries.
+- `ShouldRetry` is a code-only, thread-safe predicate. By default all ordinary handler failures qualify. Returning false or throwing from the predicate treats the original failure as permanent. Explicit `DeadLetterMessageException` and cancellation bypass the policy.
+
+### What happens after failure
+
+| Dispatch | `DeadLetter` or a permanent failure | `TransportDefault` after exhausting retryable failures |
+|---|---|---|
+| Direct | The original exception reaches the caller. Scheduled work logs its failure. | Same |
+| Service Bus command or event | Dead-letter with `Route66.Rejected` and the last error message | Abandon for broker redelivery |
+| RabbitMQ command or event | Reject without requeue. Configure a dead-letter exchange to keep the delivery. | Reject with requeue |
+| Brokered query | Attempt a failure reply with the original error type and message, then permanently reject the request | Send a failure reply and complete or acknowledge the request |
+
+Each retry uses a fresh DI scope with the **same message object, ID, correlation and causation**. Treat the payload as immutable. Event fan-out starts from the first subscriber again. A successful subscriber can therefore run more than once. Keep effects idempotent. A saga step already completed in this local dispatch is skipped, even if its terminal record was deleted. A failed saga step reloads state and stays bound to the instance it observed. See [saga consistency](src/Late4dTrain.Route66.Sagas/README.md#consistency).
+
+Retries wait asynchronously **inside one delivery**. They hold a consumer slot and the original broker delivery. Include handling time and delays in Service Bus lock-renewal and query-timeout budgets. Backoff honours cancellation. A restart or broker redelivery starts a new budget. For example, three deliveries with two local retries each can invoke a handler nine times. Use broker delivery limits with `TransportDefault`. Local retry delays do not survive a process restart.
+
+The policy covers handler dispatch. It does not retry malformed input, outgoing publishes, reply transmission or broker settlement. A failure to send a normal query reply can still cause broker redelivery. Duplicate detection records successful commands and events only after all handlers succeed. Monitor [log events](#log-events) 1010–1013 and [`route66.handler.retries`](#metrics).
+
+## Transactional outbox for ordinary handlers
+
+Opt in on the **receiving** application when a business change and outgoing messages must commit together. Install [`Late4dTrain.Route66.Outbox`](src/Late4dTrain.Route66.Outbox/README.md) with your SQL driver, or [`Late4dTrain.Route66.Outbox.MongoDb`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) for MongoDB transactions.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.Source = new Uri("urn:shop:orders");
+    routes.UseOutbox(outbox =>
+    {
+        outbox.For<PlaceOrder>();
+        outbox.UsePostgreSql(() => new Npgsql.NpgsqlConnection(ordersConnection));
+        outbox.EnsureCreated = true;
+    });
+    // Register your existing incoming and outgoing routes here.
+});
+```
+
+For SQL Server use `outbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlConnection(ordersConnection))`. For a MongoDB replica set use `outbox.UseMongoDb(database)`. Choose one store. Use a stable, distinct `Source` for each application and the same value for its replicas.
+
+**Enlist the business write.** Use the injected [`IOutboxSession` connection and transaction](src/Late4dTrain.Route66.Outbox/README.md#postgresql-example) or pass [`IMongoDbOutboxSession.Session`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md#register-the-store) to MongoDB operations. Independent writes and external calls cannot be rolled back by Route66.
+
+The handler awaits `SendAsync` and `PublishAsync` to buffer snapshots. A failed attempt rolls back its transaction. On commit, Route66 sends the batch in order and records progress after each message. A hosted worker retries undelivered messages with the original IDs. Delivery remains **at least once**. Use idempotent consumers. Queries and scheduling are immediate. Saga steps keep their separate transactional outbox.
+
+See [recovery, leases and duplicate detection](src/Late4dTrain.Route66.Outbox/README.md#recovery-and-duplicates) for retention, post-commit failures and manual dispatch.
+
 ## Queries over brokers
 
 A query can go to another application over Azure Service Bus or RabbitMQ, and `QueryAsync` returns its answer as if the handler were handled directly. The asking application routes the query with `Query<T>().To(queue)`; the answering application receives it like any other message, with an ordinary `IQueryHandler`:
@@ -670,7 +773,7 @@ IReadOnlyList<Drink> drinks = await queryRouter.QueryAsync<GetDrinks, IReadOnlyL
 **Timeouts:** `QueryAsync` waits up to the transport's `QueryTimeout`, 30 seconds by default, then throws `QueryTimeoutException`, a `TimeoutException`. The query expires from its queue at the same time (RabbitMQ's `expiration`, Service Bus's time to live), so it isn't answered after nobody is waiting. Cancelling `QueryAsync`'s token stops waiting at once.
 
 **Failures:**
-- **The handler throws:** its exception's type and message come back, and `QueryAsync` throws `QueryFailedException`, with `ErrorType`, `ErrorMessage` and `AnsweredBy`, the answering application's [source](#setting-the-source). The stack trace stays in the answering application's log (event 1006). The query isn't delivered again: it has been answered.
+- **The handler fails** — After any configured retries, a failure reply carries the exception’s type and message. `QueryAsync` throws `QueryFailedException` with `ErrorType`, `ErrorMessage` and `AnsweredBy`, the answering application’s [source](#setting-the-source). The stack trace stays in event 1006 on the answering side. The default behavior completes the request after sending the reply. A permanent failure also rejects the request.
 - **The answering application can't read the query, or doesn't receive it on that queue:** `QueryFailedException` too, with `ErrorType` `route66.rejected`, and the query is dead-lettered or rejected like any message that can never be handled.
 - **Nothing receives from the queue:** the query times out.
 - **The queue doesn't exist:** sending fails at once. RabbitMQ throws `PublishException`, because queries are mandatory; Service Bus throws a `ServiceBusException`.
@@ -776,6 +879,10 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 1007 | `QueryAnswered` | Debug | `Querying.PendingQueries` | A query sent over a broker got its answer, with `ElapsedMilliseconds` |
 | 1008 | `AnswerNotExpected` | Debug | `Querying.PendingQueries` | An answer arrived for a query that had stopped waiting, usually because it timed out |
 | 1009 | `RejectionReplyCreationFailed` | Warning | `Receiving.ReceivedMessageProcessor` | Could not create a failure reply for a rejected message |
+| 1010 | `HandlerRetryScheduled` | Warning | `Handling.HandlerRunner` | Handler failure, message ID, retry number, limit and delay |
+| 1011 | `HandlerRetriesStopped` | Warning | `Handling.HandlerRunner` | Retry budget exhausted or predicate declined the failure, with the final action |
+| 1012 | `RetryClassificationFailed` | Error | `Handling.HandlerRunner` | The retry predicate threw. The original failure is treated as permanent. |
+| 1013 | `HandlerScopeDisposalFailed` | Error | `Handling.HandlerRunner` | Scope disposal also failed after a handler error. The handler error takes precedence. |
 | 2001 | `MessageScheduled` | Debug | `Direct.DirectScheduler` | A direct message was scheduled |
 | 2002 | `ScheduledMessageCancelled` | Debug | `Direct.DirectScheduler` | It was cancelled before its handlers started |
 | 2003 | `ScheduledMessageFailed` | Error | `Direct.DirectScheduler` | A scheduled message's handler threw |
@@ -830,6 +937,12 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 5010 | `UnsentMessagesResent` | Information | `Sagas.SagaUnsentMessageResender` | The resender sent a saga's leftover messages |
 | 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
 | 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
+| 6001 | `OutboxDuplicate` | Information | `Outbox.OutboxDispatcher` | A committed delivery skipped handler execution |
+| 6002 | `OutboxDeliveryFailed` | Warning | `Outbox.OutboxDispatcher` | Dispatch failed and the committed batch remains pending |
+| 6003 | `OutboxSweepFailed` | Error | `Outbox.OutboxDispatcher` | A recovery sweep failed |
+| 6004 | `OutboxLeaseLost` | Warning | `Outbox.OutboxDispatcher` | A worker lost ownership or its saved position changed |
+| 6005 | `OutboxTransactionCleanupFailed` | Error | `Outbox.OutboxDispatcher` | Disposing a handler transaction failed |
+| 6006 | `OutboxDelivered` | Debug | `Outbox.OutboxDispatcher` | A batch was fully dispatched |
 
 Saga steps used to log under the saga's own class. They now log under `Sagas.SagaRunner`, with the saga's name in `SagaName`.
 
@@ -899,6 +1012,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `messaging.client.consumed.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `messaging.destination.subscription.name` | Messages received from a broker |
 | `messaging.process.duration` | Histogram | `s` | The same, and `error.type` | How long processing a received message took, until it was settled |
 | `route66.handler.duration` | Histogram | `s` | `route66.message.type`, `route66.message.kind`, `error.type` | How long a message's handlers took, through Direct or received |
+| `route66.handler.retries` | Counter | `{retry}` | `route66.message.type`, `error.type` | Local handler retries started after backoff. Excludes initial attempts, broker redeliveries and cancelled delays. |
 | `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
 | `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`) | Received messages skipped because the application had already handled them; see [Messages delivered more than once](#messages-delivered-more-than-once) |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
@@ -1183,7 +1297,7 @@ For a terminal step, assert that the record disappears after the last message is
 
 ## Running the tests
 
-From the repository root, use the .NET 10 SDK. The solution includes the libraries, all five test projects and the demos.
+From the repository root, use the .NET 10 SDK. The solution includes the libraries, all six test projects and the demos.
 
 ```sh
 dotnet build src/Route66.slnx
@@ -1200,6 +1314,7 @@ For a focused run, each test project has its own guide.
 | [Service Bus](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md) | Queues, subscriptions, queries, settlement and mixed routing |
 | [RabbitMQ](src/Late4dTrain.Route66.RabbitMq.Tests/README.md) | Publishing, bindings, acknowledgements, delayed delivery and replies |
 | [Sagas](src/Late4dTrain.Route66.Sagas.Tests/README.md) | Lifecycle, conflicts, duplicate handling, resending and store contracts |
+| [Outbox](src/Late4dTrain.Route66.Outbox.Tests/README.md) | Transaction rollback, duplicate receipts, leased dispatch and recovery after restart |
 
 Leave the variables below unset for local unit tests. For integration tests supply them through the environment of the test process and rerun the same command. Use isolated test resources. Fixtures create entities and write data, and some store tests leave schema objects behind.
 
@@ -1208,6 +1323,8 @@ Leave the variables below unset for local unit tests. For integration tests supp
 | `ROUTE66_RABBITMQ_CONNECTION_STRING` | RabbitMQ broker tests (RabbitMQ 4.4 or later) |
 | `ROUTE66_SERVICEBUS_CONNECTION_STRING` | Service Bus namespace tests (Standard tier, with the Manage claim) |
 | `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING`, `ROUTE66_MONGODB_CONNECTION_STRING`, `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | The saga stores' tests |
+| `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING` | Ordinary handler outbox tests against the matching relational store |
+| `ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING` | MongoDB outbox integration tests on a replica set or transaction-capable cluster |
 
 The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from Actions or through the release workflow.
 
@@ -1232,6 +1349,8 @@ git push origin rabbitmq/v1.4.0
 | `rabbitmq` | `Late4dTrain.Route66.RabbitMq`, `.RabbitMq.Extensions.Microsoft.DependencyInjection` | `core` |
 | `sagas` | `Late4dTrain.Route66.Sagas`, `.Sagas.Extensions.Microsoft.DependencyInjection` | `core` |
 | `sagas-sqlserver`, `sagas-postgresql`, `sagas-mongodb`, `sagas-azuretables` | `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | `sagas`, `core` |
+| `outbox` | `Late4dTrain.Route66.Outbox` | `core` |
+| `outbox-mongodb` | `Late4dTrain.Route66.Outbox.MongoDb` | `outbox`, `core` |
 
 A prerelease is tagged the same way, such as `core/v1.3.0-beta.1`. Each project names its component in its project file (`<Route66Component>`), and the release reads the table above from there.
 
@@ -1307,7 +1426,11 @@ Late4dTrain.Route66.Core/
     ScheduledMessage.cs         What scheduling returns: the ID to cancel with, and the delivery time
     AmqpCloudEventReader.cs     Reads a CloudEvent back from AMQP-style properties, with either binding prefix
   Handling/
-    HandlerRunner.cs            Runs a message's handlers in a DI scope with a context; shared by Direct and receiving
+    HandlerRunner.cs            Runs each dispatch attempt in a fresh DI scope
+  Recoverability/
+    RecoverabilityOptions.cs    Retry limits, delay settings, exception predicate and exhaustion action
+    RecoverabilityPolicy.cs     Validated policy snapshot and capped exponential backoff with jitter
+    HandlerRecovery.cs          Failure classification, cancellation-aware waits and retry metrics
   Diagnostics/
     Route66Telemetry.cs         The ActivitySource and Meter names to collect, both "Late4dTrain.Route66"
     Route66Metrics.cs           The instruments, one set per service provider through IMeterFactory
@@ -1383,6 +1506,14 @@ Late4dTrain.Route66.Direct.Tests/
     DirectMessageContextFixture.cs
     DirectQueryRegistrationFixture.cs
     DirectSchedulingFixture.cs
+
+Late4dTrain.Route66.Outbox/
+  HandlerOutbox.cs                Transaction boundary and receipt handling
+  OutboxDispatcher.cs             Leases, ordered delivery and progress
+  OutboxWorker.cs                 Hosted recovery and receipt cleanup
+  Relational/                     SQL Server and PostgreSQL
+Late4dTrain.Route66.Outbox.MongoDb/
+  MongoDbOutboxStore.cs           Optional MongoDB transactions and session support
 
 Late4dTrain.Route66.Sagas/
   ISagaHandler.cs and lifecycle interfaces   A saga's steps and their roles

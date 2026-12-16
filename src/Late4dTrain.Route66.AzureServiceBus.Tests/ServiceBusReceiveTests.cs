@@ -1,6 +1,7 @@
 using AutoFixture.Xunit2;
 using Azure.Core.Amqp;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
+using Late4dTrain.Route66.Recoverability;
 using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests;
@@ -37,6 +38,48 @@ public class ServiceBusReceiveTests
             .When(_ => fixture.WhenAMakeDinnerItsHandlerRefusesArrives())
             .Then(_ => fixture.ThenTheMessageShouldBe("abandoned"))
             .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task Recoverability_TransientFailureCompletesTheOriginalDeliveryOnce(ServiceBusReceiveFixture fixture)
+    {
+        await fixture.WhenDeliveringWithRetriesAsync(failures: 1);
+
+        fixture.ThenEachAttemptShouldHaveTheIncomingId(2);
+        fixture.ThenTheMessageShouldBe("completed");
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task Recoverability_ExhaustionDeadLettersOnceWithTheHandlerFailure(ServiceBusReceiveFixture fixture)
+    {
+        await fixture.WhenDeliveringWithRetriesAsync(failures: 3);
+
+        fixture.ThenEachAttemptShouldHaveTheIncomingId(3);
+        fixture.ThenTheMessageShouldBe("dead-lettered");
+        fixture.ThenTheDeadLetterShouldIncludeTheFailure("The oven isn't hot yet.");
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task Recoverability_TransportDefaultAbandonsOnlyAfterTheRetries(ServiceBusReceiveFixture fixture)
+    {
+        await fixture.WhenDeliveringWithRetriesAsync(failures: 3, onExhaustion: RetryExhaustionAction.TransportDefault);
+
+        fixture.ThenEachAttemptShouldHaveTheIncomingId(3);
+        fixture.ThenTheMessageShouldBe("abandoned");
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task Recoverability_PermanentRejectionBypassesRetriesAndAbandonment(ServiceBusReceiveFixture fixture)
+    {
+        await fixture.WhenDeliveringWithRetriesAsync(failures: 0, permanent: true, onExhaustion: RetryExhaustionAction.TransportDefault);
+
+        fixture.ThenEachAttemptShouldHaveTheIncomingId(1);
+        fixture.ThenTheMessageShouldBe("dead-lettered");
+        fixture.ThenItShouldBeDeadLetteredBecause("No dinner today.");
     }
 
     [Theory]

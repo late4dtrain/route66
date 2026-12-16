@@ -1,0 +1,133 @@
+# Transactional outbox for ordinary handlers
+
+`Late4dTrain.Route66.Outbox` lets a command or event handler save application data and outgoing commands and events in one local transaction. The receiver can finish a committed delivery when the broker is unavailable. A worker retries the saved messages after a restart. Dispatch is **at least once**.
+
+Use the SQL Server or PostgreSQL provider in this package with the corresponding ADO.NET driver from your application. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
+
+## PostgreSQL example
+
+Reference this project, `Npgsql` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). The example uses the .NET Generic Host with implicit usings. Supply `ConnectionStrings__Orders` privately and create an application table with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
+
+```csharp
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Outbox;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Npgsql;
+
+var builder = Host.CreateApplicationBuilder(args);
+var connection = builder.Configuration.GetConnectionString("Orders")
+    ?? throw new InvalidOperationException("Configure the Orders database.");
+
+builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), routes =>
+{
+    routes.Source = new Uri("urn:shop:orders");
+    routes.UseDirect(direct =>
+    {
+        direct.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>();
+        direct.Receive<OrderPlaced>().WithHandler<NotifyKitchen>();
+    });
+    routes.UseOutbox(outbox =>
+    {
+        outbox.For<PlaceOrder>();
+        outbox.UsePostgreSql(() => new NpgsqlConnection(connection));
+        outbox.EnsureCreated = true;
+    });
+});
+
+using var host = builder.Build();
+await host.StartAsync();
+await host.Services.GetRequiredService<ICommandRouter>().SendAsync(new PlaceOrder(Guid.NewGuid()));
+await host.StopAsync();
+
+public sealed record PlaceOrder(Guid Id) : ICommand;
+public sealed record OrderPlaced(Guid Id) : IEvent;
+
+public sealed class PlaceOrderHandler(IOutboxSession session) : ICommandHandler<PlaceOrder>
+{
+    public async Task HandleAsync(IMessageContext<PlaceOrder> context, CancellationToken token)
+    {
+        await using var insert = session.Connection.CreateCommand();
+        insert.Transaction = session.Transaction;
+        insert.CommandText = "INSERT INTO orders (id) VALUES (@id)";
+        var id = insert.CreateParameter();
+        id.ParameterName = "@id";
+        id.Value = context.Message.Id;
+        insert.Parameters.Add(id);
+        await insert.ExecuteNonQueryAsync(token);
+
+        await context.PublishAsync(new OrderPlaced(context.Message.Id), token);
+    }
+}
+
+public sealed class NotifyKitchen : IEventHandler<OrderPlaced>
+{
+    public Task HandleAsync(IMessageContext<OrderPlaced> context, CancellationToken token)
+    {
+        Console.WriteLine($"Committed order {context.Message.Id}, event {context.MessageId}");
+        return Task.CompletedTask;
+    }
+}
+```
+
+For **SQL Server**, install `Microsoft.Data.SqlClient`, change the factory to `outbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlConnection(connection))` and use `uniqueidentifier` for the order ID. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
+
+To send to a broker, replace the outgoing Direct event route with a [Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md) publish route. Leave the handler and its database code unchanged. The incoming message can also arrive from either broker.
+
+## Transaction boundary
+
+1. `For<T>()` selects the **incoming** handler contract. Repeat it for more types. Omitting it covers all ordinary commands and events. Register `UseOutbox` once for a service collection and select one store.
+2. Route66 reserves a receipt for this application and incoming delivery. Duplicate committed deliveries skip the handler. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
+3. Inject `IOutboxSession` into a scoped or transient handler and read its properties inside `HandleAsync`. Assign the supplied transaction to **every** database command. Independently opened connections, external APIs, files and other databases are outside this transaction. Never commit or dispose the session yourself.
+4. Await `SendAsync` and `PublishAsync` through the context or an injected Route66 router. Each call validates its route and takes a JSON snapshot with its own ID, correlation and causation. It completes when buffered. The handler must await all its work. Queries, scheduling and cancellation of scheduled messages happen immediately.
+5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run together in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes. Saga adapters retain their [own store and outbox](../Late4dTrain.Route66.Sagas/README.md#consistency), independent of this transaction.
+6. Route66 commits the receipt and ordered batch with the application writes, releases the transaction and attempts delivery. A post-commit delivery failure leaves pending work. It does not undo the order or retry the original handler. A Direct recipient therefore runs after the parent commit and may run later during recovery.
+
+## Recovery and duplicates
+
+`UseOutbox` registers a hosted worker. Keep the host running for automatic sweeps. A manually built provider can call `await provider.GetRequiredService<OutboxDispatcher>().DrainAsync(token)` repeatedly. It returns the number of batches claimed, including deferred failures. The worker also removes expired **completed** receipts. Pending batches remain until delivered. No handler instance, open transaction or in-memory timer is required to resume pending work in a durable store.
+
+Replicas use leases and conditional updates. Each confirmed message advances the saved cursor. A later failure leaves the successful prefix alone. A crash between a successful send and its progress write can repeat that send. A lease that expires while delivery is still running can also produce a duplicate. Choose a lease long enough for the entire batch, including Direct handler retries. Every replay uses the original outgoing IDs. Make consumers idempotent. Ordering applies within a batch only.
+
+Use equivalent routes, type names and serializer settings on every replica. The outbox stores the mapped contract name and operation and only resolves registered outgoing routes. Keep those names stable with `[MessageType]`. Pending work follows the current route. Drain before removing or changing routes or changing `Source`. A broken route or unreadable payload remains pending and is deferred, letting other batches proceed.
+
+## Settings and provisioning
+
+Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` in code. The callback chooses the store, filters and any overrides. A section alone does not enable the outbox.
+
+```json
+{
+  "Route66": {
+    "Outbox": {
+      "EnsureCreated": false,
+      "PollInterval": "00:00:10",
+      "RetryDelay": "00:00:30",
+      "LeaseDuration": "00:02:00",
+      "Retention": "7.00:00:00",
+      "BatchSize": 100
+    }
+  }
+}
+```
+
+| Option | Meaning |
+|---|---|
+| `EnsureCreated` | Create the store on first use or sweep. Application tables are always your responsibility. |
+| `PollInterval` | Time between worker sweeps. |
+| `RetryDelay` | Minimum delay before another attempt after a dispatch failure. Independent of the handler retry policy. |
+| `LeaseDuration` | Time before another dispatcher can recover an abandoned batch. |
+| `Retention` | Minimum time to retain a completed receipt for duplicate detection. After removal the same ID can run again. |
+| `BatchSize` | Positive maximum number of batches claimed and completed receipts purged per sweep. |
+| `SerializerOptions` | Code-only `JsonSerializerOptions` for snapshots. Register converters for types that need them, including polymorphic contracts. Verify round trips before deployment. |
+
+Durations must be at least one millisecond. The poll interval must also fit a .NET timer. For production provisioning, run `await provider.GetRequiredService<IOutboxStore>().InitializeAsync(token)` with schema permissions ahead of the application, then keep `EnsureCreated` off. The SQL providers use `dbo.route66_outbox` or `public.route66_outbox`. The [SQL definitions](Relational/RelationalOutboxSql.cs) include the primary key and pending and completed indexes. Run against SQL Server 2016 or later or PostgreSQL with `SKIP LOCKED` support. Use a dedicated database user with the required read and write access. Protect the stored JSON like business data.
+
+## Monitoring and test stores
+
+Check [outbox logs](../../README.md#log-events) for duplicates (6001), pending send failures (6002), store or sweep failures (6003), lost leases (6004), transaction cleanup errors (6005) and completed batches (6006). Investigate repeated failures before changing a pending record. Restore the missing route or service, then wait for the next sweep or call `DrainAsync`.
+
+`UseInMemoryStore()` exercises buffering, leases and duplicate detection in a single process. It cannot enlist database writes and loses its contents at restart. Use `UseStore(...)` for a custom [transaction and store implementation](IOutboxStore.cs). The implementation must reserve and commit receipts atomically with its business transaction, fence stale workers and never remove pending batches during cleanup. See the [test guide](../Late4dTrain.Route66.Outbox.Tests/README.md).

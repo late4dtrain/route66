@@ -7,6 +7,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
+using Late4dTrain.Route66.Recoverability;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +27,7 @@ public class Route66Builder
     private readonly List<(Type QueryType, Type ResultType)> _requiredQueryHandlers = new();
     private readonly List<Assembly> _messageTypeAssemblies = new();
     private Dictionary<string, List<Type>>? _messageTypesByName;
+    private RecoverabilityOptions? _recoverability;
 
     internal Route66Builder(IServiceCollection services, Route66RouteRegistry routes, IConfiguration? configuration = null)
     {
@@ -55,6 +57,28 @@ public class Route66Builder
     {
         get => _routes.MessageTypePrefix;
         set => _routes.MessageTypePrefix = value;
+    }
+
+    /// <summary>Configure the default handler policy. Code can override settings from the Recoverability section.</summary>
+    public void UseRecoverability(Action<RecoverabilityOptions>? configure = null)
+    {
+        _recoverability = new RecoverabilityOptions();
+        var section = Configuration?.GetSection("Recoverability");
+        if (section is not null)
+        {
+            section.EnsureOnlyKnownSettings("Enabled", "MaxRetries", "InitialDelay", "MaxDelay", "BackoffMultiplier", "JitterRatio", "OnExhaustion");
+            section.Bind(_recoverability);
+        }
+
+        configure?.Invoke(_recoverability);
+    }
+
+    /// <summary>Replace the default policy for one exact handler contract. Start from independent defaults.</summary>
+    public void UseRecoverability<TMessage>(Action<RecoverabilityOptions> configure) where TMessage : IMessage
+    {
+        var options = new RecoverabilityOptions();
+        configure(options);
+        _routes.ContractPolicies[typeof(TMessage)] = new RecoverabilityPolicy(options);
     }
 
     // Skips a received message this application has already handled within window. Brokers deliver at least once: a
@@ -134,6 +158,16 @@ public class Route66Builder
 
     internal void Finish()
     {
+        if (_recoverability is null && Configuration?.GetSection("Recoverability").Exists() == true)
+        {
+            UseRecoverability();
+        }
+
+        if (_recoverability is not null)
+        {
+            _routes.DefaultPolicy = new RecoverabilityPolicy(_recoverability);
+        }
+
         foreach (var step in _handlerRegistrationSteps)
         {
             step();

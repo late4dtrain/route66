@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Handling;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -11,7 +12,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // A saga takes part in dispatch as an ordinary handler of each message it maps, so it works for messages dispatched
 // Direct and received from brokers alike.
-internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCommand>
+internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCommand>, IManagesOwnOutbox
     where TSaga : class
     where TState : class, new()
     where TCommand : ICommand
@@ -48,7 +49,7 @@ internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCo
     }
 }
 
-internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>
+internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>, IManagesOwnOutbox
     where TSaga : class
     where TState : class, new()
     where TEvent : IEvent
