@@ -198,11 +198,15 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
         .From("dinner-is-ready", "notifications"));
 ```
 
-Use the same message names on both sides. The quick start uses `MessageTypePrefix = "com.late4dtrain"`. Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it for a handler already in DI or supplied by a saga mapping. Events can chain several handlers. All handlers registered for a message are shared across transports and run in one scope per delivery.
+Use the same message names on both sides. The quick start uses `MessageTypePrefix = "com.late4dtrain"`. Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it for a handler already in DI or supplied by a saga mapping. Events can chain several handlers. All handlers registered for a message are shared across transports and run in one scope per attempt.
 
 A hosted service starts a `ServiceBusProcessor` in peek-lock mode for each queue or subscription. `MaxConcurrentMessages` sets its `MaxConcurrentCalls`. Values above one allow concurrent handling and out-of-order completion. Application replicas compete for messages on the same queue or subscription. Without a host, resolve the `ServiceBusReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
 
-A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A handler failure stops the remaining handlers for that delivery. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A failure stops the remaining handlers for that attempt.
+
+[Handler retries](../../README.md#handler-retries-and-recoverability) run inside the processor callback and keep one delivery locked. Include handling and backoff time in your lock-renewal budget. By default an enabled policy dead-letters exhausted messages as `Route66.Rejected`. A rejected query also gets a best-effort failure reply. These settings are independent of Service Bus client retries on sends.
+
+The following table describes the default behavior without a policy and the fallback for `RetryExhaustionAction.TransportDefault`.
 
 | Result | What Route66 does |
 |---|---|

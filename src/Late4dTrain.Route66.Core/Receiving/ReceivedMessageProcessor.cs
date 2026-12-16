@@ -8,6 +8,7 @@ using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Logging;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Querying;
+using Late4dTrain.Route66.Recoverability;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -54,9 +55,8 @@ public class ReceivedMessageProcessor
             Uri.EscapeDataString(Assembly.GetEntryAssembly()?.GetName().Name ?? AppDomain.CurrentDomain.FriendlyName), UriKind.Relative));
     }
 
-    // Rejects a message it can never handle. Ordinary command/event handler exceptions escape so the broker can retry;
-    // DeadLetterMessageException rejects permanently. Query failures are answered, with that exception also rejecting
-    // the query permanently.
+    // Local handler retries finish before settlement. Permanent failures reject the delivery.
+    // Ordinary command/event errors escape for broker redelivery and queries receive failure replies.
     public async Task<ReceiveResult> ProcessAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
     {
         if (!_messageTypes.TryGetValue(envelope.Type, out var messageType))
@@ -105,7 +105,7 @@ public class ReceivedMessageProcessor
         {
             await _handlerRunner.RunAsync(messageType, message, metadata, cancellationToken);
         }
-        catch (DeadLetterMessageException exception)
+        catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
             return ReceiveResult.Rejected(exception.Message);
         }
@@ -124,11 +124,12 @@ public class ReceivedMessageProcessor
 
             return ReceiveResult.Answered(await answer(this, query, envelope, cancellationToken));
         }
-        catch (DeadLetterMessageException exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (exception is (DeadLetterMessageException or RejectedHandlerException) && !cancellationToken.IsCancellationRequested)
         {
-            CoreLog.QueryAnswerFailed(_logger, exception, queryType.FullName, envelope.Id);
-            return await RejectAsync(envelope, exception.Message, isQuery: true, cancellationToken,
-                exception.GetType().FullName ?? exception.GetType().Name);
+            var failure = exception is RejectedHandlerException ? exception.InnerException! : exception;
+            CoreLog.QueryAnswerFailed(_logger, failure, queryType.FullName, envelope.Id);
+            return await RejectAsync(envelope, failure.Message, isQuery: true, cancellationToken,
+                failure.GetType().FullName ?? failure.GetType().Name);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -177,7 +178,7 @@ public class ReceivedMessageProcessor
         CancellationToken cancellationToken)
         where TQuery : IQuery<TResult>
     {
-        var metadata = new MessageMetadata(envelope.Id, envelope.CorrelationId, envelope.CausationId);
+        var metadata = new MessageMetadata(envelope);
         var result = await processor._handlerRunner.RunQueryHandlerAsync<TQuery, TResult>((TQuery)query, metadata, cancellationToken);
 
         return await processor._answerFactory.CreateAnswerAsync(envelope, result, processor._serializer, cancellationToken);

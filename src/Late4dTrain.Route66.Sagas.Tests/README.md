@@ -8,6 +8,8 @@
 
 Other suites cover [registration](SagaRegistrationTests.cs), [definition collisions](SagaDefinitionRegistrationTests.cs), [configuration](SagaConfigurationTests.cs), [schema setup](SagaStoreEnsureCreatedTests.cs), [logs](SagaLoggingTests.cs) and [metrics](SagaMetricsTests.cs).
 
+[Handler retry tests](SagaRecoverabilityTests.cs) verify instance replacement, state and outbox isolation, and event replay after `Finish()` and `Cancel()`.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, run the runtime and in-memory store tests without contacting a database.

@@ -49,6 +49,16 @@ public class RabbitMqReceiveBrokerTests
 
     [RabbitMqBrokerTheory]
     [AutoData]
+    public void Recoverability_ExhaustionDeadLettersBeforeTheQuorumQueueDeliveryLimit(RabbitMqReceiveBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAFailingHandlerWithOneLocalRetryBeforeDeadLettering())
+            .When(_ => fixture.WhenSendingMakeDinner())
+            .Then(_ => fixture.ThenItShouldBeDeadLetteredAfterAttempts(2))
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
     public void ReceivedCommand_WhoseHandlerThrowsDeadLetterMessageException_IsDeadLetteredWithoutRetry(RabbitMqReceiveBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenAMakeDinnerQueueWithDeadLetterRouting())

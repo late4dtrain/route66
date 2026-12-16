@@ -1,5 +1,7 @@
 # Route66 MongoDB saga store
 
+This package stores saga state and pending messages in a single document. To enlist ordinary handler writes in a MongoDB transaction, opt into the separate [MongoDB handler outbox](../Late4dTrain.Route66.Outbox.MongoDb/README.md).
+
 `Late4dTrain.Route66.Sagas.MongoDb` stores one [saga](../Late4dTrain.Route66.Sagas/README.md) per document. A single write saves the JSON state, pending commands and events, and [duplicate detection keys](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery). The embedded `_id` combines the saga name and correlation key.
 
 ## Usage

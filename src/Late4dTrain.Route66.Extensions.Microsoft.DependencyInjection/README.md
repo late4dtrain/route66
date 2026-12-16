@@ -58,12 +58,13 @@ The program prints `placed`. Direct awaits the event projection before the comma
 | [`UseAzureServiceBus`](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and topics, receive from queues and subscriptions |
 | [`UseRabbitMq`](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and exchanges, consume from queues |
 | [`UseSagas`](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | Register saga adapters, shared state and redelivery of pending messages |
+| [`UseOutbox`](../Late4dTrain.Route66.Outbox/README.md) | Enlist ordinary command and event handlers in a transactional outbox with a scoped database session and hosted dispatcher |
 
 Each `AddRoute66` call rechecks every registered command and query handler requirement before returning. Custom checks run only for their own call. Put interdependent registrations together. Multiple calls on the same service collection add to one registry, sharing `Source` and `MessageTypePrefix`. A second outgoing route for the same message kind and type fails. A broker receive can coexist with a separate outgoing route.
 
 - `WithHandler<T>()` infers a closed handler contract. It registers a transient unless the same unkeyed service and implementation type already exist. If you registered an instance or factory, use `Receive<TMessage>()` without adding the handler again.
 - For a scoped dependency or decorator, explicitly register the closed interface before `AddRoute66`, for example `services.AddScoped<ICommandHandler<PlaceOrder>, PlaceOrderHandler>()`. Registering the concrete class alone or an open generic fails the count check. Use unkeyed registrations because dispatch resolves unkeyed services.
-- Each received command or query needs exactly one handler. Event subscribers share one scope per message and run in registration order. Handlers are shared across transports within the container. Registering one under a broker receive does not limit it to that broker.
+- Each received command or query needs exactly one handler. Event subscribers share one scope per attempt and run in registration order. Handlers are shared across transports within the container. Registering one under a broker receive does not limit it to that broker.
 - `IRoute66Router`, `ICommandRouter`, `IEventRouter` and `IQueryRouter` resolve to the same singleton. `HandlerRunner`, `MessageEnvelopeFactory` and `Route66Metrics` are singletons. A transport factory runs when the router is first resolved. Use the host or async disposal to release broker resources.
 
 ## Read settings and resolve message names
@@ -76,8 +77,28 @@ Pass `builder.Configuration.GetSection("Route66")` as the first argument to `Add
 | `MessageTypePrefix` | `routes.MessageTypePrefix = "shop"` | Names `PlaceOrder` as `shop.place_order`. A `MessageType` attribute takes priority. |
 | `MessageTypeAssemblies` | `routes.AddMessageTypesFrom(typeof(PlaceOrder).Assembly)` | Makes shared contracts available for routes named in configuration |
 | `RememberHandledMessagesFor` | `routes.RememberHandledMessages(TimeSpan.FromHours(1))` | Enables a positive broker duplicate-detection window |
+| `Recoverability` | `routes.UseRecoverability()` | Enables bounded retries for handlers with exponential backoff and jitter |
 
 Configured routes use exact wire names. The builder searches registered handlers, the entry assembly and explicitly added assemblies. For unknown types, check the prefix and loaded assemblies. For ambiguous names, assign distinct `MessageType` attributes. Adding an assembly for name lookup does not register handlers.
+
+### Configure retry policies
+
+The [recoverability reference](../../README.md#handler-retries-and-recoverability) includes the JSON settings and transport outcomes. A `Recoverability` section enables the global policy automatically. In the same `AddRoute66` call, `UseRecoverability` can override individual settings. An environment setting such as `Route66__Recoverability__MaxRetries=2` allows up to three attempts.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.UseRecoverability(options => options.MaxRetries = 2);
+    routes.UseRecoverability<PlaceOrder>(options =>
+    {
+        options.MaxRetries = 1;
+        options.ShouldRetry = error => error is TimeoutException;
+    });
+    routes.UseRecoverability<OrderPlaced>(options => options.Enabled = false);
+});
+```
+
+A typed policy starts from the built-in defaults and replaces the global policy for that contract. The last definition per contract wins across calls. Keep the predicate safe for concurrent use. Register a `TimeProvider` singleton to supply a clock for retry delays.
 
 ### Remember broker deliveries
 

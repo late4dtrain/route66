@@ -29,6 +29,7 @@ public class RabbitMqReceiveBrokerFixture
     private IConnection? _testConnection;
     private IChannel? _testChannel;
     private ServiceProvider? _serviceProvider;
+    private int? _localRetries;
 
     public void GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue()
     {
@@ -86,6 +87,13 @@ public class RabbitMqReceiveBrokerFixture
         // Bound the number of failures even if a regression causes the broker to retry indefinitely.
         _handled.FailuresToGo = DeliveryLimit + 1;
         GivenAMakeDinnerQueueWithDeadLetterRouting();
+    }
+
+    public void GivenAFailingHandlerWithOneLocalRetryBeforeDeadLettering()
+    {
+        // Exhaust local retries before the quorum queue's own delivery limit could take effect.
+        _localRetries = 1;
+        GivenAFailingHandlerAndAQuorumQueueWithASmallDeliveryLimit();
     }
 
     public void GivenAQueueWithADeadLetterQueueThatOnlyMakeDinnerIsReceivedFrom()
@@ -189,8 +197,13 @@ public class RabbitMqReceiveBrokerFixture
 
     public void ThenItShouldBeDeadLetteredAfterTheAllowedRetries()
     {
+        ThenItShouldBeDeadLetteredAfterAttempts(DeliveryLimit + 1);
+    }
+
+    public void ThenItShouldBeDeadLetteredAfterAttempts(int attempts)
+    {
         WaitForDeadLetter();
-        _handled.Attempts.Should().Be(DeliveryLimit + 1);
+        _handled.Attempts.Should().Be(attempts);
         _handled.Commands.Should().BeEmpty();
     }
 
@@ -225,7 +238,19 @@ public class RabbitMqReceiveBrokerFixture
         services.AddSingleton(_handled);
         services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
         services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
-        services.AddRoute66(route66Options => route66Options.UseRabbitMq(_connectionString, configureRabbitMq));
+        services.AddRoute66(routes =>
+        {
+            if (_localRetries is { } retries)
+            {
+                routes.UseRecoverability<MakeDinner>(options =>
+                {
+                    options.MaxRetries = retries;
+                    options.InitialDelay = TimeSpan.Zero;
+                });
+            }
+
+            routes.UseRabbitMq(_connectionString, configureRabbitMq);
+        });
 
         _serviceProvider = services.BuildServiceProvider();
         foreach (var hostedService in _serviceProvider.GetServices<IHostedService>())

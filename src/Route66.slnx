@@ -34,6 +34,11 @@
     <Project Path="Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
     <Project Path="Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection.csproj" />
   </Folder>
+  <Folder Name="/Outbox/">
+    <Project Path="Late4dTrain.Route66.Outbox.MongoDb/Late4dTrain.Route66.Outbox.MongoDb.csproj" />
+    <Project Path="Late4dTrain.Route66.Outbox.Tests/Late4dTrain.Route66.Outbox.Tests.csproj" />
+    <Project Path="Late4dTrain.Route66.Outbox/Late4dTrain.Route66.Outbox.csproj" />
+  </Folder>
   <Folder Name="/Sagas/">
     <Project Path="Late4dTrain.Route66.Sagas.AzureTableStorage/Late4dTrain.Route66.Sagas.AzureTableStorage.csproj" />
     <Project Path="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />

@@ -1,6 +1,7 @@
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Routing;
@@ -24,9 +25,19 @@ public class Route66Router : IRoute66Router
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    internal IEnumerable<Type> CommandTypes => _commandRoutes.Keys;
+    internal IEnumerable<Type> EventTypes => _eventRoutes.Keys;
+
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
-        await GetCommandTransport<TCommand>().SendAsync(message, cancellationToken);
+        var transport = GetCommandTransport<TCommand>();
+        if (OutboxScope.For(this) is { } batch)
+        {
+            batch.Enqueue(message, command: true, cancellationToken);
+            return;
+        }
+
+        await transport.SendAsync(message, cancellationToken);
     }
 
     public async Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default)
@@ -54,7 +65,14 @@ public class Route66Router : IRoute66Router
 
     public async Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
-        await GetEventTransport<TEvent>().PublishAsync(message, cancellationToken);
+        var transport = GetEventTransport<TEvent>();
+        if (OutboxScope.For(this) is { } batch)
+        {
+            batch.Enqueue(message, command: false, cancellationToken);
+            return;
+        }
+
+        await transport.PublishAsync(message, cancellationToken);
     }
 
     public async Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default)

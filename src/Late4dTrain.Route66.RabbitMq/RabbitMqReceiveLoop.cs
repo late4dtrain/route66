@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Diagnostics;
@@ -23,8 +24,8 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
     private readonly RabbitMqConnection _answerConnection;
-    private readonly ConcurrentDictionary<Task, byte> _messagesBeingHandled = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private volatile Deliveries? _deliveries;
     private IChannel? _channel;
     private string? _consumerTag;
 
@@ -65,18 +66,23 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
             var channel = await _connection.CreateChannelAsync(
                 new CreateChannelOptions(false, false, consumerDispatchConcurrency: _maxConcurrentMessages),
                 cancellationToken);
+            var deliveries = new Deliveries();
             try
             {
                 await channel.BasicQosAsync(0, _maxConcurrentMessages, false, cancellationToken);
                 var consumer = new AsyncEventingBasicConsumer(channel);
-                consumer.ReceivedAsync += (_, delivery) => Track(HandleAsync(channel, delivery));
+                consumer.ReceivedAsync += (_, delivery) => deliveries.Track(HandleAsync(channel, delivery, deliveries.Deadline));
 
                 _consumerTag = await channel.BasicConsumeAsync(_queueName, autoAck: false, consumer, cancellationToken);
                 _channel = channel;
+                _deliveries = deliveries;
             }
             catch
             {
-                await channel.DisposeAsync();
+                using (deliveries)
+                {
+                    await channel.DisposeAsync();
+                }
                 throw;
             }
 
@@ -91,14 +97,23 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     // Stops new deliveries, waits for the messages being handled to finish, then closes the channel.
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        // Even a cancelled stop must release the channel owned by this loop.
+        // A second stop can supply a deadline while the first stop is already draining this consumer.
+        var current = _deliveries;
+        current?.RegisterDeadline(cancellationToken);
         await _lifecycle.WaitAsync();
         try
         {
             var channel = _channel;
-            if (channel is null)
+            var deliveries = _deliveries;
+            if (channel is null || deliveries is null || (current is not null && current != deliveries))
             {
                 return;
+            }
+
+            if (current is null)
+            {
+                // StartAsync was still setting up the consumer when this stop began.
+                deliveries.RegisterDeadline(cancellationToken);
             }
 
             try
@@ -108,7 +123,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
                     await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
                 }
 
-                await Task.WhenAll(_messagesBeingHandled.Keys);
+                await deliveries.DrainAsync();
                 if (channel.IsOpen)
                 {
                     await channel.CloseAsync(cancellationToken);
@@ -116,9 +131,13 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
             }
             finally
             {
-                await channel.DisposeAsync();
                 _channel = null;
                 _consumerTag = null;
+                _deliveries = null;
+                using (deliveries)
+                {
+                    await channel.DisposeAsync();
+                }
             }
 
             RabbitMqLog.ReceivingStopped(_logger, _queueName);
@@ -134,8 +153,12 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         await StopAsync();
     }
 
-    internal async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery)
+    internal async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken deadline = default)
     {
+        using var linked = deadline.CanBeCanceled && delivery.CancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(deadline, delivery.CancellationToken)
+            : null;
+        var cancellationToken = linked?.Token ?? (deadline.CanBeCanceled ? deadline : delivery.CancellationToken);
         var envelope = RabbitMqMessageReader.TryRead(delivery.BasicProperties, delivery.Body, out var unreadableReason);
         var destination = RabbitMqTelemetry.ProcessDestination(delivery.Exchange, delivery.RoutingKey, _queueName);
         using var telemetry = MessageProcessTelemetry.Start(_metrics, RabbitMqTelemetry.MessagingSystem, destination, null, envelope);
@@ -151,13 +174,13 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         {
             result = envelope is null
                 ? ReceiveResult.Rejected(unreadableReason!)
-                : await _messages.ProcessAsync(envelope, delivery.CancellationToken);
+                : await _messages.ProcessAsync(envelope, cancellationToken);
 
             if (result.Answer is not null)
             {
                 try
                 {
-                    await SendAnswerAsync(delivery.BasicProperties, result, delivery.CancellationToken);
+                    await SendAnswerAsync(delivery.BasicProperties, result, cancellationToken);
                 }
                 catch (Exception exception) when (!result.IsHandled)
                 {
@@ -219,15 +242,58 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         });
     }
 
-    private Task Track(Task messageBeingHandled)
+    // Each start owns its in-flight work and its stop deadlines. A late cancellation from a previous
+    // stop must never reach a restarted consumer.
+    private sealed class Deliveries : IDisposable
     {
-        _messagesBeingHandled.TryAdd(messageBeingHandled, 0);
-        messageBeingHandled.ContinueWith(
-            handled => _messagesBeingHandled.TryRemove(handled, out _),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        private readonly ConcurrentDictionary<Task, byte> _pending = new();
+        private readonly CancellationTokenSource _deadline = new();
+        private List<CancellationTokenRegistration>? _registrations = new();
 
-        return messageBeingHandled;
+        public Deliveries() => Deadline = _deadline.Token;
+
+        public CancellationToken Deadline { get; }
+
+        public void RegisterDeadline(CancellationToken token)
+        {
+            if (token.CanBeCanceled)
+            {
+                lock (_deadline)
+                {
+                    _registrations?.Add(token.Register(_deadline.Cancel));
+                }
+            }
+        }
+
+        public Task Track(Task handling)
+        {
+            _pending.TryAdd(handling, 0);
+            handling.ContinueWith(
+                handled => _pending.TryRemove(handled, out _),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+
+            return handling;
+        }
+
+        public Task DrainAsync() => Task.WhenAll(_pending.Keys);
+
+        public void Dispose()
+        {
+            List<CancellationTokenRegistration> registrations;
+            lock (_deadline)
+            {
+                registrations = _registrations!;
+                _registrations = null;
+            }
+
+            foreach (var registration in registrations)
+            {
+                registration.Dispose();
+            }
+
+            _deadline.Dispose();
+        }
     }
 }

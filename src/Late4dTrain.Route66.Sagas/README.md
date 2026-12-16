@@ -220,6 +220,8 @@ Each new saga gets an instance ID that survives state updates and eviction of ol
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
+The [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md) does not wrap saga adapters. Use the saga context for buffered messages. When a saga and ordinary subscribers share an event, the saga’s state and outgoing messages commit independently of the ordinary subscribers’ database transaction.
+
 **Sending after the save.** A delivery failure normally logs a warning and leaves the messages in the store. The next dispatch for that key tries to send them before running another step. The resender can also recover them. If cancellation interrupts delivery after the save, the exception can reach the caller and the saved changes remain in place.
 
 **Direct calls back into the same saga.** A Direct command or event can reach the same saga key while its saved batch is going out. That step runs inline and saves its changes with any new messages appended to the batch. Route66 finishes the original batch before sending the new messages. A failed send leaves the outstanding batch available for retry with the original message IDs.
@@ -235,6 +237,12 @@ Each new saga gets an instance ID that survives state updates and eviction of ol
 **Don't rename or move a message class while any are stored unsent.** A stored message keeps its .NET type name and assembly, and is resolved by that name when it's sent. If the type can no longer be found, the saga can never get past sending its leftovers: every later step fails first, and the resender logs a failure each sweep, forever. Before renaming or moving a message type, or retiring its assembly, let the stored messages drain — and remember that a saga waiting on a reminder may hold them for as long as that reminder.
 
 **If the handler throws**, the runner leaves this attempt’s state changes, buffered messages and incoming message ID unsaved. Direct propagates the exception. A broker receiver applies its own retry and settlement rules. External side effects performed by the handler may already have happened.
+
+### Handler retries
+
+[Recoverability policies](../../README.md#handler-retries-and-recoverability) apply to saga adapters like other handlers. If a step throws before saving, another local attempt uses fresh DI dependencies, reloads stored state and discards the failed attempt’s buffered messages. A retry that already observed a live instance cannot update or cancel a replacement under the same key. If a later event subscriber fails, a saga step already completed in this dispatch is skipped, even after terminal record deletion.
+
+These safeguards span one local dispatch. A new broker delivery relies on the persisted history still available for its key. Saga conflict retries and outbox resends keep their own rules. External effects, including scheduling and queries, can repeat.
 
 ### Timeouts and stale reminders
 

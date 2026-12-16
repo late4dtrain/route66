@@ -26,6 +26,14 @@ internal static class SagaRunner
 
     private const int MaxAttempts = 5;
 
+    // One entry per saga definition within a handler dispatch. A later subscriber can fail
+    // after this step has finished and its terminal record has already been deleted.
+    private sealed class StepAttempts
+    {
+        public string? InstanceId { get; set; }
+        public bool Completed { get; set; }
+    }
+
     public static async Task RunAsync<TSaga, TState, TMessage>(
         TSaga saga,
         SagaDefinition<TSaga, TState> definition,
@@ -40,21 +48,28 @@ internal static class SagaRunner
         where TState : class, new()
         where TMessage : IMessage
     {
+        var delivery = context as MessageContext<TMessage>;
+        var attempts = delivery?.Attempts?.GetOrCreate<StepAttempts>(definition) ?? new StepAttempts();
+        if (attempts.Completed)
+        {
+            return;
+        }
+
         var mapping = definition.MappingFor(typeof(TMessage));
         var sagaKey = mapping.KeyOf(context.Message!);
         var step = (ISagaHandler<TState, TMessage>)saga;
-        var handledKey = context is MessageContext<TMessage> delivery ? delivery.HandledKey : context.MessageId;
-        string? originalInstance = null;
+        var handledKey = delivery?.HandledKey ?? context.MessageId;
 
         for (var attempt = 1; ; attempt++)
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
             var history = stored is null ? new SagaHistory() : SagaHistory.Read(stored);
-            if (originalInstance is not null && originalInstance != history.InstanceId)
+            if (attempts.InstanceId is not null && attempts.InstanceId != history.InstanceId)
             {
                 // A successful version check on a retry would otherwise apply the old step to a new run.
                 SagaLog.SagaInstanceChanged(logger, definition.Name, sagaKey, context.MessageId);
                 metrics.Skipped(definition.Name, SagaMetrics.InstanceChanged);
+                attempts.Completed = true;
                 return;
             }
 
@@ -67,7 +82,7 @@ internal static class SagaRunner
             // inline Direct handler called by the pending batch can replace it before we reload.
             if (stored?.State is not null)
             {
-                originalInstance = history.InstanceId;
+                attempts.InstanceId = history.InstanceId;
             }
 
             // A terminal record and its delivery history disappear once its last send succeeds.
@@ -91,6 +106,7 @@ internal static class SagaRunner
             {
                 SagaLog.MessageAlreadyHandled(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.AlreadyHandled);
+                attempts.Completed = true;
                 return;
             }
 
@@ -100,6 +116,7 @@ internal static class SagaRunner
             {
                 SagaLog.NoSagaRunning(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.NotRunning);
+                attempts.Completed = true;
                 return;
             }
 
@@ -121,6 +138,7 @@ internal static class SagaRunner
             try
             {
                 savedVersion = await SaveAsync(store, definition.Name, sagaKey, stored, record, cancellationToken);
+                attempts.Completed = true;
             }
             catch (SagaConflictException) when (attempt < MaxAttempts)
             {
