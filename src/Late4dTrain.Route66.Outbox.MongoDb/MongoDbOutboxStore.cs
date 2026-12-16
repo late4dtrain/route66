@@ -1,10 +1,11 @@
+using Late4dTrain.Route66.Receiving;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
 /// <summary>Transactional outbox for a MongoDB replica set or sharded cluster. The caller owns the database client.</summary>
-public sealed class MongoDbOutboxStore : IOutboxStore
+public sealed class MongoDbOutboxStore : IOutboxStore, ICommittedReceiptLookup
 {
     private const int DuplicateKey = 11000;
     private const int WriteConflict = 112;
@@ -45,6 +46,14 @@ public sealed class MongoDbOutboxStore : IOutboxStore
         new(Builders<BsonDocument>.IndexKeys.Ascending("_id.owner").Ascending(field).Ascending("_id.id"),
             new CreateIndexOptions<BsonDocument> { Name = name, PartialFilterExpression = Filter.Type(field, BsonType.DateTime) });
 
+    public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var committed = Filter.Eq("_id", Key(owner, id)) &
+            (Filter.Type("availableAt", BsonType.DateTime) | Filter.Type("completedAt", BsonType.DateTime));
+        return _receipts.Find(committed).AnyAsync(token);
+    }
+
     public async Task<IOutboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)
     {
         var key = Key(owner, id);
@@ -70,9 +79,7 @@ public sealed class MongoDbOutboxStore : IOutboxStore
             await transaction.DisposeAsync();
             // An unrelated unique index or a concurrent writer that rolled back is not proof
             // of delivery. Verify this specific receipt outside the failed transaction.
-            var committed = Filter.Eq("_id", key) &
-                (Filter.Type("availableAt", BsonType.DateTime) | Filter.Type("completedAt", BsonType.DateTime));
-            if (await _receipts.Find(committed).AnyAsync(token))
+            if (await IsCommittedAsync(owner, id, token))
             {
                 return null;
             }

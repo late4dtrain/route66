@@ -81,7 +81,7 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 
 ## Selecting handlers and identifying duplicates
 
-- Register `UseInbox` once per service collection with exactly one store. Repeat `For<T>()` to select incoming contracts. Omitting the filter covers all commands and events with ordinary handlers. Queries, unsubscribed events and messages handled only by saga adapters bypass the inbox.
+- Register `UseInbox` once per service collection with exactly one store. Repeat `For<T>()` to select incoming contracts. Omitting the filter selects all commands and events. Queries, unsubscribed events and messages handled only by saga adapters create no ordinary receipt.
 - Set a stable `Source` for the receiving application. Replicas must share this value and the same store. Give independent applications different values. Changing the source makes existing receipts ineligible for duplicate detection and cleanup by the new application.
 - Broker identities combine the producer's source and message ID. Direct identities use the message ID in a separate namespace. Ordinary Direct sends generate fresh IDs. The contract, correlation ID and business key do not distinguish two receipts. Give different messages unique IDs across contracts and retain business constraints for operations that can arrive under different IDs.
 - Broker deliveries that use an inbox receipt bypass `RememberHandledMessages` reads and writes. This includes events shared by ordinary handlers and sagas. A message handled exclusively by saga adapters keeps the configured broker cache. A cache hit can still recover pending saga sends.
@@ -93,6 +93,8 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 3. Successful completion commits the receipt and enlisted writes together. A handler exception or cancellation observed before commit releases the reservation and rolls back the writes. Each [local retry](../../README.md#handler-retries-and-recoverability) gets a fresh scope and transaction. A broker can also redeliver the same ID.
 
 Route66 resolves the event's subscribers in the attempt scope **before** opening the inbox transaction. This includes late registrations and applicable open generic handlers. Constructors can run on a duplicate, so keep side effects and session access in `HandleAsync`. An empty subscriber list or a list containing only saga adapters creates no inbox receipt.
+
+Even if the same type implements both `ICommand` and `IEvent`, Direct publish checks the event subscribers before opening a transaction. When only saga adapters remain, the built-in stores can [look up a receipt from a previous deployment](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts). Implement [`ICommittedReceiptLookup`](../Late4dTrain.Route66.Core/Receiving/ICommittedReceiptLookup.cs) on custom stores or forward it through a store decorator for the same protection.
 
 An event has one receipt for all ordinary subscribers. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 

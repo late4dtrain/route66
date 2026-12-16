@@ -18,6 +18,8 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
     where TState : class, new()
     where TMessage : IMessage
 {
+    private const int FallbackCandidateLimit = 100;
+
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly ISagaStateStore _store;
     private readonly IRoute66Router _router;
@@ -68,7 +70,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
             {
                 using var independent = OutboxScope.Enter(null);
                 var pending = history.ForDelivery(stored, _settings.Source);
-                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token);
+                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token, recoveryInput: metadata);
             }
         }
     }
@@ -80,11 +82,11 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
             return await query.FindPendingKeysAsync(name, receipt, token);
         }
 
-        // Existing custom stores have only the resender query. Do not apply
-        // the resender's age threshold or silently miss a later page.
+        // Older stores have no receipt lookup. Check one bounded page without
+        // the age threshold and leave the rest to the hosted resender.
         var pending = _store is ISagaOutboxQuery scoped
-            ? await scoped.FindWithUnsentMessagesAsync(new[] { name }, DateTimeOffset.MaxValue, int.MaxValue, token)
-            : await _store.FindWithUnsentMessagesAsync(DateTimeOffset.MaxValue, int.MaxValue, token);
-        return pending.Where(saga => saga.SagaName == name).Select(saga => saga.SagaKey);
+            ? await scoped.FindWithUnsentMessagesAsync(new[] { name }, DateTimeOffset.MaxValue, FallbackCandidateLimit, token)
+            : await _store.FindWithUnsentMessagesAsync(DateTimeOffset.MaxValue, FallbackCandidateLimit, token);
+        return pending.Take(FallbackCandidateLimit).Where(saga => saga.SagaName == name).Select(saga => saga.SagaKey);
     }
 }

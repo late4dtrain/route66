@@ -97,6 +97,8 @@ An outbox event shared by ordinary subscribers and sagas bypasses [handled-messa
 
 The saga runner suspends the ordinary outbox while it runs a command or event, even when a decorator calls the adapter. The decorator's sends before and after the call remain in the surrounding ordinary batch. A rollback can discard those sends while the saga's saved messages remain available for delivery. If a committed receipt skips the decorator on redelivery, [saga recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) can retry saved messages without invoking the decorator again.
 
+If a later deployment removes the last ordinary subscriber or decorator, built-in outbox stores still check for a committed receipt before running a saga-only step on a cache miss or when no cache is configured. Both pending and completed receipts count. A matching receipt allows dispatch of a due ordinary batch and recovery of saved saga sends. Custom stores can implement [`ICommittedReceiptLookup`](../Late4dTrain.Route66.Core/Receiving/ICommittedReceiptLookup.cs) to support this check.
+
 ## Recovery and duplicates
 
 `UseOutbox` registers a hosted worker. Keep the host running for automatic sweeps. A manually built provider can call `await provider.GetRequiredService<OutboxDispatcher>().DrainAsync(token)` repeatedly. It returns the number of batches claimed, including deferred failures. The worker also removes expired **completed** receipts. Pending batches remain until delivered. No handler instance, open transaction or in-memory timer is required to resume pending work in a durable store.

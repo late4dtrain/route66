@@ -1,10 +1,39 @@
 using FluentAssertions;
+using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Outbox.Tests;
 
 public class InMemoryOutboxStoreTests
 {
     private readonly ManualClock _clock = new();
+
+    [Fact]
+    public async Task Lookup_SeesCommittedBatchesWithoutClaimingThemOrRefreshingRetention()
+    {
+        var store = new InMemoryOutboxStore(_clock);
+        ICommittedReceiptLookup lookup = store;
+        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+        await using (var transaction = await store.BeginAsync("orders", "one", default))
+        {
+            Assert.NotNull(transaction);
+            Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+            await transaction.CommitAsync("batch", default);
+        }
+
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
+        Assert.False(await lookup.IsCommittedAsync("other", "one", default));
+        Assert.False(await lookup.IsCommittedAsync("orders", "other", default));
+        var batch = await store.ClaimAsync("orders", "one", TimeSpan.FromMinutes(1), default);
+        Assert.NotNull(batch);
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
+        Assert.True(await store.AdvanceAsync(batch, 1, true, default));
+
+        var retention = TimeSpan.FromHours(1);
+        _clock.Advance(retention);
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
+        Assert.Equal(1, await store.PurgeAsync("orders", retention, 1, default));
+        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+    }
 
     [Theory]
     [InlineData(true)]

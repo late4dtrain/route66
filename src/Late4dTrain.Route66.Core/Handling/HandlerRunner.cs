@@ -20,7 +20,7 @@ namespace Late4dTrain.Route66.Handling;
 // same whichever way their message arrived.
 public class HandlerRunner
 {
-    private delegate Task Runner(HandlerRunner runner, object message, MessageMetadata metadata, CancellationToken token,
+    private delegate Task Runner(HandlerRunner runner, Func<Task<object>> read, MessageMetadata metadata, CancellationToken token,
         Func<Task<bool>>? checkSagaCache);
 
     private static readonly ConcurrentDictionary<Type, Runner> RunnersByType = new();
@@ -64,24 +64,25 @@ public class HandlerRunner
     }
 
     public Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken = default)
-        where TCommand : ICommand => RunCommandHandlerAsync(command, metadata, cancellationToken, null);
+        where TCommand : ICommand => RunCommandHandlerAsync<TCommand>(() => new ValueTask<TCommand>(command), metadata, cancellationToken, null);
 
-    private Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken,
+    private Task RunCommandHandlerAsync<TCommand>(Func<ValueTask<TCommand>> read, MessageMetadata metadata, CancellationToken cancellationToken,
         Func<Task<bool>>? checkSagaCache)
         where TCommand : ICommand
     {
         return ExecuteAsync(typeof(TCommand), "command", metadata, cancellationToken, async (services, attempts, mode) =>
         {
             var handler = services.GetRequiredService<ICommandHandler<TCommand>>();
-            var context = new MessageContext<TCommand>(command, metadata, services.GetRequiredService<IRoute66Router>())
-            {
-                Attempts = attempts
-            };
-            if (handler is IManagesOwnOutbox && checkSagaCache is not null && await checkSagaCache())
+            if (handler is IManagesOwnOutbox && await IsSagaDuplicateAsync(services, mode, metadata, checkSagaCache, cancellationToken))
             {
                 await RecoverAsync<TCommand>(services, metadata, cancellationToken);
                 return;
             }
+
+            var context = new MessageContext<TCommand>(await read(), metadata, services.GetRequiredService<IRoute66Router>())
+            {
+                Attempts = attempts
+            };
 
             if (handler is IManagesOwnOutbox || mode == ReceiptMode.ReserveInbox)
             {
@@ -100,38 +101,40 @@ public class HandlerRunner
 
     // One event attempt runs the entire subscriber list in a shared scope.
     public Task RunEventHandlersAsync<TEvent>(TEvent @event, MessageMetadata metadata, CancellationToken cancellationToken = default)
-        where TEvent : IEvent => RunEventHandlersAsync(@event, metadata, cancellationToken, null);
+        where TEvent : IEvent => RunEventHandlersAsync<TEvent>(() => new ValueTask<TEvent>(@event), metadata, cancellationToken, null);
 
-    private Task RunEventHandlersAsync<TEvent>(TEvent @event, MessageMetadata metadata, CancellationToken cancellationToken,
+    private Task RunEventHandlersAsync<TEvent>(Func<ValueTask<TEvent>> read, MessageMetadata metadata, CancellationToken cancellationToken,
         Func<Task<bool>>? checkSagaCache)
         where TEvent : IEvent
     {
         return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, async (services, attempts, mode) =>
         {
-            var context = new MessageContext<TEvent>(@event, metadata, services.GetRequiredService<IRoute66Router>())
-            {
-                Attempts = attempts
-            };
             var handlers = services.GetServices<IEventHandler<TEvent>>().ToArray();
+            var sagaOnly = handlers.Length != 0 && handlers.All(handler => handler is IManagesOwnOutbox);
+            if (sagaOnly && await IsSagaDuplicateAsync(services, mode, metadata, checkSagaCache, cancellationToken))
+            {
+                await RecoverAsync<TEvent>(services, metadata, cancellationToken);
+                return;
+            }
+
+            var message = await read();
             if (handlers.Length == 0)
             {
                 return;
             }
 
-            if (handlers.All(handler => handler is IManagesOwnOutbox))
+            var context = new MessageContext<TEvent>(message, metadata, services.GetRequiredService<IRoute66Router>())
             {
-                if (checkSagaCache is null || !await checkSagaCache())
-                {
-                    await InvokeAsync();
-                    return;
-                }
-            }
-            else if (await InvokeOrdinaryAsync(services, mode, typeof(TEvent), metadata, InvokeAsync, cancellationToken))
+                Attempts = attempts
+            };
+            if (sagaOnly)
             {
-                return;
+                await InvokeAsync();
             }
-
-            await RecoverAsync<TEvent>(services, metadata, cancellationToken);
+            else if (!await InvokeOrdinaryAsync(services, mode, typeof(TEvent), metadata, InvokeAsync, cancellationToken))
+            {
+                await RecoverAsync<TEvent>(services, metadata, cancellationToken);
+            }
 
             async Task InvokeAsync()
             {
@@ -142,6 +145,25 @@ public class HandlerRunner
                 }
             }
         });
+    }
+
+    private static async Task<bool> IsSagaDuplicateAsync(IServiceProvider services, ReceiptMode mode, MessageMetadata metadata,
+        Func<Task<bool>>? checkSagaCache, CancellationToken token)
+    {
+        if (checkSagaCache is not null && await checkSagaCache())
+        {
+            return true;
+        }
+
+        // A previous deployment may have had an ordinary subscriber or decorator
+        // and therefore written a receipt instead of a cache entry.
+        var lookup = mode switch
+        {
+            ReceiptMode.InboxWithSaga => services.GetRequiredService<IHandlerInbox>() as IHandlerReceiptLookup,
+            ReceiptMode.OutboxWithSaga => services.GetRequiredService<IHandlerOutbox>() as IHandlerReceiptLookup,
+            _ => null
+        };
+        return lookup is not null && await lookup.WasCommittedAsync(metadata, token);
     }
 
     private static async Task RecoverAsync<TMessage>(IServiceProvider services, MessageMetadata metadata, CancellationToken token)
@@ -160,7 +182,7 @@ public class HandlerRunner
         MessageMetadata metadata, Func<Task> handle, CancellationToken token)
     {
         var invoked = false;
-        if (mode == ReceiptMode.CheckInboxHandlers)
+        if (mode is ReceiptMode.CheckInboxHandlers or ReceiptMode.InboxWithSaga)
         {
             await services.GetRequiredService<IHandlerInbox>().ExecuteAsync(contract, metadata, InvokeAsync, token);
         }
@@ -219,6 +241,13 @@ public class HandlerRunner
                 try
                 {
                     var mode = kind == "query" ? ReceiptMode.None : ReceiptsFor(contract, scope.ServiceProvider);
+                    // Direct can publish a contract that also implements ICommand.
+                    // Check its subscribers before reserving an event receipt.
+                    if (kind == "event" && mode == ReceiptMode.ReserveInbox)
+                    {
+                        mode = ReceiptMode.CheckInboxHandlers;
+                    }
+
                     if (mode == ReceiptMode.ReserveInbox)
                     {
                         var inbox = scope.ServiceProvider.GetRequiredService<IHandlerInbox>();
@@ -270,16 +299,16 @@ public class HandlerRunner
 
     public Task RunAsync(object message, MessageMetadata metadata, CancellationToken cancellationToken = default)
     {
-        return RunAsync(message.GetType(), message, metadata, cancellationToken);
+        return RunAsync(message.GetType(), () => Task.FromResult(message), metadata, cancellationToken);
     }
 
     // A broker route selects the handler contract even when the serializer returns a derived object.
-    internal Task RunAsync(Type messageType, object message, MessageMetadata metadata, CancellationToken cancellationToken,
+    internal Task RunAsync(Type messageType, Func<Task<object>> read, MessageMetadata metadata, CancellationToken cancellationToken,
         Func<Task<bool>>? checkSagaCache = null)
     {
         var run = RunnersByType.GetOrAdd(messageType, CreateRunner);
 
-        return run(this, message, metadata, cancellationToken, checkSagaCache);
+        return run(this, read, metadata, cancellationToken, checkSagaCache);
     }
 
     private static Runner CreateRunner(Type messageType)
@@ -294,17 +323,17 @@ public class HandlerRunner
             .CreateDelegate(typeof(Runner));
     }
 
-    private static Task RunCommand<TCommand>(HandlerRunner runner, object message, MessageMetadata metadata, CancellationToken cancellationToken,
+    private static Task RunCommand<TCommand>(HandlerRunner runner, Func<Task<object>> read, MessageMetadata metadata, CancellationToken cancellationToken,
         Func<Task<bool>>? checkSagaCache)
         where TCommand : ICommand
     {
-        return runner.RunCommandHandlerAsync((TCommand)message, metadata, cancellationToken, checkSagaCache);
+        return runner.RunCommandHandlerAsync<TCommand>(async () => (TCommand)await read(), metadata, cancellationToken, checkSagaCache);
     }
 
-    private static Task RunEvent<TEvent>(HandlerRunner runner, object message, MessageMetadata metadata, CancellationToken cancellationToken,
+    private static Task RunEvent<TEvent>(HandlerRunner runner, Func<Task<object>> read, MessageMetadata metadata, CancellationToken cancellationToken,
         Func<Task<bool>>? checkSagaCache)
         where TEvent : IEvent
     {
-        return runner.RunEventHandlersAsync((TEvent)message, metadata, cancellationToken, checkSagaCache);
+        return runner.RunEventHandlersAsync<TEvent>(async () => (TEvent)await read(), metadata, cancellationToken, checkSagaCache);
     }
 }

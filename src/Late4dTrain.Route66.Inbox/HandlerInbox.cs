@@ -3,11 +3,12 @@ using System.Diagnostics;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Inbox;
 
 // One scoped session per attempt. An exception returns to recoverability only after rollback.
-internal sealed class HandlerInbox : IHandlerInbox, IInboxSession
+internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerReceiptLookup
 {
     private static readonly AsyncLocal<HandlerInbox?> Current = new();
     private readonly InboxMaintenance _inbox;
@@ -27,6 +28,17 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession
 
     public DbConnection Connection => Session<IInboxSession>().Connection;
     public DbTransaction Transaction => Session<IInboxSession>().Transaction;
+
+    public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
+    {
+        if (_inbox.Store is not ICommittedReceiptLookup lookup)
+        {
+            return false;
+        }
+
+        await _inbox.EnsureReadyAsync(token);
+        return await lookup.IsCommittedAsync(_inbox.Owner, metadata.ReceiptId, token);
+    }
 
     public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
     {
