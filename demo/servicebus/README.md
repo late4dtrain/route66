@@ -1,10 +1,8 @@
 # Azure Service Bus demo
 
-Two applications talking over Service Bus:
-- **Route66.Demo.ServiceBus.Api** takes orders over HTTP, sends them to the kitchen, and keeps a board of dinners.
-- **Route66.Demo.ServiceBus.Kitchen** handles the orders, and publishes when each dinner is ready.
+The [API](Route66.Demo.ServiceBus.Api/README.md) takes orders over HTTP, sends them to the [kitchen](Route66.Demo.ServiceBus.Kitchen/README.md) and keeps a board of dinners. The kitchen publishes an event when each dinner is ready.
 
-They share their messages through **Route66.Demo.ServiceBus.Contracts**. Both set Route66 up with the fluent API, and each also has the same setup in its `appsettings.json`, as a working example of [configuration](#two-ways-to-set-it-up).
+They share a [contracts library](Route66.Demo.ServiceBus.Contracts/README.md). Both default to the fluent API and also have an [appsettings launch profile](#two-ways-to-set-it-up).
 
 ```mermaid
 sequenceDiagram
@@ -43,86 +41,96 @@ sequenceDiagram
 
 ## What you need
 
-A Service Bus namespace, Standard tier or above (topics need it), and a connection string with Manage, Send and Listen. `EnsureCreated` uses Manage to create the queues, topic and subscriptions. Either:
-- **Use this repository's Terraform:** it creates a namespace and a suitable connection string. See [deploy/azure/terraform](../../deploy/azure/terraform/README.md).
+Use the .NET 10 SDK and a dedicated Service Bus namespace that supports topics (Standard or Premium). Both processes need a namespace-level policy with Manage, Send and Listen because `EnsureCreated` creates missing entities at startup. Use one of the following methods to supply the connection string in **each** terminal that uses Service Bus. These Bash commands assume the repository root.
 
-  ```sh
-  cd deploy/azure/terraform && terraform init && terraform apply
-  export ConnectionStrings__ServiceBus="$(terraform output -raw servicebus_connection_string)"
-  ```
-- **Use a namespace of your own:** take a shared access policy's connection string, without `EntityPath`, from the Azure portal.
+### Existing namespace
 
-Both applications read the connection string from `ConnectionStrings:ServiceBus`. The simplest way to give it to both is the environment variable above, set in each terminal; it stays out of source control that way. Without it, they stop at startup, saying what to set.
+Use a namespace policy's connection string without `EntityPath`. Enter it at the hidden prompt and press Enter. Keep it out of source files and command history.
+
+```bash
+read -rsp 'Service Bus namespace connection string: ' ConnectionStrings__ServiceBus
+echo
+export ConnectionStrings__ServiceBus
+```
+
+### Test namespace from Terraform
+
+Follow the [backend prerequisites](../../deploy/azure/terraform/README.md#state-and-prerequisites) and [local demo instructions](../../deploy/azure/terraform/README.md#local-usage) once. The Terraform example creates a namespace and storage account and can incur Azure charges. Keep the provisioning terminal open at the demo prompt while running the hosts.
+
+In each host terminal use the same Azure CLI identity, subscription, checkout and initialized backend as the provisioning terminal. From the repository root, capture the sensitive output without printing it.
+
+```bash
+set +x
+export ARM_USE_CLI=true ARM_USE_OIDC=false
+export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+export ARM_TENANT_ID="$(az account show --query tenantId -o tsv)"
+ConnectionStrings__ServiceBus=$(terraform -chdir=deploy/azure/terraform output -raw servicebus_connection_string)
+export ConnectionStrings__ServiceBus
+```
 
 ## Running it
 
-In one terminal, the kitchen:
+Run each command in a separate terminal with the variable set. Start the kitchen first, then the API at `http://localhost:5067`.
 
 ```sh
-export ConnectionStrings__ServiceBus="Endpoint=sb://…"
 dotnet run --project demo/servicebus/Route66.Demo.ServiceBus.Kitchen
-```
-
-In another, the API, on `http://localhost:5067`:
-
-```sh
-export ConnectionStrings__ServiceBus="Endpoint=sb://…"
 dotnet run --project demo/servicebus/Route66.Demo.ServiceBus.Api
 ```
 
-The first start creates:
-- the queues `order-dinner` and `chase-dinner`;
-- the topic `dinner-events`;
-- its subscriptions `api` and `kitchen`, each with a rule that selects `DinnerIsReady`.
-
-Later starts find them there.
+Together the hosts create the `order-dinner` and `chase-dinner` queues and the `dinner-events` topic. Each host creates its own subscription (`api` or `kitchen`) with a rule that selects `DinnerIsReady`. Later starts reuse these entities.
 
 ## Trying it
 
-The requests are also in [Route66.Demo.ServiceBus.Api.http](Route66.Demo.ServiceBus.Api/Route66.Demo.ServiceBus.Api.http).
+Open [Route66.Demo.ServiceBus.Api.http](Route66.Demo.ServiceBus.Api/Route66.Demo.ServiceBus.Api.http) or use Bash with `curl` and `jq`. Wait for both processes to start before placing the order.
 
-```sh
-curl -i -X POST localhost:5067/dinners -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-12' \
-     -d '{"dish":"Risotto","guests":2}'                          # note the dinnerId
-curl localhost:5067/dinners/<dinnerId>                           # "ordered", then "ready" about five seconds later
-curl -X POST 'localhost:5067/dinners/<dinnerId>/chase?inSeconds=30' -H 'X-Correlation-Id: table-12'   # note the scheduledMessageId
-curl -i -X DELETE localhost:5067/dinners/chases/<scheduledMessageId>                                   # 204: withdrawn
+```bash
+api=http://localhost:5067
+id=$(curl -fsS "$api/dinners" -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-12' \
+    -d '{"dish":"Risotto","guests":2}' | jq -er .dinnerId)
+curl -fsS "$api/dinners/$id" | jq
+chase=$(curl -fsS -X POST "$api/dinners/$id/chase?inSeconds=30" \
+    -H 'X-Correlation-Id: table-12' | jq -er .scheduledMessageId)
+curl -i -X DELETE "$api/dinners/chases/$chase"
+sleep 6
+curl -fsS "$api/dinners/$id" | jq
 ```
 
-**What the logs show:**
-- **The kitchen** cooks the dinner, then clears its station when its own subscription gets `DinnerIsReady`.
-- **The API** gets its copy of the same event and marks the dinner ready.
-- **Both** log `CorrelationId:table-12`, the conversation the order began.
-- **An uncancelled chase** reaches the kitchen when it's due.
+The first GET usually shows `ordered`. The kitchen schedules its ready event five seconds ahead. Allow for broker transit time and repeat the last GET until it shows `ready`. The DELETE returns 204 when Service Bus withdraws the chase, or 409 if the schedule ID is invalid, already cancelled or too late. The dinner proceeds in either case.
+
+Look for `CorrelationId:table-12` in both logs. The kitchen cooks the dinner and clears its station on its own copy of `DinnerIsReady`. The API receives its copy and marks the dinner ready. Skip the DELETE on another run to see the chase reach the kitchen.
 
 | Endpoint | Message | Service Bus |
 |---|---|---|
 | `POST /dinners` | `OrderDinner`, a command | Sent to the `order-dinner` queue |
-| `GET /dinners/{id}` | `GetDinner`, a query | None: the API answers it directly. Queries can go over a broker too; the [mixed demo](../mixed/README.md) sends some. |
-| `POST /dinners/{id}/chase?inSeconds=30` | `ChaseDinner`, scheduled | Service Bus holds it and enqueues it when it's due; the ID is its sequence number |
-| `DELETE /dinners/chases/{scheduledMessageId}` | | Service Bus withdraws it, until it has been enqueued |
+| `GET /dinners/{id}` | `GetDinner`, a query | The API answers it directly. See [Mixed](../mixed/README.md) for broker queries. |
+| `POST /dinners/{id}/chase?inSeconds=30` | `ChaseDinner`, scheduled | Service Bus holds it until due and returns its sequence number. |
+| `DELETE /dinners/chases/{scheduledMessageId}` | Cancel scheduled `ChaseDinner` | The broker can withdraw the chase until it is enqueued. |
 
 ## Two ways to set it up
 
-Each application's [Route66Setup.cs](Route66.Demo.ServiceBus.Api/Route66Setup.cs) sets Route66 up twice, to the same effect.
+Each application chooses one setup at startup. Compare the [API](Route66.Demo.ServiceBus.Api/Route66Setup.cs) and [kitchen](Route66.Demo.ServiceBus.Kitchen/Route66Setup.cs) implementations.
 
-**In code, with the fluent API.** This is the default: `AddRoute66InCode` routes each message type with `Send<T>().To(…)`, `Publish<T>().To(…)` and `Receive<T>().From(…)`, then calls `EnsureCreated()`. The kitchen also calls `RememberHandledMessages`, so a redelivered order it has already cooked is completed without cooking it again; the cache is in-memory here, which suits one instance.
+| Setting | Fluent API (default) | [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) |
+|---|---|---|
+| Broker routes | `AddRoute66InCode` uses `Send<T>().To(…)`, `Publish<T>().To(…)` and `Receive<T>().From(…)`. | `AddRoute66FromAppSettings` reads the `Route66` section and resolves CloudEvents names such as `com.late4dtrain.dinners.order_dinner`. The API's `MessageTypeAssemblies` includes the contracts assembly for outbound commands. |
+| Broker handlers | Each receive route calls `WithHandler`. | The applications register their handlers in DI before calling `AddRoute66`. |
+| Kitchen duplicate detection | `RememberHandledMessages` tracks the CloudEvents source and ID together for one hour in memory. | `RememberHandledMessagesFor` sets the same window. |
+| Entity creation | Both hosts call `EnsureCreated()`. | Both enable `EnsureCreated` in `appsettings.Development.json`. |
+| Direct query | The API configures `GetDinner` with `UseDirect`. | The Direct route and handler stay in code. |
 
-**From `appsettings.json`.** `AddRoute66FromAppSettings` reads the same setup from the `Route66` section of `appsettings.json`; see [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables).
-- **The routes:** they name each message by its CloudEvents type, such as `com.late4dtrain.dinners.order_dinner`, formed from the `MessageTypePrefix` and the class name.
-- **The API's message types:** the API only sends `OrderDinner` and `ChaseDinner` and handles neither, so its `MessageTypeAssemblies` lists the contracts assembly, where they're found.
-- **Duplicate skipping:** the kitchen sets `RememberHandledMessagesFor`.
-- **EnsureCreated:** the appsettings setup enables it in `appsettings.Development.json`; the fluent setup calls it directly. Elsewhere, entities would come from infrastructure code.
-- **The connection string:** it belongs in that section too, as `Route66:AzureServiceBus:ConnectionString`.
+Stop the two default processes. In each terminal, copy the variable from [the setup step](#what-you-need) into the key read by the `appsettings` launch profile, then run the corresponding application.
 
-To run with it, use the `appsettings` launch profile:
+```bash
+export Route66__AzureServiceBus__ConnectionString="$ConnectionStrings__ServiceBus"
+```
 
 ```sh
-export Route66__AzureServiceBus__ConnectionString="Endpoint=sb://…"
 dotnet run --project demo/servicebus/Route66.Demo.ServiceBus.Kitchen --launch-profile appsettings
 dotnet run --project demo/servicebus/Route66.Demo.ServiceBus.Api --launch-profile appsettings
 ```
 
+If startup fails, check that the chosen profile has its own key and that both terminals use the same namespace. If the board stays `ordered`, check the kitchen's receipt of `OrderDinner` and the API's subscription on `dinner-events`. Restarting the API clears its in-memory board.
+
 ## Afterwards
 
-`EnsureCreated` never deletes anything. Delete the queues and topic in the Azure portal, or destroy the whole namespace with `terraform destroy` if you created it with the Terraform. A Standard namespace has an hourly base charge while it exists.
+Stop both hosts and unset the demo variables in each terminal. `EnsureCreated` leaves broker entities in place. Remove only demo resources you created. If you used Terraform, wait until any mixed demo sharing this namespace has stopped. Then press Enter in the provisioning terminal, review the destroy plan and confirm cleanup of the test resources. If that terminal was interrupted, [recover the same target](../../deploy/azure/terraform/README.md#migration-and-interrupted-runs).

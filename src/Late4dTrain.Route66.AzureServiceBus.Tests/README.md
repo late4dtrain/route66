@@ -1,0 +1,31 @@
+# Route66 Azure Service Bus tests
+
+The [Service Bus transport](../Late4dTrain.Route66.AzureServiceBus/README.md) tests use fakes for [entity creation](ServiceBusEntityCreationTests.cs), [message settlement](ServiceBusReceiveTests.cs), [queries](ServiceBusQueryTests.cs), [scheduling](ServiceBusTransportTests.cs) and [routing alongside Direct](MixedTransportRoutingTests.cs). They also check configuration, handler registration, logs and traces.
+
+## Run locally
+
+From the repository root with the .NET 10 SDK, exclude the namespace tests to run without Azure credentials, even if a connection string is already set.
+
+```sh
+dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'FullyQualifiedName!~ServiceBusNamespaceTests'
+```
+
+## Test a namespace
+
+[ServiceBusNamespaceTests](ServiceBusNamespaceTests.cs) verifies subscription filtering and successful and failed queries across applications. It uses a session-enabled answer queue.
+
+Set `ROUTE66_SERVICEBUS_CONNECTION_STRING` privately for a dedicated Standard namespace with Manage rights. The fixtures create and delete queues and topics named `route66-tests-<guid>`. Check for leftovers if a run is interrupted.
+
+```sh
+dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter FullyQualifiedName~ServiceBusNamespaceTests
+```
+
+Omit the filter for the full project. The [namespace theory](Fixtures/ServiceBusNamespaceTheoryAttribute.cs) skips live tests when the variable is missing or blank.
+
+## Test against a local simulator
+
+The namespace fixtures use one setting for both the messaging client and the administration client. A compatible simulator needs to create and delete entities, filter subscriptions and support sessions on the answer queue. A simulator that only accepts preconfigured queues cannot run the entire suite.
+
+For a local simulator exposing AMQP over TLS on port 5671 and HTTPS administration on 443, use its namespace-level .NET client profile for `localhost` and ensure the test process trusts the local development certificate. Supply the value through `ROUTE66_SERVICEBUS_CONNECTION_STRING` and run the namespace filter above. A dashboard health check alone does not verify messaging. Check that the three namespace scenarios ran and passed.
+
+If RabbitMQ is running on the same machine, use a separate published host port for RabbitMQ when the simulator already occupies 5672.

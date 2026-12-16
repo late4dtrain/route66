@@ -1,15 +1,10 @@
 # Azure resources for the integration tests
 
-This Terraform configuration creates what Route66's tests need in Azure:
+This optional Terraform configuration creates a Service Bus namespace for the [broker integration tests](../../../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md) and a storage account for the [Azure Tables saga store tests](../../../src/Late4dTrain.Route66.Sagas.Tests/README.md). Both projects also have local tests that run without Azure.
 
-- **Service Bus:** a namespace for the Service Bus transport's namespace tests.
-- **Storage:** an account for the Azure Tables saga store's tests.
+The [Integration tests workflow](../../../.github/workflows/integration-tests.yml) provisions the resources when its `azure` input is enabled and requests cleanup afterwards. The [Release workflow](../../../.github/workflows/release.yml) calls the integration workflow before publishing.
 
-The [Integration tests workflow](../../../.github/workflows/integration-tests.yml) creates them for each run and destroys them afterwards. You can also run the configuration yourself.
-
-The [Release workflow](../../../.github/workflows/release.yml) runs the Integration tests workflow before it publishes, so the setup below serves both.
-
-It is test infrastructure only. Applications create their own production resources.
+Use a dedicated test subscription where possible. Azure resources can incur charges. The configuration creates a disposable resource group and allows Terraform to remove the entire group, including additional resources you place in it. Keep the [state backend](#state-and-prerequisites) separate.
 
 ## What it creates
 
@@ -20,14 +15,12 @@ It is test infrastructure only. Applications create their own production resourc
 | Namespace authorization rule | `route66-tests` | Manage, Send and Listen, because the tests create their own queues and topics with `EnsureCreated()` |
 | Storage account | `route66tests<suffix>` | StorageV2, Standard LRS, TLS 1.2 minimum, HTTPS only, no public blob access, shared key on |
 
-`<suffix>` is six random lowercase letters and digits, so runs don't collide. Every resource is tagged:
-- `purpose = route66-integration-tests`;
-- `run` with the creating run, for example `github-<run id>-<attempt>`, or `local`.
+`<suffix>` consists of six random lowercase letters and digits. The resource group, namespace and storage account carry the tags `purpose = route66-integration-tests` and `run`. The latter identifies the creating run, for example `github-<run id>-<attempt>` or `local`.
 
 | Variable | Default | What it does |
 |---|---|---|
 | `location` | `westeurope` | Azure region |
-| `name_prefix` | `route66-tests` | Start of every name. Lowercase letters, digits and hyphens, with at most 18 letters and digits. |
+| `name_prefix` | `route66-tests` | Prefix for the group and namespace. Use lowercase letters, digits and hyphens, starting with a letter and ending with a letter or digit. The storage account drops hyphens and allows up to 18 letters and digits in the prefix. |
 | `run_id` | `local` | The `run` tag |
 | `tags` | `{}` | Extra tags |
 
@@ -37,20 +30,15 @@ It is test infrastructure only. Applications create their own production resourc
 | `storage_connection_string` (sensitive) | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` |
 | `resource_group_name`, `servicebus_namespace_name`, `storage_account_name` | Finding the resources |
 
-**Cost:** Service Bus Standard has a base charge billed by the hour, so a run costs about an hour of it. The storage account costs next to nothing. Resources only cost money while they exist, which is why the workflow is started by hand and always destroys them.
-
-**Versions:**
-- Terraform 1.9 or later; the workflow uses 1.16.6.
-- azurerm 5.10.0 and random 3.9.1, recorded in `.terraform.lock.hcl` for Linux, macOS and Windows.
-- azurerm 5 no longer registers resource providers by itself. The provider block registers `Microsoft.ServiceBus` and `Microsoft.Storage` if the subscription doesn't have them yet.
+The [version constraints](versions.tf) require Terraform 1.9 or later. The [provider configuration](providers.tf) requests registration of `Microsoft.ServiceBus` and `Microsoft.Storage`. The workflow uses Terraform 1.16.6. The [lock file](.terraform.lock.hcl) records azurerm 5.10.0 and random 3.9.1.
 
 ## State and prerequisites
 
-Terraform stores state in an independently managed Azure Blob container, not in the disposable test resource group. State and saved plans contain connection strings, even though the outputs are marked sensitive. Restrict access, do not commit or upload state or plans, and never print their contents in logs. The backend uses Microsoft Entra authentication, not storage account keys.
+The [Azure Blob backend](backend.tf) uses Microsoft Entra authentication and an independently managed container outside the disposable test resource group. State and saved plans contain connection strings, even though the outputs are marked sensitive. Restrict access, keep state and plans out of source control and build artifacts, and never print their contents in logs.
 
-An administrator must provide a storage account and private container, accessible to both developer and GitHub runners. Give both identities **Storage Blob Data Contributor** on the container. Give the deployment identity permission to create/delete the test resource group and register the Service Bus and Storage resource providers; subscription Contributor is one option for an isolated test subscription. Contributor does not grant Blob data-plane access. Role assignments can take time to propagate.
+An administrator must provide a storage account and private container accessible from developer machines and GitHub runners. Give each identity **Storage Blob Data Contributor** on the container. The deployment identity also needs permission to create and delete the test resource group and register the Service Bus and Storage resource providers. Subscription Contributor is one option for an isolated test subscription. Contributor alone does not grant Blob data-plane access. Role assignments can take time to propagate.
 
-For a new backend, an administrator can create a separate resource group, storage account and container, then assign the data role to each principal. The following Bash example creates Azure resources and role assignments; review names, subscription, cost and access before running it:
+For a new backend, an administrator can create a separate resource group, storage account and container. The following Bash example creates Azure resources and assigns a data role to the principal that creates the container. Replace the placeholders and review names, subscription, cost and access before running it.
 
 ```sh
 az account set --subscription '<subscription-id>'
@@ -60,24 +48,28 @@ az role assignment create --assignee-object-id '<principal-object-id>' --assigne
 az storage container create --account-name '<globally-unique-state-account>' --name tfstate --auth-mode login
 ```
 
-Repeat the role assignment for each developer and CI principal; after container creation the role can instead be scoped to the container. Ensure network rules permit access from the local machine and GitHub-hosted runners. Configure an appropriate retention, recovery and access policy for sensitive state.
+After container creation, scope the data role to that container for each developer and CI principal. Ensure network rules permit access from the local machine and GitHub-hosted runners. Configure an appropriate retention, recovery and access policy for sensitive state.
 
-State keys are `route66/<lowercase-subscription-id>/<deployment-id>.tfstate`. CI uses `ci-<run-id>-<attempt>`. Locally choose a unique stable ID, 1–63 lowercase letters/digits with optional interior hyphens. Reuse the exact key to manage or recover the same resources. Region is not part of the key. Use separate checkouts or `TF_DATA_DIR` when working with multiple targets concurrently; do not switch a working directory to another backend while an operation is running.
+State keys follow `route66/<lowercase-subscription-id>/<deployment-id>.tfstate`. CI uses `ci-<run-id>-<attempt>`. Locally choose a unique stable ID of 1–63 lowercase letters or digits with optional interior hyphens. Reuse the exact key to manage or recover the same resources. Region is independent of the key. Use separate checkouts or `TF_DATA_DIR` when working with multiple targets concurrently. Keep the working directory on the same backend throughout an operation.
 
 ## Local usage
 
-Install Terraform, Azure CLI and .NET 10; other integration tests also need their services/containers as described in the repository README. Select the intended subscription with `az account set`. Clear conflicting `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_OIDC_TOKEN`, `ARM_ACCESS_KEY`, and other service-principal/certificate overrides before using interactive CLI credentials. Do not echo connection strings or enable shell tracing.
+Install Terraform, Azure CLI and the .NET 10 SDK. Other integration tests require their own [services and containers](../../../README.md#running-the-tests). Select the intended subscription with `az account set`. Clear conflicting `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_OIDC_TOKEN`, `ARM_ACCESS_KEY` and other service-principal or certificate overrides before using interactive CLI credentials. Do not echo connection strings or enable shell tracing.
 
-Before running either example, copy `deploy/azure/terraform/backend.hcl.example` to `backend.hcl` in the same directory if you do not already have one. Check the state account, container, resource group and key against the deployment you intend to manage. Use a dedicated test target. Both examples offer to destroy everything in that state after the tests or a partial apply. Run the whole block from the repository root so a failed initialization or plan stops the operation.
+Before running either example, copy [backend.hcl.example](backend.hcl.example) to `backend.hcl` in the same directory if you do not already have one. Check the state account, container, resource group and key against the deployment you intend to manage. Use a dedicated test target. Both examples offer to destroy everything in that state after the tests or a partial apply. Run the whole block from the repository root so a failed initialization or plan stops the operation.
+
+For the [Service Bus demo](../../../demo/servicebus/README.md#test-namespace-from-terraform) or [mixed demo](../../../demo/mixed/README.md#what-you-need), use the Bash example and replace the `dotnet test` line with `read -r -p 'Press Enter after stopping the demo hosts' done_with_demo`. Leave that terminal open at the prompt while you run the demos. When you press Enter, the cleanup function will offer a destroy plan.
 
 ### Bash
 
 ```bash
 (
+  set +x
   set -euo pipefail
   cd deploy/azure/terraform
   az login
   az account set --subscription '<subscription-id>'
+  az account show --query '{name:name, id:id}' -o table
   unset ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_OIDC_TOKEN ARM_ACCESS_KEY
   export ARM_USE_CLI=true ARM_USE_OIDC=false
   ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv | tr '[:upper:]' '[:lower:]')"
@@ -116,6 +108,7 @@ Before running either example, copy `deploy/azure/terraform/backend.hcl.example`
     Set-Location deploy/azure/terraform
     az login
     az account set --subscription '<subscription-id>'
+    az account show --query '{name:name, id:id}' -o table
     Remove-Item Env:ARM_CLIENT_ID, Env:ARM_CLIENT_SECRET, Env:ARM_OIDC_TOKEN, Env:ARM_ACCESS_KEY -ErrorAction SilentlyContinue
     $env:ARM_USE_CLI = 'true'
     $env:ARM_USE_OIDC = 'false'
@@ -142,20 +135,63 @@ Before running either example, copy `deploy/azure/terraform/backend.hcl.example`
 }
 ```
 
-Check test results to confirm the Azure tests did not skip. If you decline destruction or cleanup fails, recover the same target using the instructions below. Service Bus Standard incurs charges while provisioned.
+Check test results to confirm the Azure tests ran. If you decline destruction or cleanup fails, [recover the same target](#migration-and-interrupted-runs). Service Bus Standard can incur charges while provisioned.
 
 ## GitHub Actions setup
 
-Configure the `integration-tests` environment with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` secrets. Its Entra app registration needs a federated credential with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, and subject `repo:<owner>/<repository>:environment:integration-tests`. Restrict environment deployment branches and consider required reviewers; the environment identity is powerful and may be used by other workflows trusted by that environment.
+### App registration
 
-Set environment or repository variables `TERRAFORM_STATE_RESOURCE_GROUP_NAME`, `TERRAFORM_STATE_STORAGE_ACCOUNT_NAME`, and `TERRAFORM_STATE_CONTAINER_NAME`. Ensure the identity has both management and Blob data roles as described above.
+The workflows sign in to Azure with OpenID Connect using the `integration-tests` environment. Restrict environment deployment branches and consider required reviewers. Other workflows trusted by that environment can use its identity. If you need a new Entra app registration, replace `<owner>/<repository>` with the repository slug before running this Bash example.
 
-**Integration tests** records a new target each time the test job runs, before provisioning begins. The independent cleanup job reuses that target even when only cleanup is retried. If the target is unavailable or the subscription or backend settings have changed, cleanup stops before Terraform runs. Use the provisioning summary to recover the original target. With `azure=false` the workflow uses Azurite and skips Service Bus namespace tests. `sql_server=true` accepts the SQL Server container licence terms. The Release workflow invokes the Azure-enabled integration workflow and waits for cleanup before publishing.
+```bash
+app_id="$(az ad app create --display-name route66-integration-tests --query appId -o tsv)"
+az ad sp create --id "$app_id"
+az ad app federated-credential create --id "$app_id" --parameters '{
+  "name": "github-integration-tests",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "subject": "repo:<owner>/<repository>:environment:integration-tests",
+  "audiences": ["api://AzureADTokenExchange"]
+}'
+```
 
-The separate **Terraform Azure plan**, **apply**, and **destroy** workflows accept a deployment ID and location. Apply and destroy require their respective confirmation text and run only on `main`. Plan and apply do not share a plan artifact: apply creates and applies its own current plan. Standalone deployments persist until destroyed. Pull-request validation runs without Azure credentials.
+Assign the service principal the management and Blob data roles described in [state and prerequisites](#state-and-prerequisites). Configure these secrets in the `integration-tests` environment and the backend variables at environment or repository level.
+
+| Setting | Type | Value |
+|---|---|---|
+| `AZURE_CLIENT_ID` | Secret | App registration's application ID, `$app_id` in the example |
+| `AZURE_TENANT_ID` | Secret | Directory ID from `az account show --query tenantId -o tsv` |
+| `AZURE_SUBSCRIPTION_ID` | Secret | Subscription used for deployments |
+| `TERRAFORM_STATE_RESOURCE_GROUP_NAME` | Variable | Resource group containing the persistent backend |
+| `TERRAFORM_STATE_STORAGE_ACCOUNT_NAME` | Variable | Backend storage account |
+| `TERRAFORM_STATE_CONTAINER_NAME` | Variable | Private state container, such as `tfstate` |
+
+### Workflow inputs
+
+Select [Integration tests](../../../.github/workflows/integration-tests.yml) in the repository's Actions tab.
+
+| Input | Default | Effect |
+|---|---|---|
+| `azure` | On | Provisions Azure resources. Turn off to use Azurite for Azure Tables and skip Service Bus namespace tests. |
+| `sql_server` | Off | Starts SQL Server for saga store tests, which involves accepting [its licence terms](https://go.microsoft.com/fwlink/?linkid=857698). |
+| `location` | `westeurope` | Selects the Azure region. |
+
+With Azure enabled, the test job records a new target before provisioning. [init-ci.sh](init-ci.sh) initializes the backend and writes the state key to the workflow summary. The job runs `dotnet test src/Route66.slnx` in Release mode, then [checks the TRX results](../../../build/verify_azure_test_results.py) for passing Service Bus namespace and Azure Tables store and schema tests.
+
+The independent cleanup job reuses the original target even when only cleanup is retried. If the target is missing or the subscription or backend settings have changed, cleanup stops before Terraform runs. Use the provisioning summary to recover the original target. The Release workflow invokes the Azure-enabled integration workflow and waits for cleanup before publishing.
+
+### Standalone deployments
+
+The manual [plan](../../../.github/workflows/terraform-azure-plan.yml), [apply](../../../.github/workflows/terraform-azure-apply.yml) and [destroy](../../../.github/workflows/terraform-azure-destroy.yml) workflows run their Azure jobs on `main` and take a deployment ID and location. Apply requires `APPLY` and creates its own fresh plan. The deployment persists until you run destroy with the original ID and region and confirm with `DESTROY`. Pull-request validation runs without Azure credentials.
 
 ## Migration and interrupted runs
 
-If you have existing local state, preserve a secure backup and select an unused backend key first. In the previously initialized working directory, configure the new backend and run `terraform init -migrate-state -backend-config=backend.hcl`; verify resource IDs and inspect the next plan before applying. Do not use `-reconfigure` instead of migrating. State and backups contain secrets.
+If you have existing local state, preserve a secure backup and select an unused backend key first. In the previously initialized working directory, configure the new backend and run `terraform init -migrate-state -backend-config=backend.hcl`. Verify resource IDs and inspect the next plan before applying. Avoid `-reconfigure` during migration because it skips copying state. State and backups contain secrets.
 
-For interrupted CI, use deployment ID `ci-<run-id>-<attempt>` from the original workflow and the same backend coordinates/subscription. Run the manual destroy workflow on `main`, or initialize the same key locally and review a destroy plan. The state key is printed in workflow summaries. Cancellation or runner/service failure may prevent cleanup, and a resource created before state was persisted may not be in state. As a fallback, inspect `az group list --tag purpose=route66-integration-tests` and the `run` tag; only after confirming ownership explicitly delete a leftover resource group. Never delete the separate state backend as part of test cleanup.
+For interrupted CI, use deployment ID `ci-<run-id>-<attempt>` from the original workflow summary, the same backend coordinates, subscription and region. Run the manual destroy workflow on `main`, or initialize the same key locally and review a destroy plan. For an interrupted local run, reuse your original `backend.hcl` and review a destroy plan.
+
+Cancellation or runner failure may prevent cleanup, and resources created before state was persisted can be missing from it. As a fallback, list the test groups, compare the `run` tag with the failed run and verify ownership and contents before removing any leftover group. Never delete the separate state backend during test cleanup.
+
+```sh
+az group list --tag purpose=route66-integration-tests --query '[].{name:name, run:tags.run}' -o table
+az resource list --resource-group "<verified test group>" -o table
+```

@@ -1,0 +1,85 @@
+# Route66 Core
+
+Reference `Late4dTrain.Route66.Core` from a shared contracts library or a project that implements handlers. The application chooses where messages go with [Microsoft DI registration](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md). Core targets .NET Standard 2.1.
+
+## Define a message and its handler
+
+A command asks for one action, an event reports something that happened, and a query requests one result. Keep the wire contracts independent of the handlers so another application can reference them.
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Messaging;
+
+public record PlaceOrder(Guid OrderId) : ICommand;
+
+[MessageType("shop.order_placed")]
+public record OrderPlaced(Guid OrderId) : IEvent;
+
+public record GetOrderStatus(Guid OrderId) : IQuery<string>;
+
+public sealed class PlaceOrderHandler : ICommandHandler<PlaceOrder>
+{
+    public Task HandleAsync(IMessageContext<PlaceOrder> context, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return context.PublishAsync(new OrderPlaced(context.Message.OrderId), token);
+    }
+}
+```
+
+The handler publishes an event for the same order. The application needs an outgoing event route even when no local handler subscribes. The [registration example](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#wire-an-application) completes this program with a projection and a query handler.
+
+## Dispatch contracts
+
+Inject the smallest router you need from `Late4dTrain.Route66.Abstractions.Routers`. `IRoute66Router` combines all three. The table shows the handler count **where the message is handled**. A broker sender can send to a different application without registering its handler locally.
+
+| Router and operation | Receiving contract | Context | Handler count |
+|---|---|---|---|
+| `ICommandRouter.SendAsync(command, token)` | `ICommandHandler<TCommand>` | `IMessageContext<TCommand>` | Exactly one |
+| `IEventRouter.PublishAsync(evt, token)` | `IEventHandler<TEvent>` | `IMessageContext<TEvent>` | Zero or more |
+| `IQueryRouter.QueryAsync<GetOrderStatus, string>(query, token)` | `IQueryHandler<GetOrderStatus, string>` | `IQueryContext<GetOrderStatus>` | Exactly one |
+
+`Route66Router` looks up the generic message type for the chosen operation. Call it with the concrete registered type. A missing route throws `InvalidOperationException`. Commands and events can initiate further commands, events and queries through their context. A query handler reads `context.Query` and its context exposes only further queries.
+
+[Direct](../Late4dTrain.Route66.Direct/README.md) awaits local handlers. Brokered sends and publishes complete at the transport and the remote handler may run later. A brokered query waits for a reply and can surface `QueryTimeoutException` or `QueryFailedException`. See [broker queries](../../README.md#queries-over-brokers) for reply routing and timeouts.
+
+## Scopes and message identity
+
+`HandlerRunner` creates an async DI scope per message and disposes it after the handler completes. Event subscribers run sequentially in registration order, sharing the scope and context. A failing subscriber prevents later subscribers from running on that attempt. A nested dispatch gets a new scope.
+
+| Context property | Use |
+|---|---|
+| `MessageId` | The original message ID remains visible across retries. Different producers may reuse the same ID. |
+| `CorrelationId` | Follow the conversation across messages and applications. |
+| `CausationId` | Find the parent message that triggered this one. It can be null at the entry point. |
+
+To group several sends, wrap them in `using (MessageScope.BeginConversation(correlationId)) { … }`. Within a handler, outgoing messages normally inherit the correlation ID and use the current message ID as their cause. A saga uses a separate [business key](../Late4dTrain.Route66.Sagas/README.md#registration) to load state across deliveries.
+
+## Schedule and withdraw work
+
+Use the existing command or event route. Pass a `DateTimeOffset` or a non-negative `TimeSpan` to `ScheduleSendAsync` or `SchedulePublishAsync`. The returned `ScheduledMessage` contains `DeliverAt` and an opaque `Id`. A relative delay uses the registered `TimeProvider` or the system clock.
+
+```csharp
+var pending = await commands.ScheduleSendAsync(new PlaceOrder(id), TimeSpan.FromMinutes(5), token);
+bool withdrawn = await commands.CancelScheduledSendAsync<PlaceOrder>(pending.Id, token);
+```
+
+For an event call `CancelScheduledPublishAsync<TEvent>`. Use the original message type and route. Withdrawal is best effort. A false result can mean the transport cannot withdraw the message or it has already been delivered. Check that the work is still needed when handling a reminder. See [transport differences](../../README.md#scheduling).
+
+## Broker pipeline and extensions
+
+1. `MessageEnvelopeFactory` builds a CloudEvents envelope. A `MessageType` attribute supplies a stable name. Otherwise a configured prefix and snake-case name, or the full .NET type name, identifies the contract. See [wire format](../../README.md#message-format-cloudevents).
+2. The receiving transport maps the wire name to an allowed type. `ReceivedMessageProcessor` checks the media type, consults an optional `IHandledMessageStore` for commands and events, and calls [`IMessageSerializer`](../Late4dTrain.Route66.Serialization.SystemTextJson/README.md). Unknown names, incompatible media types and unreadable payloads cause rejection.
+3. `HandlerRunner` invokes the appropriate handler. Ordinary command or event failures reach the receiver for transport-specific settlement. `DeadLetterMessageException` requests permanent rejection. Query results and failures travel in replies. Queries bypass the handled-message cache.
+
+For brokered commands and events, `ReceivedMessageProcessor` identifies a delivery by the producer's CloudEvents `source` and `id`. A missing source counts as an empty string. A custom [`IHandledMessageStore`](Receiving/IHandledMessageStore.cs) receives an opaque 64-character key derived from this pair in the `messageId` parameter. The handler and logs still see the original ID. See [cache setup and upgrades](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#remember-broker-deliveries).
+
+For a new transport implement the relevant `ICommandTransport`, `IEventTransport` or `IQueryTransport` interfaces and register factories through [`Route66Builder`](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#extend-registration). Command and event transports implement both scheduling and withdrawal. Use the shared processor for incoming broker envelopes and implement settlement in the transport.
+
+## Diagnostics and testing
+
+Collect `Route66Telemetry.ActivitySourceName` and `Route66Telemetry.MeterName`, both `Late4dTrain.Route66`. The [telemetry reference](../../README.md#tracing-and-metrics) lists spans and instruments. Use [Core tests](../Late4dTrain.Route66.Core.Tests/README.md) for envelope, identity, routing, logging and metric contracts. For application handlers, the [testing guide](../../README.md#testing-your-handlers) uses a local route and a controllable clock.

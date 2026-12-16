@@ -1,0 +1,21 @@
+# Route66 RabbitMQ tests
+
+The [RabbitMQ transport](../Late4dTrain.Route66.RabbitMq/README.md) tests cover [message properties and scheduling](RabbitMqTransportTests.cs), [queue declarations and bindings](RabbitMqEntityCreationTests.cs), [query registration](RabbitMqQueryRegistrationTests.cs) and [routing alongside Direct](MixedTransportRoutingTests.cs) without a running broker.
+
+## Run locally
+
+From the repository root with the .NET 10 SDK, exclude both the broker test classes and the live trace in [RabbitMqTelemetryTests](RabbitMqTelemetryTests.cs). This works even if a broker is configured.
+
+```sh
+dotnet test src/Late4dTrain.Route66.RabbitMq.Tests --filter 'FullyQualifiedName!~BrokerTests&FullyQualifiedName!~ThroughTheBroker'
+```
+
+## Test a broker
+
+Set `ROUTE66_RABBITMQ_CONNECTION_STRING` privately for an isolated virtual host. The fixtures declare, bind, use and remove test queues and exchanges. The [delayed delivery test](RabbitMqBrokerTests.cs) requires RabbitMQ 4.4 or later with quorum queues.
+
+```sh
+dotnet test src/Late4dTrain.Route66.RabbitMq.Tests --filter 'FullyQualifiedName~BrokerTests|FullyQualifiedName~ThroughTheBroker'
+```
+
+The broker tests exercise actual delivery, [redelivery and dead-lettering](RabbitMqReceiveBrokerTests.cs), [Direct Reply-to](RabbitMqQueryBrokerTests.cs), logging and tracing. Omit the filter to run the full project. The [broker theory](Fixtures/RabbitMqBrokerTheoryAttribute.cs) skips live tests when the variable is missing or blank.

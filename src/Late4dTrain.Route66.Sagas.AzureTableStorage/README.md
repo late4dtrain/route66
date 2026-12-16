@@ -1,77 +1,60 @@
 # Route66 Azure Table Storage saga store
 
-Keeps [saga](../Late4dTrain.Route66.Sagas/README.md) records in an Azure Storage table: one entity per saga, with the saga name as partition key and the saga key as row key. The state, the messages a step sent but hasn't sent yet, and the IDs of the messages it handled recently are properties of the same entity (`State`, `UnsentMessages`, `HandledMessageIds`, and a `HasUnsentMessages` flag), so they are written together: a transactional outbox without batch transactions. The entity's ETag is its version, so Azure itself rejects an update or delete based on a stale read.
-
-Built on `Azure.Data.Tables` 12.13.0. It works with Azure Storage and Azurite, and with Azure Cosmos DB for Table — though see the note on the resender below before choosing Cosmos.
+`Late4dTrain.Route66.Sagas.AzureTableStorage` stores one [saga](../Late4dTrain.Route66.Sagas/README.md) per entity. A single write saves the JSON state, pending commands and events, and [duplicate detection keys](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery). The saga name selects the partition and the correlation key selects the row.
 
 ## Usage
 
+Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
+
 ```csharp
-options.UseSagas(sagas =>
+sagas.UseAzureTableStore(connectionString, tables =>
 {
-    sagas.UseAzureTableStore(connectionString, tables =>
-    {
-        tables.TableName = "DinnerSagas";   // optional
-    }).EnsureCreated();                     // optional: create the table at startup
-    sagas.Add<CheckoutSaga, CheckoutState>() /* … */;
-});
+    tables.TableName = "DinnerSagas";
+}).EnsureCreated();
 ```
 
-| `AzureTableSagaStoreOptions` | Default | What it is |
+For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseAzureTableStore()`. The `Route66:Sagas:AzureTables` section accepts these settings.
+
+| Setting | Default | Purpose |
 |---|---|---|
-| `ConnectionString` | The `connectionString` argument | A storage account connection string |
-| `TableName` | `Route66Sagas` | The table: letters and digits, starting with a letter, 3 to 63 characters |
-
-
-From configuration instead: `sagas.UseAzureTableStore()`, without a connection string, reads `Route66:Sagas:AzureTables`, which holds the options above and `EnsureCreated`. See [Configuration](../Late4dTrain.Route66.Sagas/README.md#configuration).
+| `ConnectionString` | Required | Connects `Azure.Data.Tables` to the storage account or Azurite |
+| `TableName` | `Route66Sagas` | Use 3 to 63 letters or digits, starting with a letter |
+| `EnsureCreated` | `false` | Creates the table if missing when the host starts |
 
 ## The table
 
-The table has to exist before the application handles messages. Either call `EnsureCreated()` as above, and the store creates it when the application starts — it needs permission to create a table, and there are no indexes to add — or create a table with that name in your infrastructure. That's the whole schema: tables have none.
+Create the table before dispatch. Use `EnsureCreated()` with the Generic Host, call `await provider.EnsureSagaStoreCreatedAsync()` without a host, or provision the table separately. Automatic setup needs permission to create tables.
 
-A saga's entity:
+| Property | Stored value |
+|---|---|
+| `PartitionKey`, `RowKey` | Saga name and key, each escaped with `Uri.EscapeDataString` |
+| `State` | Serialized saga state, omitted once the saga completes or is cancelled |
+| `UnsentMessages` | Pending commands and events, omitted when empty |
+| `HandledMessageIds` | Direct message IDs or hashes of broker source and ID, omitted when absent |
+| `HasUnsentMessages` | Boolean written on every save so the resender can filter on it |
+| `Timestamp`, `ETag` | Service-managed last modification time and version |
 
-| Property | Type | What it is |
-|---|---|---|
-| `PartitionKey` | String | The saga's name, URI-escaped |
-| `RowKey` | String | The saga's key, URI-escaped |
-| `State` | String | The state as JSON. Left out of the entity when there is none. |
-| `UnsentMessages` | String | The messages a step saved but hasn't sent. Left out when there are none. |
-| `HandledMessageIds` | String | The recently handled message IDs. Left out when there are none. |
-| `HasUnsentMessages` | Boolean | Always written; what the resender filters on |
-| `Timestamp`, `ETag` | — | Azure's own. The ETag is the saga's version. |
-
-Each save replaces the whole entity, so a property that no longer has a value disappears rather than being set to null — and any property added by hand is wiped by the next step.
+Every update replaces the entity. Additional properties added by hand disappear on the next save. Duplicate inserts, stale ETags and attempts to update or delete a missing entity raise `SagaConflictException`.
 
 ## Limits
 
-| Limit | Why | If exceeded |
-|---|---|---|
-| State up to 32,768 characters, and the same for a step's unsent messages and for the handled message IDs | A string property holds at most 64 KiB of UTF-16. The default 100 IDs take about 4,000 characters. | `InvalidOperationException` before anything is sent |
-| The resender's search scans every partition | It filters on `HasUnsentMessages` and the entities' `Timestamp`, which the table service can't index | Slower searches in very large tables |
-| Saga names and keys up to 1,024 characters each **after escaping** | Azure's limit for partition and row keys | Azure rejects the write |
-| Names and keys are URI-escaped | Azure doesn't allow `/`, `\`, `#`, `?` or control characters in keys | Nothing; escaping is reversible, but the keys you see in the table are escaped |
-| An entity up to 1 MiB in all | Azure's limit | Azure rejects the write |
-| Deleting a saga that is already gone is a conflict | The Azure client reports it as success, which would hide two messages finishing the same saga | `SagaConflictException`, after which the step runs again |
-
-Escaping is per character, so the 1,024-character limit is a limit on the *escaped* key: an ASCII key can be about 1,024 characters, but one written in a non-Latin script expands to up to nine characters each, leaving room for only a hundred or so. Keys that aren't plain ASCII need checking against the escaped length, not the one you can see.
+- The store checks `State`, `UnsentMessages` and `HandledMessageIds` separately. Each JSON string can contain up to 32,768 UTF-16 code units. A longer value throws `InvalidOperationException` before that write. The limit applies to the entire pending message list, including metadata.
+- Allow up to 1 KiB per escaped key and 1 MiB per entity. Check key lengths **after** escaping. For example, `order/42` becomes `order%2F42`. Non-ASCII text can expand considerably.
+- Azure Table Storage scans across partitions for the resender. It filters by `HasUnsentMessages` and `Timestamp`, then returns keys for up to 100 matches per sweep. The scan cost can grow with the table even if very few messages are pending.
 
 ## Operating it
 
-Because keys are escaped in the table but logged in plain text, looking a saga up by hand means escaping its key the same way — `Uri.EscapeDataString`, or any URL-encoder:
+The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) uses the application's clock for the cutoff and the service's `Timestamp` for each entity. On a full sweep, it tries to rewrite failed entries with the same pending messages and a matching ETag. This refreshes the timestamp so later keys can be reached during the same pass.
 
+For a manual lookup, escape both keys the same way as the store. These examples use the default table and an Azure CLI session already configured for the intended account.
+
+```sh
+az storage entity show --table-name Route66Sagas --partition-key 'checkout' --row-key 'order%2F42'
+az storage entity query --table-name Route66Sagas --filter "HasUnsentMessages eq true" --select PartitionKey RowKey Timestamp
 ```
-# One saga, in the Azure CLI; both keys are escaped.
-az storage entity show --table-name Route66Sagas --partition-key 'checkout' --row-key '4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10'
 
-# Sagas whose messages haven't gone out.
-az storage entity query --table-name Route66Sagas --filter "HasUnsentMessages eq true"
-```
-
-Deleting an entity ends that saga and loses any unsent messages in it.
-
-**The resender scans the table.** Its filter, `HasUnsentMessages eq true and Timestamp lt …`, crosses every partition and the table service can't index either property, so each sweep costs a scan that grows with the table. On Azure Storage that's latency; on Cosmos DB for Table it's billed request units every `UnsentMessageResendInterval`. Keep the table to running sagas, lengthen the interval if the table is large, and prefer another store if sagas are many and long-lived.
+An entity with no `State` and pending messages must stay until delivery succeeds. Deleting it manually loses those messages. If scans are costly, increasing `UnsentMessageResendInterval` reduces their frequency and delays retries.
 
 ## Testing
 
-The contract tests in `Late4dTrain.Route66.Sagas.Tests` run against Azure Table Storage or Azurite when `ROUTE66_AZURE_TABLES_CONNECTION_STRING` is set, and are skipped otherwise. They use the table `Route66SagasTests`.
+Follow the [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) to opt in with `ROUTE66_AZURE_TABLES_CONNECTION_STRING`. Use Azurite or a dedicated test account. The contract tests use `Route66SagasTests` and the schema tests create additional tables with generated names.

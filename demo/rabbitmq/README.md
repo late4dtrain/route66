@@ -1,10 +1,8 @@
 # RabbitMQ demo
 
-The [Service Bus demo](../servicebus/README.md)'s restaurant over RabbitMQ, set up in code:
-- **Route66.Demo.RabbitMq.Api** takes orders over HTTP, sends them to the kitchen, and keeps a board of dinners.
-- **Route66.Demo.RabbitMq.Kitchen** handles the orders, and publishes when each dinner is ready.
+The [API](Route66.Demo.RabbitMq.Api/README.md) takes orders over HTTP, sends them to the [kitchen](Route66.Demo.RabbitMq.Kitchen/README.md) and keeps a dinner board. The kitchen schedules a ready event using the [shared contracts](Route66.Demo.RabbitMq.Contracts/README.md).
 
-They share their messages through **Route66.Demo.RabbitMq.Contracts**.
+Compare this with the [Service Bus demo](../servicebus/README.md). Both expose the same HTTP requests. RabbitMQ routes scheduled messages immediately, then each destination quorum queue holds its copy until delivery. A chase already in the queue cannot be withdrawn.
 
 ```mermaid
 sequenceDiagram
@@ -18,7 +16,7 @@ sequenceDiagram
     API->>RMQ: Send OrderDinner through default exchange
     RMQ->>Kitchen: Deliver from order-dinner
     Kitchen->>RMQ: Schedule DinnerIsReady (5 s)
-    Note over RMQ: Publish to dinner-events with routing key dinner.ready when due
+    Note over RMQ: Route via dinner-events now, then hold both copies for 5 s
     par API queue
         RMQ-->>API: DinnerIsReady from api-dinner-events
         API->>Board: Mark dinner ready
@@ -30,13 +28,12 @@ sequenceDiagram
     opt Chase scheduled
         Guest->>API: POST /dinners/{id}/chase?inSeconds=10
         API->>RMQ: Schedule ChaseDinner in chase-dinner
-        alt Cancellation attempted
+        opt Cancellation attempted
             Guest->>API: DELETE /dinners/chases/{scheduledMessageId}
-            API->>RMQ: Cancel scheduled ChaseDinner
-            RMQ-->>API: Not supported; chase remains scheduled
-        else Chase is due
-            RMQ->>Kitchen: Deliver ChaseDinner
+            API->>API: Transport reports cancellation unsupported
+            API-->>Guest: HTTP 409, chase remains scheduled
         end
+        RMQ->>Kitchen: Deliver ChaseDinner when due
     end
 ```
 
@@ -44,61 +41,63 @@ sequenceDiagram
 
 ## Running it
 
-Start RabbitMQ 4.4 with the [compose file](compose.yaml). The management UI is then at `http://localhost:15672`, with user and password `route66`.
+Use the .NET 10 SDK and Docker Compose. From the repository root, start the RabbitMQ 4.4 service in [compose.yaml](compose.yaml). Wait for `Server startup complete` in its logs. The management UI is at `http://localhost:15672` and uses the demo account configured by Compose.
 
 ```sh
 docker compose -f demo/rabbitmq/compose.yaml up -d
+docker compose -f demo/rabbitmq/compose.yaml logs rabbitmq
 ```
 
-In one terminal, the kitchen; in another, the API, on `http://localhost:5068`:
+Start the kitchen in one terminal and the API in another. The API listens on `http://localhost:5068`.
 
 ```sh
 dotnet run --project demo/rabbitmq/Route66.Demo.RabbitMq.Kitchen
 dotnet run --project demo/rabbitmq/Route66.Demo.RabbitMq.Api
 ```
 
-Both connect with `ConnectionStrings:RabbitMq` from their `appsettings.json`.
-- **Port 5672 is taken** (by another RabbitMQ, say): change the compose file's port mapping, and set the connection string in both terminals, for example `export ConnectionStrings__RabbitMq=amqp://route66:route66@localhost:5673/`.
-- **What's declared at startup:** both applications call `EnsureCreated` and declare what they use:
-  - quorum queues, each with a `.dead-letter` queue;
-  - the topic exchange `dinner-events`;
-  - the bindings.
+Both read `ConnectionStrings:RabbitMq` from `appsettings.json`. If port 5672 is taken, remap its host port in Compose and set `ConnectionStrings__RabbitMq` in each process's environment to the matching broker URI. Keep the container port at 5672.
+
+Each host calls `EnsureCreated` at startup to declare the resources it uses. On an empty broker, the two hosts create the quorum queues, a `.dead-letter` queue for each one, the `dinner-events` topic exchange and both bindings.
 
 ## Trying it
 
-The requests are also in [Route66.Demo.RabbitMq.Api.http](Route66.Demo.RabbitMq.Api/Route66.Demo.RabbitMq.Api.http).
+Wait for both hosts to start. Open [Route66.Demo.RabbitMq.Api.http](Route66.Demo.RabbitMq.Api/Route66.Demo.RabbitMq.Api.http) or use Bash with `curl` and `jq`.
 
-```sh
-curl -i -X POST localhost:5068/dinners -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-12' \
-     -d '{"dish":"Risotto","guests":2}'                          # note the dinnerId
-curl localhost:5068/dinners/<dinnerId>                           # "ordered", then "ready" about five seconds later
-curl -X POST 'localhost:5068/dinners/<dinnerId>/chase?inSeconds=10' -H 'X-Correlation-Id: table-12'   # note the scheduledMessageId
-curl -i -X DELETE localhost:5068/dinners/chases/<scheduledMessageId>                                   # 409: RabbitMQ can't withdraw it
+```bash
+api=http://localhost:5068
+id=$(curl -fsS "$api/dinners" -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-12' \
+    -d '{"dish":"Risotto","guests":2}' | jq -er .dinnerId)
+curl -fsS "$api/dinners/$id" | jq
+chase=$(curl -fsS -X POST "$api/dinners/$id/chase?inSeconds=10" \
+    -H 'X-Correlation-Id: table-12' | jq -er .scheduledMessageId)
+curl -i -X DELETE "$api/dinners/chases/$chase"
+sleep 6
+curl -fsS "$api/dinners/$id" | jq
 ```
 
-**What the logs show:**
-- **The kitchen:** cooking, the chase ten seconds later (it couldn't be cancelled), and clearing the station once `DinnerIsReady` arrives.
-- **The API:** the same `DinnerIsReady`, marking the dinner ready.
-- **Both:** `CorrelationId:table-12`, the conversation the order began.
+Expect HTTP 409 for the DELETE and a board status that changes from `ordered` to `ready` after about five seconds. The kitchen still receives the chase ten seconds after it was scheduled.
+
+Search for `CorrelationId:table-12` in both logs. The kitchen clears its station and the API marks the dinner ready when each receives its copy of `DinnerIsReady`.
 
 | Endpoint | Message | RabbitMQ |
 |---|---|---|
 | `POST /dinners` | `OrderDinner`, a command | Published through the default exchange to the `order-dinner` queue |
-| `GET /dinners/{id}` | `GetDinner`, a query | None: the API answers it directly. Queries can go over a broker too; the [mixed demo](../mixed/README.md) sends some. |
-| `POST /dinners/{id}/chase?inSeconds=10` | `ChaseDinner`, scheduled | Routed at once; the `chase-dinner` quorum queue holds it until it's due |
-| `DELETE /dinners/chases/{scheduledMessageId}` | | Always 409: quorum queues can't withdraw a particular waiting message |
+| `GET /dinners/{id}` | `GetDinner`, a query | The API answers it directly. See [Mixed](../mixed/README.md) for broker queries. |
+| `POST /dinners/{id}/chase?inSeconds=10` | `ChaseDinner`, scheduled | The `chase-dinner` quorum queue holds it until due. |
+| `DELETE /dinners/chases/{scheduledMessageId}` | Attempt to cancel `ChaseDinner` | The transport returns false and the API responds with HTTP 409. |
 
 ## The code
 
-The routes are in each application's [Program.cs](Route66.Demo.RabbitMq.Api/Program.cs).
-- **API:** it sends `OrderDinner` and `ChaseDinner` to their queues. It receives `DinnerIsReady` from its own queue, and `BoundTo` names the exchange and routing key that queue is bound to.
-- **Kitchen:**
-  - it publishes `DinnerIsReady` to `dinner-events` with routing key `dinner.ready`;
-  - it receives it on its own queue too, and `EnsureCreated` works out that binding from the publish route, so the kitchen needs no `BoundTo`;
-  - it calls `RememberHandledMessages`, so a redelivered order isn't cooked twice.
-- **EnsureCreated:** it runs at startup in these demos. Elsewhere, the queues and exchange would come from infrastructure code.
+The [API](Route66.Demo.RabbitMq.Api/Program.cs) receives `DinnerIsReady` and explicitly names the exchange and routing key with `BoundTo`. The [kitchen](Route66.Demo.RabbitMq.Kitchen/Program.cs) also publishes that event, so `EnsureCreated` infers the binding from its publish route. The kitchen uses `RememberHandledMessages` to skip redeliveries of the same CloudEvents source and ID for one hour in the current process.
+
+## Troubleshooting
+
+- If ready events arrive immediately, check that both receiving queues are quorum queues on RabbitMQ 4.4 or later. `EnsureCreated` leaves existing queue types unchanged.
+- If the board stays `ordered`, inspect the `dinner.ready` binding for `api-dinner-events`. Both bindings must exist when the kitchen schedules the event. The [transport guide](../../src/Late4dTrain.Route66.RabbitMq/README.md) covers dead letters and redelivery.
 
 ## Afterwards
+
+Stop both processes. The [mixed demo](../mixed/README.md) uses this same Compose service, so stop the broker only after both demos are done.
 
 ```sh
 docker compose -f demo/rabbitmq/compose.yaml down

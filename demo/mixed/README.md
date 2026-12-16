@@ -1,17 +1,14 @@
 # Mixed demo
 
-One restaurant on three transports at once. The front of house uses Direct routes; it orders dinner from the kitchen over Azure Service Bus, and drinks from the bar over RabbitMQ:
-- **Route66.Demo.Mixed.Api**, the front of house, takes orders over HTTP and keeps a board of them. A saga serves each table its drinks and dinner together.
-- **Route66.Demo.Mixed.Kitchen** speaks only Service Bus: it cooks dinners, publishes when each is ready, and answers queries about the portions it has left.
-- **Route66.Demo.Mixed.Bar** speaks only RabbitMQ: it pours drinks, publishes when they're ready, and answers queries about what it has poured.
+The [front-of-house API](Route66.Demo.Mixed.Api/README.md) takes orders over HTTP, updates a board through Direct and uses a saga to serve dinner and drinks together. The [kitchen](Route66.Demo.Mixed.Kitchen/README.md) takes dinner orders and answers stock queries over Azure Service Bus. The [bar](Route66.Demo.Mixed.Bar/README.md) takes drink orders and answers queries about its tally over RabbitMQ.
 
-They share their messages through **Route66.Demo.Mixed.Contracts**.
+All three hosts reference the [broker contracts](Route66.Demo.Mixed.Contracts/README.md). The API keeps its [Direct messages](Route66.Demo.Mixed.Api/Orders.cs) local.
 
 ```mermaid
 sequenceDiagram
     actor Guest
     participant API as Front of house API
-    participant Router as Direct router
+    participant Router as API router
     participant Take as TakeOrderHandler
     participant Query as GetOrderHandler
     participant Saga as TableSaga
@@ -27,23 +24,27 @@ sequenceDiagram
     Take->>Router: Publish OrderTaken
     Router-->>Board: OrderTaken
     Router-->>Saga: OrderTaken (starts saga)
-    par Order drinks
-        Saga->>RMQ: Send OrderDrinks to bar-orders
+    Saga->>Saga: Save the order with both outgoing commands
+    Saga->>RMQ: Send OrderDrinks to bar-orders
+    Saga->>SB: Send OrderDinner to kitchen-orders
+    par Prepare drinks
         RMQ->>Bar: Deliver OrderDrinks
         Bar->>RMQ: Schedule DrinksAreReady (2 s)
         RMQ-->>Router: DrinksAreReady via bar-events
         Router-->>Board: DrinksAreReady
         Router-->>Saga: DrinksAreReady
-    and Order dinner
-        Saga->>SB: Send OrderDinner to kitchen-orders
+    and Prepare dinner
         SB->>Kitchen: Deliver OrderDinner
         Kitchen->>SB: Schedule DinnerIsReady (5 s)
         SB-->>Router: DinnerIsReady via kitchen-events
         Router-->>Board: DinnerIsReady
         Router-->>Saga: DinnerIsReady
     end
-    Saga->>Router: Publish TableServed when both are ready
+    Saga->>Saga: Buffer TableServed and call Finish when both are ready
+    Saga->>Saga: Save event with no active state
+    Saga->>Router: Publish TableServed
     Router-->>Board: TableServed
+    Saga->>Saga: Delete record after successful dispatch
 
     opt Query the order
         Guest->>API: GET /orders/{id}
@@ -55,7 +56,7 @@ sequenceDiagram
     end
 ```
 
-Menu queries use the same routers and return their answers to the requesting API call:
+The menu request starts both broker queries together. Each worker sends its answer back to the waiting API.
 
 ```mermaid
 sequenceDiagram
@@ -85,22 +86,20 @@ The saga's code doesn't name a transport. It sends `OrderDrinks` and `OrderDinne
 
 ## What you need
 
-- **Docker,** for RabbitMQ 4.4. Start it with the RabbitMQ demo's [compose file](../rabbitmq/compose.yaml):
+Use the .NET 10 SDK at the repository root. Start RabbitMQ 4.4 with Docker Compose using the RabbitMQ demo's [compose file](../rabbitmq/compose.yaml).
 
-  ```sh
-  docker compose -f demo/rabbitmq/compose.yaml up -d
-  ```
-- **A Service Bus namespace,** Standard tier or above, and a connection string with Manage, Send and Listen; the [Service Bus demo](../servicebus/README.md#what-you-need) says how to get one. Every application that uses it reads it from `ConnectionStrings:ServiceBus`, so set it in each terminal that runs the kitchen or the API:
+```sh
+docker compose -f demo/rabbitmq/compose.yaml up -d
+docker compose -f demo/rabbitmq/compose.yaml logs rabbitmq
+```
 
-  ```sh
-  export ConnectionStrings__ServiceBus="Endpoint=sb://…"
-  ```
+Wait for `Server startup complete`. Follow the [Service Bus setup](../servicebus/README.md#what-you-need) to set `ConnectionStrings__ServiceBus` in both the API and kitchen terminals. These processes require a namespace with topics and a policy that can manage, send and listen.
 
-The API and the bar connect to RabbitMQ with `ConnectionStrings:RabbitMq` from their `appsettings.json`. If port 5672 is taken, change the compose file's port mapping and set `ConnectionStrings__RabbitMq` too, for example to `amqp://route66:route66@localhost:5673/`.
+The API and bar read `ConnectionStrings:RabbitMq` from their respective `appsettings.json` files. If you remap the host port, set `ConnectionStrings__RabbitMq` for both processes as described in the [RabbitMQ setup](../rabbitmq/README.md#running-it).
 
 ## Running it
 
-Each in its own terminal: the bar, the kitchen, then the API on `http://localhost:5069`.
+Use a separate terminal for each host. Start the bar and kitchen before the API on `http://localhost:5069`.
 
 ```sh
 dotnet run --project demo/mixed/Route66.Demo.Mixed.Bar
@@ -108,32 +107,38 @@ dotnet run --project demo/mixed/Route66.Demo.Mixed.Kitchen
 dotnet run --project demo/mixed/Route66.Demo.Mixed.Api
 ```
 
-Each application declares what it uses at startup, with `EnsureCreated`:
-- **On RabbitMQ:** the quorum queues `bar-orders`, `bar-queries` and `front-of-house`, each with a `.dead-letter` queue, and the topic exchange `bar-events` with the binding to `front-of-house`. Answers need nothing: they come back through direct reply-to.
-- **On Service Bus:** the queues `kitchen-orders` and `kitchen-queries`; the queue `front-of-house-answers`, with sessions, for answers; the topic `kitchen-events`, and its subscription `front-of-house` with a rule that selects `DinnerIsReady`.
+The hosts use `EnsureCreated` at startup. The entity names differ from the other demos, so this demo can share their brokers.
 
-The names differ from the other demos', so this demo can share a namespace or a broker with them.
+| Entity | RabbitMQ | Service Bus |
+|---|---|---|
+| Command and query queues | `bar-orders`, `bar-queries` | `kitchen-orders`, `kitchen-queries` |
+| Ready events | `bar-events` topic exchange bound to `front-of-house` with `drinks.ready` | `kitchen-events` topic with a `front-of-house` subscription selecting `DinnerIsReady` |
+| Answers | Direct reply-to | `front-of-house-answers` queue with sessions enabled |
+
+Each new RabbitMQ queue is a quorum queue with a corresponding `.dead-letter` queue.
 
 ## Trying it
 
-The requests are also in [Route66.Demo.Mixed.Api.http](Route66.Demo.Mixed.Api/Route66.Demo.Mixed.Api.http).
+Open [Route66.Demo.Mixed.Api.http](Route66.Demo.Mixed.Api/Route66.Demo.Mixed.Api.http) or use Bash with `curl` and `jq`. Wait until all three hosts are running. Check the initial menu, place an order and inspect the active saga.
 
-```sh
-curl -i -X POST localhost:5069/orders -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-4' \
-     -d '{"table":4,"dish":"Risotto","drink":"Negroni"}'     # note the orderId
-curl localhost:5069/orders/<orderId>                         # drinksReadyAt after about two seconds, dinnerReadyAt after five, then "served"
-curl localhost:5069/orders/<orderId>/saga                    # the table saga's state while it waits; 404 once the table is served
-curl localhost:5069/menu/drinks -H 'X-Correlation-Id: menu-1' # asked of the bar over RabbitMQ: a Negroni poured
-curl localhost:5069/menu/dishes                              # asked of the kitchen over Service Bus: a portion of risotto fewer
-curl localhost:5069/menu                                     # both at once
+```bash
+api=http://localhost:5069
+curl -fsS "$api/menu" | jq
+id=$(curl -fsS "$api/orders" -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-4' \
+    -d '{"table":4,"dish":"Risotto","drink":"Negroni"}' | jq -er .orderId)
+curl -i "$api/orders/$id/saga"
+sleep 3
+curl -fsS "$api/orders/$id" | jq
+sleep 3
+curl -fsS "$api/orders/$id" | jq
+curl -i "$api/orders/$id/saga"
+curl -fsS "$api/menu/drinks" -H 'X-Correlation-Id: menu-1' | jq
+curl -fsS "$api/menu/dishes" | jq
 ```
 
-**What the logs show:**
-- **The bar:** pouring the Negroni.
-- **The kitchen:** cooking the risotto.
-- **The API:** taking the order, then "Negroni is ready; waiting for Risotto", then serving both together.
-- **All three:** `CorrelationId:table-4`, the conversation the order began, across both brokers and back.
-- **The menu:** the bar or the kitchen "telling the front of house" about its drinks or dishes, in the conversation of the request that asked (`CorrelationId:menu-1`). With `Late4dTrain.Route66` at `Debug`, the API logs each query sent and how long its answer took.
+Typically `drinksReadyAt` appears after about two seconds, then `dinnerReadyAt` after five. Broker transit times vary. Repeat the board GET until the status changes to `served`. At that point the saga endpoint returns 404. On a fresh run the bar has poured one Negroni and the kitchen has nine portions of risotto left.
+
+Search each log for `CorrelationId:table-4` to follow the order across the brokers. The first ready event causes the API to log which item is missing. The second causes it to serve both together. Look for `CorrelationId:menu-1` in the bar logs to trace the separate drinks query.
 
 | Message | Kind | Transport | From → to |
 |---|---|---|---|
@@ -145,23 +150,30 @@ curl localhost:5069/menu                                     # both at once
 | `DinnerIsReady` | Event, scheduled | Service Bus, the `kitchen-events` topic | The kitchen → the API's board and saga |
 | `TableServed` | Event | Direct | The table saga → the API's board |
 | `GetOrder` | Query | Direct | `GET /orders/{id}` → the API's handler |
-| `GetDishes` | Query | Service Bus, the `kitchen-queries` queue; the answer to `front-of-house-answers` | `GET /menu/dishes` → the kitchen, and back |
-| `GetDrinks` | Query | RabbitMQ, the `bar-queries` queue; the answer by direct reply-to | `GET /menu/drinks` → the bar, and back |
+| `GetDishes` | Query | Service Bus, `kitchen-queries` with answers via `front-of-house-answers` | `GET /menu/dishes` → kitchen → API |
+| `GetDrinks` | Query | RabbitMQ, `bar-queries` with direct reply-to | `GET /menu/drinks` → bar → API |
 
-**When the kitchen or the bar doesn't answer:** each query waits five seconds, the `QueryTimeout` the API sets, and the endpoint returns 504. If the handler in the kitchen or the bar throws, the error comes back at once, and the endpoint returns 502.
+The API sets `QueryTimeout` to five seconds on each broker. The controller returns HTTP 504 when a query times out and 502 when the remote handler reports a failure.
 
 ## The code
 
-- **API:** [Program.cs](Route66.Demo.Mixed.Api/Program.cs) calls `UseDirect`, `UseAzureServiceBus` and `UseRabbitMq` in one `AddRoute66`, and routes each message type to one of them. Its [controllers](Route66.Demo.Mixed.Api/Controllers) inject `ICommandRouter` and `IQueryRouter`, and don't know where anything goes.
-- **Table saga:** [TableSaga.cs](Route66.Demo.Mixed.Api/Sagas/TableSaga.cs) holds its two orders until its state is saved, then sends them. It keeps both ready messages as continuations and calls `Finish()` when the second one arrives. If a send fails, the orders stay with the saga and go again with its next message. So the bar and the kitchen may see an order twice; they call `RememberHandledMessages`, and pour or cook it once.
-- **Queries:** the API's `IQueryRouter` sends `GetDishes` and `GetDrinks` like the API's Direct `GetOrder`. Only the routes differ: `Query<T>().To(queue)` on each broker, and Service Bus's `AnswerQueue`. The kitchen and the bar answer with ordinary `IQueryHandler`s, received with `Receive<T>().From(queue)`. See [Queries over brokers](../../README.md#queries-over-brokers).
-- **Kitchen and bar:** each uses only its own broker. Neither knows the other exists, or that the front of house uses both.
-- **EnsureCreated:** it runs at startup in these demos. Elsewhere, the queues, exchange, topic and subscription would come from infrastructure code.
+- [Program.cs](Route66.Demo.Mixed.Api/Program.cs) calls `UseDirect`, `UseAzureServiceBus` and `UseRabbitMq` in one `AddRoute66`. The [controllers](Route66.Demo.Mixed.Api/Controllers) inject `ICommandRouter` and `IQueryRouter` without choosing transports.
+- [TableSaga.cs](Route66.Demo.Mixed.Api/Sagas/TableSaga.cs) sends both commands after saving its state. Each ready event is a continuation because either can arrive last. Once both flags are true, the handler buffers `TableServed` and calls `context.Finish()`. An unconditional `EndsWith` on either event could close a table while it still waits for the other.
+- A failed send leaves pending messages in the saga record for the next step or background resender to retry. Each worker uses `RememberHandledMessages` to track CloudEvents source and ID pairs in memory for one hour. Redelivery can repeat work after a restart, after the cache expires or when concurrent processing races.
+- The API's `IQueryRouter` sends `GetDishes` and `GetDrinks` using the same method as the Direct `GetOrder`. The API configures `Query<T>().To(queue)` on each broker and an `AnswerQueue` on Service Bus. The kitchen and bar receive the queries with ordinary query handlers. See [queries over brokers](../../README.md#queries-over-brokers).
+
+## Testing arrival order and timeouts
+
+With both brokers still running, stop only the bar. Place another order, wait for the kitchen and check `/orders/{id}/saga`. You should see `DinnerReady` true and `DrinksReady` false. The drinks command waits on `bar-orders`. The board remains `ordered`.
+
+Request `GET /menu/drinks` while the bar is stopped to exercise the five-second timeout. `GET /menu/dishes` should still work. Restart the bar and watch the outstanding order progress to `served`. Keep the API running throughout, since its board and saga store are in memory.
 
 ## Afterwards
+
+Stop the three processes. If the RabbitMQ demo is also running, wait until it has finished before stopping the shared broker.
 
 ```sh
 docker compose -f demo/rabbitmq/compose.yaml down
 ```
 
-Delete the Service Bus entities, or the namespace, as the [Service Bus demo](../servicebus/README.md) describes.
+Remove only the Azure resources you created for testing. Follow the [Service Bus cleanup instructions](../servicebus/README.md#afterwards) if you provisioned a shared test namespace.
