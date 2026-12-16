@@ -1,6 +1,6 @@
 # MongoDB transactional inbox
 
-`Late4dTrain.Route66.Inbox.MongoDb` adds MongoDB transactions to the [handler inbox](../Late4dTrain.Route66.Inbox/README.md). A successful attempt commits the incoming receipt and the business operations that used the same MongoDB session. Another replica can then recognize a redelivery and skip the handler.
+`Late4dTrain.Route66.Inbox.MongoDb` adds MongoDB transactions to the [handler inbox](../Late4dTrain.Route66.Inbox/README.md). A successful attempt commits the incoming receipt and the business operations that used the same MongoDB session. Another replica can then recognize a redelivery and skip the ordinary handlers.
 
 Use a **transaction-capable replica set or sharded cluster**. A single-member replica set works for local development. A standalone MongoDB server cannot run this transaction and the error propagates. Use a dedicated, unsharded receipt collection so the composite `_id` is unique across the collection. Provision your application's collections separately.
 
@@ -70,7 +70,8 @@ Inject the scoped `IMongoDbInboxSession` and use its properties inside `HandleAs
 - Replicas share the same database, receipt collection and application `Source`. The receipt `_id` combines application ownership and delivery identity. A unique-key error on the order itself remains a handler failure.
 - The transaction uses primary reads, snapshot read concern and majority write concern. Skipping requires a majority read of the exact completed receipt. During reservation, the store retries write conflicts and waits for a locally visible matching receipt to reach majority confirmation. It stops retrying after 30 seconds or on cancellation. An unrelated unique-index violation propagates immediately.
 - If MongoDB reports `UnknownTransactionCommitResult`, the store retries the commit on the same session, up to three commit calls in total. It then checks for the exact reservation before propagating an unresolved error. It never reruns the handler as part of that commit check.
-- A failed attempt can still leave an **immediate** outgoing command, event or external side effect. For durable outgoing work, choose the [MongoDB outbox](../Late4dTrain.Route66.Outbox.MongoDb/README.md) for that contract. Using both features requires disjoint, explicit `For<T>()` selections and separate receipt collections. [Saga state](../Late4dTrain.Route66.Sagas.MongoDb/README.md) commits independently, even when an ordinary subscriber shares the same event.
+- A failed attempt can still leave an **immediate** outgoing command, event or external side effect. For durable outgoing work, choose the [MongoDB outbox](../Late4dTrain.Route66.Outbox.MongoDb/README.md) for that contract. Using both features requires disjoint, explicit `For<T>()` selections and separate receipt collections.
+- [Saga state](../Late4dTrain.Route66.Sagas.MongoDb/README.md) commits independently. On a duplicate [shared event](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), recognized saga adapters can still retry their pending sends.
 
 ## Provisioning and cleanup
 

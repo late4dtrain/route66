@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Logging;
 
@@ -48,8 +49,17 @@ internal static class SagaRunner
         where TState : class, new()
         where TMessage : IMessage
     {
+        // A decorator can hide the adapter's IManagesOwnOutbox marker. Both pending
+        // and newly saved sends must reach the router before the saga clears them.
+        using var independent = OutboxScope.Enter(null);
         var delivery = context as MessageContext<TMessage>;
-        var attempts = delivery?.Attempts?.GetOrCreate<StepAttempts>(definition) ?? new StepAttempts();
+        var dispatch = MessageScope.Current?.Delivery;
+        if (dispatch?.Metadata.MessageId != context.MessageId)
+        {
+            dispatch = null;
+        }
+
+        var attempts = (dispatch?.Attempts ?? delivery?.Attempts)?.GetOrCreate<StepAttempts>(definition) ?? new StepAttempts();
         if (attempts.Completed)
         {
             return;
@@ -58,7 +68,7 @@ internal static class SagaRunner
         var mapping = definition.MappingFor(typeof(TMessage));
         var sagaKey = mapping.KeyOf(context.Message!);
         var step = (ISagaHandler<TState, TMessage>)saga;
-        var handledKey = delivery?.HandledKey ?? context.MessageId;
+        var handledKey = dispatch?.Metadata.HandledKey ?? delivery?.HandledKey ?? context.MessageId;
 
         for (var attempt = 1; ; attempt++)
         {

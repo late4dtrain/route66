@@ -617,7 +617,11 @@ For a permanently rejected query, Route66 tries to send a failure reply. If it c
 
 A broker can redeliver a message after a lost acknowledgement. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#duplicate-delivery) skip deliveries whose producer source and message ID are still remembered by the active record. A later start can recreate a deleted saga.
 
-For ordinary handlers, choose a [durable inbox](#standalone-durable-inbox) to protect database writes against concurrent deliveries and restarts. The [outbox](#transactional-outbox-for-ordinary-handlers) also protects outgoing messages. A shared cache provides best-effort duplicate detection for broker deliveries. Contracts enrolled in the inbox bypass cache reads and writes, so stale entries cannot suppress them.
+For ordinary handlers, choose a [durable inbox](#standalone-durable-inbox) to protect database writes against concurrent deliveries and restarts. The [outbox](#transactional-outbox-for-ordinary-handlers) also protects outgoing messages. A shared cache provides best-effort duplicate detection for broker deliveries.
+
+**Events shared with sagas.** A committed inbox or outbox receipt skips the ordinary subscribers. Route66 still calls recognized saga adapters in registration order. Each saga can retry pending messages and uses its own history to decide whether to run the step. See [shared events and decorators](src/Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts).
+
+Inbox deliveries and outbox-enrolled messages with registered saga adapters bypass broker cache reads and writes. An older cache entry cannot block recovery for those deliveries. Other brokered commands and events can use `RememberHandledMessages`.
 
 ```csharp
 services.AddStackExchangeRedisCache(redis => redis.Configuration = configuration.GetConnectionString("Redis"));
@@ -628,7 +632,7 @@ services.AddRoute66(options =>
 });
 ```
 
-**How it works:**
+**For deliveries that use the cache**
 - After all handlers succeed, Route66 remembers the producer's CloudEvents `source` and `id` together in the registered `IDistributedCache` for the given time. Different producers can reuse the same ID. Messages without a source share the empty source.
 - A redelivery of the same pair is settled as handled without running the handlers. It's logged (event 1003) and counted in `route66.skipped_messages`. Handlers and logs still see the original message ID.
 - **Failed handlers:** a message whose handler failed isn't remembered, so its redelivery runs the handlers again.
@@ -741,9 +745,9 @@ services.AddRoute66(routes =>
 
 For PostgreSQL select `inbox.UsePostgreSql(() => new Npgsql.NpgsqlConnection(ordersConnection))`. For MongoDB select `inbox.UseMongoDb(database)`. Inject `IInboxSession` and use both its connection and transaction for SQL writes, or pass `IMongoDbInboxSession.Session` to each MongoDB operation. Route66 owns the transaction.
 
-A committed duplicate skips the whole handler group. A failure or cancellation before commit rolls back enlisted writes and releases the receipt for retry. Use the same `Source` on all replicas and a distinct one per receiving application. The inbox identifies broker deliveries by producer source and message ID, and Direct deliveries by message ID. Keep receipts beyond the longest expected redelivery window. Cleanup defaults to one batch of 1,000 receipts per minute per host after seven days of retention.
+A committed receipt skips the ordinary handlers on redelivery. [Saga subscribers](#messages-delivered-more-than-once) check their own records. A failure or cancellation before commit rolls back enlisted writes and releases the receipt for retry. Use the same `Source` on all replicas and a distinct one per receiving application. The inbox identifies broker deliveries by producer source and message ID, and Direct deliveries by message ID. Keep receipts beyond the longest expected redelivery window. Cleanup defaults to one batch of 1,000 receipts per minute per host after seven days of retention.
 
-**Sends are immediate.** A rollback cannot undo a publish, HTTP call or write outside the transaction. Use the outbox when outgoing messages need to survive a failure. Both features can run in one application with disjoint `For<T>()` selections. Omitting filters selects all ordinary commands and events. Queries and saga-only deliveries keep their existing behavior.
+**Sends are immediate.** A rollback cannot undo a publish, HTTP call or write outside the transaction. Use the outbox when outgoing messages need to survive a failure. Both features can run in one application with disjoint `For<T>()` selections. Omitting filters selects all ordinary commands and events. Queries and saga-only deliveries do not reserve ordinary receipts.
 
 ## Transactional outbox for ordinary handlers
 
@@ -767,7 +771,9 @@ For SQL Server use `outbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlCo
 
 **Enlist the business write.** Use the injected [`IOutboxSession` connection and transaction](src/Late4dTrain.Route66.Outbox/README.md#postgresql-example) or pass [`IMongoDbOutboxSession.Session`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md#register-the-store) to MongoDB operations. Independent writes and external calls cannot be rolled back by Route66.
 
-The handler awaits `SendAsync` and `PublishAsync` to buffer snapshots. A failed attempt rolls back its transaction. On commit, Route66 sends the batch in order and records progress after each message. A hosted worker retries undelivered messages with the original IDs. Delivery remains **at least once**. Use idempotent consumers. Queries and scheduling are immediate. Saga steps keep their separate transactional outbox.
+The handler awaits `SendAsync` and `PublishAsync` to buffer snapshots. A failed attempt rolls back its transaction. On commit, Route66 sends the batch in order and records progress after each message. A hosted worker retries undelivered messages with the original IDs. Delivery remains **at least once**. Use idempotent consumers. Queries and scheduling are immediate.
+
+The [saga runner](src/Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) keeps saga sends independent of this transaction, including when a command or event decorator calls the saga adapter. An ordinary rollback can discard the decorator's buffered messages while the saga's saved messages remain available for delivery.
 
 See [recovery, leases and duplicate detection](src/Late4dTrain.Route66.Outbox/README.md#recovery-and-duplicates) for retention, post-commit failures and manual dispatch.
 
@@ -971,13 +977,13 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 5010 | `UnsentMessagesResent` | Information | `Sagas.SagaUnsentMessageResender` | The resender sent a saga's leftover messages |
 | 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
 | 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
-| 6001 | `OutboxDuplicate` | Information | `Outbox.OutboxDispatcher` | A committed delivery skipped handler execution |
+| 6001 | `OutboxDuplicate` | Information | `Outbox.OutboxDispatcher` | A committed outbox receipt skipped ordinary handlers |
 | 6002 | `OutboxDeliveryFailed` | Warning | `Outbox.OutboxDispatcher` | Dispatch failed and the committed batch remains pending |
 | 6003 | `OutboxSweepFailed` | Error | `Outbox.OutboxDispatcher` | A recovery sweep failed |
 | 6004 | `OutboxLeaseLost` | Warning | `Outbox.OutboxDispatcher` | A worker lost ownership or its saved position changed |
 | 6005 | `OutboxTransactionCleanupFailed` | Error | `Outbox.OutboxDispatcher` | Disposing a handler transaction failed |
 | 6006 | `OutboxDelivered` | Debug | `Outbox.OutboxDispatcher` | A batch was fully dispatched |
-| 7001 | `InboxDuplicate` | Information | `Inbox.InboxMaintenance` | A committed receipt suppressed a duplicate |
+| 7001 | `InboxDuplicate` | Information | `Inbox.InboxMaintenance` | A committed inbox receipt skipped ordinary handlers |
 | 7002 | `InboxCommitted` | Debug | `Inbox.InboxMaintenance` | The receipt and enlisted writes committed |
 | 7003 | `InboxPurged` | Debug | `Inbox.InboxMaintenance` | Cleanup removed expired receipts |
 | 7004 | `InboxPurgeFailed` | Error | `Inbox.InboxMaintenance` | Cleanup failed and will retry at the next interval |
@@ -1053,7 +1059,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.handler.duration` | Histogram | `s` | `route66.message.type`, `route66.message.kind`, `error.type` | How long a message's handlers took, through Direct or received |
 | `route66.handler.retries` | Counter | `{retry}` | `route66.message.type`, `error.type` | Local handler retries started after backoff. Excludes initial attempts, broker redeliveries and cancelled delays. |
 | `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
-| `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled` or `inbox_duplicate`) | [Duplicate deliveries](#messages-delivered-more-than-once) skipped by the broker cache or a committed inbox receipt |
+| `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled` or `inbox_duplicate`) | [Duplicates](#messages-delivered-more-than-once) detected by the broker cache or inbox. Saga adapters may still run on an inbox duplicate. |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled`, `not_running` or `instance_changed`) | Messages a saga skipped |
 

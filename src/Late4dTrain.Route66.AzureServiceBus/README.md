@@ -211,7 +211,7 @@ The following table describes the default behavior without a policy and the fall
 | Result | What Route66 does |
 |---|---|
 | Successful handling | Completes the message. For queries it sends the answer to `ReplyTo` in the `ReplyToSessionId` session first. A missing `ReplyTo` logs event 3015. |
-| Remembered command or event | Completes the delivery without rerunning handlers when the [Route66 cache](../../README.md#messages-delivered-more-than-once) recognises the producer's CloudEvents `source` and `id` together. Queries always run. |
+| Remembered command or event | A [cache hit](../../README.md#messages-delivered-more-than-once) for the producer's CloudEvents `source` and `id` completes the delivery without rerunning handlers. Queries, inbox deliveries and outbox-enrolled messages with registered saga adapters bypass the cache. |
 | Command or event handler throws | Abandons the message for redelivery. Repeated failures can reach `MaxDeliveryCount` and end up in the dead-letter queue. |
 | Query handler throws | Sends a failure answer and completes the request. If publishing an answer fails, Route66 abandons the request and the handler can run again. |
 | Handler throws `DeadLetterMessageException` | Attempts a failure reply for a query, then dead-letters with reason `Route66.Rejected` and the exception message as its description. |

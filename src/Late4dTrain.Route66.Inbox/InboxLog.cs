@@ -5,7 +5,7 @@ namespace Late4dTrain.Route66.Inbox;
 internal static partial class InboxLog
 {
     [LoggerMessage(EventId = 7001, EventName = "InboxDuplicate", Level = LogLevel.Information,
-        Message = "Skipping committed inbox delivery {MessageType} {MessageId}.")]
+        Message = "Skipping ordinary handlers for committed inbox delivery {MessageType} {MessageId}.")]
     public static partial void Duplicate(ILogger logger, string? messageType, string messageId);
 
     [LoggerMessage(EventId = 7002, EventName = "InboxCommitted", Level = LogLevel.Debug,

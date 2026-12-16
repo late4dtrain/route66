@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -123,6 +124,8 @@ public class SagaRegistration<TSaga, TState>
 
         _definition.Map(messageType, message => sagaKey((TMessage)message), role);
         _services.AddTransient(handlerType, adapterType);
+        _services.AddTransient(typeof(ISagaMessageRecovery<TMessage>),
+            typeof(SagaMessageRecovery<,,,>).MakeGenericType(typeof(TSaga), typeof(TState), messageType, adapterType));
 
         return this;
     }

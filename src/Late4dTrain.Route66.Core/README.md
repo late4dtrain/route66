@@ -78,9 +78,11 @@ var runner = new HandlerRunner(scopeFactory, logger: null, metrics: null,
 
 The selector runs once per dispatch on the mapped contract. It can return `null` to take the ordinary path. The policy snapshots its options. Attempts share a message and IDs, and each receives a fresh DI scope and handler span. Scope disposal finishes before the delay. The optional `TimeProvider` controls backoff. Cancellation and `DeadLetterMessageException` bypass retries. A classifier failure logs event 1012 and preserves the handler error.
 
-For a [standalone durable inbox](../Late4dTrain.Route66.Inbox/README.md), the handler uses its scoped database session to commit business writes and an incoming receipt atomically. A committed duplicate skips the handlers. Local retries get fresh transactions. The receiver bypasses the handled-message cache for enrolled contracts. Sends and publishes are immediate.
+For a [standalone durable inbox](../Late4dTrain.Route66.Inbox/README.md), the handler uses its scoped database session to commit business writes and an incoming receipt atomically. Local retries get fresh transactions. The receiver bypasses the handled-message cache for enrolled contracts. Sends and publishes are immediate.
 
 For [transactional handler writes](../Late4dTrain.Route66.Outbox/README.md), an enrolled attempt reserves an incoming receipt and buffers sends and publishes. A failed attempt rolls back before backoff starts. After commit, delivery failures stay with the outbox dispatcher. Queries and scheduling remain immediate.
+
+Both kinds of receipt skip ordinary handlers after commit. When [sagas share the event](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), `HandlerRunner` still invokes recognized saga adapters in registration order so they can retry pending sends and check their own history. The saga runner isolates its dispatch from an ordinary outbox even when called through a decorator.
 
 ## Schedule and withdraw work
 
@@ -99,7 +101,9 @@ For an event call `CancelScheduledPublishAsync<TEvent>`. Use the original messag
 2. The receiving transport maps the wire name to an allowed type. `ReceivedMessageProcessor` checks the media type, consults an optional `IHandledMessageStore` for commands and events, and calls [`IMessageSerializer`](../Late4dTrain.Route66.Serialization.SystemTextJson/README.md). Unknown names, incompatible media types and unreadable payloads cause rejection.
 3. `HandlerRunner` selects handlers for the mapped contract, even when deserialization produces a derived instance. The processor rejects a null or incompatible result before calling a handler or remembering the delivery. Ordinary command or event failures reach the receiver for transport-specific settlement. `DeadLetterMessageException` requests permanent rejection. Query results and failures travel in replies. Queries bypass the handled-message cache.
 
-For brokered commands and events, `ReceivedMessageProcessor` identifies a delivery by the producer's CloudEvents `source` and `id`. A missing source counts as an empty string. A custom [`IHandledMessageStore`](Receiving/IHandledMessageStore.cs) receives an opaque 64-character key derived from this pair in the `messageId` parameter. The handler and logs still see the original ID. See [cache setup and upgrades](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#remember-broker-deliveries).
+For brokered commands and events, `ReceivedMessageProcessor` identifies a delivery by the producer's CloudEvents `source` and `id`. A missing source counts as an empty string. Inbox deliveries and outbox-enrolled messages with registered saga adapters bypass cache reads and writes. This lets a redelivery reach pending saga work even when a stale cache entry exists.
+
+For cached deliveries, a custom [`IHandledMessageStore`](Receiving/IHandledMessageStore.cs) receives an opaque 64-character key derived from this pair in the `messageId` parameter. The handler and logs still see the original ID. See [cache setup and upgrades](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#remember-broker-deliveries).
 
 For a new transport implement the relevant `ICommandTransport`, `IEventTransport` or `IQueryTransport` interfaces and register factories through [`Route66Builder`](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#extend-registration). Command and event transports implement both scheduling and withdrawal. Use the shared processor for incoming broker envelopes and implement settlement in the transport.
 

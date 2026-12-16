@@ -83,11 +83,19 @@ To send to a broker, replace the outgoing Direct event route with a [Service Bus
 ## Transaction boundary
 
 1. `For<T>()` selects the **incoming** handler contract. Repeat it for more types. Omitting it covers all ordinary commands and events. Register `UseOutbox` once for a service collection and select one store.
-2. Route66 reserves a receipt for this application and incoming delivery. Duplicate committed deliveries skip the handler. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
+2. Route66 reserves a receipt for this application and incoming delivery. A committed receipt skips the ordinary handlers on redelivery. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
 3. Inject `IOutboxSession` into a scoped or transient handler and read its properties inside `HandleAsync`. Assign the supplied transaction to **every** database command. Independently opened connections, external APIs, files and other databases are outside this transaction. Never commit or dispose the session yourself.
 4. Await `SendAsync` and `PublishAsync` through the context or an injected Route66 router. Each call validates its route and takes a JSON snapshot with its own ID, correlation and causation. It completes when buffered. The handler must await all its work. Queries, scheduling and cancellation of scheduled messages happen immediately.
-5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run together in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes. Saga adapters retain their [own store and outbox](../Late4dTrain.Route66.Sagas/README.md#consistency), independent of this transaction.
+5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes.
 6. Route66 commits the receipt and ordered batch with the application writes, releases the transaction and attempts delivery. A post-commit delivery failure leaves pending work. It does not undo the order or retry the original handler. A Direct recipient therefore runs after the parent commit and may run later during recovery.
+
+### Events shared with sagas
+
+When a redelivery finds a committed receipt, the dispatcher checks for any ordinary batch due for dispatch. Route66 skips the ordinary subscribers and calls recognized saga adapters in registration order. Each adapter can retry its own pending messages and checks its own delivery history before running another step.
+
+Brokered messages selected for the outbox with registered saga adapters bypass [handled-message cache](../../README.md#messages-delivered-more-than-once) reads and writes. An old entry cannot prevent these saga adapters from seeing the delivery. Other outbox contracts retain their usual broker cache behavior.
+
+The saga runner suspends the ordinary outbox while it runs a command or event, even when a decorator calls the adapter. The decorator's sends before and after the call remain in the surrounding ordinary batch. A rollback can discard those sends while the saga's saved messages remain available for delivery. If a committed receipt skips the decorator on redelivery, [saga recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) can retry saved messages without invoking the decorator again.
 
 ## Recovery and duplicates
 

@@ -88,6 +88,7 @@ The program prints `Paid 42` and `Abandoned 19`, then `True` twice. Both termina
 - Each mapped command or event must have exactly one matching lifecycle interface. An interface by itself creates no route. A second mapping for the same type, multiple applicable roles, a role mismatch or a query fails registration.
 - `Add` uses `TryAddTransient` for the saga class. Each mapping adds a transient command or event adapter. A pre-existing registration of the class wins. Prefer transient sagas and keep workflow data in the state object.
 - Declare incoming routes without `WithHandler<TSaga>()`. The adapter counts as the command's single handler. Events can also have ordinary subscribers or other sagas. Declare routes for every outgoing message as well.
+- On a [shared event](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), an ordinary inbox or outbox receipt suppresses ordinary subscribers. Route66 still calls saga adapters on redelivery. Each command and event mapping also registers a recovery path for saved sends if a decorator hides the adapter. Saga sends stay independent of the ordinary outbox.
 - Put transports and `UseSagas` in one `AddRoute66` call. Their order in the callback is flexible. Missing store and missing start checks run as registration finishes.
 
 ## Store and hosting choices

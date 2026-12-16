@@ -44,17 +44,19 @@ internal sealed class HandlerReceipts
 
     // Freeze each completed AddRoute66 configuration. A previously built provider keeps
     // its own selection even if the service collection is reused or cleared.
-    public static void ConfigureInbox(IServiceCollection services)
+    public static void ConfigureSelection(IServiceCollection services)
     {
-        var inbox = services.Where(d => d.ServiceType == typeof(HandlerReceipts))
-            .Select(d => d.ImplementationInstance).OfType<HandlerReceipts>().SingleOrDefault(r => r._inbox);
-        if (inbox is null)
+        var registrations = services.Where(d => d.ServiceType == typeof(HandlerReceipts))
+            .Select(d => d.ImplementationInstance).OfType<HandlerReceipts>().ToArray();
+        if (registrations.Length == 0)
         {
             return;
         }
 
+        var inbox = registrations.SingleOrDefault(r => r._inbox);
+        var outbox = registrations.SingleOrDefault(r => !r._inbox);
         var ordinary = new HashSet<Type>();
-        var sagaCommands = new HashSet<Type>();
+        var sagas = new HashSet<Type>();
         foreach (var descriptor in services)
         {
             var type = descriptor.ServiceType;
@@ -64,6 +66,12 @@ internal sealed class HandlerReceipts
             }
 
             var definition = type.GetGenericTypeDefinition();
+            if (definition == typeof(ISagaMessageRecovery<>))
+            {
+                sagas.Add(type.GenericTypeArguments[0]);
+                continue;
+            }
+
             if (definition != typeof(ICommandHandler<>) && definition != typeof(IEventHandler<>))
             {
                 continue;
@@ -74,33 +82,45 @@ internal sealed class HandlerReceipts
             {
                 ordinary.Add(contract);
             }
-            else if (definition == typeof(ICommandHandler<>))
+            else
             {
-                sagaCommands.Add(contract);
+                sagas.Add(contract);
             }
         }
 
-        services.Replace(ServiceDescriptor.Singleton<InboxSelection>(provider =>
+        services.Replace(ServiceDescriptor.Singleton<ReceiptSelection>(provider =>
         {
             var registered = provider.GetService<IServiceProviderIsService>();
             return contract =>
             {
-                if (inbox._contracts.Count > 0 && !inbox._contracts.Contains(contract) || sagaCommands.Contains(contract))
+                if (sagas.Contains(contract) && outbox?.Includes(contract) == true)
                 {
-                    return InboxMode.None;
+                    return ReceiptMode.OutboxWithSaga;
+                }
+
+                if (inbox?.Includes(contract) != true)
+                {
+                    return ReceiptMode.None;
+                }
+
+                if (sagas.Contains(contract))
+                {
+                    return ReceiptMode.CheckInboxHandlers;
                 }
 
                 if (ordinary.Contains(contract) || typeof(ICommand).IsAssignableFrom(contract))
                 {
-                    return InboxMode.Reserve;
+                    return ReceiptMode.ReserveInbox;
                 }
 
                 // An open generic or later registration can add an ordinary subscriber to
                 // an otherwise saga-only event. Let DI apply the actual generic constraints.
                 return registered?.IsService(typeof(IEventHandler<>).MakeGenericType(contract)) == false
-                    ? InboxMode.None
-                    : InboxMode.CheckSubscribers;
+                    ? ReceiptMode.None
+                    : ReceiptMode.CheckInboxHandlers;
             };
         }));
     }
+
+    private bool Includes(Type contract) => _contracts.Count == 0 || _contracts.Contains(contract);
 }

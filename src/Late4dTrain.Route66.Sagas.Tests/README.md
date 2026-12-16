@@ -10,6 +10,8 @@ Other suites cover [registration](SagaRegistrationTests.cs), [definition collisi
 
 [Handler retry tests](SagaRecoverabilityTests.cs) verify instance replacement, state and outbox isolation, and event replay after `Finish()` and `Cancel()`.
 
+Two related suites live in the ordinary handler projects. [Shared event tests](../Late4dTrain.Route66.Inbox.Tests/MixedSubscriberReceiptTests.cs) check that committed receipts skip ordinary subscribers while active and terminal sagas can retry pending sends. [Decorator tests](../Late4dTrain.Route66.Outbox.Tests/DecoratedSagaOutboxTests.cs) check that saga commands and events survive rollback of the surrounding handler transaction.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, run the runtime and in-memory store tests without contacting a database.

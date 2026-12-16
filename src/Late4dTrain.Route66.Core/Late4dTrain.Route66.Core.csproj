@@ -14,6 +14,7 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Outbox" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection" />

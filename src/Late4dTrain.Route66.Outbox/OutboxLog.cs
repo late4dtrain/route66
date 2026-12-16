@@ -5,7 +5,7 @@ namespace Late4dTrain.Route66.Outbox;
 internal static partial class OutboxLog
 {
     [LoggerMessage(EventId = 6001, EventName = "OutboxDuplicate", Level = LogLevel.Information,
-        Message = "Skipping already committed delivery {MessageId}.")]
+        Message = "Skipping ordinary handlers for committed outbox delivery {MessageId}.")]
     public static partial void Duplicate(ILogger logger, string messageId);
 
     [LoggerMessage(EventId = 6002, EventName = "OutboxDeliveryFailed", Level = LogLevel.Warning,

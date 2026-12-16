@@ -1,6 +1,6 @@
 # Transactional inbox for command and event handlers
 
-`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the handler. The SQL Server and PostgreSQL stores in this package share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
+`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The SQL Server and PostgreSQL stores in this package share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
 
 **Outgoing messages are immediate.** A notification sent before a handler fails can reach its recipient even though the database changes roll back. Choose the [transactional outbox](../Late4dTrain.Route66.Outbox/README.md) for handlers that need to save outgoing commands or events with their writes and dispatch them after commit.
 
@@ -84,7 +84,7 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 - Register `UseInbox` once per service collection with exactly one store. Repeat `For<T>()` to select incoming contracts. Omitting the filter covers all commands and events with ordinary handlers. Queries, unsubscribed events and messages handled only by saga adapters bypass the inbox.
 - Set a stable `Source` for the receiving application. Replicas must share this value and the same store. Give independent applications different values. Changing the source makes existing receipts ineligible for duplicate detection and cleanup by the new application.
 - Broker identities combine the producer's source and message ID. Direct identities use the message ID in a separate namespace. Ordinary Direct sends generate fresh IDs. The contract, correlation ID and business key do not distinguish two receipts. Give different messages unique IDs across contracts and retain business constraints for operations that can arrive under different IDs.
-- Enrolled broker deliveries bypass the `RememberHandledMessages` cache for both lookup and storage. Existing cache entries cannot suppress these deliveries. An unavailable store fails the attempt before any `HandleAsync` runs. A committed duplicate returns successfully. Register ordinary handlers before or within `AddRoute66` to skip their construction on duplicate deliveries. For late or open generic subscriptions, Route66 may need to resolve the subscribers first to determine whether the event has an ordinary handler.
+- Enrolled broker deliveries bypass the `RememberHandledMessages` cache for both lookup and storage. Existing cache entries cannot suppress these deliveries. An unavailable store fails the attempt before any `HandleAsync` runs. Duplicate detection protects handler execution. For shared events, late registrations or open generic subscriptions, Route66 may still need to construct subscribers to identify their roles.
 
 ## Transaction boundary and retries
 
@@ -92,9 +92,9 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 2. Inject the scoped `IInboxSession` into a scoped or transient handler. Access its properties inside `HandleAsync` and assign the transaction to every participating database command. Await all work before returning. Leave commit, rollback and disposal to Route66.
 3. Successful completion commits the receipt and enlisted writes together. A handler exception or cancellation observed before commit releases the reservation and rolls back the writes. Each [local retry](../../README.md#handler-retries-and-recoverability) gets a fresh scope and transaction. A broker can also redeliver the same ID.
 
-An event has one receipt for the entire subscriber list. Subscribers run in registration order. A later failure rolls back the earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
+An event has one receipt for all ordinary subscribers. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 
-For **events shared by ordinary handlers and sagas**, a committed receipt skips the whole list on redelivery. A [saga's state and outgoing work](../Late4dTrain.Route66.Sagas/README.md#consistency) commit independently. A saga step can survive a later subscriber's failure, so account for that when designing retries.
+For [events shared with sagas](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), a committed receipt skips ordinary subscribers on redelivery. Route66 still calls recognized saga adapters in registration order. Each saga can retry pending messages and uses its own history to decide whether to run a step. A saga commit survives a later subscriber's rollback.
 
 Use fresh IDs for nested Direct sends. Explicitly reusing an active caller's delivery identity would make the child wait for the caller to commit. Route66 rejects that send with `InvalidOperationException`.
 
@@ -130,7 +130,7 @@ For deployment with separate schema permissions, run `await provider.GetRequired
 
 The Generic Host starts a cleanup worker that removes one page of expired receipts at startup and waits `CleanupInterval` after each pass, including failures. The default ceiling is **1,000 receipts per minute per worker**. Database latency reduces the actual rate. If 2,000 receipts become eligible each minute, one worker at the defaults will fall behind. Increase the batch size or shorten the interval to allow for peak traffic and recovery after downtime. Use the same retention policy on all replicas.
 
-Expiry only makes a receipt eligible for removal. Until cleanup deletes it, a duplicate still skips the handler. After deletion the same delivery can run again. Without a running host, call `InboxMaintenance.PurgeAsync` periodically. It initializes the schema if enabled and returns the number removed for this application. This example bounds a catch-up job to ten pages.
+Expiry only makes a receipt eligible for removal. Until cleanup deletes it, a duplicate still skips the ordinary handlers. After deletion the same delivery can run again. Without a running host, call `InboxMaintenance.PurgeAsync` periodically. It initializes the schema if enabled and returns the number removed for this application. This example bounds a catch-up job to ten pages.
 
 ```csharp
 var maintenance = provider.GetRequiredService<InboxMaintenance>();

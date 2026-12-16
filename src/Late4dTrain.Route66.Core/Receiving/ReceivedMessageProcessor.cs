@@ -72,8 +72,8 @@ public class ReceivedMessageProcessor
         }
 
         var metadata = isQuery ? null : new MessageMetadata(envelope);
-        // A cached key must never veto a transaction or outlive its receipt's retention policy.
-        var useCache = metadata is not null && _handledMessages is not null && !_handlerRunner.UsesInbox(messageType);
+        // A cached key must never veto an inbox transaction or hide a saga's pending sends.
+        var useCache = metadata is not null && _handledMessages is not null && !_handlerRunner.BypassesHandledMessageCache(messageType);
         if (useCache && await WasHandledAsync(metadata!, messageType, cancellationToken))
         {
             CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, envelope.Id);

@@ -220,7 +220,7 @@ Each new saga gets an instance ID that survives state updates and eviction of ol
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
-The [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md) does not wrap saga adapters. Use the saga context for buffered messages. When a saga and ordinary subscribers share an event, the saga’s state and outgoing messages commit independently of the ordinary subscribers’ database transaction.
+Use the saga context for buffered messages. The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md) while handling a command or event, including when a decorator calls the saga adapter. A later failure in the decorator or another subscriber can roll back the ordinary transaction. The saga keeps its own saved state and any messages still awaiting delivery.
 
 **Sending after the save.** A delivery failure normally logs a warning and leaves the messages in the store. The next dispatch for that key tries to send them before running another step. The resender can also recover them. If cancellation interrupts delivery after the save, the exception can reach the caller and the saved changes remain in place.
 
@@ -284,10 +284,22 @@ When upgrading from ID-only detection, existing saga records lack producer infor
 
 Duplicate detection has several limits.
 
-- **Ordinary handlers** have separate, optional [duplicate detection for broker deliveries](../../README.md#messages-delivered-more-than-once). Keep their effects idempotent even when that option is enabled.
-- **After a saga ends or is cancelled:** its record is deleted, IDs included. A duplicate of its starting message that arrives later starts it again. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
+- **Ordinary handlers** have separate [duplicate detection](../../README.md#messages-delivered-more-than-once). Their receipts cover only their own work.
+- **After a saga ends or is cancelled**, its record retains the history until pending messages are sent. Deletion removes that history. A later duplicate start can create a new saga, even while the ordinary subscribers still have a receipt. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
 - **An older message:** one delivered again after the saga has handled `HandledMessageIdsToKeep` newer ones runs again.
 - **Different IDs:** two separate sends of an equal message are two messages, and both run.
+
+### Shared events and ordinary receipts
+
+An event can reach both ordinary subscribers and saga adapters. On the first attempt, they run in registration order. A saga commits its state and pending messages independently of the ordinary subscribers' [inbox](../Late4dTrain.Route66.Inbox/README.md#transaction-boundary-and-retries) or [outbox](../Late4dTrain.Route66.Outbox/README.md#transaction-boundary).
+
+On redelivery, a committed ordinary receipt skips the ordinary subscribers. Route66 still invokes recognized saga adapters in registration order. Each saga checks its own history and can retry pending sends. For example, if the order projection committed and a saga's final publication failed, redelivery can send that publication with its original ID without updating the projection again. A saga that still remembers the incoming ID skips the step itself, even if sending the final message just deleted the record.
+
+For broker deliveries, inbox contracts and messages selected for the outbox with registered saga adapters bypass the [handled-message cache](../../README.md#messages-delivered-more-than-once). A stale cache entry cannot prevent these recovery attempts.
+
+**Decorators.** A command or event decorator can hide the adapter's identity from the dispatcher. The saga runner still isolates its sends from the ordinary outbox. Forward the original message ID and keep the saga key stable. Route66 retains the producer identity and retry state for that dispatch even when a decorator wraps the public context.
+
+When a committed receipt skips a decorator, Route66 uses the registered saga mapping to look for pending sends. [Recovery](SagaMessageRecovery.cs) checks the application source and the delivery in the saga's history. It can drain saved messages without running the decorator or starting a new saga. Keep the hosted [resender](#consistency) running for cases where no redelivery arrives.
 
 ## Stores
 

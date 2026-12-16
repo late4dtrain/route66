@@ -9,7 +9,7 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests
 To exercise the in-memory and registration behavior without contacting a database, even if database settings are present, run the filtered suite.
 
 ```sh
-dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName~HandlerInboxTests|FullyQualifiedName~InboxRegistrationTests"
+dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName~HandlerInboxTests|FullyQualifiedName~InboxRegistrationTests|FullyQualifiedName~MixedSubscriberReceiptTests"
 ```
 
 ## Coverage
@@ -17,6 +17,7 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName~Han
 | Suite | Behavior under test |
 |---|---|
 | [Handler delivery](HandlerInboxTests.cs) | Direct calls and broker envelopes, contract selection, producer and application identity, stale cache entries, event fan-out, query bypass, concurrent replicas, cancellation, retries and manual cleanup |
+| [Events shared with sagas](MixedSubscriberReceiptTests.cs) | Direct and broker redelivery with an inbox or outbox receipt. Covers subscriber order, active and terminal sagas, hidden adapters, repeated send failures, original message IDs and stale cache entries. |
 | [Registration and worker](InboxRegistrationTests.cs) | Configuration validation, code overrides, store selection, disjoint inbox and outbox contracts, handler activation, saga-only messages, unsubscribed events, cleanup limits and shutdown |
 | [SQL Server and PostgreSQL](RelationalInboxTests.cs) | Enlisted writes observed from a second connection, rollback after failure or cancellation, successful retry, duplicate suppression across providers, competing reservations, owner isolation and retention |
 | [MongoDB](MongoDbInboxTests.cs) | Session-based writes, rollback, retries, restarts, conflicting reservations, majority confirmation, unrelated unique-key errors and bounded cleanup |

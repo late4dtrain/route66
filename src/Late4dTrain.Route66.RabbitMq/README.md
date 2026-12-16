@@ -180,7 +180,7 @@ The following table describes the default behavior without a policy and the fall
 | Result | What Route66 does |
 |---|---|
 | Successful handling | Acknowledges the delivery. For queries it first publishes the answer to `reply_to` through the default exchange. A missing `reply_to` logs a warning. |
-| Remembered command or event | Acknowledges the delivery without rerunning handlers when the [Route66 cache](../../README.md#messages-delivered-more-than-once) recognises the producer's CloudEvents `source` and `id` together. Queries always run. |
+| Remembered command or event | A [cache hit](../../README.md#messages-delivered-more-than-once) for the producer's CloudEvents `source` and `id` acknowledges the delivery without rerunning handlers. Queries, inbox deliveries and outbox-enrolled messages with registered saga adapters bypass the cache. |
 | Command or event handler throws | Calls `BasicRejectAsync` with `requeue: true`. On RabbitMQ 4.3 and later, each such rejection counts towards a quorum queue's delivery limit. |
 | Query handler throws | Sends a failure answer and acknowledges the request. If publishing an answer fails, Route66 requeues the request and the handler can run again. |
 | Handler throws `DeadLetterMessageException` | Attempts a failure reply for a query, then rejects the delivery without requeue. |
