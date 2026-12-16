@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>outbox</Route66Component>
+        <Description>Transactional outbox for Route66 command and event handlers with SQL Server and PostgreSQL stores.</Description>
+        <PackageTags>route66;messaging;outbox;postgresql;sqlserver</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <RootNamespace>Late4dTrain.Route66.Outbox</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Outbox.Tests" />
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Outbox.MongoDb" />
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
+        <PackageReference Include="System.Text.Json" Version="8.0.5" />
+        <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+    </ItemGroup>
+</Project>

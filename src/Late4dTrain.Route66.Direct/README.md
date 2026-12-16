@@ -98,6 +98,8 @@ See [Configuration](../../README.md#configuration-appsettingsjson-and-environmen
 
 ## How dispatch works
 
+With the optional [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md), `SendAsync` and `PublishAsync` inside an enrolled handler finish when buffered. Direct handlers for those messages run after commit. If a child fails, the worker can resume delivery later. Queries still run inline.
+
 - **Scope** — Each dispatch attempt creates a DI scope. Scoped dependencies such as a `DbContext` are disposed before the next attempt.
 - **Completion:** the call completes when the handler does, and the cancellation token is passed to the handler.
 - **Exceptions** — Direct propagates the original failure to its caller. With [recoverability](../../README.md#handler-retries-and-recoverability) enabled, the caller waits for retries and receives the last exception if all attempts fail. This also applies to queries. Scheduled dispatch logs the final failure.

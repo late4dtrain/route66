@@ -58,6 +58,7 @@ The program prints `placed`. Direct awaits the event projection before the comma
 | [`UseAzureServiceBus`](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and topics, receive from queues and subscriptions |
 | [`UseRabbitMq`](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and exchanges, consume from queues |
 | [`UseSagas`](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | Register saga adapters, shared state and redelivery of pending messages |
+| [`UseOutbox`](../Late4dTrain.Route66.Outbox/README.md) | Enlist ordinary command and event handlers in a transactional outbox with a scoped database session and hosted dispatcher |
 
 Each `AddRoute66` call rechecks every registered command and query handler requirement before returning. Custom checks run only for their own call. Put interdependent registrations together. Multiple calls on the same service collection add to one registry, sharing `Source` and `MessageTypePrefix`. A second outgoing route for the same message kind and type fails. A broker receive can coexist with a separate outgoing route.
 

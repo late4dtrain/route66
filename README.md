@@ -10,6 +10,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Connect a command, event and query | [Define the contracts](src/Late4dTrain.Route66.Core/README.md) and [register the application](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md) |
 | Use a broker | [Service Bus worker](src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ subscriber](src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) |
 | Complete or cancel a saga | [Decide inside the handler](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) or [map a final event](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation) |
+| Commit application data and messages together | [Ordinary handler outbox](src/Late4dTrain.Route66.Outbox/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) |
 | Run a complete application | [Demo setup and project guides](demo/README.md), including a [mixed workflow](demo/mixed/README.md) using all three transports |
 | Verify a change | [Build and test the solution](#running-the-tests) |
 
@@ -39,6 +40,8 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | [`Late4dTrain.Route66.Sagas`](src/Late4dTrain.Route66.Sagas/README.md) | Lifecycle decisions, retries, buffered messages and in-memory storage |
 | [`Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | `UseSagas`, lifecycle mappings and store setup |
 | Durable saga stores | [SQL Server](src/Late4dTrain.Route66.Sagas.SqlServer/README.md) · [PostgreSQL](src/Late4dTrain.Route66.Sagas.PostgreSql/README.md) · [MongoDB](src/Late4dTrain.Route66.Sagas.MongoDb/README.md) · [Azure Tables](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) |
+| [`Late4dTrain.Route66.Outbox`](src/Late4dTrain.Route66.Outbox/README.md) | Transactional receipts and pending sends for ordinary handlers, SQL Server, PostgreSQL and in-memory tests |
+| [`Late4dTrain.Route66.Outbox.MongoDb`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) | Optional MongoDB driver, transaction session and outbox store |
 
 ## Installing
 
@@ -64,6 +67,8 @@ dotnet add package Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyI
 | Send and receive over RabbitMQ | `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `.RabbitMq`, `.Serialization.SystemTextJson`, and the core packages |
 | Run sagas, with state in memory | `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `.Sagas` and the core packages |
 | Keep saga state in a database | `Late4dTrain.Route66.Sagas.SqlServer`, `.Sagas.PostgreSql`, `.Sagas.MongoDb` or `.Sagas.AzureTableStorage` | the sagas packages, and the store's driver |
+| Commit messages with ordinary handler writes | `Late4dTrain.Route66.Outbox` plus your SQL driver | Core, DI and hosting abstractions |
+| Commit messages with MongoDB writes | `Late4dTrain.Route66.Outbox.MongoDb` | The outbox package and MongoDB driver |
 
 The `.Extensions.Microsoft.DependencyInjection` packages hold the `AddRoute66` and `Use…` methods. The packages beneath them — `Late4dTrain.Route66.Core`, `.Direct`, `.AzureServiceBus`, `.RabbitMq`, `.Sagas` — are the transports and abstractions themselves, for referencing from a project that shouldn't depend on a container, such as one that only defines messages and handlers.
 
@@ -74,12 +79,12 @@ The `.Extensions.Microsoft.DependencyInjection` packages hold the `AddRoute66` a
 | Package | Also depends on |
 |---|---|
 | `Late4dTrain.Route66.Core` | `System.Diagnostics.DiagnosticSource` 9.0.x, `Microsoft.Bcl.TimeProvider` |
-| `Late4dTrain.Route66.Serialization.SystemTextJson`, `.Sagas` | `System.Text.Json` 8.0.x |
+| `Late4dTrain.Route66.Serialization.SystemTextJson`, `.Sagas`, `.Outbox` | `System.Text.Json` 8.0.x |
 | `Late4dTrain.Route66.AzureServiceBus` | `Azure.Messaging.ServiceBus` 7.18.x |
 | `Late4dTrain.Route66.RabbitMq` | `RabbitMQ.Client` 7.2.x |
 | `Late4dTrain.Route66.Sagas.SqlServer` | `Microsoft.Data.SqlClient` 5.2.x |
 | `Late4dTrain.Route66.Sagas.PostgreSql` | `Npgsql` 8.0.x |
-| `Late4dTrain.Route66.Sagas.MongoDb` | `MongoDB.Driver` 3.13.x |
+| `Late4dTrain.Route66.Sagas.MongoDb`, `.Outbox.MongoDb` | `MongoDB.Driver` 3.13.x |
 | `Late4dTrain.Route66.Sagas.AzureTableStorage` | `Azure.Data.Tables` 12.13.x |
 
 **Versions:** each component is versioned on its own, so `Late4dTrain.Route66.RabbitMq` and `Late4dTrain.Route66.Core` don't share a version number. A transport package depends on the `core` version it was built against, and NuGet resolves that for you. See [Releasing](#releasing) for which packages make up each component.
@@ -106,6 +111,8 @@ And, where you need them:
 | `Late4dTrain.Route66.Receiving` | `IHandledMessageStore` |
 | `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, for the `ActivitySource` and `Meter` names |
 | `Late4dTrain.Route66.Sagas` | Lifecycle saga handlers, `ISagaContext<,>`, `ISagaStateStore` |
+| `Late4dTrain.Route66.Outbox` | `IOutboxSession`, `IOutboxStore`, `OutboxDispatcher` |
+| `Late4dTrain.Route66.Outbox.MongoDb` | `IMongoDbOutboxSession`, `MongoDbOutboxStore` |
 | `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer` |
 
 ---
@@ -416,6 +423,7 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 | `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` (not for a query) | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
 | `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, and a section for the store: `SqlServer`, `PostgreSql`, `MongoDb` or `AzureTables` | [Sagas guide](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
+| `Route66:Outbox` | `EnsureCreated`, `PollInterval`, `RetryDelay`, `LeaseDuration`, `Retention`, `BatchSize` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox/README.md#settings-and-provisioning) |
 
 ### Rules
 
@@ -703,6 +711,32 @@ Retries wait asynchronously **inside one delivery**. They hold a consumer slot a
 
 The policy covers handler dispatch. It does not retry malformed input, outgoing publishes, reply transmission or broker settlement. A failure to send a normal query reply can still cause broker redelivery. Duplicate detection records successful commands and events only after all handlers succeed. Monitor [log events](#log-events) 1010–1013 and [`route66.handler.retries`](#metrics).
 
+## Transactional outbox for ordinary handlers
+
+Opt in on the **receiving** application when a business change and outgoing messages must commit together. Install [`Late4dTrain.Route66.Outbox`](src/Late4dTrain.Route66.Outbox/README.md) with your SQL driver, or [`Late4dTrain.Route66.Outbox.MongoDb`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) for MongoDB transactions.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.Source = new Uri("urn:shop:orders");
+    routes.UseOutbox(outbox =>
+    {
+        outbox.For<PlaceOrder>();
+        outbox.UsePostgreSql(() => new Npgsql.NpgsqlConnection(ordersConnection));
+        outbox.EnsureCreated = true;
+    });
+    // Register your existing incoming and outgoing routes here.
+});
+```
+
+For SQL Server use `outbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlConnection(ordersConnection))`. For a MongoDB replica set use `outbox.UseMongoDb(database)`. Choose one store. Use a stable, distinct `Source` for each application and the same value for its replicas.
+
+**Enlist the business write.** Use the injected [`IOutboxSession` connection and transaction](src/Late4dTrain.Route66.Outbox/README.md#postgresql-example) or pass [`IMongoDbOutboxSession.Session`](src/Late4dTrain.Route66.Outbox.MongoDb/README.md#register-the-store) to MongoDB operations. Independent writes and external calls cannot be rolled back by Route66.
+
+The handler awaits `SendAsync` and `PublishAsync` to buffer snapshots. A failed attempt rolls back its transaction. On commit, Route66 sends the batch in order and records progress after each message. A hosted worker retries undelivered messages with the original IDs. Delivery remains **at least once**. Use idempotent consumers. Queries and scheduling are immediate. Saga steps keep their separate transactional outbox.
+
+See [recovery, leases and duplicate detection](src/Late4dTrain.Route66.Outbox/README.md#recovery-and-duplicates) for retention, post-commit failures and manual dispatch.
+
 ## Queries over brokers
 
 A query can go to another application over Azure Service Bus or RabbitMQ, and `QueryAsync` returns its answer as if the handler were handled directly. The asking application routes the query with `Query<T>().To(queue)`; the answering application receives it like any other message, with an ordinary `IQueryHandler`:
@@ -903,6 +937,12 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 5010 | `UnsentMessagesResent` | Information | `Sagas.SagaUnsentMessageResender` | The resender sent a saga's leftover messages |
 | 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
 | 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
+| 6001 | `OutboxDuplicate` | Information | `Outbox.OutboxDispatcher` | A committed delivery skipped handler execution |
+| 6002 | `OutboxDeliveryFailed` | Warning | `Outbox.OutboxDispatcher` | Dispatch failed and the committed batch remains pending |
+| 6003 | `OutboxSweepFailed` | Error | `Outbox.OutboxDispatcher` | A recovery sweep failed |
+| 6004 | `OutboxLeaseLost` | Warning | `Outbox.OutboxDispatcher` | A worker lost ownership or its saved position changed |
+| 6005 | `OutboxTransactionCleanupFailed` | Error | `Outbox.OutboxDispatcher` | Disposing a handler transaction failed |
+| 6006 | `OutboxDelivered` | Debug | `Outbox.OutboxDispatcher` | A batch was fully dispatched |
 
 Saga steps used to log under the saga's own class. They now log under `Sagas.SagaRunner`, with the saga's name in `SagaName`.
 
@@ -1257,7 +1297,7 @@ For a terminal step, assert that the record disappears after the last message is
 
 ## Running the tests
 
-From the repository root, use the .NET 10 SDK. The solution includes the libraries, all five test projects and the demos.
+From the repository root, use the .NET 10 SDK. The solution includes the libraries, all six test projects and the demos.
 
 ```sh
 dotnet build src/Route66.slnx
@@ -1274,6 +1314,7 @@ For a focused run, each test project has its own guide.
 | [Service Bus](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md) | Queues, subscriptions, queries, settlement and mixed routing |
 | [RabbitMQ](src/Late4dTrain.Route66.RabbitMq.Tests/README.md) | Publishing, bindings, acknowledgements, delayed delivery and replies |
 | [Sagas](src/Late4dTrain.Route66.Sagas.Tests/README.md) | Lifecycle, conflicts, duplicate handling, resending and store contracts |
+| [Outbox](src/Late4dTrain.Route66.Outbox.Tests/README.md) | Transaction rollback, duplicate receipts, leased dispatch and recovery after restart |
 
 Leave the variables below unset for local unit tests. For integration tests supply them through the environment of the test process and rerun the same command. Use isolated test resources. Fixtures create entities and write data, and some store tests leave schema objects behind.
 
@@ -1282,6 +1323,8 @@ Leave the variables below unset for local unit tests. For integration tests supp
 | `ROUTE66_RABBITMQ_CONNECTION_STRING` | RabbitMQ broker tests (RabbitMQ 4.4 or later) |
 | `ROUTE66_SERVICEBUS_CONNECTION_STRING` | Service Bus namespace tests (Standard tier, with the Manage claim) |
 | `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING`, `ROUTE66_MONGODB_CONNECTION_STRING`, `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | The saga stores' tests |
+| `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING` | Ordinary handler outbox tests against the matching relational store |
+| `ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING` | MongoDB outbox integration tests on a replica set or transaction-capable cluster |
 
 The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from Actions or through the release workflow.
 
@@ -1306,6 +1349,8 @@ git push origin rabbitmq/v1.4.0
 | `rabbitmq` | `Late4dTrain.Route66.RabbitMq`, `.RabbitMq.Extensions.Microsoft.DependencyInjection` | `core` |
 | `sagas` | `Late4dTrain.Route66.Sagas`, `.Sagas.Extensions.Microsoft.DependencyInjection` | `core` |
 | `sagas-sqlserver`, `sagas-postgresql`, `sagas-mongodb`, `sagas-azuretables` | `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | `sagas`, `core` |
+| `outbox` | `Late4dTrain.Route66.Outbox` | `core` |
+| `outbox-mongodb` | `Late4dTrain.Route66.Outbox.MongoDb` | `outbox`, `core` |
 
 A prerelease is tagged the same way, such as `core/v1.3.0-beta.1`. Each project names its component in its project file (`<Route66Component>`), and the release reads the table above from there.
 
@@ -1461,6 +1506,14 @@ Late4dTrain.Route66.Direct.Tests/
     DirectMessageContextFixture.cs
     DirectQueryRegistrationFixture.cs
     DirectSchedulingFixture.cs
+
+Late4dTrain.Route66.Outbox/
+  HandlerOutbox.cs                Transaction boundary and receipt handling
+  OutboxDispatcher.cs             Leases, ordered delivery and progress
+  OutboxWorker.cs                 Hosted recovery and receipt cleanup
+  Relational/                     SQL Server and PostgreSQL
+Late4dTrain.Route66.Outbox.MongoDb/
+  MongoDbOutboxStore.cs           Optional MongoDB transactions and session support
 
 Late4dTrain.Route66.Sagas/
   ISagaHandler.cs and lifecycle interfaces   A saga's steps and their roles

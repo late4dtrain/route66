@@ -54,7 +54,10 @@ public class HandlerRunner
             {
                 Attempts = attempts
             };
-            return handler.HandleAsync(context, cancellationToken);
+            var outbox = handler is IManagesOwnOutbox ? null : services.GetService<IHandlerOutbox>();
+            return outbox is null
+                ? handler.HandleAsync(context, cancellationToken)
+                : outbox.ExecuteAsync(typeof(TCommand), metadata, () => handler.HandleAsync(context, cancellationToken), cancellationToken);
         });
     }
 
@@ -62,15 +65,25 @@ public class HandlerRunner
     public Task RunEventHandlersAsync<TEvent>(TEvent @event, MessageMetadata metadata, CancellationToken cancellationToken = default)
         where TEvent : IEvent
     {
-        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, async (services, attempts) =>
+        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, (services, attempts) =>
         {
             var context = new MessageContext<TEvent>(@event, metadata, services.GetRequiredService<IRoute66Router>())
             {
                 Attempts = attempts
             };
-            foreach (var handler in services.GetServices<IEventHandler<TEvent>>())
+            var handlers = services.GetServices<IEventHandler<TEvent>>().ToArray();
+            var outbox = services.GetService<IHandlerOutbox>();
+            return outbox is not null && handlers.Any(handler => handler is not IManagesOwnOutbox)
+                ? outbox.ExecuteAsync(typeof(TEvent), metadata, InvokeHandlersAsync, cancellationToken)
+                : InvokeHandlersAsync();
+
+            async Task InvokeHandlersAsync()
             {
-                await handler.HandleAsync(context, cancellationToken);
+                foreach (var handler in handlers)
+                {
+                    using var independent = handler is IManagesOwnOutbox ? OutboxScope.Enter(null) : null;
+                    await handler.HandleAsync(context, cancellationToken);
+                }
             }
         });
     }
@@ -91,6 +104,7 @@ public class HandlerRunner
     private async Task ExecuteAsync(Type contract, string kind, MessageMetadata metadata, CancellationToken token,
         Func<IServiceProvider, HandlerAttempts?, Task> handle)
     {
+        using var independent = OutboxScope.Enter(null);
         var policy = _policyFor?.Invoke(contract);
         var attempts = policy is { Enabled: true } ? new HandlerAttempts() : null;
         var retries = 0;

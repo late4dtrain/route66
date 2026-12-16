@@ -220,6 +220,8 @@ Each new saga gets an instance ID that survives state updates and eviction of ol
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
+The [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md) does not wrap saga adapters. Use the saga context for buffered messages. When a saga and ordinary subscribers share an event, the saga’s state and outgoing messages commit independently of the ordinary subscribers’ database transaction.
+
 **Sending after the save.** A delivery failure normally logs a warning and leaves the messages in the store. The next dispatch for that key tries to send them before running another step. The resender can also recover them. If cancellation interrupts delivery after the save, the exception can reach the caller and the saved changes remain in place.
 
 **Direct calls back into the same saga.** A Direct command or event can reach the same saga key while its saved batch is going out. That step runs inline and saves its changes with any new messages appended to the batch. Route66 finishes the original batch before sending the new messages. A failed send leaves the outstanding batch available for retry with the original message IDs.

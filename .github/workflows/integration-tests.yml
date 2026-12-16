@@ -95,7 +95,7 @@ jobs:
         run: |
           docker run -d --name rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine
           docker run -d --name postgres -p 5432:5432 -e POSTGRES_USER=route66 -e POSTGRES_PASSWORD=route66 -e POSTGRES_DB=route66 postgres:17
-          docker run -d --name mongo -p 27017:27017 mongo:7
+          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet route66 --bind_ip_all
 
       - name: Start SQL Server
         if: inputs.sql_server
@@ -167,6 +167,10 @@ jobs:
           wait_for rabbitmq "docker logs rabbitmq 2>&1 | grep -q 'Server startup complete'"
           wait_for postgres "docker exec postgres pg_isready -U route66 -d route66 >/dev/null 2>&1"
           wait_for mongo "docker logs mongo 2>&1 | grep -q 'Waiting for connections'"
+          # The handler outbox and the business collection share a MongoDB transaction.
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"route66",members:[{_id:0,host:"localhost:27017"}]})'
+          wait_for mongo "docker exec mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'"
+          echo "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
           if docker inspect azurite >/dev/null 2>&1; then
             wait_for azurite "docker logs azurite 2>&1 | grep -q 'successfully listening'"
           fi

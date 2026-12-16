@@ -78,6 +78,8 @@ var runner = new HandlerRunner(scopeFactory, logger: null, metrics: null,
 
 The selector runs once per dispatch on the mapped contract. It can return `null` to take the ordinary path. The policy snapshots its options. Attempts share a message and IDs, and each receives a fresh DI scope and handler span. Scope disposal finishes before the delay. The optional `TimeProvider` controls backoff. Cancellation and `DeadLetterMessageException` bypass retries. A classifier failure logs event 1012 and preserves the handler error.
 
+For [transactional handler writes](../Late4dTrain.Route66.Outbox/README.md), an enrolled attempt reserves an incoming receipt and buffers sends and publishes. A failed attempt rolls back before backoff starts. After commit, delivery failures stay with the outbox dispatcher. Queries and scheduling remain immediate.
+
 ## Schedule and withdraw work
 
 Use the existing command or event route. Pass a `DateTimeOffset` or a non-negative `TimeSpan` to `ScheduleSendAsync` or `SchedulePublishAsync`. The returned `ScheduledMessage` contains `DeliverAt` and an opaque `Id`. A relative delay uses the registered `TimeProvider` or the system clock.
