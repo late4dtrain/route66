@@ -74,6 +74,11 @@ public class SagaFixture
         Router.PublishAsync(new OrderAbandoned(_orderId)).GetAwaiter().GetResult();
     }
 
+    public void AndThePaymentDeadlinePasses()
+    {
+        Router.SendAsync(new PaymentDeadlinePassed(_orderId)).GetAwaiter().GetResult();
+    }
+
     public void AndTheOrderIsCancelled()
     {
         Router.SendAsync(new CancelOrder(_orderId)).GetAwaiter().GetResult();
@@ -180,6 +185,16 @@ public class SagaFixture
         _recorder.OrderCancelledAttemptIds.Should().HaveCount(2).And.OnlyContain(id => id == _recorder.OrderCancelledAttemptIds.First());
     }
 
+    public void ThenOnlyTheFinalCancellationEventShouldRemainPending()
+    {
+        var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
+
+        stored.Should().NotBeNull();
+        stored!.State.Should().BeNull();
+        stored.UnsentMessages.Should().Contain(nameof(OrderCancelled)).And.Contain(_recorder.OrderCancelledAttemptIds.Single());
+        _recorder.OrderCancelledCount.Should().Be(0);
+    }
+
     public void ThenTheSagaShouldHaveNothingLeftToSend()
     {
         var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
@@ -254,6 +269,12 @@ public class SagaFixture
             .Should().Equal((5001, "SagaStarted", LogLevel.Debug), (5002, "SagaFinished", LogLevel.Debug));
     }
 
+    public void ThenTheSagaShouldLogThatItStartedAndWasCancelled()
+    {
+        SagaLogs().Select(record => (record.Id.Id, record.Id.Name, record.Level))
+            .Should().Equal((5001, "SagaStarted", LogLevel.Debug), (5007, "SagaCancelled", LogLevel.Debug));
+    }
+
     public void ThenTheSecondDeliveryShouldBeLoggedAsAlreadyHandled(string messageId)
     {
         var record = SagaLogs().Should().ContainSingle(log => log.Id.Id == 5003).Subject;
@@ -318,6 +339,7 @@ public class SagaFixture
                 direct.Publish<OrderPlaced>();
                 direct.Publish<PaymentReceived>();
                 direct.Send<CancelOrder>();
+                direct.Send<PaymentDeadlinePassed>();
                 direct.Publish<OrderConfirmed>();
                 direct.Publish<OrderCancelled>();
                 direct.Publish<OrderAbandoned>();
@@ -332,6 +354,7 @@ public class SagaFixture
                     .StartsWith<OrderPlaced>(message => message.OrderId)
                     .EndsWith<PaymentReceived>(message => message.OrderId)
                     .ContinuesWith<CancelOrder>(message => message.OrderId)
+                    .ContinuesWith<PaymentDeadlinePassed>(message => message.OrderId)
                     .CancelsWith<OrderAbandoned>(message => message.OrderId);
             });
         });
@@ -349,6 +372,8 @@ public class SagaFixture
     public sealed record PaymentReceived(Guid OrderId) : IEvent;
 
     public sealed record CancelOrder(Guid OrderId) : ICommand;
+
+    public sealed record PaymentDeadlinePassed(Guid OrderId) : ICommand;
 
     public sealed record OrderAbandoned(Guid OrderId) : IEvent;
 
@@ -391,6 +416,7 @@ public class SagaFixture
         IStartSagaHandler<CheckoutState, OrderPlaced>,
         IEndSagaHandler<CheckoutState, PaymentReceived>,
         IContinueSagaHandler<CheckoutState, CancelOrder>,
+        IContinueSagaHandler<CheckoutState, PaymentDeadlinePassed>,
         ICancelSagaHandler<CheckoutState, OrderAbandoned>
     {
         private readonly Recorder _recorder;
@@ -407,7 +433,11 @@ public class SagaFixture
             context.State.Total = context.Message.Total;
             context.State.Status = "awaiting payment";
 
-            if (context.Message.Total == 0m)
+            if (context.Message.Total < 0m)
+            {
+                context.Cancel();
+            }
+            else if (context.Message.Total == 0m)
             {
                 await context.PublishAsync(new OrderConfirmed(context.Message.OrderId), cancellationToken);
                 context.Finish();
@@ -431,6 +461,17 @@ public class SagaFixture
             context.State.Status = "cancelled";
 
             await context.PublishAsync(new OrderCancelled(context.Message.OrderId), cancellationToken);
+        }
+
+        public Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed> context, CancellationToken cancellationToken = default)
+        {
+            _recorder.StepRan();
+            if (context.State.Status == "awaiting payment")
+            {
+                context.Cancel();
+            }
+
+            return Task.CompletedTask;
         }
 
         public async Task HandleAsync(ISagaContext<CheckoutState, OrderAbandoned> context, CancellationToken cancellationToken = default)

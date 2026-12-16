@@ -32,6 +32,7 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
 
     public bool IsFinished => _outcome == SagaOutcome.Finished;
     public bool IsCancelled => _outcome == SagaOutcome.Cancelled;
+    internal bool IsTerminal => IsFinished || IsCancelled;
 
     // Stored with the saga's state, then sent; see ISagaContext.
     public List<UnsentMessage> HeldMessages { get; } = new();

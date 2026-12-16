@@ -22,7 +22,7 @@ public interface ISagaContext<TState, out TMessage> : IMessageContext<TMessage>
 
     bool IsCancelled { get; }
 
-    // The saga completed successfully. Its state is removed after buffered messages have been sent.
+    // Complete successfully. Both outcomes clear state on save and keep pending messages until delivery.
     void Finish();
 
     // The saga ended without completing. This does not undo earlier work; send compensating messages as needed.

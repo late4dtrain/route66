@@ -69,6 +69,54 @@ public class SagaTests
 
     [Theory]
     [AutoData]
+    public void Cancel_DuringStartWithoutOutgoingMessages_StoresNothing(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(-1m))
+            .Then(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
+            .And(_ => fixture.ThenNothingShouldHaveBeenPublished())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void Cancel_DuringAContinuation_DeletesTheSagaAndIgnoresLatePayment(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndThePaymentDeadlinePasses())
+            .And(_ => fixture.AndPaymentIsReceived())
+            .Then(_ => fixture.ThenNothingShouldHaveBeenPublished())
+            .And(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void CancelsWith_WhenDeliveryFails_KeepsTheEventWithoutLiveState(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.WhenAnOrderIsAbandoned())
+            .Then(_ => fixture.ThenOnlyTheFinalCancellationEventShouldRemainPending())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void CancelsWith_WhenTheResenderDeliversTheLastEvent_DeletesTheRecord(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSagaWhereOrderCancelledFailsTheFirstTime())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.WhenAnOrderIsAbandoned())
+            .And(_ => fixture.AndTheResenderRuns())
+            .Then(_ => fixture.ThenOrderCancelledShouldHaveGoneOutOnTheRetryUnderItsOriginalMessageId())
+            .And(_ => fixture.ThenTheSagaShouldNoLongerBeStored())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void EndsWith_WhenNoSagaIsRunningForTheKey_IgnoresTheMessage(SagaFixture fixture)
     {
         this.Given(_ => fixture.GivenTheCheckoutSaga())
