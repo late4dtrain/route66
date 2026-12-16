@@ -46,6 +46,15 @@ public static class SagaRoute66BuilderExtensions
             throw new ArgumentOutOfRangeException(nameof(options.HandledMessageIdsToKeep), options.HandledMessageIdsToKeep, "A saga has to remember at least the last message it handled.");
         }
 
+        // A sub-millisecond delay can complete synchronously. An unsupported delay can throw on
+        // every iteration of the hosted service. Either would leave the resender in a tight loop.
+        var resendInterval = options.UnsentMessageResendInterval;
+        if (resendInterval < TimeSpan.FromMilliseconds(1) || resendInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options.UnsentMessageResendInterval), resendInterval,
+                "The saga resend interval must be between 1 and 4,294,967,294 milliseconds.");
+        }
+
         // Resolve after all AddRoute66 calls so Named() and the final application source have taken effect.
         var historySize = options.HandledMessageIdsToKeep;
         builder.Services.TryAddSingleton(serviceProvider => new SagaSettings(
@@ -54,7 +63,6 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetServices<RegisteredSaga>().Select(saga => saga.Name)));
 
         // Sends what sagas stored but couldn't send, while the host runs.
-        var resendInterval = options.UnsentMessageResendInterval;
         builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(
             serviceProvider.GetRequiredService<ISagaStateStore>(),
             serviceProvider.GetRequiredService<IRoute66Router>(),

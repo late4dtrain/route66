@@ -127,10 +127,8 @@ public class ReceivedMessageProcessor
         catch (DeadLetterMessageException exception) when (!cancellationToken.IsCancellationRequested)
         {
             CoreLog.QueryAnswerFailed(_logger, exception, queryType.FullName, envelope.Id);
-            var failedAnswer = await _answerFactory.CreateFailedAnswerAsync(
-                envelope, exception.GetType().FullName ?? exception.GetType().Name, exception.Message, _serializer, cancellationToken);
-
-            return ReceiveResult.Rejected(exception.Message, failedAnswer);
+            return await RejectAsync(envelope, exception.Message, isQuery: true, cancellationToken,
+                exception.GetType().FullName ?? exception.GetType().Name);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -142,13 +140,24 @@ public class ReceivedMessageProcessor
         }
     }
 
-    private async Task<ReceiveResult> RejectAsync(MessageEnvelope envelope, string reason, bool isQuery, CancellationToken cancellationToken)
+    private async Task<ReceiveResult> RejectAsync(MessageEnvelope envelope, string reason, bool isQuery,
+        CancellationToken cancellationToken, string errorType = QueryAnswers.RejectedErrorType)
     {
-        var failedAnswer = isQuery
-            ? await _answerFactory.CreateFailedAnswerAsync(envelope, QueryAnswers.RejectedErrorType, reason, _serializer, cancellationToken)
-            : null;
+        if (!isQuery)
+        {
+            return ReceiveResult.Rejected(reason);
+        }
 
-        return ReceiveResult.Rejected(reason, failedAnswer);
+        try
+        {
+            var answer = await _answerFactory.CreateFailedAnswerAsync(envelope, errorType, reason, _serializer, cancellationToken);
+            return ReceiveResult.Rejected(reason, answer);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            CoreLog.RejectionReplyCreationFailed(_logger, exception, envelope.Id);
+            return ReceiveResult.Rejected(reason);
+        }
     }
 
     private static Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>> CreateAnswerer(Type queryType)

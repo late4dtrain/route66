@@ -1,4 +1,5 @@
 using AutoFixture.Xunit2;
+using Azure.Core.Amqp;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 using TestStack.BDDfy;
 
@@ -6,6 +7,17 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 
 public class ServiceBusReceiveTests
 {
+    [Theory]
+    [InlineAutoData(AmqpMessageBodyType.Value)]
+    [InlineAutoData(AmqpMessageBodyType.Sequence)]
+    public void HandleAsync_UnsupportedAmqpBody_DeadLettersWithoutRetrying(AmqpMessageBodyType type, ServiceBusReceiveFixture fixture)
+    {
+        fixture.GivenAnApplicationThatReceivesMakeDinnerFromAQueue();
+        fixture.WhenAnUnsupportedBodyArrives(type);
+        fixture.ThenTheMessageShouldBe("dead-lettered");
+        fixture.ThenItShouldBeDeadLetteredBecause($"Unsupported AMQP body type {type}. Route66 expects Data.");
+    }
+
     [Theory]
     [AutoData]
     public void HandleAsync_WhenAMessageSentByRoute66Arrives_RunsItsHandlerAndCompletesIt(ServiceBusReceiveFixture fixture)

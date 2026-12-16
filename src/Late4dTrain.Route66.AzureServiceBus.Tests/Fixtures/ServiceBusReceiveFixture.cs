@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Azure.Core.Amqp;
 using Azure.Messaging.ServiceBus;
 using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -138,6 +139,11 @@ public class ServiceBusReceiveFixture
             .GetResult();
 
         Deliver(AsReceived(ServiceBusMessageFactory.Create(envelope)));
+    }
+
+    public void WhenAnUnsupportedBodyArrives(AmqpMessageBodyType type)
+    {
+        Deliver(UnsupportedAmqpMessage.Create(type));
     }
 
     public void WhenAMessageWithoutCloudEventsPropertiesArrives()

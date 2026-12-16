@@ -21,6 +21,8 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
     // Behaves as if another instance of the application created each entity between the existence check and the create:
     // the entity is there afterwards, but not recorded as created by this one.
     public bool EverythingIsCreatedMeanwhile { get; set; }
+    public bool CompetingCreatorEnablesSessions { get; set; } = true;
+    public RuleProperties? RuleCreatedMeanwhile { get; set; }
 
     public void AddSubscription(string topicName, string subscriptionName, params RuleProperties[] rules)
     {
@@ -53,7 +55,7 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
     public override Task<Response<QueueProperties>> CreateQueueAsync(CreateQueueOptions options, CancellationToken cancellationToken = default)
     {
         Queues.Add(options.Name);
-        if (options.RequiresSession)
+        if (options.RequiresSession && (!EverythingIsCreatedMeanwhile || CompetingCreatorEnablesSessions))
         {
             SessionQueues.Add(options.Name);
         }
@@ -91,6 +93,12 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
     public override Task<Response<RuleProperties>> CreateRuleAsync(string topicName, string subscriptionName, CreateRuleOptions options, CancellationToken cancellationToken = default)
     {
         var rules = Subscriptions[(topicName, subscriptionName)];
+        if (RuleCreatedMeanwhile is { } competingRule)
+        {
+            rules.Add(competingRule);
+            RuleCreatedMeanwhile = null;
+        }
+
         if (rules.Any(existingRule => existingRule.Name == options.Name))
         {
             throw new ServiceBusException("The rule already exists.", ServiceBusFailureReason.MessagingEntityAlreadyExists);
@@ -99,6 +107,12 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
         var rule = ToRuleProperties(options);
         rules.Add(rule);
         RecordCreated($"rule {rule.Name} on {topicName}/{subscriptionName}");
+        return Task.FromResult(Response.FromValue(rule, OkResponse));
+    }
+
+    public override Task<Response<RuleProperties>> GetRuleAsync(string topicName, string subscriptionName, string ruleName, CancellationToken cancellationToken = default)
+    {
+        var rule = Subscriptions[(topicName, subscriptionName)].Single(candidate => candidate.Name == ruleName);
         return Task.FromResult(Response.FromValue(rule, OkResponse));
     }
 

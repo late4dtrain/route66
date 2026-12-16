@@ -122,7 +122,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Topic)` |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | `Receive<T>().From(Queue)`, or `.From(Topic, Subscription)`; a query only from a `Queue` |
+| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -210,8 +210,10 @@ A command or query needs exactly one handler by the end of `AddRoute66`. Events 
 | Remembered command or event | Completes the delivery without rerunning handlers when the [Route66 cache](../../README.md#messages-delivered-more-than-once) recognises the producer's CloudEvents `source` and `id` together. Queries always run. |
 | Command or event handler throws | Abandons the message for redelivery. Repeated failures can reach `MaxDeliveryCount` and end up in the dead-letter queue. |
 | Query handler throws | Sends a failure answer and completes the request. If publishing an answer fails, Route66 abandons the request and the handler can run again. |
-| Handler throws `DeadLetterMessageException` | Dead-letters the message with reason `Route66.Rejected` and the exception message as its description. A query gets a failure answer first. |
-| Invalid envelope, unknown type, incompatible media type or unreadable body | Dead-letters the message as `Route66.Rejected`. A readable query envelope or unknown type with `ReplyTo` gets a failure answer. An unreadable envelope cannot be answered. |
+| Handler throws `DeadLetterMessageException` | Attempts a failure reply for a query, then dead-letters with reason `Route66.Rejected` and the exception message as its description. |
+| Invalid envelope, unknown type, incompatible media type or unreadable body | Dead-letters the message as `Route66.Rejected`. For a readable query envelope or unknown type with `ReplyTo`, Route66 attempts a failure reply. |
+
+Route66 accepts AMQP Data bodies. It dead-letters Value and Sequence deliveries and logs and ignores such replies. When a message is permanently rejected, a failure to create or send its reply is logged and the message is still dead-lettered. The caller may time out.
 
 A lost lock can prevent settlement and cause redelivery. Check processor errors (event 3014) and make handlers safe to run more than once.
 
@@ -258,17 +260,17 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 | Route | Creates |
 |---|---|
 | `Send<T>().To(queue)`, `Query<T>().To(queue)`, `Receive<T>().From(queue)` | The queue |
-| `AnswerQueue` | The queue, with sessions. An existing answer queue without sessions fails at startup, saying so. |
+| `AnswerQueue` | A session-enabled queue. Startup fails if an existing or concurrently created answer queue has sessions disabled. |
 | `Publish<T>().To(topic)` | The topic |
 | `Receive<T>().From(topic, subscription)` | The topic, and the subscription with a rule for each type received from it |
 
 - **Startup** — Under the default sequential Generic Host startup, provisioning runs before the receive loops. Failure stops startup. Without a host, call `await serviceProvider.EnsureServiceBusEntitiesCreatedAsync()` for calls that opted in with `EnsureCreated()`.
 - **Permissions:** the connection string needs the Manage claim.
 - **Settings:** new queues, topics and subscriptions get Service Bus's defaults, such as a `MaxDeliveryCount` of 10. Topics need the Standard tier or above.
-- **Subscription rules:** a new subscription only receives the types its routes receive. It doesn't get the default rule, which selects every message. Instead it gets one correlation filter rule per type, matching the `cloudEvents_type` application property. Other events published to the topic are never copied to it, so they aren't dead-lettered as types it doesn't receive. Each rule is named after the type name where that's a valid rule name: at most 50 letters, digits, `.`, `-` and `_`, beginning and ending with a letter or digit. Otherwise it keeps as much of the end of the name as fits, followed by `-` and eight hex characters of its hash; if nothing of the name survives, the rule is named `route66-<hash>`.
-- **What exists is left alone:** queues, topics and subscriptions that exist keep their settings and rules. One exception: a subscription whose rules are all type rules like these, as when `EnsureCreated()` created it, gets a rule for each type that's newly received from it. A subscription with the default rule, or with any rule of your own, is never changed.
+- **Subscription rules** select the exact `cloudEvents_type` application property. A new subscription gets one correlation filter per received type. This keeps unrelated events off the subscription. Route66 adds missing filters to existing subscriptions only when all their rules are type filters of this form. It leaves subscriptions with a default rule, custom filter or action alone.
+- **Rule names** use the message type name if it fits in 50 characters, contains only letters, digits, `.`, `-` and `_`, and begins and ends with a letter or digit. Otherwise Route66 keeps the end of the sanitised name and adds eight hex characters of its hash. When nothing of the name survives, it uses `route66-<hash>`.
+- **Concurrent creation and collisions** trigger a check of the rule that already owns the name. An equivalent filter counts as success. If another type owns the name, Route66 tries a stable alternate name using a longer hash. For example, `orders/ready` and `orders_ready-f6d3f354` each get their own filter. An incompatible alternate rule or a conflicting custom rule created during setup causes startup to fail without overwriting the existing rule.
 - **Removing a route** removes nothing. A type rule that's no longer needed stays, and messages of that type are dead-lettered as `Route66.Rejected`.
-- **Several instances** can start at once: an entity that another instance creates in the meantime counts as created.
 - **Your own code:** `ServiceBusEntityCreator` does the work, and you can use it directly with your own `ServiceBusAdministrationClient`.
 
 ## Logging

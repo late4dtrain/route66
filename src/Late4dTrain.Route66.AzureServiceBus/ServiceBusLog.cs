@@ -66,6 +66,10 @@ internal static partial class ServiceBusLog
         Message = "Ignoring message {MessageId} that arrived on {AnswerQueue} as an answer: {Reason}")]
     public static partial void UnreadableAnswer(ILogger logger, string messageId, string answerQueue, string? reason);
 
+    [LoggerMessage(EventId = 3018, EventName = "RejectionReplyFailed", Level = LogLevel.Warning,
+        Message = "Could not send the failure reply for rejected message {MessageId} from {EntityPath}. The rejection still stands.")]
+    public static partial void RejectionReplyFailed(ILogger logger, Exception exception, string messageId, string entityPath);
+
     [LoggerMessage(EventId = 3020, EventName = "QueueCreated", Level = LogLevel.Information,
         Message = "Created queue {QueueName}.")]
     public static partial void QueueCreated(ILogger logger, string queueName);

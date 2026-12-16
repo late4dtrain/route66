@@ -2,6 +2,8 @@
 
 The [RabbitMQ transport](../Late4dTrain.Route66.RabbitMq/README.md) tests cover [message properties and scheduling](RabbitMqTransportTests.cs), [queue declarations and bindings](RabbitMqEntityCreationTests.cs), [query registration](RabbitMqQueryRegistrationTests.cs) and [routing alongside Direct](MixedTransportRoutingTests.cs) without a running broker.
 
+[Channel lifecycle tests](RabbitMqChannelLifecycleTests.cs) use a fake client to check concurrency limits, acknowledgements and cleanup when consumer setup or shutdown fails or is cancelled.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, exclude both the broker test classes and the live trace in [RabbitMqTelemetryTests](RabbitMqTelemetryTests.cs). This works even if a broker is configured.

@@ -584,7 +584,7 @@ What happens to each message:
 | A query succeeds, or its handler throws an ordinary exception | The answer or failure is sent back; then completed | The answer or failure is sent back; then acknowledged |
 | Can never be handled: not a CloudEvent, an unknown type, a different content type, or data that can't be read | Dead-lettered, reason `Route66.Rejected`, with the cause as its description | Rejected without requeue: dead-lettered if the queue has a dead-letter exchange, dropped otherwise |
 | A command's or event's handler throws | Abandoned, so it is delivered again; Service Bus dead-letters it after the queue's `MaxDeliveryCount` | Returned to the queue; a quorum queue dead-letters or drops it after its delivery limit |
-| A handler throws `DeadLetterMessageException` | Dead-lettered immediately, with the exception message as the description | Rejected without requeue; dead-lettered if the queue has a dead-letter exchange, dropped otherwise. A query also gets a failed answer |
+| A handler throws `DeadLetterMessageException` | Dead-lettered immediately, with the exception message as the description | Rejected without requeue. RabbitMQ dead-letters it if the queue has a dead-letter exchange and drops it otherwise. |
 
 When a message can't succeed if retried, throw `DeadLetterMessageException` from its handler:
 
@@ -594,7 +594,7 @@ using Late4dTrain.Route66.Receiving;
 throw new DeadLetterMessageException("This order has already been refunded.");
 ```
 
-For a brokered query, Route66 returns the exception as a failed answer and dead-letters the query. Direct dispatch has no broker to settle, so the exception reaches its caller.
+For a permanently rejected query, Route66 tries to send a failure reply. If it cannot create or publish that reply, Route66 logs a warning and still rejects the original delivery. The caller may time out. A failure to send a normal query result or an ordinary handler error still triggers redelivery. Direct dispatch has no broker to settle, so the exception reaches its caller.
 
 ### Messages delivered more than once
 
@@ -775,6 +775,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 1006 | `QueryAnswerFailed` | Error | `Receiving.ReceivedMessageProcessor` | A received query's handler threw; the failure is sent back to the application that asked |
 | 1007 | `QueryAnswered` | Debug | `Querying.PendingQueries` | A query sent over a broker got its answer, with `ElapsedMilliseconds` |
 | 1008 | `AnswerNotExpected` | Debug | `Querying.PendingQueries` | An answer arrived for a query that had stopped waiting, usually because it timed out |
+| 1009 | `RejectionReplyCreationFailed` | Warning | `Receiving.ReceivedMessageProcessor` | Could not create a failure reply for a rejected message |
 | 2001 | `MessageScheduled` | Debug | `Direct.DirectScheduler` | A direct message was scheduled |
 | 2002 | `ScheduledMessageCancelled` | Debug | `Direct.DirectScheduler` | It was cancelled before its handlers started |
 | 2003 | `ScheduledMessageFailed` | Error | `Direct.DirectScheduler` | A scheduled message's handler threw |
@@ -794,6 +795,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 3015 | `AnswerNotSent` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A query was answered, but had no `ReplyTo` to send the answer to |
 | 3016 | `ReceivingAnswersStarted` | Information | `AzureServiceBus.ServiceBusAnswerReceiver` | Receiving answers from the answer queue started, on the first query |
 | 3017 | `UnreadableAnswer` | Warning | `AzureServiceBus.ServiceBusAnswerReceiver` | A message on the answer queue wasn't a CloudEvent, and was ignored |
+| 3018 | `RejectionReplyFailed` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | Could not send the failure reply for a rejected message |
 | 3020 | `QueueCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | `EnsureCreated()` created a queue |
 | 3021 | `TopicCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created a topic |
 | 3022 | `SubscriptionCreated` | Information | `AzureServiceBus.ServiceBusEntityCreator` | It created a subscription |
@@ -812,6 +814,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 4013 | `MessageRejected` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A message was rejected without requeue, with the reason |
 | 4014 | `AnswerNotSent` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A query was answered, but had no `reply_to` to send the answer to |
 | 4015 | `UnreadableAnswer` | Warning | `RabbitMq.RabbitMqQueryChannel` | A message that arrived as an answer wasn't a CloudEvent, and was ignored |
+| 4016 | `RejectionReplyFailed` | Warning | `RabbitMq.RabbitMqReceiveLoop` | Could not publish the failure reply for a rejected message |
 | 4020 | `QueueCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | `EnsureCreated()` declared a queue and its dead-letter queue |
 | 4021 | `ExchangeCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | It declared an exchange |
 | 4022 | `BindingCreated` | Debug | `RabbitMq.RabbitMqEntityCreator` | It bound a queue to an exchange |

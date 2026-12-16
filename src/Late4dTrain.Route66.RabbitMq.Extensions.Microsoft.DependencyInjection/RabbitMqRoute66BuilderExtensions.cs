@@ -154,6 +154,11 @@ public static class RabbitMqRoute66BuilderExtensions
 
     private static void AddRoutes(Route66Builder builder, Route66RabbitMqOptions options)
     {
+        if (options.MaxConcurrentMessages == 0)
+        {
+            throw new InvalidOperationException("MaxConcurrentMessages must be at least 1.");
+        }
+
         var serializer = options.Serializer;
         builder.Services.TryAddSingleton<RabbitMqConnectionCache>();
 

@@ -53,9 +53,12 @@ public class PendingQueries
         return false;
     }
 
-    private void StopWaiting(string queryMessageId)
+    private void StopWaiting(string queryMessageId, TaskCompletionSource<MessageEnvelope> answer)
     {
-        _waiting.TryRemove(queryMessageId, out _);
+        // TryAnswer may already have released the ID for a new query. On .NET Standard this
+        // overload of Remove checks the key and value together under the dictionary's lock.
+        ICollection<KeyValuePair<string, TaskCompletionSource<MessageEnvelope>>> waiters = _waiting;
+        waiters.Remove(new(queryMessageId, answer));
     }
 
     // One query's wait for its answer.
@@ -106,14 +109,14 @@ public class PendingQueries
             }
             finally
             {
-                _pending.StopWaiting(_query.Id);
+                _pending.StopWaiting(_query.Id, _answer);
                 RecordDuration(errorType);
             }
         }
 
         public void Dispose()
         {
-            _pending.StopWaiting(_query.Id);
+            _pending.StopWaiting(_query.Id, _answer);
         }
 
         private async Task<MessageEnvelope> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)

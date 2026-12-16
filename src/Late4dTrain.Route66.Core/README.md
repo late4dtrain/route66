@@ -80,6 +80,8 @@ For brokered commands and events, `ReceivedMessageProcessor` identifies a delive
 
 For a new transport implement the relevant `ICommandTransport`, `IEventTransport` or `IQueryTransport` interfaces and register factories through [`Route66Builder`](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#extend-registration). Command and event transports implement both scheduling and withdrawal. Use the shared processor for incoming broker envelopes and implement settlement in the transport.
 
+For broker queries, call [`PendingQueries.Expect`](Querying/PendingQueries.cs) before sending and dispose the returned waiter when done. Cleanup only removes that waiter's registration. Use a fresh message ID for each query because `TryAnswer` matches replies by causation ID, and a late reply could otherwise reach a newer query.
+
 ## Diagnostics and testing
 
 Collect `Route66Telemetry.ActivitySourceName` and `Route66Telemetry.MeterName`, both `Late4dTrain.Route66`. The [telemetry reference](../../README.md#tracing-and-metrics) lists spans and instruments. Use [Core tests](../Late4dTrain.Route66.Core.Tests/README.md) for envelope, identity, routing, logging and metric contracts. For application handlers, the [testing guide](../../README.md#testing-your-handlers) uses a local route and a controllable clock.

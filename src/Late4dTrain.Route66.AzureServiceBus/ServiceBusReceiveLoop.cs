@@ -69,7 +69,12 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         var message = args.Message;
         var envelope = ServiceBusMessageReader.TryRead(message, out var unreadableReason);
         using var telemetry = MessageProcessTelemetry.Start(_metrics, ServiceBusTelemetry.MessagingSystem, _destinationName, _subscriptionName, envelope);
-        telemetry.SetTag(ServiceBusTelemetry.DeliveryCountTag, message.DeliveryCount);
+        // DeliveryCount throws if the incoming AMQP header omits the count.
+        if (message.GetRawAmqpMessage().Header.DeliveryCount.HasValue)
+        {
+            telemetry.SetTag(ServiceBusTelemetry.DeliveryCountTag, message.DeliveryCount);
+        }
+
         telemetry.SetTag(ServiceBusTelemetry.EnqueuedTimeTag, message.EnqueuedTime.ToUnixTimeSeconds());
 
         ReceiveResult result;
@@ -81,7 +86,15 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
             if (result.Answer is not null)
             {
-                await SendAnswerAsync(message, result, args.CancellationToken);
+                try
+                {
+                    await SendAnswerAsync(message, result, args.CancellationToken);
+                }
+                catch (Exception exception) when (!result.IsHandled)
+                {
+                    // A failed reply must not turn a permanent rejection into a retry.
+                    ServiceBusLog.RejectionReplyFailed(_logger, exception, message.MessageId, _processor.EntityPath);
+                }
             }
         }
         catch (Exception exception)
