@@ -27,6 +27,8 @@ public class MessageMetadata
     }
 
     // Direct deliveries use the original ID. A broker ID is unique within its producer's source.
+    internal bool IsBrokerDelivery => _source is not null;
+
     // Compute the key only when the receiver or a saga actually checks for a duplicate.
     internal string HandledKey => _source is null ? MessageId : _handledKey ??= BrokerKey(_source, MessageId);
 

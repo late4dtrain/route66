@@ -49,7 +49,7 @@ Inject the smallest router you need from `Late4dTrain.Route66.Abstractions.Route
 
 ## Scopes and message identity
 
-`HandlerRunner` creates an async DI scope per message and disposes it after the handler completes. Event subscribers run sequentially in registration order, sharing the scope and context. A failing subscriber prevents later subscribers from running on that attempt. A nested dispatch gets a new scope.
+`HandlerRunner` creates an async DI scope per attempt and disposes it after the handler completes. Event subscribers run sequentially in registration order, sharing the scope and context. A failing subscriber prevents later subscribers from running on that attempt. A nested dispatch gets a new scope.
 
 | Context property | Use |
 |---|---|
@@ -58,6 +58,25 @@ Inject the smallest router you need from `Late4dTrain.Route66.Abstractions.Route
 | `CausationId` | Find the parent message that triggered this one. It can be null at the entry point. |
 
 To group several sends, wrap them in `using (MessageScope.BeginConversation(correlationId)) { … }`. Within a handler, outgoing messages normally inherit the correlation ID and use the current message ID as their cause. A saga uses a separate [business key](../Late4dTrain.Route66.Sagas/README.md#registration) to load state across deliveries.
+
+## Handler recovery
+
+`HandlerRunner` runs one attempt by default. Use [`UseRecoverability`](../../README.md#handler-retries-and-recoverability) for automatic registration, or provide a selector when constructing a runner manually.
+
+```csharp
+using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Recoverability;
+
+var policy = new RecoverabilityPolicy(new RecoverabilityOptions
+{
+    MaxRetries = 2,
+    ShouldRetry = error => error is TimeoutException
+});
+var runner = new HandlerRunner(scopeFactory, logger: null, metrics: null,
+    policyFor: type => type == typeof(PlaceOrder) ? policy : null);
+```
+
+The selector runs once per dispatch on the mapped contract. It can return `null` to take the ordinary path. The policy snapshots its options. Attempts share a message and IDs, and each receives a fresh DI scope and handler span. Scope disposal finishes before the delay. The optional `TimeProvider` controls backoff. Cancellation and `DeadLetterMessageException` bypass retries. A classifier failure logs event 1012 and preserves the handler error.
 
 ## Schedule and withdraw work
 

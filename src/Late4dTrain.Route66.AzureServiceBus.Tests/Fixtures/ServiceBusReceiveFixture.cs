@@ -7,6 +7,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
+using Late4dTrain.Route66.Recoverability;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -22,6 +23,7 @@ public class ServiceBusReceiveFixture
     private static readonly MessageMetadata SendersHandledMessage = new("senders-message-id", "senders-conversation", null);
 
     private readonly ConcurrentQueue<(MakeDinner Message, string MessageId, string CorrelationId, string? CausationId)> _handled = new();
+    private readonly List<string> _attemptIds = new();
     private readonly RecordingServiceBusReceiver _receiver = new();
     private IServiceCollection _services = new ServiceCollection();
     private ServiceProvider? _serviceProvider;
@@ -59,6 +61,43 @@ public class ServiceBusReceiveFixture
     {
         WhenAMakeDinnerSentFromAnotherHandlerArrives();
         Deliver(AsReceived(_sentMessage!));
+    }
+
+    public async Task WhenDeliveringWithRetriesAsync(int failures, bool permanent = false, RetryExhaustionAction? onExhaustion = null)
+    {
+        _services.AddTransient<ICommandHandler<MakeDinner>>(_ => new RetryingHandler(_attemptIds, failures));
+        _services.AddRoute66(routes =>
+        {
+            routes.UseAzureServiceBus(ConnectionString, bus => bus.Receive<MakeDinner>().From("make-dinner"));
+            routes.UseRecoverability<MakeDinner>(options =>
+            {
+                options.MaxRetries = 2;
+                options.InitialDelay = TimeSpan.Zero;
+                if (onExhaustion.HasValue)
+                {
+                    options.OnExhaustion = onExhaustion.Value;
+                }
+            });
+        });
+
+        await using var provider = _services.BuildServiceProvider();
+        var envelope = await provider.GetRequiredService<MessageEnvelopeFactory>()
+            .CreateAsync(new MakeDinner(Guid.NewGuid(), Refuse: false, DeadLetter: permanent), new SystemTextJsonMessageSerializer());
+        _sentMessageId = envelope.Id;
+        var message = AsReceived(ServiceBusMessageFactory.Create(envelope));
+        await provider.GetRequiredService<ServiceBusReceiveLoop>()
+            .HandleAsync(new ProcessMessageEventArgs(message, _receiver, CancellationToken.None));
+    }
+
+    public void ThenEachAttemptShouldHaveTheIncomingId(int attempts)
+    {
+        _attemptIds.Should().Equal(Enumerable.Repeat(_sentMessageId!, attempts));
+    }
+
+    public void ThenTheDeadLetterShouldIncludeTheFailure(string message)
+    {
+        _receiver.DeadLetterReason.Should().Be(ServiceBusReceiveLoop.RejectedDeadLetterReason);
+        _receiver.DeadLetterDescription.Should().Contain(message);
     }
 
     public void ThenItsHandlerShouldHaveRunOnceAndBothDeliveriesBeCompleted()
@@ -211,6 +250,22 @@ public class ServiceBusReceiveFixture
     public sealed record CancelDinner(Guid DinnerId) : ICommand;
 
     public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
+
+    private sealed class RetryingHandler(List<string> attempts, int failures) : ICommandHandler<MakeDinner>
+    {
+        public Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken = default)
+        {
+            attempts.Add(context.MessageId);
+            if (context.Message.DeadLetter)
+            {
+                throw new DeadLetterMessageException("No dinner today.");
+            }
+
+            return attempts.Count <= failures
+                ? Task.FromException(new InvalidOperationException("The oven isn't hot yet."))
+                : Task.CompletedTask;
+        }
+    }
 
     public sealed class MakeDinnerHandler : ICommandHandler<MakeDinner>
     {

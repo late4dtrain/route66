@@ -98,10 +98,10 @@ See [Configuration](../../README.md#configuration-appsettingsjson-and-environmen
 
 ## How dispatch works
 
-- **Scope:** each `SendAsync`, `QueryAsync` and `PublishAsync` creates a new DI scope and resolves the handlers from it. Scoped dependencies such as a `DbContext` get one instance per dispatch, disposed when the dispatch ends.
+- **Scope** — Each dispatch attempt creates a DI scope. Scoped dependencies such as a `DbContext` are disposed before the next attempt.
 - **Completion:** the call completes when the handler does, and the cancellation token is passed to the handler.
-- **Exceptions:** an exception from a handler reaches the caller unchanged.
-- **Events:** event handlers run one after another, in the order they were registered. If one throws, the remaining handlers don't run and the exception reaches the publisher.
+- **Exceptions** — Direct propagates the original failure to its caller. With [recoverability](../../README.md#handler-retries-and-recoverability) enabled, the caller waits for retries and receives the last exception if all attempts fail. This also applies to queries. Scheduled dispatch logs the final failure.
+- **Events** — Subscribers run in registration order until one throws. A local retry starts again with the first subscriber, so make side effects idempotent.
 - **Queries:** a query handler may return `null`.
 - **Context:** each handler receives an `IMessageContext<T>` (an `IQueryContext<T>` for a query) holding the message, a new message ID, and its correlation and causation IDs. All handlers of one publish share the same context. Messages sent while a handler runs continue its conversation, through the context or through any router; see [Correlation and causation](../../README.md#correlation-and-causation).
 

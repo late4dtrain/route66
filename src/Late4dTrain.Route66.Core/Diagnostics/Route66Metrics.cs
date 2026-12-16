@@ -26,6 +26,8 @@ public sealed class Route66Metrics
             "messaging.process.duration", "Duration of processing operation.");
         HandlerDuration = CreateDurationHistogram(
             "route66.handler.duration", "How long a message's handlers took, whichever transport it came by.");
+        HandlerRetries = Meter.CreateCounter<long>(
+            "route66.handler.retries", "{retry}", "Handler retry attempts started within a delivery.");
         SkippedMessages = Meter.CreateCounter<long>(
             "route66.skipped_messages", "{message}", "Received messages skipped because this application had already handled them.");
         QueryDuration = CreateDurationHistogram(
@@ -42,6 +44,7 @@ public sealed class Route66Metrics
     internal Counter<long> ConsumedMessages { get; }
     internal Histogram<double> ProcessDuration { get; }
     internal Histogram<double> HandlerDuration { get; }
+    internal Counter<long> HandlerRetries { get; }
     internal Counter<long> SkippedMessages { get; }
     internal Histogram<double> QueryDuration { get; }
 

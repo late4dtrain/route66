@@ -77,19 +77,143 @@ public class RabbitMqChannelLifecycleTests : IDisposable
         Assert.Equal((ushort)1, channel.Concurrency);
         Assert.Equal((ushort)1, channel.Prefetch);
 
+        await DeliverAsync(channel);
+
+        Assert.Equal("first", _recorder.MessageId);
+        Assert.Equal(17UL, channel.Acknowledged);
+        await loop.StopAsync();
+        Assert.Equal(1, channel.Disposals);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnconfiguredDeliveryDrainsUnlessTheBrokerCancelsIt(bool brokerCancels)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _recorder.OnNotice = token =>
+        {
+            started.SetResult();
+            return finish.Task.WaitAsync(token);
+        };
+        var channel = new TestChannel();
+        using var broker = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource();
+        await using var connection = Connect(channel);
+        await using var loop = new RabbitMqReceiveLoop(connection, "notices", 1, _messages, NullLogger.Instance);
+        await loop.StartAsync();
+        var delivery = DeliverAsync(channel, broker.Token);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stop = loop.StopAsync(deadline.Token);
+            Assert.False(stop.IsCompleted);
+            Assert.False(_recorder.Token.IsCancellationRequested);
+            if (brokerCancels)
+            {
+                broker.Cancel();
+            }
+            else
+            {
+                finish.SetResult();
+            }
+
+            await Task.WhenAll(delivery, stop).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, _recorder.Attempts);
+            Assert.Equal(brokerCancels ? 0UL : 17UL, channel.Acknowledged);
+            Assert.Equal(brokerCancels, channel.Rejection?.Requeue == true);
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task StopDrainsRetriesUntilAStopDeadlineExpires(bool expire, bool concurrentStop)
+    {
+        var clock = new RetryClock();
+        var services = new ServiceCollection();
+        _recorder.FailFirst = true;
+        services.AddSingleton<IEventHandler<Notice>>(_recorder);
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddRoute66(routes => routes.UseRecoverability<Notice>(options =>
+        {
+            options.InitialDelay = options.MaxDelay = TimeSpan.FromMinutes(10);
+            options.JitterRatio = 0;
+            options.MaxRetries = 1;
+        }));
+        await using var provider = services.BuildServiceProvider();
+        var messages = new ReceivedMessageProcessor(new Dictionary<string, Type> { ["notice"] = typeof(Notice) },
+            new SystemTextJsonMessageSerializer(), provider.GetRequiredService<HandlerRunner>());
+        var channel = new TestChannel();
+        var restarted = new TestChannel();
+        await using var connection = Connect(channel, restarted);
+        await using var loop = new RabbitMqReceiveLoop(connection, "notices", 1, messages, NullLogger.Instance);
+        await loop.StartAsync();
+        var delivery = DeliverAsync(channel);
+        var delay = await clock.Pending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource();
+        try
+        {
+            var firstStop = concurrentStop ? loop.StopAsync() : Task.CompletedTask;
+            var stop = loop.StopAsync(deadline.Token);
+            Assert.Equal(TimeSpan.FromMinutes(10), delay.Duration);
+            Assert.False(stop.IsCompleted);
+            Assert.False(delivery.IsCompleted);
+            Assert.False(_recorder.Token.IsCancellationRequested);
+            if (expire)
+            {
+                deadline.Cancel();
+            }
+            else
+            {
+                delay.Elapse();
+            }
+
+            await Task.WhenAll(firstStop, stop, delivery).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, channel.Disposals);
+            Assert.Equal(expire ? 1 : 2, _recorder.Attempts);
+            Assert.Equal(expire ? 0UL : 17UL, channel.Acknowledged);
+            if (expire)
+            {
+                Assert.Equal((17UL, true), channel.Rejection.GetValueOrDefault());
+            }
+            else
+            {
+                Assert.Null(channel.Rejection);
+            }
+        }
+        finally
+        {
+            // Release a stalled delay if the regression reappears, so fixture disposal can still finish.
+            if (!delivery.IsCompleted)
+            {
+                delay.Elapse();
+            }
+        }
+
+        await loop.StartAsync();
+        deadline.Cancel();
+        await DeliverAsync(restarted);
+        Assert.Equal(17UL, restarted.Acknowledged);
+        Assert.False(_recorder.Token.IsCancellationRequested);
+    }
+
+    private static Task DeliverAsync(TestChannel channel, CancellationToken cancellationToken = default)
+    {
         var properties = new BasicProperties
         {
             MessageId = "first",
             ContentType = "application/json",
             Headers = new Dictionary<string, object?> { ["cloudEvents_type"] = "notice" }
         };
-        await channel.Consumer!.HandleBasicDeliverAsync("tag", 17, false, "", "notices", properties,
-            "{}"u8.ToArray(), CancellationToken.None);
-
-        Assert.Equal("first", _recorder.MessageId);
-        Assert.Equal(17UL, channel.Acknowledged);
-        await loop.StopAsync();
-        Assert.Equal(1, channel.Disposals);
+        return channel.Consumer!.HandleBasicDeliverAsync("tag", 17, false, "", "notices", properties,
+            "{}"u8.ToArray(), cancellationToken);
     }
 
     [Theory]
@@ -165,14 +289,37 @@ public class RabbitMqChannelLifecycleTests : IDisposable
 
     public sealed record Notice : IEvent;
 
+    private sealed class RetryClock : TimeProvider
+    {
+        public TaskCompletionSource<(TimeSpan Duration, Action Elapse)> Pending { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = TimeProvider.System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Pending.SetResult((dueTime, () => callback(state)));
+            return timer;
+        }
+    }
+
     private sealed class Recorder : IEventHandler<Notice>
     {
         public string? MessageId { get; private set; }
+        public int Attempts { get; private set; }
+        public bool FailFirst { get; set; }
+        public CancellationToken Token { get; private set; }
+        public Func<CancellationToken, Task>? OnNotice { get; set; }
 
         public Task HandleAsync(IMessageContext<Notice> context, CancellationToken cancellationToken)
         {
             MessageId = context.MessageId;
-            return Task.CompletedTask;
+            Token = cancellationToken;
+            if (++Attempts == 1 && FailFirst)
+            {
+                throw new IOException("Temporary failure");
+            }
+
+            return OnNotice?.Invoke(cancellationToken) ?? Task.CompletedTask;
         }
     }
 
@@ -198,6 +345,7 @@ public class RabbitMqChannelLifecycleTests : IDisposable
         public ushort Prefetch { get; private set; }
         public IAsyncBasicConsumer? Consumer { get; private set; }
         public ulong Acknowledged { get; private set; }
+        public (ulong DeliveryTag, bool Requeue)? Rejection { get; private set; }
         public int Disposals { get; private set; }
         public int Publishes { get; private set; }
 
@@ -228,6 +376,9 @@ public class RabbitMqChannelLifecycleTests : IDisposable
                     return Task.FromResult("tag");
                 case nameof(IChannel.BasicAckAsync):
                     Acknowledged = (ulong)args[0]!;
+                    return ValueTask.CompletedTask;
+                case nameof(IChannel.BasicRejectAsync):
+                    Rejection = ((ulong)args[0]!, (bool)args[1]!);
                     return ValueTask.CompletedTask;
                 case nameof(IChannel.BasicPublishAsync):
                     Publishes++;

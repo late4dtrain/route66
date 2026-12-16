@@ -167,11 +167,15 @@ Each bound queue receives a copy of a matching event. Replicas consuming from on
 
 Group all types received from a queue in one `UseRabbitMq` call. Route66 creates one consumer that recognises every listed type. Registering the same queue in a second call throws `InvalidOperationException`, even across `AddRoute66` calls on one service collection. Route66 compares the broker host, effective port, virtual host and case-sensitive queue name. Changing credentials does not create a separate receiver.
 
-Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it when DI already supplies a handler, including a saga adapter. Events can chain several handlers. All handlers registered for a message are shared across transports and run in one scope per delivery.
+Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it when DI already supplies a handler, including a saga adapter. Events can chain several handlers. All handlers registered for a message are shared across transports and run in one scope per attempt.
 
 A hosted service consumes each queue on a dedicated channel on the `Route66 (receiving)` connection. `MaxConcurrentMessages` sets dispatch concurrency and prefetch per queue per instance. Values above one allow out-of-order completion. Host startup fails if the broker cannot be reached. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
 
-A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A handler failure stops the remaining handlers for that delivery. See [Receiving from brokers](../../README.md#receiving-from-brokers).
+A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A failure stops the remaining handlers for that attempt.
+
+[Handler retries](../../README.md#handler-retries-and-recoverability) run on one unacknowledged delivery and occupy one consumer slot during backoff. By default an enabled policy rejects an exhausted delivery without requeue, so configure a dead-letter exchange to retain it. A rejected query also gets a best-effort failure reply. Each broker redelivery has a fresh local retry budget.
+
+The following table describes the default behavior without a policy and the fallback for `RetryExhaustionAction.TransportDefault`.
 
 | Result | What Route66 does |
 |---|---|
@@ -348,12 +352,12 @@ The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to
 - **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open. Queries are the exception: they share the connection's query channel, where their answers come back.
 - **Disposal** — The container owns connections, query channels and receive loops. Use `await using` for a manually built provider with receive routes because `RabbitMqReceiveLoop` implements `IAsyncDisposable`.
 - **Startup failures** — If setting prefetch or starting a consumer fails or is cancelled, Route66 disposes that channel. A later start or query opens a new channel.
-- **Shutdown** — The consumer stops accepting deliveries, waits for tracked handlers, then closes its channel. The wait for those handlers has no timeout of its own. A failure or cancellation during consumer cancellation or channel close still triggers disposal.
+- **Shutdown** — The consumer stops accepting deliveries and drains tracked work before closing the channel. Cancelling the stop token interrupts pending retry delays and signals running handlers. Handlers that ignore cancellation can still delay shutdown. Channel disposal also runs if stopping fails.
 - **Tracing:** RabbitMQ.Client adds W3C trace context headers when tracing is enabled.
 
 ## Not supported yet
 
-- Retrying a failed message after a delay rather than straight away
+- Broker-managed delayed redelivery that persists across application restarts
 - Changing or deleting existing queues, exchanges or bindings
 - `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval, when set up through `UseRabbitMq`. `RabbitMqConnection` itself takes a fully configured `ConnectionFactory`, so a transport built by hand can use any of them.
 - Per-message settings, such as priority, beyond a query's `expiration` and `reply_to`

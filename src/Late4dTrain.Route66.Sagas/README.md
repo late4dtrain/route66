@@ -236,6 +236,12 @@ Each new saga gets an instance ID that survives state updates and eviction of ol
 
 **If the handler throws**, the runner leaves this attempt’s state changes, buffered messages and incoming message ID unsaved. Direct propagates the exception. A broker receiver applies its own retry and settlement rules. External side effects performed by the handler may already have happened.
 
+### Handler retries
+
+[Recoverability policies](../../README.md#handler-retries-and-recoverability) apply to saga adapters like other handlers. If a step throws before saving, another local attempt uses fresh DI dependencies, reloads stored state and discards the failed attempt’s buffered messages. A retry that already observed a live instance cannot update or cancel a replacement under the same key. If a later event subscriber fails, a saga step already completed in this dispatch is skipped, even after terminal record deletion.
+
+These safeguards span one local dispatch. A new broker delivery relies on the persisted history still available for its key. Saga conflict retries and outbox resends keep their own rules. External effects, including scheduling and queries, can repeat.
+
 ### Timeouts and stale reminders
 
 Scheduling, withdrawing scheduled messages and queries happen immediately. A retried handler may schedule the same reminder twice. Give a deadline its own identity and save that identity in state. A replacement deadline should use a new identity. The [Direct dinner saga](../../demo/direct/Route66.Demo.Direct/Sagas/DinnerSaga.cs) also saves the scheduler's ID to withdraw a reminder.

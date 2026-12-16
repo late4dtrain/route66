@@ -40,4 +40,20 @@ internal static partial class CoreLog
     [LoggerMessage(EventId = 1009, EventName = "RejectionReplyCreationFailed", Level = LogLevel.Warning,
         Message = "Could not create a failure reply for rejected message {MessageId}. The rejection still stands.")]
     public static partial void RejectionReplyCreationFailed(ILogger logger, Exception exception, string messageId);
+
+    [LoggerMessage(EventId = 1010, EventName = "HandlerRetryScheduled", Level = LogLevel.Warning,
+        Message = "Retrying {MessageType} {MessageId} in {Delay}. Retry {RetryNumber} of {MaxRetries}.")]
+    public static partial void HandlerRetryScheduled(ILogger logger, Exception exception, string? messageType, string messageId, TimeSpan delay, int retryNumber, int maxRetries);
+
+    [LoggerMessage(EventId = 1011, EventName = "HandlerRetriesStopped", Level = LogLevel.Warning,
+        Message = "Stopped handling {MessageType} {MessageId} after {RetryCount} retries. Outcome {Outcome}.")]
+    public static partial void HandlerRetriesStopped(ILogger logger, Exception exception, string? messageType, string messageId, int retryCount, string outcome);
+
+    [LoggerMessage(EventId = 1012, EventName = "RetryClassificationFailed", Level = LogLevel.Error,
+        Message = "The retry predicate failed for {MessageId}. Treating the original failure as permanent.")]
+    public static partial void RetryClassificationFailed(ILogger logger, Exception exception, string messageId);
+
+    [LoggerMessage(EventId = 1013, EventName = "HandlerScopeDisposalFailed", Level = LogLevel.Error,
+        Message = "Disposing the handler scope for {MessageId} also failed. Preserving the original handler error.")]
+    public static partial void HandlerScopeDisposalFailed(ILogger logger, Exception exception, string messageId);
 }

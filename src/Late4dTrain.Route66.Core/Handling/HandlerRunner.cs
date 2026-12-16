@@ -1,10 +1,14 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Logging;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
+using Late4dTrain.Route66.Recoverability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -21,6 +25,8 @@ public class HandlerRunner
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
+    private readonly Func<Type, RecoverabilityPolicy?>? _policyFor;
+    private readonly HandlerRecovery? _recovery;
 
     public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger = null, Route66Metrics? metrics = null)
     {
@@ -29,74 +35,119 @@ public class HandlerRunner
         _metrics = metrics ?? Route66Metrics.Shared;
     }
 
-    public async Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken = default)
-        where TCommand : ICommand
+    // Select once per dispatch using the handler contract. A null result disables local retries.
+    public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger, Route66Metrics? metrics,
+        Func<Type, RecoverabilityPolicy?> policyFor, TimeProvider? timeProvider = null)
+        : this(scopeFactory, logger, metrics)
     {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        using var messageScope = MessageScope.BeginHandling(metadata);
-        using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TCommand), "command", metadata);
-        try
-        {
-            var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<TCommand>>();
-            var context = new MessageContext<TCommand>(command, metadata, scope.ServiceProvider.GetRequiredService<IRoute66Router>());
-
-            await handler.HandleAsync(context, cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            telemetry.Failed(exception);
-            throw;
-        }
-
-        telemetry.Handled();
+        _policyFor = policyFor ?? throw new ArgumentNullException(nameof(policyFor));
+        _recovery = new HandlerRecovery(timeProvider ?? TimeProvider.System, _logger, _metrics);
     }
 
-    // Every handler gets the same context: it is one message.
-    public async Task RunEventHandlersAsync<TEvent>(TEvent @event, MessageMetadata metadata, CancellationToken cancellationToken = default)
+    public Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken = default)
+        where TCommand : ICommand
+    {
+        return ExecuteAsync(typeof(TCommand), "command", metadata, cancellationToken, (services, attempts) =>
+        {
+            var handler = services.GetRequiredService<ICommandHandler<TCommand>>();
+            var context = new MessageContext<TCommand>(command, metadata, services.GetRequiredService<IRoute66Router>())
+            {
+                Attempts = attempts
+            };
+            return handler.HandleAsync(context, cancellationToken);
+        });
+    }
+
+    // One event attempt runs the entire subscriber list in a shared scope.
+    public Task RunEventHandlersAsync<TEvent>(TEvent @event, MessageMetadata metadata, CancellationToken cancellationToken = default)
         where TEvent : IEvent
     {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        using var messageScope = MessageScope.BeginHandling(metadata);
-        using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TEvent), "event", metadata);
-        try
+        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, async (services, attempts) =>
         {
-            var context = new MessageContext<TEvent>(@event, metadata, scope.ServiceProvider.GetRequiredService<IRoute66Router>());
-            foreach (var handler in scope.ServiceProvider.GetServices<IEventHandler<TEvent>>())
+            var context = new MessageContext<TEvent>(@event, metadata, services.GetRequiredService<IRoute66Router>())
+            {
+                Attempts = attempts
+            };
+            foreach (var handler in services.GetServices<IEventHandler<TEvent>>())
             {
                 await handler.HandleAsync(context, cancellationToken);
             }
-        }
-        catch (Exception exception)
-        {
-            telemetry.Failed(exception);
-            throw;
-        }
-
-        telemetry.Handled();
+        });
     }
 
     public async Task<TResult> RunQueryHandlerAsync<TQuery, TResult>(TQuery query, MessageMetadata metadata, CancellationToken cancellationToken = default)
         where TQuery : IQuery<TResult>
     {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        using var messageScope = MessageScope.BeginHandling(metadata);
-        using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, typeof(TQuery), "query", metadata);
-        TResult result;
-        try
+        TResult result = default!;
+        await ExecuteAsync(typeof(TQuery), "query", metadata, cancellationToken, async (services, _) =>
         {
-            var handler = scope.ServiceProvider.GetRequiredService<IQueryHandler<TQuery, TResult>>();
-            var context = new QueryContext<TQuery>(query, metadata, scope.ServiceProvider.GetRequiredService<IQueryRouter>());
-
+            var handler = services.GetRequiredService<IQueryHandler<TQuery, TResult>>();
+            var context = new QueryContext<TQuery>(query, metadata, services.GetRequiredService<IQueryRouter>());
             result = await handler.HandleAsync(context, cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            telemetry.Failed(exception);
-            throw;
-        }
-
-        telemetry.Handled();
+        });
         return result;
+    }
+
+    private async Task ExecuteAsync(Type contract, string kind, MessageMetadata metadata, CancellationToken token,
+        Func<IServiceProvider, HandlerAttempts?, Task> handle)
+    {
+        var policy = _policyFor?.Invoke(contract);
+        var attempts = policy is { Enabled: true } ? new HandlerAttempts() : null;
+        var retries = 0;
+        while (true)
+        {
+            if (attempts is not null)
+            {
+                token.ThrowIfCancellationRequested();
+            }
+
+            var scope = _scopeFactory.CreateAsyncScope();
+            Exception? failure = null;
+            try
+            {
+                using var messageScope = MessageScope.BeginHandling(metadata);
+                using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, contract, kind, metadata);
+                try
+                {
+                    await handle(scope.ServiceProvider, attempts);
+                }
+                catch (Exception exception)
+                {
+                    failure = exception;
+                    telemetry.Failed(exception);
+                    if (attempts is null || exception is OperationCanceledException or DeadLetterMessageException || token.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                }
+
+                if (failure is null)
+                {
+                    telemetry.Handled();
+                    return;
+                }
+            }
+            finally
+            {
+                // Release scoped resources before waiting. A disposal failure must neither hide the
+                // handler's decision nor cause a successful handler to run a second time locally.
+                try
+                {
+                    await scope.DisposeAsync();
+                }
+                catch (Exception disposalError) when (failure is not null)
+                {
+                    CoreLog.HandlerScopeDisposalFailed(_logger, disposalError, metadata.MessageId);
+                }
+            }
+
+            if (!await _recovery!.RetryAsync(policy!, contract, metadata, failure, retries, token))
+            {
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            }
+
+            retries++;
+        }
     }
 
     public Task RunAsync(object message, MessageMetadata metadata, CancellationToken cancellationToken = default)
