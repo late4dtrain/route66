@@ -1,9 +1,9 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -85,29 +85,23 @@ public class MixedTransportRoutingFixture
     {
         var recorder = _serviceProvider!.GetRequiredService<CookDinnerRecorder>();
 
-        recorder.LastDinnerId.Should().Be(_dinnerId);
+        recorder.LastDinnerId.ShouldBe(_dinnerId);
     }
 
     public void ThenMakeDinnerShouldReachTheRabbitMqTransport()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowExactlyAsync<MessageInterceptedException>()
-            .GetAwaiter()
-            .GetResult()
-            .Which.InterceptedMessage.Should().BeSameAs(_makeDinner);
+            .ShouldThrowAsync<MessageInterceptedException>().GetAwaiter().GetResult().ShouldBeOfType<MessageInterceptedException>().InterceptedMessage.ShouldBeSameAs(_makeDinner);
     }
 
     public void ThenConfigurationShouldFailWithMultipleRoutesError()
     {
-        _configureAction.Should().NotBeNull();
+        _configureAction.ShouldNotBeNull();
 
         _configureAction!
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("Multiple routes registered for command type*CookDinner. Exactly one route is required.");
+            .ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage("Multiple routes registered for command type*CookDinner. Exactly one route is required.");
     }
 
     public sealed record CookDinner(Guid DinnerId) : ICommand;

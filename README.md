@@ -1283,6 +1283,8 @@ These throw `InvalidOperationException`. A few arguments are checked separately,
 
 ## Testing your handlers
 
+The assertions below use [Shouldly](https://shouldly.org/). Add `using Shouldly;` to your test file.
+
 A handler is an ordinary class that takes a context, so there's nothing to mock away and no test host to start. There are three ways in, depending on how much of Route66 you want in the test.
 
 **One handler, on its own.** Build the context yourself. `MessageMetadata` gives the handler its IDs, and the router you pass records what the handler sends:
@@ -1296,7 +1298,7 @@ var context = new MessageContext<OrderDinner>(
 
 await new OrderDinnerHandler().HandleAsync(context);
 
-sent.Should().ContainSingle().Which.Should().BeOfType<CookDinner>();
+sent.ShouldHaveSingleItem().ShouldBeOfType<CookDinner>();
 ```
 
 `RecordingRouter` is yours: implement `IRoute66Router` and record the calls you assert on, throwing `NotSupportedException` from the rest. For a query handler, build a `QueryContext<TQuery>` the same way; it only needs an `IQueryRouter`.
@@ -1344,7 +1346,7 @@ await provider.GetRequiredService<IEventRouter>().PublishAsync(new DinnerOrdered
 
 var stored = await provider.GetRequiredService<ISagaStateStore>().FindAsync("dinner", dinnerId.ToString());
 var state = JsonSerializer.Deserialize<DinnerState>(stored!.State!);
-state!.Dish.Should().Be("Ramen");
+state.ShouldNotBeNull().Dish.ShouldBe("Ramen");
 ```
 
 For a terminal step, assert that the record disappears after the last message is delivered. If sending fails, the store retains the unsent messages with a null `State`. Test both [explicit completion and cancellation](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) and [automatic terminal mappings](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation).
@@ -1385,6 +1387,8 @@ Leave the variables below unset for local unit tests. For integration tests supp
 | `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING` | Inbox and outbox tests against the matching relational store |
 | `ROUTE66_INBOX_MONGODB_CONNECTION_STRING` | MongoDB inbox integration tests on a replica set or transaction-capable cluster |
 | `ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING` | MongoDB outbox integration tests on a replica set or transaction-capable cluster |
+
+A single-node MongoDB replica set in Docker supports the inbox and outbox transactions. Start MongoDB with `--replSet`, initialize the replica set and wait for the node to become primary. Set each MongoDB variable for the suites you want to run. All three can use the same isolated replica set. An unset variable skips that suite's MongoDB tests.
 
 The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from Actions or through the release workflow.
 

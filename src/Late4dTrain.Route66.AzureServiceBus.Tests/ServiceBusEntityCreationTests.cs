@@ -93,74 +93,59 @@ public class ServiceBusEntityCreationTests
         Assert.Equal(2, rules.Count);
     }
 
-    [Fact]
-    public async Task ExistingSubscription_AddsTheOtherTypeWithoutReplacingACollidingRule()
+    [Theory]
+    [AutoData]
+    public void ExistingSubscription_AddsTheOtherTypeWithoutReplacingACollidingRule(ServiceBusEntityRaceFixture fixture)
     {
-        var client = new InMemoryServiceBusAdministrationClient();
-        var creator = new ServiceBusEntityCreator(client, NullLogger.Instance);
-        await creator.EnsureSubscriptionCreatedAsync("orders", "board", new[] { "orders/ready" });
-
-        await creator.EnsureSubscriptionCreatedAsync("orders", "board", new[] { "orders_ready-f6d3f354" });
-
-        var rules = client.Subscriptions[("orders", "board")];
-        Assert.Equal(new[] { "orders/ready", "orders_ready-f6d3f354" }, rules.Select(SelectedType));
+        this.Given(_ => fixture.GivenAnExistingRuleFor("orders/ready"))
+            .When(_ => fixture.WhenAddingTheCollidingType("orders_ready-f6d3f354"))
+            .Then(_ => fixture.ThenTheSubscriptionShouldSelect("orders/ready", "orders_ready-f6d3f354"))
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ExistingSubscription_AcceptsAnEquivalentRuleCreatedConcurrently()
+    [Theory]
+    [AutoData]
+    public void ExistingSubscription_AcceptsAnEquivalentRuleCreatedConcurrently(ServiceBusEntityRaceFixture fixture)
     {
-        var client = new InMemoryServiceBusAdministrationClient();
-        var creator = new ServiceBusEntityCreator(client, NullLogger.Instance);
-        await creator.EnsureSubscriptionCreatedAsync("orders", "board", new[] { "accepted" });
-        client.Created.Clear();
-        client.RuleCreatedMeanwhile = ServiceBusModelFactory.RuleProperties("ready",
-            new CorrelationRuleFilter { ApplicationProperties = { ["cloudEvents_type"] = "ready" } }, null);
-
-        await creator.EnsureSubscriptionCreatedAsync("orders", "board", new[] { "accepted", "ready" });
-
-        Assert.Empty(client.Created);
-        Assert.Equal(new[] { "accepted", "ready" }, client.Subscriptions[("orders", "board")].Select(SelectedType));
+        this.Given(_ => fixture.GivenAnExistingRuleFor("accepted"))
+            .And(_ => fixture.GivenAnotherInstanceAddsAnEquivalentRule())
+            .When(_ => fixture.WhenEnsuringBothTypesAreReceived())
+            .Then(_ => fixture.ThenTheSubscriptionShouldSelect("accepted", "ready"))
+            .And(_ => fixture.ThenThisInstanceShouldHaveCreatedNothing())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ExistingSubscription_DoesNotSilentlyAcceptAConflictingCustomRuleCreatedConcurrently()
+    [Theory]
+    [AutoData]
+    public void ExistingSubscription_DoesNotSilentlyAcceptAConflictingCustomRuleCreatedConcurrently(ServiceBusEntityRaceFixture fixture)
     {
-        var client = new InMemoryServiceBusAdministrationClient();
-        var creator = new ServiceBusEntityCreator(client, NullLogger.Instance);
-        await creator.EnsureSubscriptionCreatedAsync("orders", "board", new[] { "accepted" });
-        client.Created.Clear();
-        client.RuleCreatedMeanwhile = ServiceBusModelFactory.RuleProperties("ready", new TrueRuleFilter(), null);
-
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            creator.EnsureSubscriptionCreatedAsync("orders", "board", new[] { "accepted", "ready" }));
-
-        Assert.Contains("Rule 'ready'", error.Message);
-        Assert.Contains("board", error.Message);
-        Assert.Empty(client.Created);
+        this.Given(_ => fixture.GivenAnExistingRuleFor("accepted"))
+            .And(_ => fixture.GivenAnotherInstanceAddsACatchAllRuleWithTheSameName())
+            .When(_ => fixture.WhenEnsuringBothTypesAreReceived())
+            .Then(_ => fixture.ThenTheFailureShouldNameTheRuleAndSubscription())
+            .And(_ => fixture.ThenThisInstanceShouldHaveCreatedNothing())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task AnswerQueue_RejectsACompetingCreationWithoutSessions()
+    [Theory]
+    [AutoData]
+    public void AnswerQueue_RejectsACompetingCreationWithoutSessions(ServiceBusEntityRaceFixture fixture)
     {
-        var client = new InMemoryServiceBusAdministrationClient { EverythingIsCreatedMeanwhile = true, CompetingCreatorEnablesSessions = false };
-        var creator = new ServiceBusEntityCreator(client, NullLogger.Instance);
-
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => creator.EnsureAnswerQueueCreatedAsync("answers"));
-
-        Assert.Contains("Queue answers", error.Message);
-        Assert.Contains("doesn't have sessions", error.Message);
+        this.Given(_ => fixture.GivenAnotherInstanceCreatesTheAnswerQueue(false))
+            .When(_ => fixture.WhenEnsuringTheAnswerQueueExists())
+            .Then(_ => fixture.ThenTheFailureShouldExplainWhyTheQueueNeedsSessions())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task AnswerQueue_AcceptsACompetingCreationWithSessions()
+    [Theory]
+    [AutoData]
+    public void AnswerQueue_AcceptsACompetingCreationWithSessions(ServiceBusEntityRaceFixture fixture)
     {
-        var client = new InMemoryServiceBusAdministrationClient { EverythingIsCreatedMeanwhile = true };
-        var creator = new ServiceBusEntityCreator(client, NullLogger.Instance);
-
-        await creator.EnsureAnswerQueueCreatedAsync("answers");
-
-        Assert.Contains("answers", client.SessionQueues);
-        Assert.Empty(client.Created);
+        this.Given(_ => fixture.GivenAnotherInstanceCreatesTheAnswerQueue(true))
+            .When(_ => fixture.WhenEnsuringTheAnswerQueueExists())
+            .Then(_ => fixture.ThenTheAnswerQueueShouldRequireSessions())
+            .And(_ => fixture.ThenThisInstanceShouldHaveCreatedNothing())
+            .BDDfy();
     }
 
     private static string SelectedType(RuleProperties rule)

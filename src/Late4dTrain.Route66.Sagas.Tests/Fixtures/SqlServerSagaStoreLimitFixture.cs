@@ -1,6 +1,6 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Sagas.SqlServer;
 using Microsoft.Data.SqlClient;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -46,34 +46,36 @@ public class SqlServerSagaStoreLimitFixture
     {
         var exception = Refused();
 
-        exception.Message.Should().Contain("key").And.Contain($"at most {limit}");
+        exception.Message.ShouldContain("key", Case.Sensitive);
+        exception.Message.ShouldContain($"at most {limit}", Case.Sensitive);
     }
 
     public void ThenItShouldBeRefusedBecauseTheNameIsTooLong(int limit)
     {
         var exception = Refused();
 
-        exception.Message.Should().Contain("name").And.Contain($"at most {limit}");
+        exception.Message.ShouldContain("name", Case.Sensitive);
+        exception.Message.ShouldContain($"at most {limit}", Case.Sensitive);
     }
 
     public void ThenTheMessageShouldNotRepeatTheKey()
     {
-        Refused().Message.Should().NotContain(_secretKey);
+        Refused().Message.ShouldNotContain(_secretKey, Case.Sensitive);
     }
 
     // Past the length check, the only thing left to fail is the connection.
     public void ThenItShouldGoOnToTheServer()
     {
-        _operation.Should().NotBeNull();
+        _operation.ShouldNotBeNull();
 
-        _operation!.Should().ThrowAsync<SqlException>().GetAwaiter().GetResult();
+        _operation!.ShouldThrowAsync<SqlException>().GetAwaiter().GetResult();
     }
 
     private InvalidOperationException Refused()
     {
-        _operation.Should().NotBeNull();
+        _operation.ShouldNotBeNull();
 
-        return _operation!.Should().ThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Which;
+        return _operation!.ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult();
     }
 
     private void Use(SagaStoreOperation operation, string sagaName, string sagaKey)

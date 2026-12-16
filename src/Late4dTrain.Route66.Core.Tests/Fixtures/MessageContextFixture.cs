@@ -1,7 +1,7 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Messaging;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -46,26 +46,27 @@ public class MessageContextFixture
 
     public void ThenEachCallShouldReachTheRouterInsideMakeDinnersScope()
     {
-        _router.ScopesSeen.Should().HaveCount(7).And.AllSatisfy(scope =>
+        _router.ScopesSeen.Count().ShouldBe(7);
+        foreach (var scope in _router.ScopesSeen)
         {
-            scope.Should().NotBeNull();
-            scope!.MessageId.Should().Be("make-dinner-id");
-            scope.CorrelationId.Should().Be("conversation-id");
-        });
+            scope.ShouldNotBeNull();
+            scope!.MessageId.ShouldBe("make-dinner-id");
+            scope.CorrelationId.ShouldBe("conversation-id");
+        }
     }
 
     public void ThenTheQueryShouldReachTheRouterInsideGetDinnersScope()
     {
-        var scope = _router.ScopesSeen.Should().ContainSingle().Subject;
+        var scope = _router.ScopesSeen.ShouldHaveSingleItem();
 
-        scope.Should().NotBeNull();
-        scope!.MessageId.Should().Be("get-dinner-id");
-        scope.CorrelationId.Should().Be("conversation-id");
+        scope.ShouldNotBeNull();
+        scope!.MessageId.ShouldBe("get-dinner-id");
+        scope.CorrelationId.ShouldBe("conversation-id");
     }
 
     public void ThenNoScopeShouldBeLeftBehind()
     {
-        MessageScope.Current.Should().BeNull();
+        MessageScope.Current.ShouldBeNull();
     }
 
     public sealed record MakeDinner(Guid DinnerId) : ICommand;

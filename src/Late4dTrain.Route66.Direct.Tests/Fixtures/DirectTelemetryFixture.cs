@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -8,6 +7,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -50,13 +50,13 @@ public class DirectTelemetryFixture
     {
         var span = Span("handle MakeDinner");
 
-        span.ParentSpanId.Should().Be(_testSpanId);
-        span.Kind.Should().Be(ActivityKind.Internal);
-        span.GetTagItem("route66.message.type").Should().Be(typeof(MakeDinner).FullName);
-        span.GetTagItem("route66.message.kind").Should().Be("command");
-        span.GetTagItem("route66.message.id").Should().NotBeNull();
-        span.GetTagItem("route66.message.correlation_id").Should().Be(span.GetTagItem("route66.message.id"));
-        span.Status.Should().Be(ActivityStatusCode.Unset);
+        span.ParentSpanId.ShouldBe(_testSpanId);
+        span.Kind.ShouldBe(ActivityKind.Internal);
+        span.GetTagItem("route66.message.type").ShouldBe(typeof(MakeDinner).FullName);
+        span.GetTagItem("route66.message.kind").ShouldBe("command");
+        span.GetTagItem("route66.message.id").ShouldNotBeNull();
+        span.GetTagItem("route66.message.correlation_id").ShouldBe(span.GetTagItem("route66.message.id"));
+        span.Status.ShouldBe(ActivityStatusCode.Unset);
     }
 
     public void ThenTheEventsHandleSpanShouldBeAChildOfTheCommandsHandleSpan()
@@ -64,34 +64,33 @@ public class DirectTelemetryFixture
         var commandSpan = Span("handle MakeDinner");
         var eventSpan = Span("handle DinnerIsReady");
 
-        eventSpan.ParentSpanId.Should().Be(commandSpan.SpanId);
-        eventSpan.GetTagItem("route66.message.causation_id").Should().Be(commandSpan.GetTagItem("route66.message.id"));
+        eventSpan.ParentSpanId.ShouldBe(commandSpan.SpanId);
+        eventSpan.GetTagItem("route66.message.causation_id").ShouldBe(commandSpan.GetTagItem("route66.message.id"));
     }
 
     public void ThenTheHandleSpanShouldRecordTheFailure()
     {
         var span = Span("handle BurnDinner");
 
-        span.Status.Should().Be(ActivityStatusCode.Error);
-        span.GetTagItem("error.type").Should().Be(typeof(InvalidOperationException).FullName);
-        span.Events.Should().ContainSingle(spanEvent => spanEvent.Name == "exception");
+        span.Status.ShouldBe(ActivityStatusCode.Error);
+        span.GetTagItem("error.type").ShouldBe(typeof(InvalidOperationException).FullName);
+        span.Events.Where(spanEvent => spanEvent.Name == "exception").ShouldHaveSingleItem();
     }
 
     public void ThenTheHandlerDurationShouldBeRecordedForEachMessage()
     {
         _handlerDurations!.GetMeasurementSnapshot()
             .Select(measurement => (Type: measurement.Tags["route66.message.type"], Kind: measurement.Tags["route66.message.kind"], HasError: measurement.Tags.ContainsKey("error.type")))
-            .Should().BeEquivalentTo(new[]
+            .ShouldBe(new (object?, object?, bool)[]
             {
                 (typeof(DinnerIsReady).FullName, "event", false),
                 (typeof(MakeDinner).FullName, "command", false)
-            });
+            }, ignoreOrder: true);
     }
 
     public void ThenTheHandlerDurationShouldCarryTheErrorType()
     {
-        _handlerDurations!.GetMeasurementSnapshot().Should().ContainSingle()
-            .Which.Tags.Should().Contain("error.type", typeof(InvalidOperationException).FullName);
+        _handlerDurations!.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("error.type", typeof(InvalidOperationException).FullName);
     }
 
     private void SendWithinATrace(Func<IRoute66Router, Task> send)
@@ -113,7 +112,7 @@ public class DirectTelemetryFixture
 
     private Activity Span(string name)
     {
-        return RecordedSpans.In(_traceId).Should().ContainSingle(span => span.DisplayName == name).Subject;
+        return RecordedSpans.In(_traceId).Where(span => span.DisplayName == name).ShouldHaveSingleItem();
     }
 
     public sealed record MakeDinner(Guid DinnerId) : ICommand;

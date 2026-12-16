@@ -1,3 +1,4 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -5,45 +6,78 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
 
 public class DualRoleInboxTests
 {
-    [Fact]
-    public async Task PublishingWithoutSubscribersLeavesTheIdAvailableWhenASubscriberReturns()
+    private readonly Handler _subscriber = new();
+    private IServiceCollection _services = null!;
+    private Exception? _sendError;
+
+    [Theory]
+    [AutoData]
+    public void PublishingWithoutSubscribersLeavesTheIdAvailableWhenASubscriberReturns(string messageId)
+    {
+        this.Given(_ => GivenAnEventWasPublishedWithoutSubscribers(messageId))
+            .When(_ => WhenASubscriberReturnsAndReceivesTwoRedeliveries(messageId))
+            .Then(_ => ThenTheSubscriberShouldRunOnce())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void AnUnavailableInboxBlocksSendButAllowsPublishWithoutSubscribers(string failureMessage)
+    {
+        this.Given(_ => GivenAnUnavailableInboxAndNoEventSubscribers(failureMessage))
+            .When(_ => WhenPublishingAndThenSendingTheSameContract())
+            .Then(_ => ThenOnlyTheCommandShouldReportTheInboxFailure(failureMessage))
+            .BDDfy();
+    }
+
+    private async Task GivenAnEventWasPublishedWithoutSubscribers(string messageId)
     {
         var store = new InMemoryInboxStore();
-        var services = Configure(options => options.UseStore(store));
-        services.RemoveAll<IEventHandler<CommandAndEvent>>();
-
-        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("shared-id", "conversation", null));
-        await using (var empty = services.BuildServiceProvider())
-        {
-            await empty.GetRequiredService<IEventRouter>().PublishAsync(new CommandAndEvent());
-        }
-
-        var subscriber = new Handler();
-        services.AddSingleton<IEventHandler<CommandAndEvent>>(subscriber);
-        await using var restored = services.BuildServiceProvider();
-        var router = restored.GetRequiredService<IEventRouter>();
-        await router.PublishAsync(new CommandAndEvent());
-        await router.PublishAsync(new CommandAndEvent());
-
-        Assert.Equal(1, subscriber.Calls);
+        _services = Configure(options => options.UseStore(store));
+        _services.RemoveAll<IEventHandler<CommandAndEvent>>();
+        await using var empty = _services.BuildServiceProvider();
+        await PublishAsync(empty, messageId);
     }
 
-    [Fact]
-    public async Task AnUnavailableInboxBlocksSendButAllowsPublishWithoutSubscribers()
+    private async Task WhenASubscriberReturnsAndReceivesTwoRedeliveries(string messageId)
     {
-        var services = Configure(options => options.UseStore(_ => throw new IOException("Inbox unavailable")));
-        services.RemoveAll<IEventHandler<CommandAndEvent>>();
-        await using var provider = services.BuildServiceProvider();
-        var router = provider.GetRequiredService<IRoute66Router>();
-
-        await router.PublishAsync(new CommandAndEvent());
-        await Assert.ThrowsAsync<IOException>(() => router.SendAsync(new CommandAndEvent()));
+        _services.AddSingleton<IEventHandler<CommandAndEvent>>(_subscriber);
+        await using var restored = _services.BuildServiceProvider();
+        await PublishAsync(restored, messageId);
+        await PublishAsync(restored, messageId);
     }
+
+    private static async Task PublishAsync(IServiceProvider provider, string messageId)
+    {
+        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "conversation", null));
+        await provider.GetRequiredService<IEventRouter>().PublishAsync(new CommandAndEvent());
+    }
+
+    private void ThenTheSubscriberShouldRunOnce() => _subscriber.Calls.ShouldBe(1);
+
+    private void GivenAnUnavailableInboxAndNoEventSubscribers(string failureMessage)
+    {
+        _services = Configure(options => options.UseStore(_ => throw new IOException(failureMessage)));
+        _services.RemoveAll<IEventHandler<CommandAndEvent>>();
+    }
+
+    private async Task WhenPublishingAndThenSendingTheSameContract()
+    {
+        await using var provider = _services.BuildServiceProvider();
+        var router = provider.GetRequiredService<IRoute66Router>();
+        await router.PublishAsync(new CommandAndEvent());
+        _sendError = await Record.ExceptionAsync(() => router.SendAsync(new CommandAndEvent()));
+    }
+
+    private void ThenOnlyTheCommandShouldReportTheInboxFailure(string failureMessage) =>
+        _sendError.ShouldBeOfType<IOException>().Message.ShouldBe(failureMessage);
 
     private static IServiceCollection Configure(Action<Route66InboxOptions> configureInbox)
     {

@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -6,12 +7,17 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
 
 public class SagaReceiptRecoveryTests
 {
     private readonly Recorder _recorder = new();
+    private string _expectedReceipt = null!;
+    private (string Saga, string Id) _originalDelivery;
+    private int _readsBeforeRetry;
 
     [Theory]
     [InlineData(false)]
@@ -33,40 +39,56 @@ public class SagaReceiptRecoveryTests
         Assert.NotNull((await store.FindAsync("A", "order", default))!.UnsentMessages);
     }
 
-    [Fact]
-    public async Task AStoreDecoratorCanForwardTheReceiptLookupBeyondTheFallbackPage()
+    [Theory]
+    [AutoData]
+    public async Task AStoreDecoratorCanForwardTheReceiptLookupBeyondTheFallbackPage(string messageId)
     {
         var store = new TargetedStore();
         await using var provider = Build(false, store: store);
-        await QueueBehindOlderMessagesAsync(provider, store);
-        var saved = await store.FindAsync("A", "order", default);
-        var receipt = JsonNode.Parse(saved!.UnsentMessages!)![0]!["InputReceipt"]!.GetValue<string>();
-        var original = _recorder.Deliveries.Last();
-        var reads = store.Reads;
 
-        await PublishAsync(provider, "open", new Opened("order"));
-
-        Assert.Empty(store.RequestedLimits);
-        Assert.Equal(("A", receipt), Assert.Single(store.Queries));
-        Assert.Equal(1, store.Reads - reads);
-        Assert.Equal(new[] { original, original }, _recorder.Deliveries.Skip(1));
-        Assert.Null((await store.FindAsync("A", "order", default))!.UnsentMessages);
-        Assert.NotNull((await store.FindAsync("A", "older", default))!.UnsentMessages);
+        this.Given(_ => GivenAPendingOrderBehindTheFirstPage(provider, store, messageId))
+            .When(_ => PublishAsync(provider, messageId, new Opened("order")))
+            .Then(_ => ThenOnlyTheMatchingReceiptShouldBeRead(store))
+            .And(_ => ThenOnlyTheTargetOrderShouldBeRetried(store))
+            .BDDfy();
     }
 
-    private async Task QueueBehindOlderMessagesAsync(IServiceProvider provider, CustomStore store)
+    private async Task GivenAPendingOrderBehindTheFirstPage(IServiceProvider provider, TargetedStore store, string messageId)
+    {
+        await QueueBehindOlderMessagesAsync(provider, store, messageId);
+        var saved = await store.FindAsync("A", "order", default);
+        _expectedReceipt = JsonNode.Parse(saved!.UnsentMessages!)![0]!["InputReceipt"]!.GetValue<string>();
+        _originalDelivery = _recorder.Deliveries.Last();
+        _readsBeforeRetry = store.Reads;
+    }
+
+    private void ThenOnlyTheMatchingReceiptShouldBeRead(TargetedStore store)
+    {
+        store.RequestedLimits.ShouldBeEmpty();
+        store.Queries.ShouldHaveSingleItem().ShouldBe(("A", _expectedReceipt));
+        (store.Reads - _readsBeforeRetry).ShouldBe(1);
+    }
+
+    private async Task ThenOnlyTheTargetOrderShouldBeRetried(TargetedStore store)
+    {
+        _recorder.Deliveries.Skip(1).ShouldBe(new[] { _originalDelivery, _originalDelivery });
+        (await store.FindAsync("A", "order", default))!.UnsentMessages.ShouldBeNull();
+        (await store.FindAsync("A", "older", default))!.UnsentMessages.ShouldNotBeNull();
+    }
+
+    private async Task QueueBehindOlderMessagesAsync(IServiceProvider provider, CustomStore store, string messageId = "open")
     {
         _recorder.FailSends = true;
         await PublishAsync(provider, "older", new Opened("older"));
         var older = await store.FindAsync("A", "older", default);
-        Assert.NotNull(older);
+        older.ShouldNotBeNull();
         // Fill the first page with an unrelated pending batch before saving the target.
         for (var i = 1; i < 100; i++)
         {
             await store.InsertAsync("A", $"older-{i}", older, default);
         }
 
-        await PublishAsync(provider, "open", new Opened("order"));
+        await PublishAsync(provider, messageId, new Opened("order"));
         _recorder.FailSends = false;
     }
 

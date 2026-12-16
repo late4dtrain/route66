@@ -1,53 +1,41 @@
 using System.Text.Json;
-using FluentAssertions;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaRecoverabilityTests
 {
-    [Fact]
-    public async Task RetryingAFailedCancellationCannotCancelTheReplacementUnderTheSameKey()
+    [Theory]
+    [AutoData]
+    public async Task RetryingAFailedCancellationCannotCancelTheReplacementUnderTheSameKey(RetryFixture fixture)
     {
-        var probe = new Probe();
-        await using var provider = Build(probe);
-        var router = provider.GetRequiredService<IEventRouter>();
-        var store = provider.GetRequiredService<ISagaStateStore>();
-
-        await router.PublishAsync(new Open(1));
-        var cancellation = router.PublishAsync(new Abandon());
-        await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await router.PublishAsync(new Close());
-        await router.PublishAsync(new Open(2));
-        var replacement = await store.FindAsync("workflow", "key");
-        JsonSerializer.Deserialize<State>(replacement!.State!)!.Generation.Should().Be(2);
-
-        probe.Release.SetResult();
-        await cancellation;
-
-        probe.CancellationAttempts.Should().Equal(1);
-        (await store.FindAsync("workflow", "key")).Should().BeEquivalentTo(replacement);
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAnOpenWorkflow())
+                .When(_ => fixture.WhenItsCancellationFailsAfterReplacement())
+                .Then(_ => fixture.ThenTheRetryLeavesTheReplacementUntouched())
+                .BDDfy();
+        }
     }
 
-    [Fact]
-    public async Task RetryingTheSameInstanceReloadsStateAndDiscardsMessagesFromTheFailedAttempt()
+    [Theory]
+    [AutoData]
+    public async Task RetryingTheSameInstanceReloadsStateAndDiscardsMessagesFromTheFailedAttempt(RetryFixture fixture)
     {
-        var probe = new Probe();
-        await using var provider = Build(probe);
-        var router = provider.GetRequiredService<IEventRouter>();
-        var store = provider.GetRequiredService<ISagaStateStore>();
-
-        await router.PublishAsync(new Open(1));
-        await router.PublishAsync(new Update());
-
-        probe.ValuesAtEntry.Should().Equal(0, 0);
-        probe.Delivered.Should().Equal("updated 2");
-        var saved = await store.FindAsync("workflow", "key");
-        JsonSerializer.Deserialize<State>(saved!.State!)!.Value.Should().Be(2);
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAnOpenWorkflow())
+                .When(_ => fixture.WhenAnUpdateFailsAndRetries())
+                .Then(_ => fixture.ThenOnlyTheRetriedUpdateAndItsNoticeAreSaved())
+                .BDDfy();
+        }
     }
 
     [Theory]
@@ -62,16 +50,63 @@ public class SagaRecoverabilityTests
 
         await router.PublishAsync(new CompleteImmediately(cancel));
 
-        var startId = probe.Starts.Should().ContainSingle().Subject;
-        probe.SubscriberAttempts.Should().Equal(startId, startId);
-        probe.SubscriberSawDeletedRecord.Should().Equal(true, true);
-        probe.Delivered.Should().Equal(cancel ? "cancelled" : "finished");
-        (await store.FindAsync("workflow", "key")).Should().BeNull();
+        var startId = probe.Starts.ShouldHaveSingleItem();
+        probe.SubscriberAttempts.ShouldBe(new[] { startId, startId });
+        probe.SubscriberSawDeletedRecord.ShouldBe(new[] { true, true });
+        probe.Delivered.ShouldBe(new[] { cancel ? "cancelled" : "finished" });
+        (await store.FindAsync("workflow", "key")).ShouldBeNull();
 
         // A separate publication can still start another workflow under the same key.
         await router.PublishAsync(new CompleteImmediately(cancel));
-        probe.Starts.Should().HaveCount(2).And.OnlyHaveUniqueItems();
-        probe.Delivered.Should().HaveCount(2);
+        probe.Starts.Count.ShouldBe(2);
+        probe.Starts.ShouldBeUnique();
+        probe.Delivered.Count.ShouldBe(2);
+    }
+
+    public sealed class RetryFixture : IAsyncDisposable
+    {
+        private readonly Probe _probe = new();
+        private ServiceProvider _provider = null!;
+        private IEventRouter Router => _provider.GetRequiredService<IEventRouter>();
+        private ISagaStateStore Store => _provider.GetRequiredService<ISagaStateStore>();
+        private StoredSagaState? _replacement;
+
+        public async Task GivenAnOpenWorkflow()
+        {
+            _provider = Build(_probe);
+            await Router.PublishAsync(new Open(1));
+        }
+
+        public async Task WhenItsCancellationFailsAfterReplacement()
+        {
+            var cancellation = Router.PublishAsync(new Abandon());
+            await _probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Router.PublishAsync(new Close());
+            await Router.PublishAsync(new Open(2));
+            _replacement = await Store.FindAsync("workflow", "key");
+            JsonSerializer.Deserialize<State>(_replacement!.State!)!.Generation.ShouldBe(2);
+
+            _probe.Release.SetResult();
+            await cancellation;
+        }
+
+        public async Task ThenTheRetryLeavesTheReplacementUntouched()
+        {
+            _probe.CancellationAttempts.ShouldBe(new[] { 1 });
+            (await Store.FindAsync("workflow", "key")).ShouldBeEquivalentTo(_replacement);
+        }
+
+        public Task WhenAnUpdateFailsAndRetries() => Router.PublishAsync(new Update());
+
+        public async Task ThenOnlyTheRetriedUpdateAndItsNoticeAreSaved()
+        {
+            _probe.ValuesAtEntry.ShouldBe(new[] { 0, 0 });
+            _probe.Delivered.ShouldBe(new[] { "updated 2" });
+            var saved = await Store.FindAsync("workflow", "key");
+            JsonSerializer.Deserialize<State>(saved!.State!)!.Value.ShouldBe(2);
+        }
+
+        public ValueTask DisposeAsync() => _provider?.DisposeAsync() ?? default;
     }
 
     private static ServiceProvider Build(Probe probe)

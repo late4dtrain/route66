@@ -1,5 +1,4 @@
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -8,6 +7,7 @@ using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -79,28 +79,28 @@ public class Route66ConfigurationFixture
 
     public void ThenMessagesShouldBeSentFrom(string source)
     {
-        _serviceProvider!.GetRequiredService<MessageEnvelopeFactory>().Source.Should().Be(source);
+        _serviceProvider!.GetRequiredService<MessageEnvelopeFactory>().Source.ShouldBe(source);
     }
 
     public void ThenMessageTypesShouldBeNamedWithThePrefix(string expectedName)
     {
-        _serviceProvider!.GetRequiredService<MessageEnvelopeFactory>().TypeNames.Get(typeof(PlaceOrder)).Should().Be(expectedName);
+        _serviceProvider!.GetRequiredService<MessageEnvelopeFactory>().TypeNames.Get(typeof(PlaceOrder)).ShouldBe(expectedName);
     }
 
     public void ThenHandledMessagesShouldBeRemembered()
     {
-        _serviceProvider!.GetService<IHandledMessageStore>().Should().NotBeNull();
+        _serviceProvider!.GetService<IHandledMessageStore>().ShouldNotBeNull();
     }
 
     public void ThenTheRouteShouldFind<TMessage>()
     {
         _action!();
-        _messageType.Should().Be(typeof(TMessage));
+        _messageType.ShouldBe(typeof(TMessage));
     }
 
     public void ThenItShouldFailWith(string message)
     {
-        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     public sealed record PlaceOrder(Guid OrderId) : ICommand;

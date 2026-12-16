@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -9,16 +10,30 @@ using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Sagas;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
 
 public class MixedSubscriberReceiptTests
 {
-    [Fact]
-    public async Task ADecoratedSagaCommandCanDrainItsPendingSendBehindAnInboxReceipt()
+    [Theory]
+    [AutoData]
+    public async Task ADecoratedSagaCommandCanDrainItsPendingSendBehindAnInboxReceipt(string messageId)
+    {
+        var recorder = new Recorder();
+        await using var provider = BuildDecoratedCommandReceiver(recorder);
+        var scenario = new DecoratedCommandScenario(provider, recorder);
+
+        this.Given(_ => scenario.GivenTheFirstDeliveryLeftAPendingReservation(messageId))
+            .When(_ => scenario.WhenTheCommandIsRedelivered(messageId))
+            .Then(_ => scenario.ThenThePendingReservationShouldBeSentWithItsOriginalId())
+            .BDDfy();
+    }
+
+    private static ServiceProvider BuildDecoratedCommandReceiver(Recorder recorder)
     {
         var services = new ServiceCollection();
-        var recorder = new Recorder();
         services.AddSingleton<ICommandHandler<Reserve>>(recorder);
         services.AddRoute66(routes =>
         {
@@ -42,17 +57,34 @@ public class MixedSubscriberReceiptTests
         services.Remove(adapter);
         services.AddTransient<ICommandHandler<Submit>>(provider => new CommandDecorator(recorder,
             (ICommandHandler<Submit>)ActivatorUtilities.CreateInstance(provider, adapter.ImplementationType!)));
-        await using var provider = services.BuildServiceProvider(validateScopes: true);
-        var router = provider.GetRequiredService<ICommandRouter>();
-        var store = provider.GetRequiredService<ISagaStateStore>();
-        using var identity = MessageScope.BeginSendingAs(new MessageMetadata("command", "conversation", null));
+        return services.BuildServiceProvider(validateScopes: true);
+    }
 
-        await router.SendAsync(new Submit());
-        Assert.NotNull((await store.FindAsync("command", "one"))!.UnsentMessages);
-        await router.SendAsync(new Submit());
-        Assert.Null((await store.FindAsync("command", "one"))!.UnsentMessages);
-        Assert.Equal(new[] { "decorator", "reserve", "reserve" }, recorder.Steps);
-        Assert.Single(recorder.CommandIds.Distinct());
+    private sealed class DecoratedCommandScenario(IServiceProvider provider, Recorder recorder)
+    {
+        private readonly ISagaStateStore _store = provider.GetRequiredService<ISagaStateStore>();
+        private readonly ICommandRouter _router = provider.GetRequiredService<ICommandRouter>();
+
+        public async Task GivenTheFirstDeliveryLeftAPendingReservation(string messageId)
+        {
+            await SendAsync(messageId);
+            (await _store.FindAsync("command", "one"))!.UnsentMessages.ShouldNotBeNull();
+        }
+
+        public Task WhenTheCommandIsRedelivered(string messageId) => SendAsync(messageId);
+
+        public async Task ThenThePendingReservationShouldBeSentWithItsOriginalId()
+        {
+            (await _store.FindAsync("command", "one"))!.UnsentMessages.ShouldBeNull();
+            recorder.Steps.ShouldBe(new[] { "decorator", "reserve", "reserve" });
+            recorder.CommandIds.Distinct().ShouldHaveSingleItem();
+        }
+
+        private async Task SendAsync(string messageId)
+        {
+            using var identity = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "conversation", null));
+            await _router.SendAsync(new Submit());
+        }
     }
 
     [Theory]
@@ -215,27 +247,58 @@ public class MixedSubscriberReceiptTests
         Assert.Equal(submitted.OrderId, Assert.Single(recorder.Reservations));
     }
 
-    [Fact]
-    public async Task AnOutboxEventWithoutASagaStillUsesTheBrokerCache()
+    [Theory]
+    [AutoData]
+    public async Task AnOutboxEventWithoutASagaStillUsesTheBrokerCache(string messageId, string orderId)
     {
         var recorder = new Recorder();
         var services = new ServiceCollection();
         services.AddSingleton<IEventHandler<Submitted>>(new Subscriber(recorder, "ordinary"));
         services.AddRoute66(routes => routes.UseOutbox(options => options.UseInMemoryStore()));
         await using var provider = services.BuildServiceProvider();
-        var cache = new HandledCache();
-        var receiver = new ReceivedMessageProcessor(
-            new Dictionary<string, Type> { ["submitted"] = typeof(Submitted) },
-            new SystemTextJsonMessageSerializer(), provider.GetRequiredService<HandlerRunner>(), cache);
-        var envelope = new MessageEnvelope("submitted-3", "urn:orders", "submitted", DateTimeOffset.UtcNow,
-            "application/json", "conversation", null, JsonSerializer.SerializeToUtf8Bytes(new Submitted("order-3", false)));
+        var scenario = new CachedEventScenario(provider.GetRequiredService<HandlerRunner>(), recorder);
 
-        Assert.True((await receiver.ProcessAsync(envelope)).IsHandled);
-        Assert.True((await receiver.ProcessAsync(envelope)).IsHandled);
+        this.Given(_ => scenario.GivenAnOrderSubmission(messageId, orderId))
+            .When(_ => scenario.WhenTheBrokerDeliversItTwice())
+            .Then(_ => scenario.ThenBothDeliveriesShouldBeHandled())
+            .And(_ => scenario.ThenTheCacheShouldSuppressTheSecondDelivery())
+            .BDDfy();
+    }
 
-        Assert.Equal(2, cache.Reads);
-        Assert.Equal(1, cache.Writes);
-        Assert.Equal("ordinary", Assert.Single(recorder.Steps));
+    private sealed class CachedEventScenario(HandlerRunner runner, Recorder recorder)
+    {
+        private readonly HandledCache _cache = new();
+        private MessageEnvelope _envelope = null!;
+        private bool _firstHandled;
+        private bool _secondHandled;
+
+        public void GivenAnOrderSubmission(string messageId, string orderId)
+        {
+            _envelope = new MessageEnvelope(messageId, "urn:orders", "submitted", DateTimeOffset.UtcNow,
+                "application/json", "conversation", null, JsonSerializer.SerializeToUtf8Bytes(new Submitted(orderId, false)));
+        }
+
+        public async Task WhenTheBrokerDeliversItTwice()
+        {
+            var receiver = new ReceivedMessageProcessor(
+                new Dictionary<string, Type> { ["submitted"] = typeof(Submitted) },
+                new SystemTextJsonMessageSerializer(), runner, _cache);
+            _firstHandled = (await receiver.ProcessAsync(_envelope)).IsHandled;
+            _secondHandled = (await receiver.ProcessAsync(_envelope)).IsHandled;
+        }
+
+        public void ThenBothDeliveriesShouldBeHandled()
+        {
+            _firstHandled.ShouldBeTrue();
+            _secondHandled.ShouldBeTrue();
+        }
+
+        public void ThenTheCacheShouldSuppressTheSecondDelivery()
+        {
+            _cache.Reads.ShouldBe(2);
+            _cache.Writes.ShouldBe(1);
+            recorder.Steps.ShouldHaveSingleItem().ShouldBe("ordinary");
+        }
     }
 
     private static ServiceProvider Build(Recorder recorder, bool useOutbox, bool decorate = false)

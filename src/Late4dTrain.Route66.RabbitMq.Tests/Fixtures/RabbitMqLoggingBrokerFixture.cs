@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -9,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
 using RabbitMQ.Client;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -73,7 +73,7 @@ public class RabbitMqLoggingBrokerFixture
 
         var route66Logs = _logs.Where(record => record.Id.Id is >= 1000 and < 6000).ToList();
         route66Logs.Select(record => (record.Id.Id, record.Id.Name, record.Level))
-            .Should().BeEquivalentTo(new[]
+            .ShouldBe(new (int, string?, LogLevel)[]
             {
                 (4020, "QueueCreated", LogLevel.Information),
                 (4010, "ReceivingStarted", LogLevel.Information),
@@ -81,23 +81,27 @@ public class RabbitMqLoggingBrokerFixture
                 (1001, "HandlingMessage", LogLevel.Debug),
                 (1002, "MessageHandled", LogLevel.Debug),
                 (4011, "ReceivingStopped", LogLevel.Information)
-            });
+            }, ignoreOrder: true);
 
         // The send's own log can come after its handling has begun: the broker may deliver the message to the consumer
         // before the publisher confirm reaches the sender. Everything else happens in this order.
-        route66Logs.Select(record => record.Id.Id).Where(id => id != 4001).Should().Equal(4020, 4010, 1001, 1002, 4011);
-        _logs.Where(record => record.Id.Id is 1001 or 1002).Should().AllSatisfy(record => record.GetStructuredStateValue("MessageId").Should().Be(sentId));
-        _logs.Where(record => record.Id.Id is 4001 or 4010 or 4011 or 4020)
-            .Should().AllSatisfy(record => record.GetStructuredStateValue("QueueName").Should().Be(_queueName));
+        route66Logs.Select(record => record.Id.Id).Where(id => id != 4001).ShouldBe(new[] { 4020, 4010, 1001, 1002, 4011 });
+        foreach (var record in _logs.Where(record => record.Id.Id is 1001 or 1002))
+        {
+            record.GetStructuredStateValue("MessageId").ShouldBe(sentId);
+        }
+        foreach (var record in _logs.Where(record => record.Id.Id is 4001 or 4010 or 4011 or 4020))
+        {
+            record.GetStructuredStateValue("QueueName").ShouldBe(_queueName);
+        }
     }
 
     public void ThenTheHandlersLogShouldCarryTheReceivedMessagesId()
     {
         var sentId = _logs.Single(record => record.Id.Id == 4001).GetStructuredStateValue("MessageId");
-        var handlerLog = _logs.Should().ContainSingle(record => record.Message == "Making dinner.").Subject;
+        var handlerLog = _logs.Where(record => record.Message == "Making dinner.").ShouldHaveSingleItem();
 
-        handlerLog.Scopes.OfType<IReadOnlyList<KeyValuePair<string, object?>>>().Should().ContainSingle()
-            .Which.Should().Contain(new KeyValuePair<string, object?>("MessageId", sentId));
+        handlerLog.Scopes.OfType<IReadOnlyList<KeyValuePair<string, object?>>>().ShouldHaveSingleItem().ShouldContain(new KeyValuePair<string, object?>("MessageId", sentId));
     }
 
     private static IReadOnlyList<FakeLogRecord> Logs(IServiceProvider serviceProvider)

@@ -1,3 +1,4 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -10,23 +11,21 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
 
 public class InboxRegistrationTests
 {
-    [Fact]
-    public void RequiresOneExplicitStoreAndOneRegistration()
+    [Theory]
+    [AutoData]
+    public void RequiresOneExplicitStoreAndOneRegistration(RegistrationFixture fixture)
     {
-        var services = new ServiceCollection();
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseInbox(_ => { })));
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseInbox(o =>
-        {
-            o.UseInMemoryStore();
-            o.UseInMemoryStore();
-        })));
-        services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore()));
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore())));
+        this.Given(_ => fixture.GivenAnUnconfiguredInbox())
+            .When(_ => fixture.WhenRegisteringWithoutAStoreOrWithTwoStores())
+            .Then(_ => fixture.ThenExactlyOneRegistrationWithOneStoreIsAccepted())
+            .BDDfy();
     }
 
     [Theory]
@@ -35,7 +34,7 @@ public class InboxRegistrationTests
     public void AnInstanceAndAFactoryCannotBothSupplyTheStore(bool instanceFirst)
     {
         var services = new ServiceCollection();
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(routes => routes.UseInbox(options =>
+        Should.Throw<InvalidOperationException>(() => services.AddRoute66(routes => routes.UseInbox(options =>
         {
             if (instanceFirst)
             {
@@ -50,93 +49,68 @@ public class InboxRegistrationTests
         })));
     }
 
-    [Fact]
-    public async Task ACallerProvidedStoreOutlivesTheProvidersSharingIt()
+    [Theory]
+    [AutoData]
+    public void ACallerProvidedStoreOutlivesTheProvidersSharingIt(RegistrationFixture fixture)
     {
-        using var store = new DisposableStore();
-        var services = new ServiceCollection();
-        services.AddRoute66(routes => routes.UseInbox(options => options.UseStore(store)));
-
-        using (var first = services.BuildServiceProvider())
-        {
-            Assert.Same(store, first.GetRequiredService<IInboxStore>());
-        }
-        Assert.Equal(0, store.Disposals);
-
-        await using (var second = services.BuildServiceProvider())
-        {
-            Assert.Same(store, second.GetRequiredService<InboxMaintenance>().Store);
-        }
-        Assert.Equal(0, store.Disposals);
-    }
-
-    [Fact]
-    public async Task TheProviderDisposesItsFactoryCreatedSingletonOnce()
-    {
-        var services = new ServiceCollection();
-        services.AddRoute66(routes => routes.UseInbox(options => options.UseStore(_ => new DisposableStore())));
-
-        DisposableStore store;
-        await using (var provider = services.BuildServiceProvider())
-        {
-            store = Assert.IsType<DisposableStore>(provider.GetRequiredService<IInboxStore>());
-            Assert.Same(store, provider.GetRequiredService<InboxMaintenance>().Store);
-            Assert.Equal(0, store.Disposals);
-        }
-        Assert.Equal(1, store.Disposals);
-    }
-
-    [Fact]
-    public void RejectsAQueryContract()
-    {
-        Assert.Throws<ArgumentException>(() => new ServiceCollection().AddRoute66(r => r.UseInbox(o => o.For<Price>())));
+        this.Given(_ => fixture.GivenACallerProvidedStore())
+            .When(_ => fixture.WhenTwoProvidersUseAndReleaseTheStore())
+            .Then(_ => fixture.ThenOnlyTheCallerCanDisposeTheStore())
+            .BDDfy();
     }
 
     [Theory]
-    [InlineData("Retention", "00:00:00")]
-    [InlineData("CleanupInterval", "-00:00:01")]
-    [InlineData("CleanupInterval", "00:00:00.0001")]
-    [InlineData("CleanupInterval", "50.00:00:00")]
-    [InlineData("BatchSize", "0")]
-    public void InvalidSettingsAreRejectedAtRegistration(string key, string value)
+    [AutoData]
+    public void TheProviderDisposesItsFactoryCreatedSingletonOnce(RegistrationFixture fixture)
     {
-        var config = Config(key, value);
-        var error = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddRoute66(config,
-            routes => routes.UseInbox(o => o.UseInMemoryStore())));
-        Assert.Equal(key, error.ParamName);
+        this.Given(_ => fixture.GivenAFactoryCreatedStore())
+            .When(_ => fixture.WhenTheProviderReleasesTheSharedStore())
+            .Then(_ => fixture.ThenTheStoreWasDisposedOnce())
+            .BDDfy();
     }
 
-    [Fact]
-    public void UnknownSettingsAreNamed()
+    [Theory]
+    [AutoData]
+    public void RejectsAQueryContract(RegistrationFixture fixture)
     {
-        var error = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddRoute66(Config("Retenton", "00:01:00"),
-            routes => routes.UseInbox(o => o.UseInMemoryStore())));
-        Assert.Contains("Inbox:Retenton", error.Message);
+        this.Given(_ => fixture.GivenAnUnconfiguredInbox())
+            .When(_ => fixture.WhenRegisteringAQueryContract())
+            .Then(_ => fixture.ThenTheQueryIsRejected())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ConfigurationIsOptInAndCodeOverridesSettingsWithoutOpeningTheDatabase()
+    [Theory]
+    [InlineAutoData("Retention", "00:00:00")]
+    [InlineAutoData("CleanupInterval", "-00:00:01")]
+    [InlineAutoData("CleanupInterval", "00:00:00.0001")]
+    [InlineAutoData("CleanupInterval", "50.00:00:00")]
+    [InlineAutoData("BatchSize", "0")]
+    public void InvalidSettingsAreRejectedAtRegistration(string key, string value, RegistrationFixture fixture)
     {
-        var config = Config("BatchSize", "9");
-        var services = new ServiceCollection();
-        services.AddRoute66(config);
-        await using (var original = services.BuildServiceProvider())
-        {
-            Assert.Null(original.GetService<IInboxStore>());
-        }
+        this.Given(_ => fixture.GivenAnInboxSetting(key, value))
+            .When(_ => fixture.WhenEnablingTheConfiguredInbox())
+            .Then(_ => fixture.ThenTheInvalidSettingIsNamed(key))
+            .BDDfy();
+    }
 
-        services.AddRoute66(config, routes => routes.UseInbox(o =>
-        {
-            Assert.Equal(9, o.BatchSize);
-            o.BatchSize = 3;
-            o.UseSqlServer(() => throw new InvalidOperationException("Unexpected connection"));
-        }));
-        await using var provider = services.BuildServiceProvider(validateScopes: true);
-        Assert.Equal(3, provider.GetRequiredService<InboxSettings>().BatchSize);
-        Assert.Null(provider.GetService<OutboxDispatcher>());
-        await using var scope = provider.CreateAsyncScope();
-        var session = scope.ServiceProvider.GetRequiredService<IInboxSession>();
-        Assert.Throws<InvalidOperationException>(() => session.Connection);
+    [Theory]
+    [AutoData]
+    public void UnknownSettingsAreNamed(RegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnInboxSetting("Retenton", "00:01:00"))
+            .When(_ => fixture.WhenEnablingTheConfiguredInbox())
+            .Then(_ => fixture.ThenTheUnknownSettingIsNamed("Retenton"))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ConfigurationIsOptInAndCodeOverridesSettingsWithoutOpeningTheDatabase(RegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnInboxSetting("BatchSize", "9"))
+            .When(_ => fixture.WhenEnablingSqlServerWithAnExplicitBatchSize(3))
+            .Then(_ => fixture.ThenCodeOverridesTheConfiguredBatchSize(9, 3))
+            .BDDfy();
     }
 
     [Theory]
@@ -170,156 +144,60 @@ public class InboxRegistrationTests
             Outbox();
         }
 
-        var error = Assert.Throws<InvalidOperationException>(inboxFirst ? Outbox : Inbox);
-        Assert.Contains("UseInbox", error.Message);
-        Assert.Contains("UseOutbox", error.Message);
+        var error = Should.Throw<InvalidOperationException>(inboxFirst ? Outbox : Inbox);
+        error.Message.ShouldContain("UseInbox", Case.Sensitive);
+        error.Message.ShouldContain("UseOutbox", Case.Sensitive);
     }
 
-    [Fact]
-    public async Task SeparateContractsUseTheirOwnReceiptAndSendingBehavior()
+    [Theory]
+    [AutoData]
+    public void SeparateContractsUseTheirOwnReceiptAndSendingBehavior(RegistrationFixture fixture, string messageId)
     {
-        var services = new ServiceCollection();
-        var handlers = new Recorders();
-        services.AddSingleton<ICommandHandler<Accept>>(handlers);
-        services.AddSingleton<ICommandHandler<Dispatch>>(handlers);
-        services.AddSingleton<IEventHandler<Notice>>(handlers);
-        services.AddRoute66(routes => routes.UseInbox(options =>
-        {
-            options.For<Accept>();
-            options.UseInMemoryStore();
-        }));
-        services.AddRoute66(routes =>
-        {
-            routes.UseOutbox(options =>
-            {
-                options.For<Dispatch>();
-                options.UseInMemoryStore();
-            });
-            routes.UseDirect(direct =>
-            {
-                direct.Send<Accept>();
-                direct.Send<Dispatch>();
-                direct.Publish<Notice>();
-            });
-        });
-        await using var provider = services.BuildServiceProvider(validateScopes: true);
-        var router = provider.GetRequiredService<ICommandRouter>();
-        for (var i = 0; i < 2; i++)
-        {
-            using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("id", "conversation", null));
-            await router.SendAsync(new Accept());
-            await router.SendAsync(new Dispatch());
-        }
-
-        Assert.Equal(new[] { "inbox", "notice", "accepted", "outbox", "dispatched", "notice" }, handlers.Steps);
+        this.Given(_ => fixture.GivenSeparateInboxAndOutboxContracts())
+            .When(_ => fixture.WhenEachCommandIsDeliveredTwice(messageId))
+            .Then(_ => fixture.ThenOnlyTheInboxNotificationIsPublishedInline())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task AnUnavailableInboxCannotRunTheHandlerAndACommittedDuplicateDoesNotConstructIt()
+    [Theory]
+    [AutoData]
+    public void AnUnavailableInboxCannotRunTheHandlerAndACommittedDuplicateDoesNotConstructIt(RegistrationFixture fixture, string messageId)
     {
-        var store = new TestStore { Unavailable = true };
-        var services = new ServiceCollection();
-        var activations = 0;
-        services.AddTransient<ICommandHandler<Accept>>(_ =>
-        {
-            activations++;
-            return new Recorders();
-        });
-        services.AddRoute66(routes =>
-        {
-            routes.UseInbox(options =>
-            {
-                options.UseStore(store);
-                options.EnsureCreated = true;
-            });
-            routes.UseDirect(direct =>
-            {
-                direct.Send<Accept>();
-                direct.Publish<Notice>();
-            });
-        });
-        await using var provider = services.BuildServiceProvider();
-        var router = provider.GetRequiredService<ICommandRouter>();
-        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("same", "id", null));
-        await Assert.ThrowsAsync<IOException>(() => router.SendAsync(new Accept()));
-        Assert.Equal(0, activations);
-        store.Unavailable = false;
-        await router.SendAsync(new Accept());
-        await router.SendAsync(new Accept());
-        Assert.Equal(1, activations);
-        Assert.Equal(2, store.Initializations);
+        this.Given(_ => fixture.GivenATransientCommandHandler())
+            .And(_ => fixture.GivenAnUnavailableInbox())
+            .When(_ => fixture.WhenTheCommandIsRetriedAndDuplicatedAfterRecovery(messageId))
+            .Then(_ => fixture.ThenOnlyTheSuccessfulDeliveryConstructsTheHandler())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task AProviderKeepsItsInboxSelectionWhenRegistrationsChange()
+    [Theory]
+    [AutoData]
+    public void AProviderKeepsItsInboxSelectionWhenRegistrationsChange(RegistrationFixture fixture, string messageId)
     {
-        var services = new ServiceCollection();
-        var handlers = new Recorders();
-        services.AddSingleton<IEventHandler<Notice>>(handlers);
-        services.AddRoute66(r => r.UseDirect(d => d.Publish<Notice>()));
-        await using var before = services.BuildServiceProvider();
-        services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore()));
-        await using var after = services.BuildServiceProvider();
-        services.Clear();
-
-        using var sending = MessageScope.BeginSendingAs(new MessageMetadata("one", "id", null));
-        for (var i = 0; i < 2; i++)
-        {
-            await before.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
-            await after.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
-        }
-
-        Assert.Equal(3, handlers.Steps.Count);
+        this.Given(_ => fixture.GivenAnEventSubscriberWithoutAnInbox())
+            .When(_ => fixture.WhenPublishingThroughProvidersBuiltBeforeAndAfterRegistration(messageId))
+            .Then(_ => fixture.ThenOnlyTheSecondProviderSuppressesTheDuplicate())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task RemovingTheLastSubscriberBeforeBuildingTheProviderLeavesNoReceipt()
+    [Theory]
+    [AutoData]
+    public void RemovingTheLastSubscriberBeforeBuildingTheProviderLeavesNoReceipt(RegistrationFixture fixture, string messageId)
     {
-        var services = new ServiceCollection();
-        var subscriber = new Recorders();
-        var store = new InMemoryInboxStore();
-        services.AddSingleton<IEventHandler<Notice>>(subscriber);
-        services.AddRoute66(routes =>
-        {
-            routes.UseDirect(direct => direct.Publish<Notice>());
-            routes.UseInbox(options => options.UseStore(store));
-        });
-        services.RemoveAll<IEventHandler<Notice>>();
-
-        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("notice-1", "conversation", null));
-        await using (var empty = services.BuildServiceProvider())
-        {
-            await empty.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
-        }
-        Assert.Empty(subscriber.Steps);
-
-        services.AddSingleton<IEventHandler<Notice>>(subscriber);
-        await using var restored = services.BuildServiceProvider();
-        var router = restored.GetRequiredService<IEventRouter>();
-        await router.PublishAsync(new Notice());
-        await router.PublishAsync(new Notice());
-        Assert.Equal("notice", Assert.Single(subscriber.Steps));
+        this.Given(_ => fixture.GivenTheLastSubscriberWasRemoved())
+            .When(_ => fixture.WhenTheNoticeIsPublishedBeforeAndAfterRestoringTheSubscriber(messageId))
+            .Then(_ => fixture.ThenTheSubscriberReceivesOneNotice())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ExplicitlyRegisteredSubscriberCollectionsUseTheInbox()
+    [Theory]
+    [AutoData]
+    public void ExplicitlyRegisteredSubscriberCollectionsUseTheInbox(RegistrationFixture fixture, string messageId)
     {
-        var services = new ServiceCollection();
-        var subscriber = new Recorders();
-        services.AddSingleton<IEnumerable<IEventHandler<Notice>>>(new IEventHandler<Notice>[] { subscriber });
-        services.AddRoute66(routes =>
-        {
-            routes.UseDirect(direct => direct.Publish<Notice>());
-            routes.UseInbox(options => options.UseInMemoryStore());
-        });
-        await using var provider = services.BuildServiceProvider();
-        var router = provider.GetRequiredService<IEventRouter>();
-        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("notice-2", "conversation", null));
-
-        await router.PublishAsync(new Notice());
-        await router.PublishAsync(new Notice());
-
-        Assert.Equal("notice", Assert.Single(subscriber.Steps));
+        this.Given(_ => fixture.GivenAnExplicitSubscriberCollection())
+            .When(_ => fixture.WhenTheNoticeIsPublishedTwice(messageId))
+            .Then(_ => fixture.ThenTheSubscriberReceivesOneNotice())
+            .BDDfy();
     }
 
     [Theory]
@@ -344,93 +222,398 @@ public class InboxRegistrationTests
         var metadata = new MessageMetadata("one", "id", null);
         await runner.RunEventHandlersAsync(new Notice(), metadata);
         await runner.RunEventHandlersAsync(new Notice(), metadata);
-        Assert.Single(handlers.Steps);
+        handlers.Steps.ShouldHaveSingleItem();
     }
 
-    [Fact]
-    public async Task AnOrdinarySubscriberAddedAfterASagaStillCommitsOneReceipt()
+    [Theory]
+    [AutoData]
+    public void AnOrdinarySubscriberAddedAfterASagaStillCommitsOneReceipt(RegistrationFixture fixture, string messageId)
     {
-        var services = new ServiceCollection();
-        var handlers = new Recorders();
-        services.AddRoute66(routes =>
+        this.Given(_ => fixture.GivenAnOrdinarySubscriberAddedAfterASaga())
+            .When(_ => fixture.WhenTheNoticeIsPublishedTwice(messageId))
+            .Then(_ => fixture.ThenTheSubscriberReceivesOneNotice())
+            .And(_ => fixture.ThenTheNoticeSagaStarts())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void AGlobalInboxLeavesSagaOnlyCommandsAndUnsubscribedEventsAlone(RegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnUnavailableInboxWithOnlySagaHandlers())
+            .When(_ => fixture.WhenDeliveringSagaMessagesAndAnUnsubscribedEvent())
+            .Then(_ => fixture.ThenBothSagasStartWithoutInitializingTheInbox())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void WorkerPurgesOnlyTheConfiguredOwnerAndPageAndStopsDuringDelay(RegistrationFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnInboxWithScheduledCleanup())
+            .When(_ => fixture.WhenStoppingTheWorkerDuringTheDelay())
+            .Then(_ => fixture.ThenTheWorkerPurgedOnePageForTheConfiguredOwner())
+            .BDDfy();
+    }
+
+    public sealed class RegistrationFixture
+    {
+        private readonly ServiceCollection _services = new();
+        private readonly TestStore _store = new();
+        private readonly Recorders _handlers = new();
+        private int _activations;
+        private readonly DisposableStore _provided = new();
+        private int _disposals;
+        private Exception? _error;
+        private IConfiguration _configuration = null!;
+        private int _configuredBatchSize;
+        private int _effectiveBatchSize;
+        private (string Owner, TimeSpan Retention, int BatchSize) _batch;
+        private string _owner = null!;
+
+        public void GivenAnUnconfiguredInbox()
         {
-            routes.UseInbox(o => o.UseInMemoryStore());
-            routes.UseDirect(d => d.Publish<Notice>());
-            routes.UseSagas(sagas =>
+            _services.Any(service => service.ServiceType == typeof(IInboxStore)).ShouldBeFalse();
+        }
+
+        public void WhenRegisteringWithoutAStoreOrWithTwoStores()
+        {
+            Should.Throw<InvalidOperationException>(() => _services.AddRoute66(r => r.UseInbox(_ => { })));
+            Should.Throw<InvalidOperationException>(() => _services.AddRoute66(r => r.UseInbox(o =>
             {
-                sagas.UseInMemoryStore();
-                sagas.Add<NoticeWorkflow, State>().Named("notices").StartsWith<Notice>(_ => "notice");
+                o.UseInMemoryStore();
+                o.UseInMemoryStore();
+            })));
+        }
+
+        public void ThenExactlyOneRegistrationWithOneStoreIsAccepted()
+        {
+            _services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore()));
+            Should.Throw<InvalidOperationException>(() => _services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore())));
+        }
+
+        public void GivenACallerProvidedStore() =>
+            _services.AddRoute66(routes => routes.UseInbox(options => options.UseStore(_provided)));
+
+        public async Task WhenTwoProvidersUseAndReleaseTheStore()
+        {
+            using (var first = _services.BuildServiceProvider())
+            {
+                first.GetRequiredService<IInboxStore>().ShouldBeSameAs(_provided);
+            }
+            _provided.Disposals.ShouldBe(0);
+
+            await using var second = _services.BuildServiceProvider();
+            second.GetRequiredService<InboxMaintenance>().Store.ShouldBeSameAs(_provided);
+        }
+
+        public void ThenOnlyTheCallerCanDisposeTheStore()
+        {
+            _provided.Disposals.ShouldBe(0);
+            _provided.Dispose();
+            _provided.Disposals.ShouldBe(1);
+        }
+
+        public void GivenAFactoryCreatedStore() =>
+            _services.AddRoute66(routes => routes.UseInbox(options => options.UseStore(_ => new DisposableStore())));
+
+        public async Task WhenTheProviderReleasesTheSharedStore()
+        {
+            DisposableStore store;
+            await using (var provider = _services.BuildServiceProvider())
+            {
+                store = provider.GetRequiredService<IInboxStore>().ShouldBeOfType<DisposableStore>();
+                provider.GetRequiredService<InboxMaintenance>().Store.ShouldBeSameAs(store);
+                store.Disposals.ShouldBe(0);
+            }
+            _disposals = store.Disposals;
+        }
+
+        public void ThenTheStoreWasDisposedOnce() => _disposals.ShouldBe(1);
+
+        public void WhenRegisteringAQueryContract() =>
+            _error = Record.Exception(() => _services.AddRoute66(r => r.UseInbox(o => o.For<Price>())));
+
+        public void ThenTheQueryIsRejected() => _error.ShouldBeOfType<ArgumentException>();
+
+        public void GivenAnInboxSetting(string key, string value) => _configuration = Config(key, value);
+
+        public void WhenEnablingTheConfiguredInbox() =>
+            _error = Record.Exception(() => _services.AddRoute66(_configuration, routes => routes.UseInbox(o => o.UseInMemoryStore())));
+
+        public void ThenTheUnknownSettingIsNamed(string key) =>
+            _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("Inbox:" + key, Case.Sensitive);
+
+        public void ThenTheInvalidSettingIsNamed(string key) =>
+            _error.ShouldBeOfType<ArgumentOutOfRangeException>().ParamName.ShouldBe(key);
+
+        public async Task WhenEnablingSqlServerWithAnExplicitBatchSize(int batchSize)
+        {
+            _services.AddRoute66(_configuration);
+            await using (var original = _services.BuildServiceProvider())
+            {
+                original.GetService<IInboxStore>().ShouldBeNull();
+            }
+
+            _services.AddRoute66(_configuration, routes => routes.UseInbox(o =>
+            {
+                _configuredBatchSize = o.BatchSize;
+                o.BatchSize = batchSize;
+                o.UseSqlServer(() => throw new InvalidOperationException("Unexpected connection"));
+            }));
+            await using var provider = _services.BuildServiceProvider(validateScopes: true);
+            _effectiveBatchSize = provider.GetRequiredService<InboxSettings>().BatchSize;
+            provider.GetService<OutboxDispatcher>().ShouldBeNull();
+            await using var scope = provider.CreateAsyncScope();
+            var session = scope.ServiceProvider.GetRequiredService<IInboxSession>();
+            Should.Throw<InvalidOperationException>(() => { _ = session.Connection; });
+        }
+
+        public void ThenCodeOverridesTheConfiguredBatchSize(int configured, int effective)
+        {
+            _configuredBatchSize.ShouldBe(configured);
+            _effectiveBatchSize.ShouldBe(effective);
+        }
+
+        public void GivenSeparateInboxAndOutboxContracts()
+        {
+            _services.AddSingleton<ICommandHandler<Accept>>(_handlers);
+            _services.AddSingleton<ICommandHandler<Dispatch>>(_handlers);
+            _services.AddSingleton<IEventHandler<Notice>>(_handlers);
+            _services.AddRoute66(routes => routes.UseInbox(options =>
+            {
+                options.For<Accept>();
+                options.UseInMemoryStore();
+            }));
+            _services.AddRoute66(routes =>
+            {
+                routes.UseOutbox(options =>
+                {
+                    options.For<Dispatch>();
+                    options.UseInMemoryStore();
+                });
+                routes.UseDirect(direct =>
+                {
+                    direct.Send<Accept>();
+                    direct.Send<Dispatch>();
+                    direct.Publish<Notice>();
+                });
             });
-        });
-        services.AddSingleton<IEventHandler<Notice>>(handlers);
-        await using var provider = services.BuildServiceProvider(validateScopes: true);
-        var router = provider.GetRequiredService<IEventRouter>();
-        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("one", "id", null));
-        await router.PublishAsync(new Notice());
-        await router.PublishAsync(new Notice());
+        }
 
-        Assert.Single(handlers.Steps);
-        Assert.NotNull(await provider.GetRequiredService<ISagaStateStore>().FindAsync("notices", "notice"));
-    }
-
-    [Fact]
-    public async Task AGlobalInboxLeavesSagaOnlyCommandsAndUnsubscribedEventsAlone()
-    {
-        var store = new TestStore { Unavailable = true };
-        var services = new ServiceCollection();
-        services.AddRoute66(routes =>
+        public async Task WhenEachCommandIsDeliveredTwice(string messageId)
         {
-            routes.UseInbox(o =>
+            await using var provider = _services.BuildServiceProvider(validateScopes: true);
+            var router = provider.GetRequiredService<ICommandRouter>();
+            for (var i = 0; i < 2; i++)
             {
-                o.UseStore(store);
-                o.EnsureCreated = true;
+                using var incoming = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "conversation", null));
+                await router.SendAsync(new Accept());
+                await router.SendAsync(new Dispatch());
+            }
+        }
+
+        public void ThenOnlyTheInboxNotificationIsPublishedInline() =>
+            _handlers.Steps.ShouldBe(new[] { "inbox", "notice", "accepted", "outbox", "dispatched", "notice" });
+
+        public void GivenAnUnavailableInbox() => _services.AddRoute66(ConfigureUnavailableInbox);
+
+        private void ConfigureUnavailableInbox(Route66Builder routes)
+        {
+            _store.Unavailable = true;
+            routes.UseInbox(options =>
+            {
+                options.UseStore(_store);
+                options.EnsureCreated = true;
             });
             routes.UseDirect(direct =>
             {
                 direct.Send<Accept>();
                 direct.Publish<Notice>();
             });
-            routes.UseSagas(sagas =>
-            {
-                sagas.UseInMemoryStore();
-                sagas.Add<Workflow, State>().Named("orders").StartsWith<Accept>(_ => "order");
-                sagas.Add<NoticeWorkflow, State>().Named("notices").StartsWith<Notice>(_ => "notice");
-            });
-        });
-        await using var provider = services.BuildServiceProvider();
-        var router = provider.GetRequiredService<IRoute66Router>();
-        await router.SendAsync(new Accept());
-        await router.PublishAsync(new Notice());
-        await provider.GetRequiredService<HandlerRunner>().RunEventHandlersAsync(new Unsubscribed(), MessageMetadata.ForNewMessage());
-        Assert.NotNull(await provider.GetRequiredService<ISagaStateStore>().FindAsync("orders", "order"));
-        Assert.NotNull(await provider.GetRequiredService<ISagaStateStore>().FindAsync("notices", "notice"));
-        Assert.Equal(0, store.Initializations);
-    }
+        }
 
-    [Fact]
-    public async Task WorkerPurgesOnlyTheConfiguredOwnerAndPageAndStopsDuringDelay()
-    {
-        var store = new TestStore();
-        var services = new ServiceCollection();
-        services.AddRoute66(routes => routes.UseInbox(o =>
+        public void GivenATransientCommandHandler()
         {
-            o.UseStore(store);
-            o.Retention = TimeSpan.FromHours(4);
-            o.CleanupInterval = TimeSpan.FromHours(1);
-            o.BatchSize = 12;
-        }));
-        await using var provider = services.BuildServiceProvider();
-        var worker = Assert.Single(provider.GetServices<IHostedService>());
-        await worker.StartAsync(default);
-        try
-        {
-            var batch = await store.Purged.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal((provider.GetRequiredService<InboxMaintenance>().Owner, TimeSpan.FromHours(4), 12), batch);
+            _services.AddTransient<ICommandHandler<Accept>>(_ =>
+            {
+                _activations++;
+                return new Recorders();
+            });
         }
-        finally
+
+        public async Task WhenTheCommandIsRetriedAndDuplicatedAfterRecovery(string messageId)
         {
-            await worker.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+            await using var provider = _services.BuildServiceProvider();
+            var router = provider.GetRequiredService<ICommandRouter>();
+            using var incoming = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "id", null));
+            await Should.ThrowAsync<IOException>(() => router.SendAsync(new Accept()));
+            _activations.ShouldBe(0);
+
+            _store.Unavailable = false;
+            await router.SendAsync(new Accept());
+            await router.SendAsync(new Accept());
         }
+
+        public void ThenOnlyTheSuccessfulDeliveryConstructsTheHandler()
+        {
+            _activations.ShouldBe(1);
+            _store.Initializations.ShouldBe(2);
+        }
+
+        public void GivenAnEventSubscriberWithoutAnInbox()
+        {
+            _services.AddSingleton<IEventHandler<Notice>>(_handlers);
+            _services.AddRoute66(r => r.UseDirect(d => d.Publish<Notice>()));
+        }
+
+        public async Task WhenPublishingThroughProvidersBuiltBeforeAndAfterRegistration(string messageId)
+        {
+            await using var before = _services.BuildServiceProvider();
+            _services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore()));
+            await using var after = _services.BuildServiceProvider();
+            _services.Clear();
+
+            using var sending = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "id", null));
+            for (var i = 0; i < 2; i++)
+            {
+                await before.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
+                await after.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
+            }
+        }
+
+        public void ThenOnlyTheSecondProviderSuppressesTheDuplicate() => _handlers.Steps.Count.ShouldBe(3);
+
+        public void GivenTheLastSubscriberWasRemoved()
+        {
+            var store = new InMemoryInboxStore();
+            _services.AddSingleton<IEventHandler<Notice>>(_handlers);
+            _services.AddRoute66(routes =>
+            {
+                routes.UseDirect(direct => direct.Publish<Notice>());
+                routes.UseInbox(options => options.UseStore(store));
+            });
+            _services.RemoveAll<IEventHandler<Notice>>();
+        }
+
+        public async Task WhenTheNoticeIsPublishedBeforeAndAfterRestoringTheSubscriber(string messageId)
+        {
+            await using (var empty = _services.BuildServiceProvider())
+            {
+                using var incoming = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "conversation", null));
+                await empty.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
+            }
+            _handlers.Steps.ShouldBeEmpty();
+
+            _services.AddSingleton<IEventHandler<Notice>>(_handlers);
+            await WhenTheNoticeIsPublishedTwice(messageId);
+        }
+
+        public void GivenAnExplicitSubscriberCollection()
+        {
+            _services.AddSingleton<IEnumerable<IEventHandler<Notice>>>(new IEventHandler<Notice>[] { _handlers });
+            _services.AddRoute66(routes =>
+            {
+                routes.UseDirect(direct => direct.Publish<Notice>());
+                routes.UseInbox(options => options.UseInMemoryStore());
+            });
+        }
+
+        public async Task WhenTheNoticeIsPublishedTwice(string messageId)
+        {
+            await using var provider = _services.BuildServiceProvider(validateScopes: true);
+            var router = provider.GetRequiredService<IEventRouter>();
+            using var incoming = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "conversation", null));
+            await router.PublishAsync(new Notice());
+            await router.PublishAsync(new Notice());
+            if (provider.GetService<ISagaStateStore>() is { } store)
+            {
+                _noticeSaga = await store.FindAsync("notices", "notice");
+            }
+        }
+
+        public void ThenTheSubscriberReceivesOneNotice() => _handlers.Steps.ShouldHaveSingleItem().ShouldBe("notice");
+
+        private StoredSagaState? _noticeSaga;
+        private StoredSagaState? _orderSaga;
+
+        public void GivenAnOrdinarySubscriberAddedAfterASaga()
+        {
+            _services.AddRoute66(routes =>
+            {
+                routes.UseInbox(o => o.UseInMemoryStore());
+                routes.UseDirect(d => d.Publish<Notice>());
+                routes.UseSagas(sagas =>
+                {
+                    sagas.UseInMemoryStore();
+                    sagas.Add<NoticeWorkflow, State>().Named("notices").StartsWith<Notice>(_ => "notice");
+                });
+            });
+            _services.AddSingleton<IEventHandler<Notice>>(_handlers);
+        }
+
+        public void ThenTheNoticeSagaStarts() => _noticeSaga.ShouldNotBeNull();
+
+        public void GivenAnUnavailableInboxWithOnlySagaHandlers() =>
+            _services.AddRoute66(routes =>
+            {
+                ConfigureUnavailableInbox(routes);
+                routes.UseSagas(sagas =>
+                {
+                    sagas.UseInMemoryStore();
+                    sagas.Add<Workflow, State>().Named("orders").StartsWith<Accept>(_ => "order");
+                    sagas.Add<NoticeWorkflow, State>().Named("notices").StartsWith<Notice>(_ => "notice");
+                });
+            });
+
+        public async Task WhenDeliveringSagaMessagesAndAnUnsubscribedEvent()
+        {
+            await using var provider = _services.BuildServiceProvider();
+            var router = provider.GetRequiredService<IRoute66Router>();
+            await router.SendAsync(new Accept());
+            await router.PublishAsync(new Notice());
+            await provider.GetRequiredService<HandlerRunner>().RunEventHandlersAsync(new Unsubscribed(), MessageMetadata.ForNewMessage());
+            var store = provider.GetRequiredService<ISagaStateStore>();
+            _orderSaga = await store.FindAsync("orders", "order");
+            _noticeSaga = await store.FindAsync("notices", "notice");
+        }
+
+        public void ThenBothSagasStartWithoutInitializingTheInbox()
+        {
+            _orderSaga.ShouldNotBeNull();
+            ThenTheNoticeSagaStarts();
+            _store.Initializations.ShouldBe(0);
+        }
+
+        public void GivenAnInboxWithScheduledCleanup()
+        {
+            _services.AddRoute66(routes => routes.UseInbox(o =>
+            {
+                o.UseStore(_store);
+                o.Retention = TimeSpan.FromHours(4);
+                o.CleanupInterval = TimeSpan.FromHours(1);
+                o.BatchSize = 12;
+            }));
+        }
+
+        public async Task WhenStoppingTheWorkerDuringTheDelay()
+        {
+            await using var provider = _services.BuildServiceProvider();
+            _owner = provider.GetRequiredService<InboxMaintenance>().Owner;
+            var worker = provider.GetServices<IHostedService>().ShouldHaveSingleItem();
+            await worker.StartAsync(default);
+            try
+            {
+                _batch = await _store.Purged.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                await worker.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        public void ThenTheWorkerPurgedOnePageForTheConfiguredOwner() =>
+            _batch.ShouldBe((_owner, TimeSpan.FromHours(4), 12));
     }
 
     private static IConfiguration Config(string name, string value) =>

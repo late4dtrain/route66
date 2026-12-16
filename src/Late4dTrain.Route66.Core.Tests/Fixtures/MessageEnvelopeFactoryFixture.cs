@@ -1,9 +1,9 @@
 using System.Text;
 using System.Text.Json;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -59,52 +59,52 @@ public class MessageEnvelopeFactoryFixture
 
     public void ThenTheEnvelopeShouldDescribeMakeDinnerAsACloudEvent()
     {
-        var envelope = _envelopes.Should().ContainSingle().Subject;
+        var envelope = _envelopes.ShouldHaveSingleItem();
         var makeDinner = _makeDinner!;
 
-        Guid.TryParse(envelope.Id, out _).Should().BeTrue();
-        envelope.Source.Should().Be("https://late4dtrain.com/route66-tests");
-        envelope.Type.Should().Be("com.late4dtrain.dinner.make.v1");
-        envelope.Time.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
-        envelope.Time.Offset.Should().Be(TimeSpan.Zero);
-        envelope.DataContentType.Should().Be("application/json");
+        Guid.TryParse(envelope.Id, out _).ShouldBeTrue();
+        envelope.Source.ShouldBe("https://late4dtrain.com/route66-tests");
+        envelope.Type.ShouldBe("com.late4dtrain.dinner.make.v1");
+        envelope.Time.ShouldBe(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+        envelope.Time.Offset.ShouldBe(TimeSpan.Zero);
+        envelope.DataContentType.ShouldBe("application/json");
         // Sent outside any handler, so it starts its own conversation.
-        envelope.CorrelationId.Should().Be(envelope.Id);
-        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(envelope.Data.Span)).Should().Be(makeDinner);
+        envelope.CorrelationId.ShouldBe(envelope.Id);
+        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(envelope.Data.Span)).ShouldBe(makeDinner);
     }
 
     public void ThenTheEnvelopeShouldHaveNoCause()
     {
-        _envelopes.Should().ContainSingle().Which.CausationId.Should().BeNull();
+        _envelopes.ShouldHaveSingleItem().CausationId.ShouldBeNull();
     }
 
     public void ThenTheEnvelopesShouldHaveDifferentIds()
     {
-        _envelopes.Should().HaveCount(2);
-        _envelopes.Select(envelope => envelope.Id).Should().OnlyHaveUniqueItems();
+        _envelopes.Count().ShouldBe(2);
+        _envelopes.Select(envelope => envelope.Id).ShouldBeUnique();
     }
 
     public void ThenItShouldContinueTheHandledMessagesConversation()
     {
-        var envelope = _envelopes.Should().ContainSingle().Subject;
+        var envelope = _envelopes.ShouldHaveSingleItem();
 
-        envelope.CausationId.Should().Be(HandledMessageId);
-        envelope.CorrelationId.Should().Be(ConversationId);
+        envelope.CausationId.ShouldBe(HandledMessageId);
+        envelope.CorrelationId.ShouldBe(ConversationId);
     }
 
     public void ThenItShouldJoinTheConversationWithoutACause()
     {
-        var envelope = _envelopes.Should().ContainSingle().Subject;
+        var envelope = _envelopes.ShouldHaveSingleItem();
 
-        envelope.CorrelationId.Should().Be(ConversationFromRequest);
-        envelope.CausationId.Should().BeNull();
+        envelope.CorrelationId.ShouldBe(ConversationFromRequest);
+        envelope.CausationId.ShouldBeNull();
     }
 
     public void ThenCreatingTheFactoryShouldFailBecauseTheSourceIsEmpty()
     {
-        _createFactoryAction.Should().NotBeNull();
+        _createFactoryAction.ShouldNotBeNull();
 
-        _createFactoryAction!.Should().Throw<ArgumentException>().WithMessage("The message source can't be empty.*");
+        _createFactoryAction!.ShouldThrow<ArgumentException>().Message.ShouldStartWith("The message source can't be empty.");
     }
 
     private MessageEnvelope CreateEnvelope(MakeDinner makeDinner)

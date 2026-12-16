@@ -2,13 +2,13 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -76,10 +76,9 @@ public class ServiceBusNamespaceFixture
                 rules.Add(pages.Current);
             }
 
-            var rule = rules.Should().ContainSingle().Subject;
-            rule.Name.Should().Be("com.late4dtrain.dinner_is_ready");
-            rule.Filter.Should().BeOfType<CorrelationRuleFilter>()
-                .Which.ApplicationProperties.Should().Contain("cloudEvents_type", "com.late4dtrain.dinner_is_ready");
+            var rule = rules.ShouldHaveSingleItem();
+            rule.Name.ShouldBe("com.late4dtrain.dinner_is_ready");
+            rule.Filter.ShouldBeOfType<CorrelationRuleFilter>().ApplicationProperties.ShouldContainKeyAndValue("cloudEvents_type", "com.late4dtrain.dinner_is_ready");
         });
     }
 
@@ -89,8 +88,8 @@ public class ServiceBusNamespaceFixture
         {
             WaitUntil(() => _handled.Commands.Count >= 1 && _handled.Events.Count >= 1);
 
-            _handled.Commands.Should().ContainSingle();
-            _handled.Events.Should().ContainSingle();
+            _handled.Commands.ShouldHaveSingleItem();
+            _handled.Events.ShouldHaveSingleItem();
         });
     }
 
@@ -106,8 +105,8 @@ public class ServiceBusNamespaceFixture
                 var subscription = client.CreateReceiver(_topicName, "kitchen");
                 var deadLetters = client.CreateReceiver(_topicName, "kitchen", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
 
-                subscription.PeekMessageAsync().GetAwaiter().GetResult().Should().BeNull();
-                deadLetters.PeekMessageAsync().GetAwaiter().GetResult().Should().BeNull();
+                subscription.PeekMessageAsync().GetAwaiter().GetResult().ShouldBeNull();
+                deadLetters.PeekMessageAsync().GetAwaiter().GetResult().ShouldBeNull();
             }
             finally
             {

@@ -1,12 +1,12 @@
 using System.Collections.Concurrent;
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -42,7 +42,7 @@ public class DirectConfigurationFixture
 
     public void ThenItsHandlerShouldHaveRun()
     {
-        _handled.Should().ContainSingle();
+        _handled.ShouldHaveSingleItem();
     }
 
     public sealed record MakeDinner(Guid DinnerId) : ICommand;

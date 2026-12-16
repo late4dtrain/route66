@@ -1,7 +1,7 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -28,7 +28,7 @@ public class SagaStoreRegistrationFixture
 
     public void ThenTheSagaStoreShouldBeA<TStore>()
     {
-        _store.Should().BeOfType<TStore>();
+        _store.ShouldBeOfType<TStore>();
     }
 
     public sealed record GuestSeated(int TableNumber) : IEvent;

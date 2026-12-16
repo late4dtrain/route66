@@ -56,7 +56,7 @@ public class QueryAnsweringTests
     {
         this.Given(_ => fixture.GivenAnApplicationThatAnswersGetDinner())
             .When(_ => fixture.WhenGetDinnerArrivesWithDataThatIsntJson())
-            .Then(_ => fixture.ThenItShouldBeRejectedWithAFailedAnswer("The data couldn't be read as*"))
+            .Then(_ => fixture.ThenItShouldBeRejectedWithAFailedAnswer("The data couldn't be read as"))
             .BDDfy();
     }
 
@@ -66,7 +66,7 @@ public class QueryAnsweringTests
     {
         this.Given(_ => fixture.GivenAnApplicationThatAnswersGetDinner())
             .When(_ => fixture.WhenAMessageOfAnotherTypeArrives())
-            .Then(_ => fixture.ThenItShouldBeRejectedWithAFailedAnswer("No message type is received here under the name*"))
+            .Then(_ => fixture.ThenItShouldBeRejectedWithAFailedAnswer("No message type is received here under the name"))
             .BDDfy();
     }
 

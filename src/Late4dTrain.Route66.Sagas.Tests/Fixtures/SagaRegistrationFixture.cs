@@ -1,8 +1,8 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -59,9 +59,9 @@ public class SagaRegistrationFixture
 
     public void ThenRegistrationShouldFailWith(string message)
     {
-        _registerAction.Should().NotBeNull();
+        _registerAction.ShouldNotBeNull();
 
-        _registerAction!.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _registerAction!.ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     private void Register(Action<Route66SagaOptions> configureSagas, bool withStore = true)

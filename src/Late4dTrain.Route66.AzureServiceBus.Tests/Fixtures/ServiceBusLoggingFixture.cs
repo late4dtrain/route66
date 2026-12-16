@@ -1,5 +1,4 @@
 using Azure.Messaging.ServiceBus;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -8,6 +7,7 @@ using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -95,9 +95,11 @@ public class ServiceBusLoggingFixture
 
         _transportLogger.Collector.GetSnapshot()
             .Select(record => (record.Id.Id, record.Id.Name, record.Level, record.Message))
-            .Should().Equal(
-                (3001, "CommandSent", LogLevel.Debug, $"Sent {typeof(MakeDinner).FullName} {sentId} to queue make-dinner."),
-                (3002, "EventPublished", LogLevel.Debug, $"Published {typeof(DinnerIsReady).FullName} {publishedId} to topic dinner-events."));
+            .ShouldBe(new (int, string?, LogLevel, string)[]
+        {
+            (3001, "CommandSent", LogLevel.Debug, $"Sent {typeof(MakeDinner).FullName} {sentId} to queue make-dinner."),
+            (3002, "EventPublished", LogLevel.Debug, $"Published {typeof(DinnerIsReady).FullName} {publishedId} to topic dinner-events.")
+        });
     }
 
     public void ThenTheScheduleTheCancellationAndTheFailedCancellationShouldBeLogged()
@@ -106,31 +108,34 @@ public class ServiceBusLoggingFixture
 
         _transportLogger.Collector.GetSnapshot()
             .Select(record => (record.Id.Id, record.Id.Name, record.GetStructuredStateValue("SequenceNumber") ?? record.GetStructuredStateValue("ScheduledMessageId")))
-            .Should().Equal(
-                (3003, "MessageScheduled", sequenceNumber),
-                (3004, "ScheduledMessageCancelled", sequenceNumber),
-                (3005, "ScheduledMessageNotCancelled", sequenceNumber));
+            .ShouldBe(new (int, string?, string?)[]
+        {
+            (3003, "MessageScheduled", sequenceNumber),
+            (3004, "ScheduledMessageCancelled", sequenceNumber),
+            (3005, "ScheduledMessageNotCancelled", sequenceNumber)
+        });
     }
 
     public void ThenTheHandlersLogShouldCarryTheSendersConversation()
     {
-        var handlerLog = Logs.Should().ContainSingle(record => record.Message == "Making dinner.").Subject;
-        var scope = handlerLog.Scopes.OfType<IReadOnlyList<KeyValuePair<string, object?>>>().Should().ContainSingle().Subject;
+        var handlerLog = Logs.Where(record => record.Message == "Making dinner.").ShouldHaveSingleItem();
+        var scope = handlerLog.Scopes.OfType<IReadOnlyList<KeyValuePair<string, object?>>>().ShouldHaveSingleItem();
 
-        scope.Should().Contain(new KeyValuePair<string, object?>("MessageId", _deliveredMessageId))
-            .And.Contain(new KeyValuePair<string, object?>("CorrelationId", "senders-conversation"))
-            .And.Contain(new KeyValuePair<string, object?>("CausationId", "senders-message-id"));
+        scope.ShouldContain(new KeyValuePair<string, object?>("MessageId", _deliveredMessageId));
+        scope.ShouldContain(new KeyValuePair<string, object?>("CorrelationId", "senders-conversation"));
+        scope.ShouldContain(new KeyValuePair<string, object?>("CausationId", "senders-message-id"));
     }
 
     public void ThenTheDeadLetteringShouldBeLoggedAsAWarningWithTheReason()
     {
-        var record = Logs.Should().ContainSingle(log => log.Id.Id == 3013).Subject;
+        var record = Logs.Where(log => log.Id.Id == 3013).ShouldHaveSingleItem();
 
-        record.Level.Should().Be(LogLevel.Warning);
-        record.Category.Should().Be(typeof(ServiceBusReceiveLoop).FullName);
-        record.GetStructuredStateValue("MessageId").Should().Be("plain-message");
-        record.GetStructuredStateValue("EntityPath").Should().Be("make-dinner");
-        record.GetStructuredStateValue("Reason").Should().Be(_receiver.DeadLetterDescription).And.NotBeNullOrEmpty();
+        record.Level.ShouldBe(LogLevel.Warning);
+        record.Category.ShouldBe(typeof(ServiceBusReceiveLoop).FullName);
+        record.GetStructuredStateValue("MessageId").ShouldBe("plain-message");
+        record.GetStructuredStateValue("EntityPath").ShouldBe("make-dinner");
+        record.GetStructuredStateValue("Reason").ShouldNotBeNullOrEmpty();
+        record.GetStructuredStateValue("Reason").ShouldBe(_receiver.DeadLetterDescription);
     }
 
     public void ThenNoLogShouldContainTheMessagesContent()
@@ -138,8 +143,8 @@ public class ServiceBusLoggingFixture
         var applicationLogs = _serviceProvider is null ? Array.Empty<FakeLogRecord>() : Logs;
         foreach (var record in applicationLogs.Concat(_transportLogger.Collector.GetSnapshot()))
         {
-            record.Message.Should().NotContain(GuestAllergy);
-            record.Scopes.Select(scope => scope?.ToString()).Should().NotContain(scope => scope != null && scope.Contains(GuestAllergy));
+            record.Message.ShouldNotContain(GuestAllergy, Case.Sensitive);
+            record.Scopes.Select(scope => scope?.ToString()).ShouldNotContain(scope => scope != null && scope.Contains(GuestAllergy));
         }
     }
 

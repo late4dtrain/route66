@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -14,6 +13,7 @@ using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -90,112 +90,116 @@ public class QueryAnsweringFixture
 
     public void ThenItsHandlerShouldHaveRunInTheAskersConversation()
     {
-        var asked = _asked.Queries.Should().ContainSingle().Subject;
+        var asked = _asked.Queries.ShouldHaveSingleItem();
 
-        asked.MessageId.Should().Be("query-message-1");
-        asked.CorrelationId.Should().Be("conversation-from-request");
-        asked.CausationId.Should().Be("askers-handled-message");
+        asked.MessageId.ShouldBe("query-message-1");
+        asked.CorrelationId.ShouldBe("conversation-from-request");
+        asked.CausationId.ShouldBe("askers-handled-message");
     }
 
     public void ThenTheAnswerShouldCarryTheDinner()
     {
         var answer = SingleAnswer();
 
-        answer.Type.Should().Be(GetDinnerType + ".answered");
-        answer.DataContentType.Should().Be("application/json");
-        JsonSerializer.Deserialize<DinnerView>(answer.Data.Span).Should().Be(new DinnerView(DinnerId, "Risotto"));
+        answer.Type.ShouldBe(GetDinnerType + ".answered");
+        answer.DataContentType.ShouldBe("application/json");
+        JsonSerializer.Deserialize<DinnerView>(answer.Data.Span).ShouldBe(new DinnerView(DinnerId, "Risotto"));
     }
 
     public void ThenTheAnswerShouldBeCausedByTheQueryInItsConversation()
     {
         var answer = SingleAnswer();
 
-        answer.CausationId.Should().Be("query-message-1");
-        answer.CorrelationId.Should().Be("conversation-from-request");
-        answer.Source.Should().Be(Source);
-        answer.Id.Should().NotBe("query-message-1");
+        answer.CausationId.ShouldBe("query-message-1");
+        answer.CorrelationId.ShouldBe("conversation-from-request");
+        answer.Source.ShouldBe(Source);
+        answer.Id.ShouldNotBe("query-message-1");
     }
 
     public void ThenTheAnswerShouldHaveNoData()
     {
         var answer = SingleAnswer();
 
-        answer.Type.Should().Be(GetDinnerType + ".answered");
-        answer.Data.IsEmpty.Should().BeTrue();
+        answer.Type.ShouldBe(GetDinnerType + ".answered");
+        answer.Data.IsEmpty.ShouldBeTrue();
     }
 
     public void ThenTheAnswerShouldBeAFailure(string errorType, string message)
     {
         var answer = SingleAnswer();
 
-        answer.Type.Should().Be(GetDinnerType + ".failed");
-        answer.CausationId.Should().Be("query-message-1");
+        answer.Type.ShouldBe(GetDinnerType + ".failed");
+        answer.CausationId.ShouldBe("query-message-1");
         var failure = JsonSerializer.Deserialize<QueryFailure>(answer.Data.Span)!;
-        failure.ErrorType.Should().Be(errorType);
-        failure.Message.Should().Be(message);
+        failure.ErrorType.ShouldBe(errorType);
+        failure.Message.ShouldBe(message);
     }
 
     public void ThenTheFailureShouldBeLoggedAsAnError()
     {
-        var record = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 1006).Subject;
+        var record = _logger.Collector.GetSnapshot().Where(log => log.Id.Id == 1006).ShouldHaveSingleItem();
 
-        record.Level.Should().Be(LogLevel.Error);
-        record.Exception.Should().BeOfType<InvalidOperationException>();
-        record.GetStructuredStateValue("MessageId").Should().Be("query-message-1");
+        record.Level.ShouldBe(LogLevel.Error);
+        record.Exception.ShouldBeOfType<InvalidOperationException>();
+        record.GetStructuredStateValue("MessageId").ShouldBe("query-message-1");
     }
 
-    public void ThenItShouldBeRejectedWithAFailedAnswer(string reason)
+    public void ThenItShouldBeRejectedWithAFailedAnswer(string reasonPrefix)
     {
-        var result = _results.Should().ContainSingle().Subject;
+        var result = _results.ShouldHaveSingleItem();
 
-        result.IsHandled.Should().BeFalse();
-        result.RejectionReason.Should().Match(reason);
-        result.Answer.Should().NotBeNull();
-        result.Answer!.Type.Should().Be(_query!.Type + ".failed");
+        result.IsHandled.ShouldBeFalse();
+        result.RejectionReason.ShouldNotBeNull().ShouldStartWith(reasonPrefix, Case.Sensitive);
+        result.Answer.ShouldNotBeNull();
+        result.Answer!.Type.ShouldBe(_query!.Type + ".failed");
         var failure = JsonSerializer.Deserialize<QueryFailure>(result.Answer.Data.Span)!;
-        failure.ErrorType.Should().Be(QueryAnswers.RejectedErrorType);
-        failure.Message.Should().Be(result.RejectionReason);
+        failure.ErrorType.ShouldBe(QueryAnswers.RejectedErrorType);
+        failure.Message.ShouldBe(result.RejectionReason);
     }
 
     public void ThenItShouldBeRejectedWithAFailedAnswerFrom(string errorType, string message)
     {
-        var result = _results.Should().ContainSingle().Subject;
+        var result = _results.ShouldHaveSingleItem();
 
-        result.IsHandled.Should().BeFalse();
-        result.RejectionReason.Should().Be(message);
-        result.Answer.Should().NotBeNull();
-        result.Answer!.Type.Should().Be(_query!.Type + ".failed");
+        result.IsHandled.ShouldBeFalse();
+        result.RejectionReason.ShouldBe(message);
+        result.Answer.ShouldNotBeNull();
+        result.Answer!.Type.ShouldBe(_query!.Type + ".failed");
         var failure = JsonSerializer.Deserialize<QueryFailure>(result.Answer.Data.Span)!;
-        failure.ErrorType.Should().Be(errorType);
-        failure.Message.Should().Be(message);
+        failure.ErrorType.ShouldBe(errorType);
+        failure.Message.ShouldBe(message);
     }
 
     public void ThenItShouldBeRejectedWithoutAnAnswer()
     {
-        var result = _results.Should().ContainSingle().Subject;
+        var result = _results.ShouldHaveSingleItem();
 
-        result.IsHandled.Should().BeFalse();
-        result.Answer.Should().BeNull();
+        result.IsHandled.ShouldBeFalse();
+        result.Answer.ShouldBeNull();
     }
 
     public void ThenBothDeliveriesShouldBeAnswered()
     {
-        _asked.Queries.Should().HaveCount(2);
-        _results.Should().HaveCount(2).And.AllSatisfy(result => result.Answer.Should().NotBeNull());
+        _asked.Queries.Count().ShouldBe(2);
+        _results.Count().ShouldBe(2);
+        foreach (var result in _results)
+        {
+            result.Answer.ShouldNotBeNull();
+        }
     }
 
     public void ThenTheHandledMessageStoreShouldNeverHaveBeenUsed()
     {
-        _logger.Collector.GetSnapshot().Should().NotContain(log => log.Id.Id == 1004 || log.Id.Id == 1005);
-        _cache.Entries.Should().BeEmpty();
+        _logger.Collector.GetSnapshot().ShouldNotContain(log => log.Id.Id == 1004 || log.Id.Id == 1005);
+        _cache.Entries.ShouldBeEmpty();
     }
 
     private MessageEnvelope SingleAnswer()
     {
-        var result = _results.Should().ContainSingle().Subject;
-        result.IsHandled.Should().BeTrue();
+        var result = _results.ShouldHaveSingleItem();
+        result.IsHandled.ShouldBeTrue();
 
-        return result.Answer.Should().NotBeNull().And.Subject.As<MessageEnvelope>();
+        return result.Answer.ShouldBeOfType<MessageEnvelope>();
     }
 
     private ReceivedMessageProcessor BuildApplication(bool rememberHandledMessages)

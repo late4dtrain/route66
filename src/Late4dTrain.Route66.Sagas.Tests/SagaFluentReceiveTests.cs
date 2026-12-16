@@ -1,52 +1,76 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.DependencyInjection;
-using Late4dTrain.Route66.Sagas.Tests.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
+using static Late4dTrain.Route66.Sagas.Tests.Fixtures.SagaRegistrationFixture;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaFluentReceiveTests
 {
-    [Fact]
-    public void Send_UsesTheAdapterRegisteredBySagaMapping()
+    [Theory]
+    [AutoData]
+    public void Send_UsesTheAdapterRegisteredBySagaMapping(ReceiveFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 =>
-        {
-            route66.UseSagas(sagas =>
-            {
-                sagas.UseInMemoryStore();
-                sagas.Add<SagaRegistrationFixture.SeatingSaga, SagaRegistrationFixture.TableState>()
-                    .StartsWith<SagaRegistrationFixture.SeatGuest>(message => message.TableNumber);
-            });
-            route66.UseDirect(direct =>
-                direct.Receive<SagaRegistrationFixture.SeatGuest>());
-        });
-
-        Assert.Single(services, descriptor =>
-            descriptor.ServiceType == typeof(ICommandHandler<SagaRegistrationFixture.SeatGuest>));
+        this.Given(_ => fixture.GivenASagaMappingForSeatGuest())
+            .When(_ => fixture.WhenReceivingWithoutAnExplicitHandler())
+            .Then(_ => fixture.ThenOnlyTheSagaAdapterIsRegistered())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Send_OrdinaryCommandHandlerAndSagaAdapterStillConflict()
+    [Theory]
+    [AutoData]
+    public void Send_OrdinaryCommandHandlerAndSagaAdapterStillConflict(ReceiveFixture fixture)
     {
-        var services = new ServiceCollection();
-        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
+        this.Given(_ => fixture.GivenASagaMappingForSeatGuest())
+            .When(_ => fixture.WhenReceivingWithAnOrdinaryHandler())
+            .Then(_ => fixture.ThenTheConflictingHandlersAreReported())
+            .BDDfy();
+    }
+
+    public sealed class ReceiveFixture
+    {
+        private readonly ServiceCollection _services = new();
+        private Action<Route66SagaOptions> _mapping = null!;
+        private Exception? _error;
+
+        public void GivenASagaMappingForSeatGuest()
         {
-            route66.UseDirect(direct =>
-            {
-                direct.Receive<SagaRegistrationFixture.SeatGuest>()
-                    .WithHandler<SagaRegistrationFixture.SeatGuestHandler>();
-                direct.Send<SagaRegistrationFixture.SeatGuest>();
-            });
-            route66.UseSagas(sagas =>
+            _mapping = sagas =>
             {
                 sagas.UseInMemoryStore();
-                sagas.Add<SagaRegistrationFixture.SeatingSaga, SagaRegistrationFixture.TableState>()
-                    .StartsWith<SagaRegistrationFixture.SeatGuest>(message => message.TableNumber);
-            });
-        }));
+                sagas.Add<SeatingSaga, TableState>().StartsWith<SeatGuest>(message => message.TableNumber);
+            };
+        }
 
-        Assert.Contains("Multiple command handlers", exception.Message);
+        public void WhenReceivingWithoutAnExplicitHandler()
+        {
+            _services.AddRoute66(routes =>
+            {
+                routes.UseSagas(_mapping);
+                routes.UseDirect(direct => direct.Receive<SeatGuest>());
+            });
+        }
+
+        public void ThenOnlyTheSagaAdapterIsRegistered() =>
+            _services.Where(descriptor => descriptor.ServiceType == typeof(ICommandHandler<SeatGuest>)).ShouldHaveSingleItem();
+
+        public void WhenReceivingWithAnOrdinaryHandler()
+        {
+            _error = Record.Exception(() => _services.AddRoute66(routes =>
+            {
+                routes.UseDirect(direct =>
+                {
+                    direct.Receive<SeatGuest>().WithHandler<SeatGuestHandler>();
+                    direct.Send<SeatGuest>();
+                });
+                routes.UseSagas(_mapping);
+            }));
+        }
+
+        public void ThenTheConflictingHandlersAreReported() =>
+            _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("Multiple command handlers", Case.Sensitive);
     }
 }

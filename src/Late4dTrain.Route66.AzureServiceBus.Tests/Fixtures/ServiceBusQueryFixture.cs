@@ -4,7 +4,6 @@ using System.Text.Json;
 using Azure.Core.Amqp;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -18,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -221,118 +221,118 @@ public class ServiceBusQueryFixture
 
     public void ThenTheQueryShouldNameTheAnswerQueueAndSessionAndLiveAsLongAsTheTimeout()
     {
-        var sent = _querySender.SentMessages.Should().ContainSingle().Subject;
+        var sent = _querySender.SentMessages.ShouldHaveSingleItem();
 
-        sent.ReplyTo.Should().Be(AnswerQueue);
-        sent.ReplyToSessionId.Should().Be(SessionId);
-        sent.TimeToLive.Should().Be(Timeout);
-        sent.ApplicationProperties["cloudEvents_type"].Should().Be(GetDinnerType);
+        sent.ReplyTo.ShouldBe(AnswerQueue);
+        sent.ReplyToSessionId.ShouldBe(SessionId);
+        sent.TimeToLive.ShouldBe(Timeout);
+        sent.ApplicationProperties["cloudEvents_type"].ShouldBe(GetDinnerType);
     }
 
     public void ThenTheAnswerReceiverShouldHaveStartedOnce()
     {
-        _answerProcessor!.StartCount.Should().Be(1);
+        _answerProcessor!.StartCount.ShouldBe(1);
     }
 
     public void ThenBothQueriesShouldHaveBeenSent()
     {
-        _querySender.SentMessages.Should().HaveCount(2);
+        _querySender.SentMessages.Count().ShouldBe(2);
     }
 
     public void ThenItShouldGetTheDinner()
     {
-        _asking!.GetAwaiter().GetResult().Should().Be(new DinnerView(DinnerId, "Risotto"));
+        _asking!.GetAwaiter().GetResult().ShouldBe(new DinnerView(DinnerId, "Risotto"));
     }
 
     public void ThenItShouldFailWithTheKitchensError()
     {
-        var exception = Asking().Should().Throw<QueryFailedException>().Which;
+        var exception = Asking().ShouldThrow<QueryFailedException>();
 
-        exception.ErrorType.Should().Be("System.InvalidOperationException");
-        exception.ErrorMessage.Should().Be("The kitchen is closed.");
-        exception.AnsweredBy.Should().Be("https://late4dtrain.com/kitchen");
+        exception.ErrorType.ShouldBe("System.InvalidOperationException");
+        exception.ErrorMessage.ShouldBe("The kitchen is closed.");
+        exception.AnsweredBy.ShouldBe("https://late4dtrain.com/kitchen");
     }
 
     public void ThenItShouldFailWithTheSendersErrorAndNothingShouldBeWaiting()
     {
-        Asking().Should().Throw<ServiceBusException>().WithMessage("The namespace can't be reached.*");
-        _answers!.Pending.Count.Should().Be(0);
+        Asking().ShouldThrow<ServiceBusException>().Message.ShouldStartWith("The namespace can't be reached.");
+        _answers!.Pending.Count.ShouldBe(0);
     }
 
     public void ThenItShouldBeIgnoredWithAWarning()
     {
-        var record = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 3017).Subject;
+        var record = _logger.Collector.GetSnapshot().Where(log => log.Id.Id == 3017).ShouldHaveSingleItem();
 
-        record.Level.Should().Be(LogLevel.Warning);
-        record.GetStructuredStateValue("MessageId").Should().Be("plain-message");
-        record.GetStructuredStateValue("AnswerQueue").Should().Be(AnswerQueue);
+        record.Level.ShouldBe(LogLevel.Warning);
+        record.GetStructuredStateValue("MessageId").ShouldBe("plain-message");
+        record.GetStructuredStateValue("AnswerQueue").ShouldBe(AnswerQueue);
     }
 
     public void ThenTheAnswerShouldGoToTheAnswerQueueInTheAskersSession()
     {
         var answer = SentAnswer();
 
-        answer.SessionId.Should().Be(SessionId);
-        answer.TimeToLive.Should().Be(Timeout);
+        answer.SessionId.ShouldBe(SessionId);
+        answer.TimeToLive.ShouldBe(Timeout);
     }
 
     public void ThenTheAnswerShouldCarryTheDinner()
     {
         var answer = SentAnswer();
 
-        answer.ApplicationProperties["cloudEvents_type"].Should().Be(GetDinnerType + ".answered");
-        answer.ApplicationProperties["cloudEvents_causationid"].Should().Be(_deliveredQuery!.Id);
-        answer.ApplicationProperties["cloudEvents_source"].Should().Be("https://late4dtrain.com/kitchen");
-        answer.Body.ToObjectFromJson<DinnerView>().Should().Be(new DinnerView(DinnerId, "Risotto"));
+        answer.ApplicationProperties["cloudEvents_type"].ShouldBe(GetDinnerType + ".answered");
+        answer.ApplicationProperties["cloudEvents_causationid"].ShouldBe(_deliveredQuery!.Id);
+        answer.ApplicationProperties["cloudEvents_source"].ShouldBe("https://late4dtrain.com/kitchen");
+        answer.Body.ToObjectFromJson<DinnerView>().ShouldBe(new DinnerView(DinnerId, "Risotto"));
     }
 
     public void ThenTheAnswerShouldBeAFailure(string errorType)
     {
         var answer = SentAnswer();
 
-        answer.ApplicationProperties["cloudEvents_type"].Should().Be(_deliveredQuery!.Type + ".failed");
-        JsonSerializer.Deserialize<QueryFailure>(answer.Body.ToMemory().Span)!.ErrorType.Should().Be(errorType);
+        answer.ApplicationProperties["cloudEvents_type"].ShouldBe(_deliveredQuery!.Type + ".failed");
+        JsonSerializer.Deserialize<QueryFailure>(answer.Body.ToMemory().Span)!.ErrorType.ShouldBe(errorType);
     }
 
     public void ThenTheQueryShouldBe(string settlement)
     {
-        _receiver.Settlements.Should().Equal(settlement);
+        _receiver.Settlements.ShouldBe(new[] { settlement });
     }
 
     public void ThenTheRejectionShouldBePreservedAndTheFailedReplyLogged()
     {
-        _receiver.DeadLetterDescription.Should().Be("This dinner is unavailable.");
-        var failure = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 3018).Subject;
-        failure.Exception.Should().BeSameAs(AnswerSender(AnswerQueue).FailWith);
-        failure.GetStructuredStateValue("MessageId").Should().Be(_deliveredQuery!.Id);
+        _receiver.DeadLetterDescription.ShouldBe("This dinner is unavailable.");
+        var failure = _logger.Collector.GetSnapshot().Where(log => log.Id.Id == 3018).ShouldHaveSingleItem();
+        failure.Exception.ShouldBeSameAs(AnswerSender(AnswerQueue).FailWith);
+        failure.GetStructuredStateValue("MessageId").ShouldBe(_deliveredQuery!.Id);
     }
 
     public void ThenNoAnswerShouldBeSentAndTheMissingAddressLogged()
     {
-        _answerSenders.Should().BeEmpty();
+        _answerSenders.ShouldBeEmpty();
 
-        var record = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 3015).Subject;
-        record.Level.Should().Be(LogLevel.Warning);
-        record.GetStructuredStateValue("MessageId").Should().Be(_deliveredQuery!.Id);
+        var record = _logger.Collector.GetSnapshot().Where(log => log.Id.Id == 3015).ShouldHaveSingleItem();
+        record.Level.ShouldBe(LogLevel.Warning);
+        record.GetStructuredStateValue("MessageId").ShouldBe(_deliveredQuery!.Id);
     }
 
     public void ThenItShouldFailWith(string message)
     {
-        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     public void ThenTheQueuesAndTheAnswerQueueWithSessionsShouldBeCreated()
     {
-        _namespace.Created.Should().BeEquivalentTo("queue kitchen-queries", "queue bar-queries", $"queue {AnswerQueue} with sessions");
+        _namespace.Created.ShouldBe(new[] { "queue kitchen-queries", "queue bar-queries", $"queue {AnswerQueue} with sessions" }, ignoreOrder: true);
     }
 
     public void ThenEnsureCreatedShouldCreateBothQueuesAndTheAnswerQueue()
     {
-        var entities = _serviceProvider!.GetServices<ServiceBusEntities>().Should().ContainSingle().Subject;
+        var entities = _serviceProvider!.GetServices<ServiceBusEntities>().ShouldHaveSingleItem();
 
-        entities.QueueNames.Should().BeEquivalentTo("kitchen-queries", "bar-queries");
-        entities.AnswerQueueName.Should().Be(AnswerQueue);
-        _serviceProvider!.GetServices<ServiceBusReceiveLoop>().Should().ContainSingle();
+        entities.QueueNames.ShouldBe(new[] { "kitchen-queries", "bar-queries" }, ignoreOrder: true);
+        entities.AnswerQueueName.ShouldBe(AnswerQueue);
+        _serviceProvider!.GetServices<ServiceBusReceiveLoop>().ShouldHaveSingleItem();
     }
 
     private Action Asking()
@@ -347,7 +347,7 @@ public class ServiceBusQueryFixture
 
     private ServiceBusMessage SentAnswer()
     {
-        return _answerSenders.Should().ContainKey(AnswerQueue).WhoseValue.SentMessages.Should().ContainSingle().Subject;
+        return _answerSenders![AnswerQueue].SentMessages.ShouldHaveSingleItem();
     }
 
     private RecordingServiceBusSender AnswerSender(string queueName)

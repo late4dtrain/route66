@@ -1,11 +1,11 @@
 using System.Text.Json;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
@@ -26,10 +26,10 @@ public class SagaInstanceRetryTests
         await router.PublishAsync(new Increment());
 
         var stored = await store.FindAsync("test", "key");
-        stored!.UnsentMessages.Should().BeNull();
+        stored!.UnsentMessages.ShouldBeNull();
         var state = JsonSerializer.Deserialize<State>(stored.State!)!;
-        state.Generation.Should().Be(replace ? 2 : 1);
-        state.Changes.Should().Be(replace ? 0 : 1);
+        state.Generation.ShouldBe(replace ? 2 : 1);
+        state.Changes.ShouldBe(replace ? 0 : 1);
     }
 
     [Theory]
@@ -52,10 +52,10 @@ public class SagaInstanceRetryTests
         gate.Release.SetResult();
         await oldStep;
 
-        gate.Runs.Should().Equal(1);
+        gate.Runs.ShouldBe(new[] { 1 });
         var current = await store.FindAsync("test", "key");
-        current.Should().BeEquivalentTo(replacement);
-        JsonSerializer.Deserialize<State>(current!.State!)!.Generation.Should().Be(2);
+        current.ShouldBeEquivalentTo(replacement);
+        JsonSerializer.Deserialize<State>(current!.State!)!.Generation.ShouldBe(2);
     }
 
     [Theory]
@@ -87,10 +87,10 @@ public class SagaInstanceRetryTests
         gate.Release.SetResult();
         await pending;
 
-        gate.Runs.Should().Equal(1, 1);
+        gate.Runs.ShouldBe(new[] { 1, 1 });
         var current = await store.FindAsync("test", "key");
-        JsonSerializer.Deserialize<State>(current!.State!)!.Changes.Should().Be(2);
-        SagaHistory.Read(current).MessageIds.Should().ContainSingle();
+        JsonSerializer.Deserialize<State>(current!.State!)!.Changes.ShouldBe(2);
+        SagaHistory.Read(current).MessageIds.ShouldHaveSingleItem();
     }
 
     private static ServiceProvider Build()

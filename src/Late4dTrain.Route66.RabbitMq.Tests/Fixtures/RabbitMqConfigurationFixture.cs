@@ -1,11 +1,11 @@
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -40,25 +40,25 @@ public class RabbitMqConfigurationFixture
 
     public void ThenEnsureCreatedShouldDeclareTheConfiguredQueuesExchangesAndBindings()
     {
-        var entities = _serviceProvider!.GetServices<RabbitMqEntities>().Should().ContainSingle().Subject;
+        var entities = _serviceProvider!.GetServices<RabbitMqEntities>().ShouldHaveSingleItem();
 
-        entities.QueueNames.Should().BeEquivalentTo("make-dinner", "kitchen-dinner-events", "kitchen-table-events");
-        entities.ExchangeNames.Should().BeEquivalentTo("dinner-events", "table-events");
-        entities.Bindings.Should().BeEquivalentTo(new[]
+        entities.QueueNames.ShouldBe(new[] { "make-dinner", "kitchen-dinner-events", "kitchen-table-events" }, ignoreOrder: true);
+        entities.ExchangeNames.ShouldBe(new[] { "dinner-events", "table-events" }, ignoreOrder: true);
+        entities.Bindings.ShouldBe(new[]
         {
             ("kitchen-dinner-events", "dinner-events", "dinner.ready"),
             ("kitchen-table-events", "table-events", "#")
-        });
+        }, ignoreOrder: true);
     }
 
     public void ThenThereShouldBeAReceiveLoopPerQueue()
     {
-        _serviceProvider!.GetServices<RabbitMqReceiveLoop>().Should().HaveCount(3);
+        _serviceProvider!.GetServices<RabbitMqReceiveLoop>().Count().ShouldBe(3);
     }
 
     public void ThenItShouldFailWith(string message)
     {
-        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     [MessageType("com.late4dtrain.configured.dinner.make.v1")]
