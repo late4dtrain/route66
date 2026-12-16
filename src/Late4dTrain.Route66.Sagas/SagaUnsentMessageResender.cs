@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -16,14 +19,17 @@ internal class SagaUnsentMessageResender
     private readonly IRoute66Router _router;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
+    private readonly SagaSettings _settings;
     private DateTimeOffset? _continuationCutoff;
 
-    public SagaUnsentMessageResender(ISagaStateStore store, IRoute66Router router, TimeProvider timeProvider, ILogger logger, TimeSpan resendAfter)
+    public SagaUnsentMessageResender(ISagaStateStore store, IRoute66Router router, TimeProvider timeProvider, ILogger logger,
+        TimeSpan resendAfter, SagaSettings settings)
     {
         _store = store;
         _router = router;
         _timeProvider = timeProvider;
         _logger = logger;
+        _settings = settings;
         ResendAfter = resendAfter;
     }
 
@@ -35,50 +41,100 @@ internal class SagaUnsentMessageResender
     public async Task<int> ResendAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (_settings.SagaNames.Count == 0)
+        {
+            return 0;
+        }
+
         // Keep the same cutoff across full pages. Even a store scanning in key order (Azure Tables) then
         // excludes failures refreshed on earlier pages, however many intervals the backlog takes to drain.
         var currentCutoff = _timeProvider.GetUtcNow() - ResendAfter;
         var cutoff = _continuationCutoff ?? currentCutoff;
         _continuationCutoff = null;
-        var sagas = await _store.FindWithUnsentMessagesAsync(cutoff, SagasPerRound, cancellationToken);
-        if (sagas.Count == 0 && cutoff < currentCutoff)
+        var count = await SendPageAsync(cutoff, cancellationToken);
+        if (count == 0 && cutoff < currentCutoff)
         {
             // The previous page was exactly full. Start the next pass without losing a sweep.
-            cutoff = currentCutoff;
-            sagas = await _store.FindWithUnsentMessagesAsync(cutoff, SagasPerRound, cancellationToken);
+            return await SendPageAsync(currentCutoff, cancellationToken);
         }
 
-        var fullPage = sagas.Count == SagasPerRound;
+        return count;
+    }
+
+    private async Task<int> SendPageAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    {
         var madeProgress = false;
-        foreach (var saga in sagas)
+        var count = 0;
+        var limit = SagasPerRound;
+        var seen = new HashSet<(string, string)>();
+        while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            StoredSagaState? stored = null;
-            try
+            var sagas = _store is ISagaOutboxQuery scoped
+                ? await scoped.FindWithUnsentMessagesAsync(_settings.SagaNames, cutoff, limit, cancellationToken)
+                : await _store.FindWithUnsentMessagesAsync(cutoff, limit, cancellationToken);
+            foreach (var saga in sagas)
             {
-                stored = await _store.FindAsync(saga.SagaName, saga.SagaKey, cancellationToken);
-                if (stored?.UnsentMessages is not null)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_settings.SagaNames.Contains(saga.SagaName) || !seen.Add((saga.SagaName, saga.SagaKey)))
                 {
-                    await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored, cancellationToken);
-                    SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
+                    continue;
                 }
 
-                madeProgress = true;
-            }
-            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
-                if (fullPage && stored?.UnsentMessages is not null)
+                StoredSagaState? owned = null;
+                try
                 {
-                    madeProgress |= await DeferAsync(saga, stored, cancellationToken);
+                    var stored = await _store.FindAsync(saga.SagaName, saga.SagaKey, cancellationToken);
+                    if (stored?.UnsentMessages is not null)
+                    {
+                        var history = SagaHistory.Read(stored);
+                        if (!history.BelongsTo(_settings.Source))
+                        {
+                            continue;
+                        }
+
+                        owned = stored;
+                        var pending = history.ForDelivery(stored, _settings.Source);
+                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, pending, cancellationToken);
+                        SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
+                    }
+
+                    madeProgress = true;
+                }
+                catch (JsonException exception) when (owned is null && !cancellationToken.IsCancellationRequested)
+                {
+                    // Never update a record with unknown ownership or let it block later records.
+                    SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
+                    continue;
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
+                    if (sagas.Count >= SagasPerRound && owned is not null)
+                    {
+                        madeProgress |= await DeferAsync(saga, owned, cancellationToken);
+                    }
+                }
+
+                if (++count == SagasPerRound)
+                {
+                    break;
                 }
             }
+
+            if (count == SagasPerRound || sagas.Count < limit || limit == int.MaxValue)
+            {
+                break;
+            }
+
+            // Older custom stores have no name filter. A shared name can also contain another source's
+            // messages. Widen the search without sending twice or refreshing somebody else's records.
+            limit = limit > int.MaxValue / 2 ? int.MaxValue : limit * 2;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         // A store outage that prevented the entire page from advancing should not pin the cutoff.
-        _continuationCutoff = fullPage && madeProgress ? cutoff : null;
-        return sagas.Count;
+        _continuationCutoff = count == SagasPerRound && madeProgress ? cutoff : null;
+        return count;
     }
 
     private async Task<bool> DeferAsync(SagaIdentity saga, StoredSagaState stored, CancellationToken cancellationToken)

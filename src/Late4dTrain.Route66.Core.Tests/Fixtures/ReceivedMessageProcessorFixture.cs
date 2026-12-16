@@ -1,19 +1,25 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
 public class ReceivedMessageProcessorFixture
 {
+    private readonly InMemoryDistributedCache _cache = new();
     private readonly ConcurrentQueue<(string Handler, object Message, string MessageId, string CorrelationId, string? CausationId)> _handled = new();
     private ReceivedMessageProcessor? _processor;
     private ReceiveResult? _result;
@@ -21,22 +27,37 @@ public class ReceivedMessageProcessorFixture
 
     public void GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced()
     {
+        SetUpProcessor(new SystemTextJsonMessageSerializer());
+    }
+
+    public void GivenASerializerReturningInvalidData(bool returnsNull)
+    {
+        SetUpProcessor(new InvalidSerializer(returnsNull));
+    }
+
+    private void SetUpProcessor(IMessageSerializer serializer)
+    {
         var services = new ServiceCollection();
         services.AddSingleton(_handled);
+        services.AddSingleton<IDistributedCache>(_cache);
         services.AddTransient<ICommandHandler<PlaceOrder>, PlaceOrderHandler>();
         services.AddTransient<IEventHandler<OrderPlaced>, OrderPlacedEmailHandler>();
         services.AddTransient<IEventHandler<OrderPlaced>, OrderPlacedStockHandler>();
-        services.AddRoute66(_ => { });
+        services.AddTransient<IQueryHandler<GetOrder, Guid>, GetOrderHandler>();
+        services.AddRoute66(options => options.RememberHandledMessages(TimeSpan.FromHours(1)));
         var serviceProvider = services.BuildServiceProvider();
 
         _processor = new ReceivedMessageProcessor(
             new Dictionary<string, Type>
             {
                 ["com.late4dtrain.order.place.v1"] = typeof(PlaceOrder),
-                ["com.late4dtrain.order.placed.v1"] = typeof(OrderPlaced)
+                ["com.late4dtrain.order.placed.v1"] = typeof(OrderPlaced),
+                ["com.late4dtrain.order.placed.online.v1"] = typeof(OnlineOrderPlaced),
+                ["com.late4dtrain.order.get.v1"] = typeof(GetOrder)
             },
-            new SystemTextJsonMessageSerializer(),
-            serviceProvider.GetRequiredService<HandlerRunner>());
+            serializer,
+            serviceProvider.GetRequiredService<HandlerRunner>(),
+            serviceProvider.GetRequiredService<IHandledMessageStore>());
     }
 
     public void WhenProcessingAPlaceOrderCloudEvent(string contentType)
@@ -47,6 +68,18 @@ public class ReceivedMessageProcessorFixture
     public void WhenProcessingAnOrderPlacedCloudEvent()
     {
         _result = Process(CloudEvent("com.late4dtrain.order.placed.v1", "application/json", """{"OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"}"""));
+    }
+
+    public void WhenProcessingAnOnlineOrder(string operation)
+    {
+        _result = Process(CloudEvent($"com.late4dtrain.order.{operation}.v1", "application/json",
+            """{"$type":"online","OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"}"""));
+    }
+
+    public void WhenProcessingAnEventWithNoSubscribers()
+    {
+        _result = Process(CloudEvent("com.late4dtrain.order.placed.online.v1", "application/json",
+            """{"OrderId":"4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"}"""));
     }
 
     public void WhenProcessingACloudEventOfAnUnknownType()
@@ -110,6 +143,44 @@ public class ReceivedMessageProcessorFixture
         _handled.Select(handled => handled.Handler).Should().BeEquivalentTo(nameof(OrderPlacedEmailHandler), nameof(OrderPlacedStockHandler));
     }
 
+    public void ThenBothSubscribersShouldReceiveTheOnlineOrder()
+    {
+        _handled.Select(item => item.Handler).Should().Equal(nameof(OrderPlacedEmailHandler), nameof(OrderPlacedStockHandler));
+        _handled.Should().AllSatisfy(item => item.Message.Should().BeOfType<OnlineOrderPlaced>());
+        _cache.Entries.Should().ContainSingle();
+    }
+
+    public void ThenTheCommandHandlerShouldReceiveTheOnlineOrder()
+    {
+        var handled = _handled.Should().ContainSingle().Subject;
+        handled.Handler.Should().Be(nameof(PlaceOrderHandler));
+        handled.Message.Should().BeOfType<PlaceOnlineOrder>();
+    }
+
+    public void ThenTheQueryShouldReturnTheOnlineOrderId()
+    {
+        var answer = _result!.Answer!;
+        answer.Type.Should().Be("com.late4dtrain.order.get.v1.answered");
+        JsonSerializer.Deserialize<Guid>(answer.Data.Span).Should().Be(Guid.Parse("4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"));
+    }
+
+    public void ThenItShouldBeRejectedWithoutRememberingIt(string operation)
+    {
+        _result!.IsHandled.Should().BeFalse();
+        _result.RejectionReason.Should().Contain("serializer returned");
+        _cache.Entries.Should().BeEmpty();
+        if (operation == "get")
+        {
+            var answer = _result.Answer!;
+            answer.Type.Should().Be("com.late4dtrain.order.get.v1.failed");
+            JsonSerializer.Deserialize<QueryFailure>(answer.Data.Span)!.ErrorType.Should().Be(QueryAnswers.RejectedErrorType);
+        }
+        else
+        {
+            _result.Answer.Should().BeNull();
+        }
+    }
+
     public void ThenNoHandlerShouldHaveRun()
     {
         _handled.Should().BeEmpty();
@@ -140,9 +211,44 @@ public class ReceivedMessageProcessorFixture
             Encoding.UTF8.GetBytes(json));
     }
 
-    public sealed record PlaceOrder(Guid OrderId, bool Refuse, bool DeadLetter = false) : ICommand;
+    [JsonDerivedType(typeof(PlaceOnlineOrder), "online")]
+    public record PlaceOrder(Guid OrderId, bool Refuse, bool DeadLetter = false) : ICommand;
 
-    public sealed record OrderPlaced(Guid OrderId) : IEvent;
+    public sealed record PlaceOnlineOrder(Guid OrderId) : PlaceOrder(OrderId, false);
+
+    [JsonDerivedType(typeof(OnlineOrderPlaced), "online")]
+    public record OrderPlaced(Guid OrderId) : IEvent;
+
+    public sealed record OnlineOrderPlaced(Guid OrderId) : OrderPlaced(OrderId);
+
+    [JsonDerivedType(typeof(GetOnlineOrder), "online")]
+    public record GetOrder(Guid OrderId) : IQuery<Guid>;
+
+    public sealed record GetOnlineOrder(Guid OrderId) : GetOrder(OrderId);
+
+    public sealed class GetOrderHandler : IQueryHandler<GetOrder, Guid>
+    {
+        public Task<Guid> HandleAsync(IQueryContext<GetOrder> context, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(context.Query is GetOnlineOrder online ? online.OrderId : Guid.Empty);
+        }
+    }
+
+    private sealed class InvalidSerializer(bool returnsNull) : IMessageSerializer
+    {
+        public string ContentType => "application/json";
+
+        public Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken)
+            => Task.FromResult(JsonSerializer.Serialize(message));
+
+        public Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken)
+        {
+            object other = messageType == typeof(PlaceOrder)
+                ? new OrderPlaced(Guid.Empty)
+                : new PlaceOrder(Guid.Empty, false);
+            return Task.FromResult(returnsNull ? null! : other);
+        }
+    }
 
     public sealed class PlaceOrderHandler : ICommandHandler<PlaceOrder>
     {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -10,7 +11,7 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 
 // Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
 // in one row, so they are written together, with a version counter that every update and delete checks.
-public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
     private const int PrimaryKeyViolation = 2627;
@@ -138,20 +139,62 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await ExpectOneRowAsync(command, sagaName, sagaKey, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
+        return FindPendingAsync(null, changedBefore, maxCount, cancellationToken);
+    }
+
+    Task<IReadOnlyList<SagaIdentity>> ISagaOutboxQuery.FindWithUnsentMessagesAsync(
+        IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        return FindPendingAsync(sagaNames ?? throw new ArgumentNullException(nameof(sagaNames)), changedBefore, maxCount, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
+        IReadOnlyCollection<string>? sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        if (sagaNames is not null && (sagaNames.Count == 0 || maxCount <= 0))
+        {
+            return Array.Empty<SagaIdentity>();
+        }
+
+        // Stay below SQL Server's 2,100 parameter limit. For larger registrations, stream in the
+        // same order and count matches on the client so foreign rows never consume the limit.
+        var streamedNames = sagaNames is { Count: > 2000 } ? new HashSet<string>(sagaNames, StringComparer.Ordinal) : null;
         await using var connection = await OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(
-            $"SELECT TOP (@MaxCount) [SagaName], [SagaKey] FROM {_table} WHERE [UnsentMessages] IS NOT NULL AND [UpdatedAt] < @ChangedBefore ORDER BY [UpdatedAt]",
-            connection);
-        command.Parameters.Add("@MaxCount", SqlDbType.Int).Value = maxCount;
+        await using var command = connection.CreateCommand();
+        var top = streamedNames is null ? "TOP (@MaxCount)" : string.Empty;
+        var filter = string.Empty;
+        if (streamedNames is null)
+        {
+            command.Parameters.Add("@MaxCount", SqlDbType.Int).Value = maxCount;
+            if (sagaNames is not null)
+            {
+                // Compare the exact UTF-16 bytes even on databases with a case-insensitive collation.
+                var parameters = new List<string>();
+                foreach (var name in sagaNames)
+                {
+                    var parameter = "@Name" + parameters.Count.ToString(CultureInfo.InvariantCulture);
+                    command.Parameters.Add(parameter, SqlDbType.VarBinary, -1).Value = Encoding.Unicode.GetBytes(name);
+                    parameters.Add(parameter);
+                }
+
+                filter = $" AND CONVERT(VARBINARY(MAX), [SagaName]) IN ({string.Join(", ", parameters)})";
+            }
+        }
+
+        command.CommandText = $"SELECT {top} [SagaName], [SagaKey] FROM {_table} WHERE [UnsentMessages] IS NOT NULL AND [UpdatedAt] < @ChangedBefore{filter} ORDER BY [UpdatedAt]";
         command.Parameters.Add("@ChangedBefore", SqlDbType.DateTime2).Value = changedBefore.UtcDateTime;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         var sagas = new List<SagaIdentity>();
-        while (await reader.ReadAsync(cancellationToken))
+        while (sagas.Count < maxCount && await reader.ReadAsync(cancellationToken))
         {
-            sagas.Add(new SagaIdentity(reader.GetString(0), reader.GetString(1)));
+            var name = reader.GetString(0);
+            if (streamedNames is null || streamedNames.Contains(name))
+            {
+                sagas.Add(new SagaIdentity(name, reader.GetString(1)));
+            }
         }
 
         return sagas;

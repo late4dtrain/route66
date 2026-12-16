@@ -9,7 +9,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
 // shared between instances of it.
-public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
     // Allocate under the dictionary lock, across keys, so deleting a saga never resets its version.
@@ -70,10 +70,28 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema
 
     public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
+        return FindPendingAsync(null, changedBefore, maxCount);
+    }
+
+    Task<IReadOnlyList<SagaIdentity>> ISagaOutboxQuery.FindWithUnsentMessagesAsync(
+        IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return FindPendingAsync(new HashSet<string>(sagaNames, StringComparer.Ordinal), changedBefore, maxCount);
+    }
+
+    private Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(HashSet<string>? sagaNames, DateTimeOffset changedBefore, int maxCount)
+    {
+        if (sagaNames is { Count: 0 })
+        {
+            return Task.FromResult<IReadOnlyList<SagaIdentity>>(Array.Empty<SagaIdentity>());
+        }
+
         lock (_sagas)
         {
             IReadOnlyList<SagaIdentity> sagas = _sagas
                 .Where(saga => saga.Value.Record.UnsentMessages is not null && saga.Value.ChangedAt < changedBefore)
+                .Where(saga => sagaNames is null || sagaNames.Contains(saga.Key.SagaName))
                 .OrderBy(saga => saga.Value.ChangedAt)
                 .Take(maxCount)
                 .Select(saga => new SagaIdentity(saga.Key.SagaName, saga.Key.SagaKey))

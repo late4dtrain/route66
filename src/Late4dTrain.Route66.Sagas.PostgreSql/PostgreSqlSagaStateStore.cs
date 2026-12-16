@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -12,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
 // Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
-public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
 {
     private readonly PostgreSqlSagaStoreOptions _options;
     private readonly string _connectionString;
@@ -121,12 +122,35 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
         await ExpectOneRowAsync(command, sagaName, sagaKey, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
+        return FindPendingAsync(null, changedBefore, maxCount, cancellationToken);
+    }
+
+    Task<IReadOnlyList<SagaIdentity>> ISagaOutboxQuery.FindWithUnsentMessagesAsync(
+        IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        return FindPendingAsync(sagaNames ?? throw new ArgumentNullException(nameof(sagaNames)), changedBefore, maxCount, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
+        IReadOnlyCollection<string>? sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+    {
+        if (sagaNames is not null && (sagaNames.Count == 0 || maxCount <= 0))
+        {
+            return Array.Empty<SagaIdentity>();
+        }
+
+        var filter = sagaNames is null ? string.Empty : " AND saga_name COLLATE \"C\" = ANY(@saga_names)";
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"SELECT saga_name, saga_key FROM {_table} WHERE unsent_messages IS NOT NULL AND updated_at < @changed_before ORDER BY updated_at LIMIT @max_count",
+            $"SELECT saga_name, saga_key FROM {_table} WHERE unsent_messages IS NOT NULL AND updated_at < @changed_before{filter} ORDER BY updated_at LIMIT @max_count",
             connection);
+        if (sagaNames is not null)
+        {
+            command.Parameters.Add(new NpgsqlParameter("saga_names", NpgsqlDbType.Array | NpgsqlDbType.Varchar) { Value = sagaNames.ToArray() });
+        }
+
         command.Parameters.Add(new NpgsqlParameter("changed_before", NpgsqlDbType.TimestampTz) { Value = changedBefore.UtcDateTime });
         command.Parameters.Add(new NpgsqlParameter("max_count", NpgsqlDbType.Integer) { Value = maxCount });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

@@ -59,7 +59,7 @@ The program prints `placed`. Direct awaits the event projection before the comma
 | [`UseRabbitMq`](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) | Send to queues and exchanges, consume from queues |
 | [`UseSagas`](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | Register saga adapters, shared state and redelivery of pending messages |
 
-Each `AddRoute66` call finishes its own checks before returning. Put interdependent registrations together. Multiple calls on the same service collection add to one registry, sharing `Source` and `MessageTypePrefix`. A second outgoing route for the same message kind and type fails. A broker receive can coexist with a separate outgoing route.
+Each `AddRoute66` call rechecks every registered command and query handler requirement before returning. Custom checks run only for their own call. Put interdependent registrations together. Multiple calls on the same service collection add to one registry, sharing `Source` and `MessageTypePrefix`. A second outgoing route for the same message kind and type fails. A broker receive can coexist with a separate outgoing route.
 
 - `WithHandler<T>()` infers a closed handler contract. It registers a transient unless the same unkeyed service and implementation type already exist. If you registered an instance or factory, use `Receive<TMessage>()` without adding the handler again.
 - For a scoped dependency or decorator, explicitly register the closed interface before `AddRoute66`, for example `services.AddScoped<ICommandHandler<PlaceOrder>, PlaceOrderHandler>()`. Registering the concrete class alone or an open generic fails the count check. Use unkeyed registrations because dispatch resolves unkeyed services.

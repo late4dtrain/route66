@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,23 +44,50 @@ internal static class SagaRunner
         var sagaKey = mapping.KeyOf(context.Message!);
         var step = (ISagaHandler<TState, TMessage>)saga;
         var handledKey = context is MessageContext<TMessage> delivery ? delivery.HandledKey : context.MessageId;
+        string? originalInstance = null;
 
         for (var attempt = 1; ; attempt++)
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
+            var history = stored is null ? new SagaHistory() : SagaHistory.Read(stored);
+            if (originalInstance is not null && originalInstance != history.InstanceId)
+            {
+                // A successful version check on a retry would otherwise apply the old step to a new run.
+                SagaLog.SagaInstanceChanged(logger, definition.Name, sagaKey, context.MessageId);
+                metrics.Skipped(definition.Name, SagaMetrics.InstanceChanged);
+                return;
+            }
+
+            if (!history.BelongsTo(settings.Source))
+            {
+                throw new InvalidOperationException($"The {definition.Name} saga belongs to a different Route66 source.");
+            }
+
+            // A losing insert can join a concurrent start. Once we observe a live instance, even an
+            // inline Direct handler called by the pending batch can replace it before we reload.
+            if (stored?.State is not null)
+            {
+                originalInstance = history.InstanceId;
+            }
+
+            // A terminal record and its delivery history disappear once its last send succeeds.
+            // Remember the result of this lookup before draining the outbox.
+            var alreadyHandled = history.MessageIds.Contains(handledKey);
+
             // Direct handlers can call back into this saga while its outbox is being sent. The outer sender
             // still owns that batch. Save the nested step's messages behind it instead of sending it again.
             if (stored?.UnsentMessages is not null && !OutboxDelivery.TryJoin(store, definition.Name, sagaKey))
             {
                 // An earlier step's messages go out before this step runs, so the saga's messages keep their order.
-                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, stored, cancellationToken);
-                continue;
+                var pending = history.ForDelivery(stored, settings.Source);
+                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, pending, cancellationToken);
+                if (!alreadyHandled)
+                {
+                    continue;
+                }
             }
 
-            var handledMessageIds = stored?.HandledMessageIds is null
-                ? new List<string>()
-                : JsonSerializer.Deserialize<List<string>>(stored.HandledMessageIds) ?? new List<string>();
-            if (handledMessageIds.Contains(handledKey))
+            if (alreadyHandled)
             {
                 SagaLog.MessageAlreadyHandled(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.AlreadyHandled);
@@ -78,6 +103,11 @@ internal static class SagaRunner
                 return;
             }
 
+            if (isNew)
+            {
+                history.InstanceId = Guid.NewGuid().ToString("N");
+            }
+
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
             var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew);
             await step.HandleAsync(sagaContext, cancellationToken);
@@ -86,7 +116,7 @@ internal static class SagaRunner
             var record = new SagaRecord(
                 sagaContext.IsTerminal ? null : JsonSerializer.Serialize(sagaContext.State),
                 UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages),
-                JsonSerializer.Serialize(Remember(handledMessageIds, handledKey, settings.HandledMessageIdsToKeep)));
+                history.Remember(handledKey, settings));
             string? savedVersion;
             try
             {
@@ -128,14 +158,6 @@ internal static class SagaRunner
 
             return;
         }
-    }
-
-    // The most recent IDs, newest last.
-    private static IEnumerable<string> Remember(List<string> handledMessageIds, string messageId, int keep)
-    {
-        handledMessageIds.Add(messageId);
-
-        return handledMessageIds.Skip(Math.Max(0, handledMessageIds.Count - keep));
     }
 
     // Returns the saga's new version, or null when a terminal saga has nothing left to send.

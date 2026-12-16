@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,11 +12,19 @@ namespace Late4dTrain.Route66.DependencyInjection;
 public class Route66SagaOptions
 {
     private readonly IServiceCollection _services;
+    private readonly Route66Builder? _builder;
 
     public Route66SagaOptions(IServiceCollection services, IConfiguration? configuration = null)
     {
         _services = services;
         Configuration = configuration;
+    }
+
+    internal Route66SagaOptions(Route66Builder builder, IConfiguration? configuration)
+        : this(builder.Services, configuration)
+    {
+        _builder = builder;
+        RegistrationChecks.Add(() => RegisteredSaga.EnsureUniqueNames(_services));
     }
 
     // The Sagas section of the configuration given to AddRoute66, such as Route66:Sagas; null without one. The durable
@@ -74,14 +83,27 @@ public class Route66SagaOptions
         where TSaga : class
         where TState : class, new()
     {
+        // Each adapter resolves one closed SagaDefinition from DI, regardless of the configured name.
+        if (_services.Any(descriptor => !descriptor.IsKeyedService && descriptor.ServiceType == typeof(SagaDefinition<TSaga, TState>)))
+        {
+            throw new InvalidOperationException(
+                $"Saga {typeof(TSaga).FullName} with state {typeof(TState).FullName} is already registered. Map all its messages in one Add call.");
+        }
+
         var definition = new SagaDefinition<TSaga, TState>(typeof(TSaga).FullName!);
         _services.TryAddTransient<TSaga>();
         _services.AddSingleton(definition);
+        _services.AddSingleton(new RegisteredSaga(typeof(TSaga), typeof(TState), () => definition.Name));
         RegistrationChecks.Add(() =>
         {
             if (!definition.HasStartingMessage)
             {
                 throw new InvalidOperationException($"{typeof(TSaga).FullName} has no message it StartsWith, so it could never begin.");
+            }
+
+            foreach (var commandType in definition.MessageTypes.Where(typeof(ICommand).IsAssignableFrom))
+            {
+                _builder?.RequireCommandHandler(commandType);
             }
         });
 

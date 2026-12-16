@@ -17,7 +17,7 @@ public class SagaRecord
     // JSON written by the saga engine: messages a step sent that haven't gone out yet. Null when there are none.
     public string? UnsentMessages { get; }
 
-    // JSON written by the saga engine: the IDs of the messages the saga handled most recently, to recognise one that is
-    // delivered again. Null before the first is recorded.
+    // Opaque JSON written by the saga engine. Includes recent delivery keys, instance identity and owner.
+    // Stores must preserve it even when only pending messages remain.
     public string? HandledMessageIds { get; }
 }

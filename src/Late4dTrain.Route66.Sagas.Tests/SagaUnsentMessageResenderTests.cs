@@ -126,7 +126,7 @@ public class SagaUnsentMessageResenderTests
             services.AddRoute66(routes => routes.UseDirect(direct => direct.Publish<Notice>()));
             _provider = services.BuildServiceProvider();
             _resender = new SagaUnsentMessageResender(Store, _provider.GetRequiredService<IRoute66Router>(), Store,
-                NullLogger.Instance, TimeSpan.FromSeconds(30));
+                NullLogger.Instance, TimeSpan.FromSeconds(30), new SagaSettings(100, "tests", ["test"]));
         }
 
         public async Task SeedAsync(int count)

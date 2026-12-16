@@ -55,12 +55,12 @@ public static class DirectRoute66BuilderExtensions
         // Commands and queries need exactly one handler each, registered by the end of this AddRoute66 call.
         foreach (var commandType in directOptions.CommandTypes)
         {
-            builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(builder.Services, commandType));
+            builder.RequireCommandHandler(commandType);
         }
 
         foreach (var (queryType, resultType) in directOptions.Queries)
         {
-            builder.AddRegistrationCheck(() => HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(builder.Services, queryType, resultType));
+            builder.RequireQueryHandler(queryType, resultType);
         }
 
         // Uses the application's TimeProvider and logging when they are registered.

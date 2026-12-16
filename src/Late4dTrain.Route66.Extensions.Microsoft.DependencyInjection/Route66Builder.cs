@@ -22,6 +22,8 @@ public class Route66Builder
     private readonly List<Action> _handlerRegistrationSteps = new();
     private readonly List<Action> _configuredSteps = new();
     private readonly List<Action> _registrationChecks = new();
+    private readonly List<Type> _requiredCommandHandlers = new();
+    private readonly List<(Type QueryType, Type ResultType)> _requiredQueryHandlers = new();
     private readonly List<Assembly> _messageTypeAssemblies = new();
     private Dictionary<string, List<Type>>? _messageTypesByName;
 
@@ -81,6 +83,10 @@ public class Route66Builder
     {
         _registrationChecks.Add(check);
     }
+
+    internal void RequireCommandHandler(Type commandType) => _requiredCommandHandlers.Add(commandType);
+
+    internal void RequireQueryHandler(Type queryType, Type resultType) => _requiredQueryHandlers.Add((queryType, resultType));
 
     // Runs step once this AddRoute66 call's configure callback has finished, before the registration checks: for setup that
     // has to see all of it, such as configured routes, whose message type names depend on the final MessageTypePrefix.
@@ -142,6 +148,23 @@ public class Route66Builder
         foreach (var check in _registrationChecks)
         {
             check();
+        }
+
+        // A nested AddRoute66 can finish before this call has registered its fluent handlers.
+        // Share this call's requirements only once all its registration steps have run.
+        _routes.RequiredCommandHandlers.UnionWith(_requiredCommandHandlers);
+        _routes.RequiredQueryHandlers.UnionWith(_requiredQueryHandlers);
+
+        // A later AddRoute66 can add a handler for an earlier route. Recheck those contracts without
+        // keeping or rerunning configuration callbacks from earlier calls.
+        foreach (var commandType in _routes.RequiredCommandHandlers)
+        {
+            HandlerRegistrationChecks.EnsureExactlyOneCommandHandler(Services, commandType);
+        }
+
+        foreach (var (queryType, resultType) in _routes.RequiredQueryHandlers)
+        {
+            HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(Services, queryType, resultType);
         }
     }
 

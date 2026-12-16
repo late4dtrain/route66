@@ -40,6 +40,67 @@ public class ReceivedMessageProcessorTests
 
     [Theory]
     [AutoData]
+    public void ProcessAsync_DerivedEvent_RunsBothHandlersForTheMappedContract(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
+            .When(_ => fixture.WhenProcessingAnOnlineOrder("placed"))
+            .Then(_ => fixture.ThenItShouldBeHandled())
+            .And(_ => fixture.ThenBothSubscribersShouldReceiveTheOnlineOrder())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ProcessAsync_DerivedCommand_RunsTheHandlerForTheMappedContract(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
+            .When(_ => fixture.WhenProcessingAnOnlineOrder("place"))
+            .Then(_ => fixture.ThenItShouldBeHandled())
+            .And(_ => fixture.ThenTheCommandHandlerShouldReceiveTheOnlineOrder())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ProcessAsync_DerivedQuery_AnswersUsingTheMappedContract(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
+            .When(_ => fixture.WhenProcessingAnOnlineOrder("get"))
+            .Then(_ => fixture.ThenItShouldBeHandled())
+            .And(_ => fixture.ThenTheQueryShouldReturnTheOnlineOrderId())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ProcessAsync_EventMappedWithoutSubscribers_IsStillHandled(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
+            .When(_ => fixture.WhenProcessingAnEventWithNoSubscribers())
+            .Then(_ => fixture.ThenItShouldBeHandled())
+            .And(_ => fixture.ThenNoHandlerShouldHaveRun())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineData("place", false)]
+    [InlineData("place", true)]
+    [InlineData("placed", false)]
+    [InlineData("placed", true)]
+    [InlineData("get", false)]
+    [InlineData("get", true)]
+    public void ProcessAsync_InvalidSerializerResult_IsRejectedBeforeDispatch(string operation, bool returnsNull)
+    {
+        var fixture = new ReceivedMessageProcessorFixture();
+        this.Given(_ => fixture.GivenASerializerReturningInvalidData(returnsNull))
+            .When(_ => fixture.WhenProcessingAnOnlineOrder(operation))
+            .Then(_ => fixture.ThenItShouldBeRejectedWithoutRememberingIt(operation))
+            .And(_ => fixture.ThenNoHandlerShouldHaveRun())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void ProcessAsync_WhenTheTypeIsNotReceivedHere_RejectsIt(ReceivedMessageProcessorFixture fixture)
     {
         this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
