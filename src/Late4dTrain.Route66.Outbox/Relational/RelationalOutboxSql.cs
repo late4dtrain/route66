@@ -55,6 +55,9 @@ BEGIN
         (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;
 END;";
 
+    public string IsCommitted => $@"SELECT 1 FROM {_table}{(_postgres ? "" : " WITH (READCOMMITTED)")}
+WHERE owner_id = @owner AND receipt_id = @id AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL);";
+
     // On SQL Server lock just this receipt until commit. A serializable missing-key range
     // lock could block unrelated deliveries for the entire duration of a handler.
     public string Reserve => _postgres

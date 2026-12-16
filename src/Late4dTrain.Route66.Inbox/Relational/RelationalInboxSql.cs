@@ -41,6 +41,9 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{_table}'
     CREATE INDEX route66_inbox_completed ON {_table}
         (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;";
 
+    public string IsCommitted => $@"SELECT 1 FROM {_table}{(_postgres ? "" : " WITH (READCOMMITTED)")}
+WHERE owner_id = @owner AND receipt_id = @id AND completed_at_ms IS NOT NULL;";
+
     // A competing delivery waits for the first transaction's outcome. On SQL Server use
     // a transaction-owned lock per receipt to avoid blocking inserts of unrelated keys.
     public string Reserve => _postgres

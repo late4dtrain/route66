@@ -72,13 +72,14 @@ public class ReceivedMessageProcessor
         }
 
         var metadata = isQuery ? null : new MessageMetadata(envelope);
+        var mode = isQuery ? ReceiptMode.None : _handlerRunner.ReceiptsFor(messageType);
+        var hasSaga = mode is ReceiptMode.InboxWithSaga or ReceiptMode.OutboxWithSaga;
         // Only the resolved handler list can distinguish saga-only deliveries from
         // mixed groups. Defer that check and reuse its result across local retries.
         Task<bool>? cacheRead = null;
         Func<Task<bool>>? checkSagaCache = null;
         if (metadata is not null && _handledMessages is not null)
         {
-            var mode = _handlerRunner.ReceiptsFor(messageType);
             if (mode == ReceiptMode.None)
             {
                 cacheRead = WasHandledAsync(metadata, messageType, cancellationToken);
@@ -87,36 +88,38 @@ public class ReceivedMessageProcessor
                     return ReceiveResult.Handled;
                 }
             }
-            else if (mode is ReceiptMode.CheckInboxHandlers or ReceiptMode.OutboxWithSaga)
+            else if (hasSaga)
             {
                 checkSagaCache = () => cacheRead ??= WasHandledAsync(metadata, messageType, cancellationToken);
             }
         }
 
-        object message;
-        try
-        {
-            message = await _serializer.DeserializeAsync(envelope.Data, messageType, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            return await RejectAsync(envelope, $"The data couldn't be read as {messageType.FullName}: {exception.Message}", isQuery, cancellationToken);
-        }
-
-        if (!messageType.IsInstanceOfType(message))
-        {
-            var actualType = message?.GetType().FullName ?? "null";
-            return await RejectAsync(envelope, $"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.", isQuery, cancellationToken);
-        }
-
+        // A saga duplicate only needs the envelope identity. Defer reading its
+        // body until the group is known, and read once across handler retries.
+        Task<object>? body = null;
+        Task<object> ReadAsync() => body ??= DeserializeAsync(envelope, messageType, cancellationToken);
         if (metadata is null)
         {
-            return await AnswerAsync(message, messageType, envelope, cancellationToken);
+            object query;
+            try
+            {
+                query = await ReadAsync();
+            }
+            catch (DeadLetterMessageException exception)
+            {
+                return await RejectAsync(envelope, exception.Message, isQuery: true, cancellationToken);
+            }
+
+            return await AnswerAsync(query, messageType, envelope, cancellationToken);
         }
 
         try
         {
-            await _handlerRunner.RunAsync(messageType, message, metadata, cancellationToken, checkSagaCache);
+            if (!hasSaga)
+            {
+                await ReadAsync();
+            }
+            await _handlerRunner.RunAsync(messageType, ReadAsync, metadata, cancellationToken, checkSagaCache);
         }
         catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
@@ -129,6 +132,27 @@ public class ReceivedMessageProcessor
         }
 
         return ReceiveResult.Handled;
+    }
+
+    private async Task<object> DeserializeAsync(MessageEnvelope envelope, Type messageType, CancellationToken token)
+    {
+        object message;
+        try
+        {
+            message = await _serializer.DeserializeAsync(envelope.Data, messageType, token);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: {exception.Message}", exception);
+        }
+
+        if (!messageType.IsInstanceOfType(message))
+        {
+            var actualType = message?.GetType().FullName ?? "null";
+            throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.");
+        }
+
+        return message;
     }
 
     // A query's handler runs like any other, in the query's conversation; whatever it throws goes back as the answer.

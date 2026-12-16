@@ -88,11 +88,23 @@ internal static class UnsentMessages
 
     internal static bool MatchesDelivery(string messages, string receiptId, MessageMetadata metadata, SagaHistory history)
     {
-        // A query can return unrelated candidates. In particular a business
-        // payload containing the receipt text is not itself proof of ownership.
-        return Read(messages).Any(message => message.InputReceipt is not null
-            ? message.InputReceipt == receiptId
-            : message.CausationId == metadata.MessageId && history.MessageIds.Contains(metadata.HandledKey));
+        // A Direct callback can append its own sends behind a different delivery.
+        // Only the owner of the head can make progress without reordering the queue.
+        var batch = Read(messages);
+        return batch.Count != 0 && MatchesDelivery(batch[0], receiptId, metadata, history);
+    }
+
+    private static bool MatchesDelivery(UnsentMessage message, string receiptId, MessageMetadata metadata, SagaHistory history)
+    {
+        if (message.InputReceipt is not null)
+        {
+            return message.InputReceipt == receiptId;
+        }
+
+        // Legacy causation IDs lack the producer. With several retained inputs we
+        // cannot link a send to one of them safely. Leave it for the resender.
+        return message.CausationId == metadata.MessageId && history.MessageIds.Count == 1
+            && history.MessageIds[0] == metadata.HandledKey;
     }
 
     // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal
@@ -104,22 +116,35 @@ internal static class UnsentMessages
         string sagaName,
         string sagaKey,
         StoredSagaState stored,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        MessageMetadata? recoveryInput = null)
     {
         while (stored.UnsentMessages is not null)
         {
             var batch = Read(stored.UnsentMessages);
+            var sendCount = batch.Count;
+            if (recoveryInput is not null)
+            {
+                var history = SagaHistory.Read(stored);
+                sendCount = batch.TakeWhile(message =>
+                    MatchesDelivery(message, recoveryInput.ReceiptId, recoveryInput, history)).Count();
+                if (sendCount == 0)
+                {
+                    return;
+                }
+            }
+
             var delivery = new OutboxDelivery(store, sagaName, sagaKey);
             using (delivery)
             {
-                foreach (var message in batch)
+                for (var i = 0; i < sendCount; i++)
                 {
+                    var message = batch[i];
                     var send = Senders.GetOrAdd((message.Kind, message.Type), CreateSender);
                     await send(router, message, cancellationToken);
                 }
             }
 
-            string? remaining = null;
             if (delivery.WasReentered)
             {
                 // A nested step may have saved new state and appended messages during the send. Only remove
@@ -131,15 +156,22 @@ internal static class UnsentMessages
                 }
 
                 var pending = Read(latest.UnsentMessages);
-                var sentIds = batch.Select(message => message.MessageId);
-                if (!sentIds.SequenceEqual(pending.Take(batch.Count).Select(message => message.MessageId)))
+                var sentIds = batch.Take(sendCount).Select(message => message.MessageId);
+                if (!sentIds.SequenceEqual(pending.Take(sendCount).Select(message => message.MessageId)))
                 {
                     return;
                 }
 
-                pending.RemoveRange(0, batch.Count);
-                remaining = Serialize(pending);
+                batch = pending;
                 stored = latest;
+            }
+
+            // Preserve both the original tail and anything added by a nested step.
+            string? remaining = null;
+            if (sendCount < batch.Count)
+            {
+                batch.RemoveRange(0, sendCount);
+                remaining = Serialize(batch);
             }
 
             try
@@ -152,7 +184,7 @@ internal static class UnsentMessages
 
                 var record = new SagaRecord(stored.State, remaining, stored.HandledMessageIds);
                 var version = await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
-                if (remaining is null)
+                if (remaining is null || recoveryInput is not null)
                 {
                     return;
                 }

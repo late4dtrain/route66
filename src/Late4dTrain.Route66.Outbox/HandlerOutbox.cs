@@ -1,11 +1,12 @@
 using System.Data.Common;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Outbox;
 
 // Scoped to one attempt. Injected session proxies resolve the active transaction only while the handler runs.
-internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession
+internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerReceiptLookup
 {
     private readonly OutboxDispatcher _dispatcher;
     private IOutboxTransaction? _active;
@@ -17,6 +18,23 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession
 
     public DbConnection Connection => Session<IOutboxSession>().Connection;
     public DbTransaction Transaction => Session<IOutboxSession>().Transaction;
+
+    public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
+    {
+        if (_dispatcher.Store is not ICommittedReceiptLookup lookup)
+        {
+            return false;
+        }
+
+        await _dispatcher.EnsureReadyAsync(token);
+        if (!await lookup.IsCommittedAsync(_dispatcher.Owner, metadata.ReceiptId, token))
+        {
+            return false;
+        }
+
+        await _dispatcher.TryDispatchAsync(metadata.ReceiptId, token);
+        return true;
+    }
 
     public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
     {

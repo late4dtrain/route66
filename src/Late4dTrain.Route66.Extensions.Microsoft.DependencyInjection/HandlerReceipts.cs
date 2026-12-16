@@ -64,9 +64,14 @@ internal sealed class HandlerReceipts
         {
             if (inbox?.Includes(contract) == true)
             {
+                if (sagas.Contains(contract))
+                {
+                    return ReceiptMode.InboxWithSaga;
+                }
+
                 // Commands require exactly one handler. Events need the final DI
                 // enumeration to tell empty, ordinary and saga-only groups apart.
-                return typeof(ICommand).IsAssignableFrom(contract) && !sagas.Contains(contract)
+                return typeof(ICommand).IsAssignableFrom(contract)
                     ? ReceiptMode.ReserveInbox
                     : ReceiptMode.CheckInboxHandlers;
             }

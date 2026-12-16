@@ -1,4 +1,5 @@
 using Late4dTrain.Route66.Inbox.Tests.Fixtures;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using static Late4dTrain.Route66.Inbox.Tests.Fixtures.RelationalInboxFixture;
 
@@ -158,13 +159,20 @@ public class RelationalInboxTests
         var owner = provider.GetRequiredService<InboxMaintenance>().Owner;
         var other = Guid.NewGuid().ToString("N");
         var id = fixture.Incoming.MessageId;
+        var lookup = Assert.IsAssignableFrom<ICommittedReceiptLookup>(store);
+        Assert.False(await lookup.IsCommittedAsync(owner, id, default));
         await CommitAsync(store, owner, id);
+        Assert.True(await lookup.IsCommittedAsync(owner, id, default));
+        Assert.False(await lookup.IsCommittedAsync(other, id, default));
+        Assert.False(await lookup.IsCommittedAsync(owner, "missing", default));
         await CommitAsync(store, owner, Guid.NewGuid().ToString("N"));
         await CommitAsync(store, other, id);
 
         Assert.Equal(0, await store.PurgeAsync(owner, TimeSpan.FromDays(1), 10, default));
         Assert.Equal(1, await store.PurgeAsync(owner, TimeSpan.Zero, 1, default));
         Assert.Equal(1, await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));
+        Assert.False(await lookup.IsCommittedAsync(owner, id, default));
+        Assert.True(await lookup.IsCommittedAsync(other, id, default));
         Assert.Equal(1, await store.PurgeAsync(other, TimeSpan.Zero, 10, default));
         await using var redelivery = await store.BeginAsync(owner, id, default);
         Assert.NotNull(redelivery);

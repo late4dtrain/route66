@@ -5,6 +5,7 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Inbox.MongoDb;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -230,10 +231,13 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
         await firstStore.InitializeAsync(token);
+        var lookup = Assert.IsAssignableFrom<ICommittedReceiptLookup>(secondStore);
+        Assert.False(await lookup.IsCommittedAsync(owner, "same", token));
         Task<IInboxTransaction?> competing;
         await using (var first = await firstStore.BeginAsync(owner, "same", token))
         {
             Assert.NotNull(first);
+            Assert.False(await lookup.IsCommittedAsync(owner, "same", token));
             competing = secondStore.BeginAsync(owner, "same", token);
             // Perform a round trip with the first transaction still open.
             Assert.Equal(0, await secondStore.PurgeAsync(owner, TimeSpan.Zero, 10, token));
@@ -255,6 +259,9 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
             await next.CommitAsync(token);
         }
 
+        Assert.True(await lookup.IsCommittedAsync(owner, "same", token));
+        Assert.False(await lookup.IsCommittedAsync("other", "same", token));
+        Assert.False(await lookup.IsCommittedAsync(owner, "other", token));
         Assert.Equal(1, await orders.ReceiptCountAsync());
     });
 

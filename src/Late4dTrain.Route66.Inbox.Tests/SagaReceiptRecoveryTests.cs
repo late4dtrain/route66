@@ -14,6 +14,63 @@ public class SagaReceiptRecoveryTests
     private readonly Recorder _recorder = new();
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyRecoveryChecksOneBoundedPageAndLeavesOverflowPending(bool filterBySagaName)
+    {
+        CustomStore store = filterBySagaName ? new NameFilteredStore() : new CustomStore();
+        await using var provider = Build(false, store: store);
+        await QueueBehindOlderMessagesAsync(provider, store);
+        var reads = store.Reads;
+        var attempts = _recorder.Deliveries.ToArray();
+
+        await PublishAsync(provider, "open", new Opened("order"));
+
+        Assert.Equal(100, Assert.Single(store.RequestedLimits));
+        Assert.Equal(filterBySagaName, store.UsedNameFilter);
+        Assert.Equal(100, store.Reads - reads);
+        Assert.Equal(attempts, _recorder.Deliveries);
+        Assert.NotNull((await store.FindAsync("A", "order", default))!.UnsentMessages);
+    }
+
+    [Fact]
+    public async Task AStoreDecoratorCanForwardTheReceiptLookupBeyondTheFallbackPage()
+    {
+        var store = new TargetedStore();
+        await using var provider = Build(false, store: store);
+        await QueueBehindOlderMessagesAsync(provider, store);
+        var saved = await store.FindAsync("A", "order", default);
+        var receipt = JsonNode.Parse(saved!.UnsentMessages!)![0]!["InputReceipt"]!.GetValue<string>();
+        var original = _recorder.Deliveries.Last();
+        var reads = store.Reads;
+
+        await PublishAsync(provider, "open", new Opened("order"));
+
+        Assert.Empty(store.RequestedLimits);
+        Assert.Equal(("A", receipt), Assert.Single(store.Queries));
+        Assert.Equal(1, store.Reads - reads);
+        Assert.Equal(new[] { original, original }, _recorder.Deliveries.Skip(1));
+        Assert.Null((await store.FindAsync("A", "order", default))!.UnsentMessages);
+        Assert.NotNull((await store.FindAsync("A", "older", default))!.UnsentMessages);
+    }
+
+    private async Task QueueBehindOlderMessagesAsync(IServiceProvider provider, CustomStore store)
+    {
+        _recorder.FailSends = true;
+        await PublishAsync(provider, "older", new Opened("older"));
+        var older = await store.FindAsync("A", "older", default);
+        Assert.NotNull(older);
+        // Fill the first page with an unrelated pending batch before saving the target.
+        for (var i = 1; i < 100; i++)
+        {
+            await store.InsertAsync("A", $"older-{i}", older, default);
+        }
+
+        await PublishAsync(provider, "open", new Opened("order"));
+        _recorder.FailSends = false;
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -212,20 +269,59 @@ public class SagaReceiptRecoveryTests
     public sealed class State { }
 
     // Third-party stores need only the original public contract.
-    private sealed class CustomStore : ISagaStateStore
+    private class CustomStore : ISagaStateStore
     {
-        private readonly InMemorySagaStateStore _inner = new();
+        protected InMemorySagaStateStore Inner { get; } = new();
+        public List<int> RequestedLimits { get; } = new();
+        public bool UsedNameFilter { get; protected set; }
+        public int Reads { get; private set; }
 
-        public Task<StoredSagaState?> FindAsync(string name, string key, CancellationToken token) =>
-            _inner.FindAsync(name, key, token);
+        public Task<StoredSagaState?> FindAsync(string name, string key, CancellationToken token)
+        {
+            Reads++;
+            return Inner.FindAsync(name, key, token);
+        }
+
         public Task<string> InsertAsync(string name, string key, SagaRecord record, CancellationToken token) =>
-            _inner.InsertAsync(name, key, record, token);
+            Inner.InsertAsync(name, key, record, token);
         public Task<string> UpdateAsync(string name, string key, SagaRecord record, string version, CancellationToken token) =>
-            _inner.UpdateAsync(name, key, record, version, token);
+            Inner.UpdateAsync(name, key, record, version, token);
         public Task DeleteAsync(string name, string key, string version, CancellationToken token) =>
-            _inner.DeleteAsync(name, key, version, token);
-        public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset before, int count, CancellationToken token) =>
-            _inner.FindWithUnsentMessagesAsync(before, count, token);
+            Inner.DeleteAsync(name, key, version, token);
+
+        public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset before, int count, CancellationToken token)
+        {
+            RecordLimit(count);
+            return Inner.FindWithUnsentMessagesAsync(before, count, token);
+        }
+
+        protected void RecordLimit(int count)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(count, 100);
+            RequestedLimits.Add(count);
+        }
+    }
+
+    private class NameFilteredStore : CustomStore, ISagaOutboxQuery
+    {
+        public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(
+            IReadOnlyCollection<string> names, DateTimeOffset before, int count, CancellationToken token)
+        {
+            RecordLimit(count);
+            UsedNameFilter = true;
+            return ((ISagaOutboxQuery)Inner).FindWithUnsentMessagesAsync(names, before, count, token);
+        }
+    }
+
+    private sealed class TargetedStore : NameFilteredStore, ISagaPendingDeliveryQuery
+    {
+        public List<(string Name, string Receipt)> Queries { get; } = new();
+
+        public Task<IReadOnlyList<string>> FindPendingKeysAsync(string sagaName, string receiptId, CancellationToken token)
+        {
+            Queries.Add((sagaName, receiptId));
+            return ((ISagaPendingDeliveryQuery)Inner).FindPendingKeysAsync(sagaName, receiptId, token);
+        }
     }
 
     private sealed class ValidateAndNormalize(Recorder recorder, IEventHandler<Opened> inner) : IEventHandler<Opened>
