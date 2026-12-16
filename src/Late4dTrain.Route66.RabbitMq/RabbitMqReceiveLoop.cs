@@ -24,6 +24,7 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     private readonly Route66Metrics _metrics;
     private readonly RabbitMqConnection _answerConnection;
     private readonly ConcurrentDictionary<Task, byte> _messagesBeingHandled = new();
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private IChannel? _channel;
     private string? _consumerTag;
 
@@ -37,6 +38,11 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         Route66Metrics? metrics = null,
         RabbitMqConnection? answerConnection = null)
     {
+        if (maxConcurrentMessages == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxConcurrentMessages), maxConcurrentMessages, "At least one consumer worker is required.");
+        }
+
         _connection = connection;
         _queueName = queueName;
         _maxConcurrentMessages = maxConcurrentMessages;
@@ -48,38 +54,79 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        var channel = await _connection.CreateChannelAsync(
-            new CreateChannelOptions(false, false, consumerDispatchConcurrency: _maxConcurrentMessages),
-            cancellationToken);
-        await channel.BasicQosAsync(0, _maxConcurrentMessages, false, cancellationToken);
+        await _lifecycle.WaitAsync(cancellationToken);
+        try
+        {
+            if (_channel is not null)
+            {
+                return;
+            }
 
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += (_, delivery) => Track(HandleAsync(channel, delivery));
+            var channel = await _connection.CreateChannelAsync(
+                new CreateChannelOptions(false, false, consumerDispatchConcurrency: _maxConcurrentMessages),
+                cancellationToken);
+            try
+            {
+                await channel.BasicQosAsync(0, _maxConcurrentMessages, false, cancellationToken);
+                var consumer = new AsyncEventingBasicConsumer(channel);
+                consumer.ReceivedAsync += (_, delivery) => Track(HandleAsync(channel, delivery));
 
-        _channel = channel;
-        _consumerTag = await channel.BasicConsumeAsync(_queueName, autoAck: false, consumer, cancellationToken);
-        RabbitMqLog.ReceivingStarted(_logger, _queueName);
+                _consumerTag = await channel.BasicConsumeAsync(_queueName, autoAck: false, consumer, cancellationToken);
+                _channel = channel;
+            }
+            catch
+            {
+                await channel.DisposeAsync();
+                throw;
+            }
+
+            RabbitMqLog.ReceivingStarted(_logger, _queueName);
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
     }
 
     // Stops new deliveries, waits for the messages being handled to finish, then closes the channel.
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        var channel = _channel;
-        if (channel is null)
+        // Even a cancelled stop must release the channel owned by this loop.
+        await _lifecycle.WaitAsync();
+        try
         {
-            return;
-        }
+            var channel = _channel;
+            if (channel is null)
+            {
+                return;
+            }
 
-        _channel = null;
-        if (_consumerTag is not null && channel.IsOpen)
+            try
+            {
+                if (_consumerTag is not null && channel.IsOpen)
+                {
+                    await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
+                }
+
+                await Task.WhenAll(_messagesBeingHandled.Keys);
+                if (channel.IsOpen)
+                {
+                    await channel.CloseAsync(cancellationToken);
+                }
+            }
+            finally
+            {
+                await channel.DisposeAsync();
+                _channel = null;
+                _consumerTag = null;
+            }
+
+            RabbitMqLog.ReceivingStopped(_logger, _queueName);
+        }
+        finally
         {
-            await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
+            _lifecycle.Release();
         }
-
-        await Task.WhenAll(_messagesBeingHandled.Keys);
-        await channel.CloseAsync(cancellationToken);
-        await channel.DisposeAsync();
-        RabbitMqLog.ReceivingStopped(_logger, _queueName);
     }
 
     public async ValueTask DisposeAsync()
@@ -108,7 +155,15 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
 
             if (result.Answer is not null)
             {
-                await SendAnswerAsync(delivery.BasicProperties, result, delivery.CancellationToken);
+                try
+                {
+                    await SendAnswerAsync(delivery.BasicProperties, result, delivery.CancellationToken);
+                }
+                catch (Exception exception) when (!result.IsHandled)
+                {
+                    // A failed reply must not turn a permanent rejection into a retry.
+                    RabbitMqLog.RejectionReplyFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
+                }
             }
         }
         catch (Exception exception)

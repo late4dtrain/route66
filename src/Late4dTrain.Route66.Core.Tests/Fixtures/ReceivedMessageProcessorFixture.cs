@@ -35,6 +35,21 @@ public class ReceivedMessageProcessorFixture
         SetUpProcessor(new InvalidSerializer(returnsNull));
     }
 
+    public void GivenASerializerUnableToWriteARejection()
+    {
+        SetUpProcessor(new UnwritableReplySerializer());
+    }
+
+    public void WhenProcessingAPermanentlyRejectedQuery()
+    {
+        _result = Process(CloudEvent("com.late4dtrain.order.get.v1", "application/json", "{}"));
+    }
+
+    public void ThenNoReplyShouldBeAttached()
+    {
+        _result!.Answer.Should().BeNull();
+    }
+
     private void SetUpProcessor(IMessageSerializer serializer)
     {
         var services = new ServiceCollection();
@@ -230,8 +245,24 @@ public class ReceivedMessageProcessorFixture
     {
         public Task<Guid> HandleAsync(IQueryContext<GetOrder> context, CancellationToken cancellationToken = default)
         {
+            if (context.Query.OrderId == Guid.Empty)
+            {
+                throw new DeadLetterMessageException("Missing order ID.");
+            }
+
             return Task.FromResult(context.Query is GetOnlineOrder online ? online.OrderId : Guid.Empty);
         }
+    }
+
+    private sealed class UnwritableReplySerializer : IMessageSerializer
+    {
+        public string ContentType => "application/json";
+
+        public Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken)
+            => throw new JsonException("Cannot serialize the reply.");
+
+        public Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken)
+            => new SystemTextJsonMessageSerializer().DeserializeAsync(data, messageType, cancellationToken);
     }
 
     private sealed class InvalidSerializer(bool returnsNull) : IMessageSerializer

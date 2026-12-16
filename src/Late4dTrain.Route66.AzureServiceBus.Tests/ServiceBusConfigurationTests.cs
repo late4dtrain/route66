@@ -7,6 +7,36 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 public class ServiceBusConfigurationTests
 {
     [Theory]
+    [InlineData("kitchen", "orders", "chef")]
+    [InlineData("kitchen", "orders", null)]
+    [InlineData("kitchen", null, "chef")]
+    [InlineData("kitchen", null, "")]
+    [InlineData("", "orders", "chef")]
+    [InlineData(" ", null, null)]
+    [InlineData(null, "orders", null)]
+    [InlineData(null, null, "chef")]
+    [InlineData(null, "orders", " ")]
+    [InlineData(null, null, null)]
+    public void Receive_AmbiguousOrIncompleteSource_FailsNamingTheRoute(string? queue, string? topic, string? subscription)
+    {
+        var fixture = new ServiceBusConfigurationFixture();
+        this.Given(_ => fixture.GivenReceiveRoute("com.late4dtrain.dinner_is_ready", queue, topic, subscription))
+            .When(_ => fixture.WhenAddingRoute66FromConfiguration())
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:AzureServiceBus:Receive:0*Queue*Topic*Subscription*"))
+            .BDDfy();
+    }
+
+    [Fact]
+    public void Receive_QueryFromAQueueWithASubscription_FailsNamingTheRoute()
+    {
+        var fixture = new ServiceBusConfigurationFixture();
+        this.Given(_ => fixture.GivenReceiveRoute("com.late4dtrain.queries.menu.get.v1", "bar", null, "chef"))
+            .When(_ => fixture.WhenAddingRoute66FromConfiguration())
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:AzureServiceBus:Receive:0*Queue*Subscription*"))
+            .BDDfy();
+    }
+
+    [Theory]
     [AutoData]
     public void UseAzureServiceBus_FromAppSettings_AddsTheConfiguredRoutesToThoseInCode(ServiceBusConfigurationFixture fixture)
     {

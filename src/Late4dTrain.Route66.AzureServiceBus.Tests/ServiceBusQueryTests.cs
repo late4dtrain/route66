@@ -1,4 +1,5 @@
 using AutoFixture.Xunit2;
+using Azure.Core.Amqp;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 using TestStack.BDDfy;
 
@@ -6,6 +7,42 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 
 public class ServiceBusQueryTests
 {
+    [Theory]
+    [InlineAutoData(AmqpMessageBodyType.Value)]
+    [InlineAutoData(AmqpMessageBodyType.Sequence)]
+    public void AnswerReceiver_UnsupportedAmqpBody_IgnoresItAndWarns(AmqpMessageBodyType type, ServiceBusQueryFixture fixture)
+    {
+        fixture.GivenAFrontOfHouseThatQueriesTheKitchen();
+        fixture.WhenItAsksForADinner();
+        fixture.WhenAnUnsupportedBodyArrivesAsAnAnswer(type);
+        fixture.ThenItShouldBeIgnoredWithAWarning();
+        fixture.WhenTheKitchensAnswerArrives();
+        fixture.ThenItShouldGetTheDinner();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ReceivedQuery_WhenPublishingTheRejectionFails_StillDeadLettersOnce(ServiceBusQueryFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueue())
+            .And(_ => fixture.GivenTheReplyCannotBeSent())
+            .When(_ => fixture.WhenAPermanentlyRejectedQueryArrives())
+            .Then(_ => fixture.ThenTheQueryShouldBe("dead-lettered"))
+            .And(_ => fixture.ThenTheRejectionShouldBePreservedAndTheFailedReplyLogged())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ReceivedQuery_WhenPublishingANormalAnswerFails_AbandonsForRetry(ServiceBusQueryFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueue())
+            .And(_ => fixture.GivenTheReplyCannotBeSent())
+            .When(_ => fixture.WhenGetDinnerArrivesWithAnAnswerAddress())
+            .Then(_ => fixture.ThenTheQueryShouldBe("abandoned"))
+            .BDDfy();
+    }
+
     [Theory]
     [AutoData]
     public void QueryAsync_SendsTheQueryWithItsAnswerAddress_AndReturnsTheAnswerThatComesBackToItsSession(ServiceBusQueryFixture fixture)
@@ -181,7 +218,7 @@ public class ServiceBusQueryTests
                   "Receive": [ { "MessageType": "com.late4dtrain.queries.menu.get.v1", "Topic": "bar-events", "Subscription": "bar" } ] } } }
                 """))
             .When(_ => fixture.WhenAddingRoute66FromConfiguration())
-            .Then(_ => fixture.ThenItShouldFailWith("Route66:AzureServiceBus:Receive:0 receives *GetMenu, a query, which comes from a queue: give it a Queue, and no Topic."))
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:AzureServiceBus:Receive:0 receives *GetMenu, a query. Specify a Queue and omit Topic and Subscription."))
             .BDDfy();
     }
 }

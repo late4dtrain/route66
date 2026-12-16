@@ -14,11 +14,16 @@ public class RabbitMqConnection : IAsyncDisposable, IDisposable
         publisherConfirmationsEnabled: true,
         publisherConfirmationTrackingEnabled: true);
 
-    private readonly ConnectionFactory _connectionFactory;
+    private readonly IConnectionFactory _connectionFactory;
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private IConnection? _connection;
 
     public RabbitMqConnection(ConnectionFactory connectionFactory)
+        : this((IConnectionFactory)connectionFactory)
+    {
+    }
+
+    internal RabbitMqConnection(IConnectionFactory connectionFactory)
     {
         _connectionFactory = connectionFactory;
     }

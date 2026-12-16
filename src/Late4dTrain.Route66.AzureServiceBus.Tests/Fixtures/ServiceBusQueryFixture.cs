@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Azure.Core.Amqp;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using FluentAssertions;
@@ -68,6 +69,11 @@ public class ServiceBusQueryFixture
     public void GivenTheNamespaceCantBeReached()
     {
         _querySender.FailWith = new ServiceBusException("The namespace can't be reached.", ServiceBusFailureReason.ServiceCommunicationProblem);
+    }
+
+    public void GivenTheReplyCannotBeSent()
+    {
+        AnswerSender(AnswerQueue).FailWith = new ServiceBusException("Reply failed.", ServiceBusFailureReason.ServiceCommunicationProblem);
     }
 
     public void GivenAKitchenThatAnswersGetDinnerFromAQueue()
@@ -138,6 +144,12 @@ public class ServiceBusQueryFixture
         DeliverAnswer(_kitchen.CreateFailedAnswerAsync(SentQuery(), "System.InvalidOperationException", "The kitchen is closed.", _serializer).GetAwaiter().GetResult());
     }
 
+    public void WhenAnUnsupportedBodyArrivesAsAnAnswer(AmqpMessageBodyType type)
+    {
+        _answers!.HandleAsync(new ProcessSessionMessageEventArgs(UnsupportedAmqpMessage.Create(type), new UnusedSessionReceiver(), CancellationToken.None))
+            .GetAwaiter().GetResult();
+    }
+
     public void WhenAMessageWithoutCloudEventsPropertiesArrivesAsAnAnswer()
     {
         var plain = ServiceBusModelFactory.ServiceBusReceivedMessage(body: BinaryData.FromString("{}"), messageId: "plain-message", sessionId: SessionId);
@@ -152,6 +164,11 @@ public class ServiceBusQueryFixture
     public void WhenGetDinnerArrivesWhileTheKitchenIsClosed()
     {
         DeliverQuery(new GetDinner(DinnerId, KitchenClosed: true), withAnswerAddress: true);
+    }
+
+    public void WhenAPermanentlyRejectedQueryArrives()
+    {
+        DeliverQuery(new GetDinner(DinnerId, KitchenClosed: false, Reject: true), withAnswerAddress: true);
     }
 
     public void WhenGetDinnerArrivesWithoutAnAnswerAddress()
@@ -282,6 +299,14 @@ public class ServiceBusQueryFixture
         _receiver.Settlements.Should().Equal(settlement);
     }
 
+    public void ThenTheRejectionShouldBePreservedAndTheFailedReplyLogged()
+    {
+        _receiver.DeadLetterDescription.Should().Be("This dinner is unavailable.");
+        var failure = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 3018).Subject;
+        failure.Exception.Should().BeSameAs(AnswerSender(AnswerQueue).FailWith);
+        failure.GetStructuredStateValue("MessageId").Should().Be(_deliveredQuery!.Id);
+    }
+
     public void ThenNoAnswerShouldBeSentAndTheMissingAddressLogged()
     {
         _answerSenders.Should().BeEmpty();
@@ -387,7 +412,7 @@ public class ServiceBusQueryFixture
     }
 
     [MessageType(GetDinnerType)]
-    public sealed record GetDinner(Guid DinnerId, bool KitchenClosed) : IQuery<DinnerView?>;
+    public sealed record GetDinner(Guid DinnerId, bool KitchenClosed, bool Reject = false) : IQuery<DinnerView?>;
 
     [MessageType("com.late4dtrain.queries.menu.get.v1")]
     public sealed record GetMenu : IQuery<IReadOnlyList<string>>;
@@ -398,6 +423,11 @@ public class ServiceBusQueryFixture
     {
         public Task<DinnerView?> HandleAsync(IQueryContext<GetDinner> context, CancellationToken cancellationToken = default)
         {
+            if (context.Query.Reject)
+            {
+                throw new DeadLetterMessageException("This dinner is unavailable.");
+            }
+
             if (context.Query.KitchenClosed)
             {
                 throw new InvalidOperationException("The kitchen is closed.");

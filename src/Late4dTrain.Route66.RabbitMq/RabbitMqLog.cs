@@ -58,6 +58,10 @@ internal static partial class RabbitMqLog
         Message = "Ignoring message {MessageId} that arrived as an answer: {Reason}")]
     public static partial void UnreadableAnswer(ILogger logger, string? messageId, string? reason);
 
+    [LoggerMessage(EventId = 4016, EventName = "RejectionReplyFailed", Level = LogLevel.Warning,
+        Message = "Could not send the failure reply for rejected message {MessageId} from {QueueName}. The rejection still stands.")]
+    public static partial void RejectionReplyFailed(ILogger logger, Exception exception, string? messageId, string queueName);
+
     [LoggerMessage(EventId = 4020, EventName = "QueueCreated", Level = LogLevel.Information,
         Message = "Created queue {QueueName}, dead-lettering to {DeadLetterQueueName}.")]
     public static partial void QueueCreated(ILogger logger, string queueName, string deadLetterQueueName);

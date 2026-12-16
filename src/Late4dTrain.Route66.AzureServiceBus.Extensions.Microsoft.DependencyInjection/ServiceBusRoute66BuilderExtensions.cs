@@ -135,17 +135,24 @@ public static class ServiceBusRoute66BuilderExtensions
                 throw new InvalidOperationException($"{route.PathOf("MessageType")} names {messageType.FullName}, which isn't a command, an event or a query, so it can't be received.");
             }
 
-            if (route["Queue"] is { Length: > 0 } queueName && route["Topic"] is null)
+            var queue = route["Queue"];
+            var topic = route["Topic"];
+            var subscription = route["Subscription"];
+            if (!string.IsNullOrWhiteSpace(queue) && topic is null && subscription is null)
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queueName, null));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null));
             }
             else if (QueryTypes.TryGetResultType(messageType, out _))
             {
-                throw new InvalidOperationException($"{route.Path} receives {messageType.FullName}, a query, which comes from a queue: give it a Queue, and no Topic.");
+                throw new InvalidOperationException($"{route.Path} receives {messageType.FullName}, a query. Specify a Queue and omit Topic and Subscription.");
+            }
+            else if (queue is null && !string.IsNullOrWhiteSpace(topic) && !string.IsNullOrWhiteSpace(subscription))
+            {
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription));
             }
             else
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, route.GetRequiredSetting("Topic"), route.GetRequiredSetting("Subscription")));
+                throw new InvalidOperationException($"{route.Path} requires either a Queue alone or both a Topic and a Subscription.");
             }
         }
     }

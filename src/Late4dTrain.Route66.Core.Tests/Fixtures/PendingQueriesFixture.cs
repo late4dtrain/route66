@@ -29,6 +29,7 @@ public class PendingQueriesFixture
         "conversation-from-request", null, Encoding.UTF8.GetBytes($$"""{"DinnerId":"{{DinnerId}}"}"""));
 
     private PendingQueries.ExpectedAnswer? _expected;
+    private PendingQueries.ExpectedAnswer? _replacement;
     private Task<DinnerView?>? _reading;
     private bool _answered;
 
@@ -48,6 +49,11 @@ public class PendingQueriesFixture
     public void GivenItsAnswerHasAlreadyArrived()
     {
         _pending.TryAnswer(Answer(new DinnerView(DinnerId, "Risotto")));
+    }
+
+    public void GivenAnotherQueryReusesTheId()
+    {
+        _replacement = _pending.Expect(_query, typeof(GetDinner), "rabbitmq", "kitchen-queries");
     }
 
     public void GivenAQueryThatHasStoppedWaiting()
@@ -70,6 +76,20 @@ public class PendingQueriesFixture
     public void WhenReadingTheAnswer()
     {
         _reading = _expected!.ReadAsync<DinnerView?>(LongEnough, _serializer);
+    }
+
+    public void WhenDisposingTheFirstWaiter()
+    {
+        _expected!.Dispose();
+    }
+
+    public void WhenTheCallerCancelsAfterDisposalAndIdReuse()
+    {
+        using var cancellation = new CancellationTokenSource();
+        _reading = _expected!.ReadAsync<DinnerView?>(LongEnough, _serializer, cancellation.Token);
+        _expected.Dispose();
+        GivenAnotherQueryReusesTheId();
+        cancellation.Cancel();
     }
 
     public void WhenAnAnswerWithNoDataArrives()
@@ -107,6 +127,16 @@ public class PendingQueriesFixture
     public void ThenTheResultShouldBeTheDinner()
     {
         _reading!.GetAwaiter().GetResult().Should().Be(new DinnerView(DinnerId, "Risotto"));
+    }
+
+    public void ThenTheSecondQueryShouldReceiveItsOwnAnswer()
+    {
+        using var replacement = _replacement!;
+        _pending.Count.Should().Be(1);
+        var secondDinner = new DinnerView(DinnerId, "Ravioli");
+        _pending.TryAnswer(Answer(secondDinner)).Should().BeTrue();
+        replacement.ReadAsync<DinnerView?>(LongEnough, _serializer).GetAwaiter().GetResult().Should().Be(secondDinner);
+        _pending.Count.Should().Be(0);
     }
 
     public void ThenTheResultShouldBeNull()

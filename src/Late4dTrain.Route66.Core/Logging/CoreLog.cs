@@ -36,4 +36,8 @@ internal static partial class CoreLog
     [LoggerMessage(EventId = 1008, EventName = "AnswerNotExpected", Level = LogLevel.Debug,
         Message = "Ignoring {AnswerType} {MessageId}: no query is waiting for an answer to {QueryMessageId}; it may have timed out.")]
     public static partial void AnswerNotExpected(ILogger logger, string answerType, string messageId, string? queryMessageId);
+
+    [LoggerMessage(EventId = 1009, EventName = "RejectionReplyCreationFailed", Level = LogLevel.Warning,
+        Message = "Could not create a failure reply for rejected message {MessageId}. The rejection still stands.")]
+    public static partial void RejectionReplyCreationFailed(ILogger logger, Exception exception, string messageId);
 }

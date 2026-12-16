@@ -182,7 +182,7 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 | `….EnsureCreated()` | On the `SagaStoreBuilder` every store method returns: creates the store's tables or collections at startup. See [Creating the schema](#creating-the-schema). |
 | `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
 | `UseStore<TStore>()`, `UseStore(serviceProvider => store)` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
-| `UnsentMessageResendInterval` | How often the resender looks for messages sagas stored but couldn't send, and how long such messages wait before it sends them. Default: 30 seconds. See [Consistency](#consistency). |
+| `UnsentMessageResendInterval` | The wait between sweeps and the minimum age of pending messages. Defaults to 30 seconds. Registration accepts 1 to 4,294,967,294 milliseconds (about 49.7 days). See [Consistency](#consistency). |
 | `HandledMessageIdsToKeep` | Number of recent delivery keys retained per saga. Defaults to 100. See [duplicate delivery](#duplicate-delivery). |
 | `Add<TSaga, TState>()` | Registers a saga and returns its `SagaRegistration` |
 

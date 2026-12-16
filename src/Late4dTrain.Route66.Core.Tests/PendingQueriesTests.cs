@@ -31,6 +31,42 @@ public class PendingQueriesTests
 
     [Theory]
     [AutoData]
+    public void Dispose_AfterAnAnswerFreedTheId_DoesNotRemoveTheNextWaiter(PendingQueriesFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAQueryWaitingForItsAnswer())
+            .And(_ => fixture.GivenItsAnswerHasAlreadyArrived())
+            .And(_ => fixture.GivenAnotherQueryReusesTheId())
+            .When(_ => fixture.WhenDisposingTheFirstWaiter())
+            .Then(_ => fixture.ThenTheSecondQueryShouldReceiveItsOwnAnswer())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ReadAsync_AfterAnAnswerFreedTheId_DoesNotRemoveTheNextWaiter(PendingQueriesFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAQueryWaitingForItsAnswer())
+            .And(_ => fixture.GivenItsAnswerHasAlreadyArrived())
+            .And(_ => fixture.GivenAnotherQueryReusesTheId())
+            .When(_ => fixture.WhenReadingTheAnswer())
+            .Then(_ => fixture.ThenTheResultShouldBeTheDinner())
+            .And(_ => fixture.ThenTheSecondQueryShouldReceiveItsOwnAnswer())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ReadAsync_CancelledAfterDisposalAndIdReuse_DoesNotRemoveTheNextWaiter(PendingQueriesFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAQueryWaitingForItsAnswer())
+            .When(_ => fixture.WhenTheCallerCancelsAfterDisposalAndIdReuse())
+            .Then(_ => fixture.ThenReadingShouldThrowOperationCanceledException())
+            .And(_ => fixture.ThenTheSecondQueryShouldReceiveItsOwnAnswer())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void Answer_WithNoData_IsReadAsNull(PendingQueriesFixture fixture)
     {
         this.Given(_ => fixture.GivenAQueryWaitingForItsAnswer())

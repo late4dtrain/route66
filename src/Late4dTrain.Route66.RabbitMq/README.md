@@ -55,7 +55,7 @@ Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues,
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().WithHandler<THandler>().From(queue)` | | Registers the specified handler as transient; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
-| `MaxConcurrentMessages` | `1` | How many received messages each queue handles at once, and how many unacknowledged messages it prefetches. A `ushort`, so at most 65,535. |
+| `MaxConcurrentMessages` | `1` | Consumer workers and prefetch per queue, per instance. Use a value from 1 to 65,535. Registration rejects zero. |
 | `UseRabbitMq(…).EnsureCreated()` | Off | Declares the queues, exchanges and bindings this call's routes use at startup, if they don't exist; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings) |
 
 Use an [AMQP URI](https://www.rabbitmq.com/docs/uri-spec) with `amqp` or `amqps` (TLS). URL-encode special characters in the user name, password and virtual host. `%2F` identifies the default virtual host `/`.
@@ -179,8 +179,10 @@ A command or query needs exactly one handler by the end of `AddRoute66`. Events 
 | Remembered command or event | Acknowledges the delivery without rerunning handlers when the [Route66 cache](../../README.md#messages-delivered-more-than-once) recognises the producer's CloudEvents `source` and `id` together. Queries always run. |
 | Command or event handler throws | Calls `BasicRejectAsync` with `requeue: true`. On RabbitMQ 4.3 and later, each such rejection counts towards a quorum queue's delivery limit. |
 | Query handler throws | Sends a failure answer and acknowledges the request. If publishing an answer fails, Route66 requeues the request and the handler can run again. |
-| Handler throws `DeadLetterMessageException` | Rejects the delivery without requeue. A query gets a failure answer first. |
-| Invalid envelope, unknown type, incompatible media type or unreadable body | Rejects the delivery without requeue. A readable query envelope or unknown type with `reply_to` gets a failure answer. An unreadable envelope cannot be answered. |
+| Handler throws `DeadLetterMessageException` | Attempts a failure reply for a query, then rejects the delivery without requeue. |
+| Invalid envelope, unknown type, incompatible media type or unreadable body | Rejects the delivery without requeue. For a readable query envelope or unknown type with `reply_to`, Route66 attempts a failure reply. |
+
+When a message is permanently rejected, Route66 logs any failure to create or send its reply and still rejects the delivery without requeue. The caller may time out.
 
 Deliveries rejected without requeue and messages that reach the quorum queue's delivery limit go to the queue's dead-letter exchange if configured. Otherwise RabbitMQ drops them.
 
@@ -345,7 +347,8 @@ The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to
 - **Recovery:** RabbitMQ.Client's defaults apply, including automatic connection recovery.
 - **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open. Queries are the exception: they share the connection's query channel, where their answers come back.
 - **Disposal** — The container owns connections, query channels and receive loops. Use `await using` for a manually built provider with receive routes because `RabbitMqReceiveLoop` implements `IAsyncDisposable`.
-- **Shutdown** — The consumer stops accepting deliveries, waits for tracked handlers, then closes its channel. The wait for those handlers has no timeout of its own.
+- **Startup failures** — If setting prefetch or starting a consumer fails or is cancelled, Route66 disposes that channel. A later start or query opens a new channel.
+- **Shutdown** — The consumer stops accepting deliveries, waits for tracked handlers, then closes its channel. The wait for those handlers has no timeout of its own. A failure or cancellation during consumer cancellation or channel close still triggers disposal.
 - **Tracing:** RabbitMQ.Client adds W3C trace context headers when tracing is enabled.
 
 ## Not supported yet
@@ -362,6 +365,7 @@ The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to
 |---|---|---|
 | Sending or publishing a type with no route | At dispatch | `InvalidOperationException`: `No route found for command type <FullName>` |
 | Duplicate outgoing routes for one kind and type | During `AddRoute66` | `InvalidOperationException` with `Multiple routes registered for … Exactly one route is required.` |
+| Zero `MaxConcurrentMessages` | During `AddRoute66` or manual receive loop construction | Registration throws `InvalidOperationException`. The `RabbitMqReceiveLoop` constructor throws `ArgumentOutOfRangeException`. |
 | A second receiver for the same queue on the same broker and virtual host | During `AddRoute66` | `InvalidOperationException` naming the queue. Move all its message types into one `UseRabbitMq` call. |
 | Two brokered message types with the same type name | When resolving the router or receive loops | `InvalidOperationException` naming both types. Give one its own name with `[MessageType]`. |
 | The connection string isn't an `amqp` or `amqps` URI | When resolving the router, receive loops or provisioning | `UriFormatException` or `ArgumentException` |

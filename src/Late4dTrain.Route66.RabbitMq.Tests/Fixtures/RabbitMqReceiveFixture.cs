@@ -4,11 +4,13 @@ using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Testing;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
@@ -103,6 +105,35 @@ public class RabbitMqReceiveFixture
         _channel!.Rejections.Should().ContainSingle().Which.Should().Be((42UL, requeue));
     }
 
+    public async Task DeliverQueryWithBrokenReplyConnectionAsync(bool permanent)
+    {
+        var handler = new DinnerQueryHandler();
+        _services.AddSingleton<IQueryHandler<GetDinner, string>>(handler);
+        _services.AddRoute66(_ => { });
+        await using var provider = _services.BuildServiceProvider();
+        var serializer = new SystemTextJsonMessageSerializer();
+        var query = await new MessageEnvelopeFactory(new Uri("https://late4dtrain.com/route66-tests"))
+            .CreateAsync(new GetDinner(permanent), serializer);
+        var properties = RabbitMqMessageFactory.CreateQueryProperties(query, TimeSpan.FromSeconds(10));
+        properties.ReplyTo = "amq.rabbitmq.reply-to.test";
+        var delivery = new BasicDeliverEventArgs("consumer", 42, false, string.Empty, "queries", properties, query.Data, CancellationToken.None);
+        var channel = DispatchProxy.Create<IChannel, RejectionChannel>();
+        var factory = DispatchProxy.Create<IConnectionFactory, UnavailableBroker>();
+        await using var connection = new RabbitMqConnection(factory);
+        var logger = new FakeLogger();
+        var processor = new ReceivedMessageProcessor(new Dictionary<string, Type> { [query.Type] = typeof(GetDinner) },
+            serializer, provider.GetRequiredService<HandlerRunner>());
+        await using var loop = new RabbitMqReceiveLoop(connection, "queries", 1, processor, logger);
+
+        await loop.HandleAsync(channel, delivery);
+
+        handler.Calls.Should().Be(1);
+        ((RejectionChannel)channel).Rejections.Should().ContainSingle().Which.Should().Be((42UL, !permanent));
+        var logged = logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == (permanent ? 4016 : 4012)).Subject;
+        logged.Exception.Should().BeSameAs(((UnavailableBroker)factory).Failure);
+        logged.GetStructuredStateValue("MessageId").Should().Be(query.Id);
+    }
+
     public void ThenTheEnvelopeShouldMatchTheOneThatWasSent()
     {
         _read.Should().NotBeNull();
@@ -138,6 +169,36 @@ public class RabbitMqReceiveFixture
     public sealed record MakeDinner(Guid DinnerId) : ICommand;
 
     public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
+
+    public sealed record GetDinner(bool Reject) : IQuery<string>;
+
+    private sealed class DinnerQueryHandler : IQueryHandler<GetDinner, string>
+    {
+        public int Calls { get; private set; }
+
+        public Task<string> HandleAsync(IQueryContext<GetDinner> context, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return context.Query.Reject
+                ? throw new DeadLetterMessageException("This dinner is unavailable.")
+                : Task.FromResult("Risotto");
+        }
+    }
+
+    public class UnavailableBroker : DispatchProxy
+    {
+        public Exception Failure { get; } = new IOException("Reply connection failed.");
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IConnectionFactory.CreateConnectionAsync))
+            {
+                return Task.FromException<IConnection>(Failure);
+            }
+
+            throw new InvalidOperationException($"Unexpected factory call: {targetMethod?.Name}");
+        }
+    }
 
     private sealed class FailingHandler(bool permanent) : ICommandHandler<MakeDinner>
     {

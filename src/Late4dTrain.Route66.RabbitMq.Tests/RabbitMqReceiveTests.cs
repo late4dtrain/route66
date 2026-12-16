@@ -7,6 +7,15 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqReceiveTests
 {
     [Theory]
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
+    public async Task Receive_WhenPublishingTheReplyFails_RequeuesOnlyIfTheQueryWasNotRejected(
+        bool permanent, RabbitMqReceiveFixture fixture)
+    {
+        await fixture.DeliverQueryWithBrokenReplyConnectionAsync(permanent);
+    }
+
+    [Theory]
     [AutoData]
     public void TryRead_WhatTheSendingSideWrote_GetsTheSameCloudEventBack(RabbitMqReceiveFixture fixture)
     {

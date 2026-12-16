@@ -99,16 +99,23 @@ public class RabbitMqQueryChannel : IAsyncDisposable
         }
 
         var channel = await _connection.CreateChannelAsync(ChannelOptions, cancellationToken);
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += (_, delivery) =>
+        try
         {
-            HandleAnswer(delivery.BasicProperties, delivery.Body);
-            return Task.CompletedTask;
-        };
+            var consumer = new AsyncEventingBasicConsumer(channel);
+            consumer.ReceivedAsync += (_, delivery) =>
+            {
+                HandleAnswer(delivery.BasicProperties, delivery.Body);
+                return Task.CompletedTask;
+            };
 
-        await channel.BasicConsumeAsync(DirectReplyTo, autoAck: true, consumer, cancellationToken);
-        _channel = channel;
-
-        return channel;
+            await channel.BasicConsumeAsync(DirectReplyTo, autoAck: true, consumer, cancellationToken);
+            _channel = channel;
+            return channel;
+        }
+        catch
+        {
+            await channel.DisposeAsync();
+            throw;
+        }
     }
 }

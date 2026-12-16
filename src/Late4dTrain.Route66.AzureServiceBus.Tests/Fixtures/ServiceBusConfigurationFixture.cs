@@ -75,6 +75,21 @@ public class ServiceBusConfigurationFixture
         }
     }
 
+    public void GivenReceiveRoute(string messageType, string? queue, string? topic, string? subscription)
+    {
+        _services.AddTransient<IQueryHandler<ServiceBusQueryFixture.GetMenu, IReadOnlyList<string>>, ServiceBusQueryFixture.GetMenuHandler>();
+        var settings = new Dictionary<string, string?>
+        {
+            ["Route66:AzureServiceBus:ConnectionString"] = ConnectionString,
+            ["Route66:AzureServiceBus:Receive:0:MessageType"] = messageType,
+            ["Route66:AzureServiceBus:Receive:0:Queue"] = queue,
+            ["Route66:AzureServiceBus:Receive:0:Topic"] = topic,
+            ["Route66:AzureServiceBus:Receive:0:Subscription"] = subscription
+        };
+        _configuration = new ConfigurationBuilder().AddInMemoryCollection(settings.Where(pair => pair.Value is not null))
+            .Build().GetSection("Route66");
+    }
+
     public void GivenAppSettings(string json)
     {
         _configuration = new ConfigurationBuilder()

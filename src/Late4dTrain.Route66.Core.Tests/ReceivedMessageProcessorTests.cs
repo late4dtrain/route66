@@ -8,6 +8,28 @@ public class ReceivedMessageProcessorTests
 {
     [Theory]
     [AutoData]
+    public void ProcessAsync_WhenARejectionCannotBeSerialized_StillRejectsTheQuery(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenASerializerUnableToWriteARejection())
+            .When(_ => fixture.WhenProcessingAPermanentlyRejectedQuery())
+            .Then(_ => fixture.ThenItShouldBeRejectedBecause("Missing order ID."))
+            .And(_ => fixture.ThenNoReplyShouldBeAttached())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void ProcessAsync_WhenAnUnknownTypeCannotBeAnswered_PreservesTheRejection(ReceivedMessageProcessorFixture fixture)
+    {
+        this.Given(_ => fixture.GivenASerializerUnableToWriteARejection())
+            .When(_ => fixture.WhenProcessingACloudEventOfAnUnknownType())
+            .Then(_ => fixture.ThenItShouldBeRejectedBecause("No message type is received here under the name \"com.late4dtrain.unknown\"."))
+            .And(_ => fixture.ThenNoReplyShouldBeAttached())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void ProcessAsync_ForAKnownCommand_RunsItsHandlerWithTheIdsItArrivedWith(ReceivedMessageProcessorFixture fixture)
     {
         this.Given(_ => fixture.GivenAProcessorThatReceivesPlaceOrderAndOrderPlaced())
