@@ -293,6 +293,28 @@ public class HandlerInboxTests
     }
 
     [Fact]
+    public async Task InMemoryLookup_SeesOnlyCommittedReceiptsAndDoesNotRefreshRetention()
+    {
+        var store = new InMemoryInboxStore(_clock);
+        ICommittedReceiptLookup lookup = store;
+        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+        await using (var transaction = await store.BeginAsync("orders", "one", default))
+        {
+            Assert.NotNull(transaction);
+            Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+            await transaction.CommitAsync(default);
+        }
+
+        var retention = TimeSpan.FromHours(1);
+        _clock.Advance(retention);
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
+        Assert.False(await lookup.IsCommittedAsync("other", "one", default));
+        Assert.False(await lookup.IsCommittedAsync("orders", "other", default));
+        Assert.Equal(1, await store.PurgeAsync("orders", retention, 1, default));
+        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+    }
+
+    [Fact]
     public async Task Purge_RespectsTheApplicationRetentionAndBatchSize()
     {
         var store = new InMemoryInboxStore(_clock);

@@ -627,7 +627,7 @@ For ordinary handlers, choose a [durable inbox](#standalone-durable-inbox) to pr
 |---|---|
 | Only ordinary handlers protected by the inbox | The inbox receipt decides whether to run them. Route66 bypasses cache reads and writes. |
 | Ordinary and saga subscribers sharing an inbox or outbox event | Route66 bypasses the cache so an old entry cannot hide pending work. |
-| Only saga adapters, on a contract selected by `UseInbox` or `UseOutbox` | The cache remains active. A hit allows recovery of pending sends without invoking a lifecycle step. |
+| Only saga adapters, on a contract selected by `UseInbox` or `UseOutbox` | The cache remains active. On a miss, built-in stores check for receipts left by earlier subscribers. A match permits only recovery of pending sends. |
 | Other brokered commands and events, including ordinary outbox handlers without sagas | The cache can suppress a repeated delivery. |
 
 For example, register a shared cache on a RabbitMQ receiver.
@@ -759,6 +759,8 @@ Route66 resolves event subscribers in the handler scope before opening the inbox
 Use the same `Source` on all replicas and a distinct one per receiving application. The inbox identifies broker deliveries by producer source and message ID, and Direct deliveries by message ID. Keep receipts beyond the longest expected redelivery window. Cleanup defaults to one batch of 1,000 receipts per minute per host after seven days of retention.
 
 **Sends are immediate.** A rollback cannot undo a publish, HTTP call or write outside the transaction. Use the outbox when outgoing messages need to survive a failure. Both features can run in one application with disjoint `For<T>()` selections. Omitting filters selects all ordinary commands and events. Queries and saga-only deliveries do not reserve ordinary receipts.
+
+When removing the last ordinary subscriber or a command decorator, keep the same `Source`, receipt store and contract selection for the redelivery window. The [saga-only lookup](src/Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks for work committed by the previous deployment.
 
 ## Transactional outbox for ordinary handlers
 

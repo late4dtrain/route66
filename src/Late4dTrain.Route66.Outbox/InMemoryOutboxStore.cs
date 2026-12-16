@@ -1,7 +1,9 @@
+using Late4dTrain.Route66.Receiving;
+
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Process-local test store. Does not enlist database writes or survive a restart.</summary>
-public sealed class InMemoryOutboxStore : IOutboxStore
+public sealed class InMemoryOutboxStore : IOutboxStore, ICommittedReceiptLookup
 {
     private readonly TimeProvider _clock;
     private readonly Dictionary<(string Owner, string Id), Entry> _rows = new();
@@ -15,6 +17,15 @@ public sealed class InMemoryOutboxStore : IOutboxStore
     {
         token.ThrowIfCancellationRequested();
         return Task.CompletedTask;
+    }
+
+    public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            return Task.FromResult(_rows.TryGetValue((owner, id), out var entry) && entry.Committed);
+        }
     }
 
     public async Task<IOutboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)

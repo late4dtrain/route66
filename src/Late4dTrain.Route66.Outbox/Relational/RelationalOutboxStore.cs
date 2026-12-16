@@ -1,9 +1,10 @@
 using System.Data;
 using System.Data.Common;
+using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Outbox;
 
-internal sealed class RelationalOutboxStore : IOutboxStore
+internal sealed class RelationalOutboxStore : IOutboxStore, ICommittedReceiptLookup
 {
     private readonly Func<DbConnection> _factory;
     private readonly bool _postgres;
@@ -25,6 +26,13 @@ internal sealed class RelationalOutboxStore : IOutboxStore
         command.CommandText = _sql.Initialize;
         await command.ExecuteNonQueryAsync(token);
         await transaction.CommitAsync(token);
+    }
+
+    public async Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token)
+    {
+        await using var connection = await OpenAsync(token);
+        await using var command = Command(connection, _sql.IsCommitted, owner, id);
+        return await command.ExecuteScalarAsync(token) is not null;
     }
 
     public async Task<IOutboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)

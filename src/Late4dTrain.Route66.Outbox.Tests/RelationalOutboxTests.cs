@@ -1,4 +1,5 @@
 using Late4dTrain.Route66.Outbox.Tests.Fixtures;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using static Late4dTrain.Route66.Outbox.Tests.Fixtures.RelationalOutboxFixture;
 
@@ -126,11 +127,17 @@ public class RelationalOutboxTests
         await store.InitializeAsync(default);
         var owner = Guid.NewGuid().ToString("N");
         var id = fixture.Incoming.MessageId;
+        ICommittedReceiptLookup lookup = other;
+        Assert.False(await lookup.IsCommittedAsync(owner, id, default));
         await CommitAsync(store, owner, id, "batch");
+        Assert.True(await lookup.IsCommittedAsync(owner, id, default));
+        Assert.False(await lookup.IsCommittedAsync(Guid.NewGuid().ToString("N"), id, default));
+        Assert.False(await lookup.IsCommittedAsync(owner, "missing", default));
 
         var lease = TimeSpan.FromMinutes(1);
         var first = await store.ClaimAsync(owner, id, lease, default);
         Assert.NotNull(first);
+        Assert.True(await lookup.IsCommittedAsync(owner, id, default));
         Assert.True(await store.AdvanceAsync(first, 1, false, default));
         Assert.Equal(0, await other.PurgeAsync(owner, TimeSpan.Zero, 10, default));
         await store.DeferAsync(first, TimeSpan.Zero, default);
@@ -155,8 +162,10 @@ public class RelationalOutboxTests
         await store.DeferAsync(abandoned, TimeSpan.Zero, default);
         Assert.Null(await store.ClaimAsync(owner, id, lease, default));
         Assert.True(await other.AdvanceAsync(reclaimed, 2, true, default));
+        Assert.True(await lookup.IsCommittedAsync(owner, id, default));
         Assert.Null(await store.ClaimAsync(owner, null, lease, default));
         Assert.Equal(1, await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));
+        Assert.False(await lookup.IsCommittedAsync(owner, id, default));
     }
 
     [SkippableTheory]

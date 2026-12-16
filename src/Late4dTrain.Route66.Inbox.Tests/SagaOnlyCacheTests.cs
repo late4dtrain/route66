@@ -1,5 +1,6 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
@@ -44,14 +45,18 @@ public class SagaOnlyCacheTests
 
         await using var provider = services.BuildServiceProvider(validateScopes: true);
         var store = provider.GetRequiredService<ISagaStateStore>();
-        var receiver = new ReceivedMessageProcessor(
-            new Dictionary<string, Type> { ["input"] = useEvent ? typeof(Submitted) : typeof(Submit) },
-            new SystemTextJsonMessageSerializer(), provider.GetRequiredService<HandlerRunner>(), recorder);
+        var types = new Dictionary<string, Type> { ["input"] = useEvent ? typeof(Submitted) : typeof(Submit) };
+        var runner = provider.GetRequiredService<HandlerRunner>();
+        var receiver = new ReceivedMessageProcessor(types, new SystemTextJsonMessageSerializer(), runner, recorder);
         var envelope = new MessageEnvelope("id", "urn:orders", "input", DateTimeOffset.UtcNow,
             "application/json", "conversation", null, "{}"u8.ToArray());
 
         Assert.True((await receiver.ProcessAsync(envelope)).IsHandled);
         Assert.NotNull((await store.FindAsync("orders", "one"))!.UnsentMessages);
+        // The updated consumer can no longer deserialize the old payload.
+        // Recovery requires only the original envelope's source and ID.
+        var upgraded = new NewSerializer();
+        receiver = new ReceivedMessageProcessor(types, upgraded, runner, recorder);
         Assert.True((await receiver.ProcessAsync(envelope)).IsHandled);
         Assert.Null(await store.FindAsync("orders", "one"));
         Assert.True((await receiver.ProcessAsync(envelope)).IsHandled);
@@ -61,6 +66,21 @@ public class SagaOnlyCacheTests
         Assert.Equal(recorder.Notifications[0], recorder.Notifications[1]);
         Assert.Equal(3, recorder.CacheReads);
         Assert.Equal(1, recorder.CacheWrites);
+        Assert.Equal(0, upgraded.Reads);
+    }
+
+    private sealed class NewSerializer : IMessageSerializer
+    {
+        public int Reads { get; private set; }
+        public string ContentType => "application/json";
+
+        public Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken)
+        {
+            Reads++;
+            throw new InvalidOperationException("This message version is no longer supported.");
+        }
     }
 
     public sealed record Submit : ICommand;

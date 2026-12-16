@@ -1,11 +1,12 @@
 using System.Diagnostics;
+using Late4dTrain.Route66.Receiving;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Late4dTrain.Route66.Inbox.MongoDb;
 
 /// <summary>Transaction-backed receipts for a replica set or sharded cluster. The caller owns the client.</summary>
-public sealed class MongoDbInboxStore : IInboxStore
+public sealed class MongoDbInboxStore : IInboxStore, ICommittedReceiptLookup
 {
     private const int DuplicateKey = 11000;
     private const int WriteConflict = 112;
@@ -38,9 +39,18 @@ public sealed class MongoDbInboxStore : IInboxStore
         await _receipts.Indexes.CreateOneAsync(index, cancellationToken: token);
     }
 
+    public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var completed = Filter.Eq("_id", Key(owner, id)) & Filter.Type("completedAt", BsonType.DateTime);
+        return _receipts.Find(completed).AnyAsync(token);
+    }
+
+    private static BsonDocument Key(string owner, string id) => new() { ["owner"] = owner, ["id"] = id };
+
     public async Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)
     {
-        var key = new BsonDocument { ["owner"] = owner, ["id"] = id };
+        var key = Key(owner, id);
         var started = Stopwatch.StartNew();
         var delay = 10;
         while (true)
@@ -66,8 +76,7 @@ public sealed class MongoDbInboxStore : IInboxStore
                 await transaction.DisposeAsync();
                 // An in-flight insert can conflict and then roll back. Only an exact committed
                 // receipt is a duplicate. Never treat an unrelated unique index as success.
-                var completed = Filter.Eq("_id", key) & Filter.Type("completedAt", BsonType.DateTime);
-                if (await _receipts.Find(completed).AnyAsync(token))
+                if (await IsCommittedAsync(owner, id, token))
                 {
                     return null;
                 }

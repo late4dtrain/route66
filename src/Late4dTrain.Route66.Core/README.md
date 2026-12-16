@@ -103,6 +103,8 @@ For an event call `CancelScheduledPublishAsync<TEvent>`. Use the original messag
 
 For brokered commands and events, `ReceivedMessageProcessor` identifies a delivery by the producer's CloudEvents `source` and `id`. A missing source counts as an empty string. Deliveries protected by an inbox receipt and outbox events shared by ordinary and saga subscribers bypass cache reads and writes. When only saga adapters handle a contract selected by `UseInbox` or `UseOutbox`, a cache hit suppresses lifecycle steps and allows recovery of pending sends.
 
+For those saga-only cache hits, the receiver validates the envelope type and content type, then uses the delivery identity without deserializing the body. On a miss, [`ICommittedReceiptLookup`](Receiving/ICommittedReceiptLookup.cs) lets the receiver honor a receipt written before the last ordinary subscriber or decorator was removed. A fresh delivery still needs a valid payload.
+
 For cached deliveries, a custom [`IHandledMessageStore`](Receiving/IHandledMessageStore.cs) receives an opaque 64-character key derived from this pair in the `messageId` parameter. The handler and logs still see the original ID. See [cache setup and upgrades](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#remember-broker-deliveries).
 
 For a new transport implement the relevant `ICommandTransport`, `IEventTransport` or `IQueryTransport` interfaces and register factories through [`Route66Builder`](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#extend-registration). Command and event transports implement both scheduling and withdrawal. Use the shared processor for incoming broker envelopes and implement settlement in the transport.

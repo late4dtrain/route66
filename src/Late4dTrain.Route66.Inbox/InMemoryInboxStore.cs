@@ -1,7 +1,9 @@
+using Late4dTrain.Route66.Receiving;
+
 namespace Late4dTrain.Route66.Inbox;
 
 /// <summary>Single-process receipts for tests. This store cannot enlist business writes or survive a restart.</summary>
-public sealed class InMemoryInboxStore : IInboxStore
+public sealed class InMemoryInboxStore : IInboxStore, ICommittedReceiptLookup
 {
     private readonly TimeProvider _clock;
     private readonly Dictionary<(string Owner, string Id), Reservation> _entries = new();
@@ -12,6 +14,15 @@ public sealed class InMemoryInboxStore : IInboxStore
     {
         token.ThrowIfCancellationRequested();
         return Task.CompletedTask;
+    }
+
+    public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_entries)
+        {
+            return Task.FromResult(_entries.TryGetValue((owner, id), out var entry) && entry.Completed is not null);
+        }
     }
 
     public async Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)

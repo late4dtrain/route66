@@ -6,6 +6,8 @@
 
 [Terminal redelivery](SagaTerminalRedeliveryTests.cs) checks duplicate starts while the final event is pending. [Instance retries](SagaInstanceRetryTests.cs) exercise key reuse during a conflict and legacy delivery histories. [Outbox ownership](SagaOutboxOwnershipTests.cs) exercises recovery by another replica and isolation between applications sharing a store.
 
+[Recovery order](SagaRecoveryPrefixTests.cs) checks that a duplicate can resend only matching messages at the front of the queue, preserves work appended by reentrant Direct callbacks, and leaves ambiguous legacy messages to the resender.
+
 Other suites cover [registration](SagaRegistrationTests.cs), [definition collisions](SagaDefinitionRegistrationTests.cs), [configuration](SagaConfigurationTests.cs), [schema setup](SagaStoreEnsureCreatedTests.cs), [logs](SagaLoggingTests.cs) and [metrics](SagaMetricsTests.cs).
 
 [Handler retry tests](SagaRecoverabilityTests.cs) verify instance replacement, state and outbox isolation, and event replay after `Finish()` and `Cancel()`.

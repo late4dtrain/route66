@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Outbox.MongoDb;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -97,10 +98,21 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
         var other = NewStore(database);
         await store.InitializeAsync(default);
         await other.InitializeAsync(default);
-        await CommitAsync(store, "orders", "one", "batch");
+        var lookup = Assert.IsAssignableFrom<ICommittedReceiptLookup>(other);
+        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+        await using (var transaction = await store.BeginAsync("orders", "one", default))
+        {
+            Assert.NotNull(transaction);
+            Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
+            await transaction.CommitAsync("batch", default);
+        }
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
+        Assert.False(await lookup.IsCommittedAsync("billing", "one", default));
+        Assert.False(await lookup.IsCommittedAsync("orders", "two", default));
         var lease = TimeSpan.FromMinutes(1);
         var first = await store.ClaimAsync("orders", "one", lease, default);
         Assert.NotNull(first);
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
         Assert.True(await store.AdvanceAsync(first, 1, false, default));
         Assert.Equal(0, await store.PurgeAsync("orders", TimeSpan.Zero, 10, default));
         await store.DeferAsync(first, TimeSpan.Zero, default);
@@ -123,8 +135,10 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
         await store.DeferAsync(abandoned, TimeSpan.Zero, default);
         Assert.Null(await store.ClaimAsync("orders", null, lease, default));
         Assert.True(await other.AdvanceAsync(current, 2, true, default));
+        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
         Assert.Null(await store.ClaimAsync("orders", null, lease, default));
         Assert.Equal(1, await store.PurgeAsync("orders", TimeSpan.Zero, 10, default));
+        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
     });
 
     [SkippableFact]
