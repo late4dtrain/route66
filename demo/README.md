@@ -1,21 +1,38 @@
 # Route66 demos
 
-Four runnable demos of the same restaurant: one for each transport, and one that uses all three at once. Each one takes orders over HTTP and sends them as messages; the console logs show where each message goes.
+All four demos take restaurant orders over HTTP. Start with Direct to see one process handle an order from start to finish. Then compare how the same delayed message behaves on each broker, or run Mixed to see a saga wait for events from two services.
 
-| Demo | Shows | Projects | Needs |
+| Demo | What to try | Projects | Additional requirements |
 |---|---|---|---|
-| [direct](direct/README.md) | Commands, a query, an event with two handlers, scheduling and cancelling, and a saga, all in one process | One API | The .NET 10 SDK |
-| [servicebus](servicebus/README.md) | Commands to queues, an event to a topic with two subscriptions, scheduling and cancelling on Service Bus, `EnsureCreated` and duplicate skipping, set up in code, with the same setup in `appsettings.json` as an example | An API that sends, a kitchen that handles, and their shared messages | An Azure Service Bus namespace, Standard tier |
-| [rabbitmq](rabbitmq/README.md) | The same over RabbitMQ: commands to queues, an event to an exchange with two bound queues, delayed delivery on quorum queues, and `EnsureCreated` | The same three projects | Docker, for RabbitMQ 4.4 |
-| [mixed](mixed/README.md) | All three transports in one application: direct commands, events and a query; commands, events and queries over Service Bus and over RabbitMQ, with their answers coming back; and a saga whose messages travel all three ways | An API on all three, a kitchen on Service Bus, a bar on RabbitMQ, and their shared messages | Docker, and a Service Bus namespace |
+| [Direct](direct/README.md) · 5066 | Cancel a scheduled serve, inspect the active saga, then serve the dinner to finish automatically | [API](direct/Route66.Demo.Direct/README.md) | None |
+| [Azure Service Bus](servicebus/README.md) · 5067 | Withdraw a scheduled chase and compare fluent registration to configuration | [API](servicebus/Route66.Demo.ServiceBus.Api/README.md), [Kitchen](servicebus/Route66.Demo.ServiceBus.Kitchen/README.md), [Contracts](servicebus/Route66.Demo.ServiceBus.Contracts/README.md) | Service Bus namespace with topics |
+| [RabbitMQ](rabbitmq/README.md) · 5068 | Follow a scheduled event to two quorum queues and see why a chase still arrives after a cancellation attempt | [API](rabbitmq/Route66.Demo.RabbitMq.Api/README.md), [Kitchen](rabbitmq/Route66.Demo.RabbitMq.Kitchen/README.md), [Contracts](rabbitmq/Route66.Demo.RabbitMq.Contracts/README.md) | Docker Compose for RabbitMQ 4.4 |
+| [Mixed](mixed/README.md) · 5069 | Query both workers and watch a saga call `Finish()` when both are ready | [API](mixed/Route66.Demo.Mixed.Api/README.md), [Kitchen](mixed/Route66.Demo.Mixed.Kitchen/README.md), [Bar](mixed/Route66.Demo.Mixed.Bar/README.md), [Contracts](mixed/Route66.Demo.Mixed.Contracts/README.md) | Both brokers |
 
-**What they all show:**
-- **Correlation:** every request joins a conversation, the caller's `X-Correlation-Id` header or a new one. Every message it leads to carries that ID, across processes and brokers. So does every log written while handling those messages, through Route66's logging scope.
-- **Trying it out:** each API comes with an `.http` file of requests, for Visual Studio, Rider or VS Code's REST Client, and its README has the same steps with `curl`.
-- **Reading the logs:** the consoles show each log's scope on its line, so you can follow a dinner through every handler by its `CorrelationId`.
+## First run
 
-**References:** the demos use the libraries as projects in this repository, so they always run the code here. An application of your own would reference the `Late4dTrain.Route66.*` packages instead.
+Install the .NET 10 SDK and run the commands from the repository root. For example, start Direct in one terminal.
 
-**Routers:** each endpoint injects the router for what it does: `ICommandRouter`, `IQueryRouter` or `IEventRouter`. `IRoute66Router` combines all three.
+```sh
+dotnet run --project demo/direct/Route66.Demo.Direct
+```
 
-**The guides:** the demos show the shapes; the [main README](../README.md) explains them, and each transport has its own guide — [Direct](../src/Late4dTrain.Route66.Direct/README.md), [Azure Service Bus](../src/Late4dTrain.Route66.AzureServiceBus/README.md), [RabbitMQ](../src/Late4dTrain.Route66.RabbitMq/README.md) and [sagas](../src/Late4dTrain.Route66.Sagas/README.md).
+Send requests using the API's `.http` file in Visual Studio, Rider or VS Code's REST Client. Each guide also has a Bash walkthrough using `curl` and `jq`. For PowerShell, try this in a second terminal.
+
+```powershell
+$api = "http://localhost:5066"
+$order = Invoke-RestMethod -Method Post -Uri "$api/dinners" -ContentType "application/json" -Body '{"dish":"Risotto","guests":2}'
+$dinner = "$api/dinners/$($order.dinnerId)"
+Invoke-RestMethod "$dinner/saga"
+Invoke-RestMethod -Method Post -Uri "$dinner/serve?inSeconds=5"
+Start-Sleep -Seconds 6
+Invoke-RestMethod $dinner
+```
+
+Look for `served` on the board. The saga endpoint now returns 404. Stop the host with Ctrl+C. The demos keep their boards, saga state and duplicate detection caches in memory. Restarting a process resets its local data even if a broker still holds messages.
+
+## Following a request
+
+Each API returns the caller's `X-Correlation-Id` header or generates a new one. Search for that value in the handler logs across processes. The order ID identifies the business record across separate requests. Each request starts its own conversation unless you supply the same header again.
+
+Controllers inject `ICommandRouter`, `IQueryRouter` or `IEventRouter` as needed. The projects reference the libraries in [src](../src) directly. See the [main guide](../README.md) for package installation and the [Direct](../src/Late4dTrain.Route66.Direct/README.md), [Azure Service Bus](../src/Late4dTrain.Route66.AzureServiceBus/README.md), [RabbitMQ](../src/Late4dTrain.Route66.RabbitMq/README.md) and [saga](../src/Late4dTrain.Route66.Sagas/README.md) guides for the underlying APIs.

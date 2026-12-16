@@ -1,0 +1,112 @@
+# Register sagas with Microsoft DI
+
+`Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` adds `UseSagas` to `AddRoute66`. It registers the state store, the message handlers that invoke each saga and a background service that retries unsent messages. Choose routes separately with [Direct](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md), [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md).
+
+## Automatic completion and cancellation
+
+Use `EndsWith` and `CancelsWith` when each message always ends the workflow. If a handler sometimes keeps the saga alive, use [a continuation with explicit Finish and Cancel calls](../Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) instead.
+
+This console app registers two final events. One order is paid and another is abandoned. Reference this project, the Direct DI project and `Microsoft.Extensions.DependencyInjection`. Use a .NET 10 console project with implicit usings.
+
+```csharp
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
+services.AddRoute66(routes =>
+{
+    routes.UseSagas(sagas =>
+    {
+        sagas.UseInMemoryStore();
+        sagas.Add<CheckoutSaga, CheckoutState>()
+            .Named("checkout")
+            .StartsWith<OrderPlaced>(m => m.OrderId)
+            .EndsWith<PaymentReceived>(m => m.OrderId)
+            .CancelsWith<OrderAbandoned>(m => m.OrderId);
+    });
+
+    routes.UseDirect(direct =>
+    {
+        direct.Receive<OrderPlaced>();
+        direct.Receive<PaymentReceived>();
+        direct.Receive<OrderAbandoned>();
+    });
+});
+
+await using var provider = services.BuildServiceProvider();
+var events = provider.GetRequiredService<IEventRouter>();
+var store = provider.GetRequiredService<ISagaStateStore>();
+await events.PublishAsync(new OrderPlaced(1, 42m));
+await events.PublishAsync(new OrderPlaced(2, 19m));
+await events.PublishAsync(new PaymentReceived(1));
+await events.PublishAsync(new OrderAbandoned(2));
+Console.WriteLine(await store.FindAsync("checkout", "1") is null);
+Console.WriteLine(await store.FindAsync("checkout", "2") is null);
+
+public record OrderPlaced(int OrderId, decimal Total) : IEvent;
+public record PaymentReceived(int OrderId) : IEvent;
+public record OrderAbandoned(int OrderId) : IEvent;
+public sealed class CheckoutState
+{
+    public decimal Total { get; set; }
+}
+
+public sealed class CheckoutSaga :
+    IStartSagaHandler<CheckoutState, OrderPlaced>,
+    IEndSagaHandler<CheckoutState, PaymentReceived>,
+    ICancelSagaHandler<CheckoutState, OrderAbandoned>
+{
+    public Task HandleAsync(ISagaContext<CheckoutState, OrderPlaced> context, CancellationToken token)
+    {
+        context.State.Total = context.Message.Total;
+        return Task.CompletedTask;
+    }
+
+    public Task HandleAsync(ISagaContext<CheckoutState, PaymentReceived> context, CancellationToken token)
+    {
+        Console.WriteLine($"Paid {context.State.Total}");
+        return Task.CompletedTask;
+    }
+
+    public Task HandleAsync(ISagaContext<CheckoutState, OrderAbandoned> context, CancellationToken token)
+    {
+        Console.WriteLine($"Abandoned {context.State.Total}");
+        return Task.CompletedTask;
+    }
+}
+```
+
+The program prints `Paid 42` and `Abandoned 19`, then `True` twice. Both terminal handlers can still use the loaded state. The runner applies the role after a successful return, including an early return. If a handler throws, its decision and buffered sends are discarded. A conflict can repeat the handler, including any console output.
+
+## Registration rules
+
+- Register each saga once with `Add<TSaga, TState>()`. The state must be a class with a public parameterless constructor. Give the saga a stable, unique `Named` value and use the same business key across all mappings. Otherwise the class's full name becomes the storage name.
+- Map at least one start message. Multiple different start messages are allowed. A start can also reach an existing instance. Use `context.IsNew` to guard initialisation.
+- Each mapped command or event must have exactly one matching lifecycle interface. An interface by itself creates no route. A second mapping for the same type, multiple applicable roles, a role mismatch or a query fails registration.
+- `Add` uses `TryAddTransient` for the saga class. Each mapping adds a transient command or event adapter. A pre-existing registration of the class wins. Prefer transient sagas and keep workflow data in the state object.
+- Declare incoming routes without `WithHandler<TSaga>()`. The adapter counts as the command's single handler. Events can also have ordinary subscribers or other sagas. Declare routes for every outgoing message as well.
+- Put transports and `UseSagas` in one `AddRoute66` call. Their order in the callback is flexible. Missing store and missing start checks run as registration finishes.
+
+## Store and hosting choices
+
+All sagas in the container share one singleton `ISagaStateStore`. Configure it once. The last store selection replaces the earlier one.
+
+| Choose | Use |
+|---|---|
+| Tests or a single disposable process | `UseInMemoryStore()` |
+| Relational storage | [`UseSqlServerStore()`](../Late4dTrain.Route66.Sagas.SqlServer/README.md) or [`UsePostgreSqlStore()`](../Late4dTrain.Route66.Sagas.PostgreSql/README.md) |
+| Document or table storage | [`UseMongoDbStore()`](../Late4dTrain.Route66.Sagas.MongoDb/README.md) or [`UseAzureTableStore()`](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) |
+| Custom storage | `UseStore<TStore>()` or `UseStore(sp => new MyStore(...))` implementing the [store contract](../Late4dTrain.Route66.Sagas/README.md#writing-a-store) |
+
+Pass `configuration.GetSection("Route66")` to `AddRoute66` to read [saga settings](../Late4dTrain.Route66.Sagas/README.md#configuration). A parameterless durable store registration reads its own subsection. Supply secrets privately. Configure the store and mappings in code even when settings come from configuration.
+
+- `HandledMessageIdsToKeep` defaults to 100 and must be positive. It bounds duplicate recognition for each active record. Deleting a record removes that history.
+- `UnsentMessageResendInterval` defaults to 30 seconds. The hosted service waits this long between sweeps and looks for messages older than that interval. Use a positive interval and start the host for background delivery.
+- Chain `.EnsureCreated()` on a store to register schema creation before the receiving services start. A custom store must implement `ISagaStoreSchema` for this. Without a running Generic Host, call `await provider.EnsureSagaStoreCreatedAsync()` for schema setup. Building a provider alone does not start the resender.
+
+## Troubleshooting
+
+If a step never runs, check its route, mapping and key. An unknown key on a non-start message logs `NoSagaRunning` (5004). If delivery fails after saving, look for `StepMessagesNotSent` (5006) and check the outgoing route and resender. Success (5002) and cancellation (5007) can leave a record with null state until pending messages have been sent. See [saga tests](../Late4dTrain.Route66.Sagas.Tests/README.md) for the corresponding scenarios.

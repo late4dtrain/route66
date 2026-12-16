@@ -1,0 +1,47 @@
+# Route66 saga tests
+
+[SagaTests](SagaTests.cs) exercises the [saga runtime](../Late4dTrain.Route66.Sagas/README.md) with an in-memory store. It covers `context.Finish()`, `context.Cancel()`, automatic end and cancel handlers, retries after conflicting saves and duplicate delivery. It also checks that two broker producers can reuse a message ID. The cancellation scenarios check that a failed send leaves the last event available for retry with no live saga state.
+
+[Direct outbox tests](SagaDirectOutboxTests.cs) cover handlers that call back into a saga while its messages are being delivered. [Resender tests](SagaUnsentMessageResenderTests.cs) check that repeated failures cannot block later messages, concurrent changes survive and cancellation stops a sweep.
+
+Other suites cover [registration](SagaRegistrationTests.cs), [configuration](SagaConfigurationTests.cs), [schema setup](SagaStoreEnsureCreatedTests.cs), [logs](SagaLoggingTests.cs) and [metrics](SagaMetricsTests.cs).
+
+## Run locally
+
+From the repository root with the .NET 10 SDK, run the runtime and in-memory store tests without contacting a database.
+
+```sh
+dotnet test src/Late4dTrain.Route66.Sagas.Tests --filter 'FullyQualifiedName~.SagaTests.|FullyQualifiedName~.InMemorySaga|FullyQualifiedName~.SagaDirectOutboxTests.|FullyQualifiedName~.SagaUnsentMessageResenderTests.'
+```
+
+To run all local tests, leave the four environment variables below **unset** and run the whole project. An empty value can still enable a fixture.
+
+```sh
+dotnet test src/Late4dTrain.Route66.Sagas.Tests
+```
+
+## Test durable stores
+
+Set only the relevant environment variable privately and rerun the whole project. The [store fixtures](Fixtures/DurableSagaStateStoreFixtures.cs) skip providers whose variables are absent. Use disposable test infrastructure. The tests write data and create schema objects that can remain after the run.
+
+| Store | Environment variable | Resources used |
+|---|---|---|
+| [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md) | `ROUTE66_SQLSERVER_CONNECTION_STRING` | `dbo.Route66Sagas` and fresh schemas, tables and indexes |
+| [PostgreSQL](../Late4dTrain.Route66.Sagas.PostgreSql/README.md) | `ROUTE66_POSTGRESQL_CONNECTION_STRING` | `public.route66_sagas` and fresh schemas, tables and indexes |
+| [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md) | `ROUTE66_MONGODB_CONNECTION_STRING` | `route66_tests`, fresh databases, collections and indexes |
+| [Azure Table Storage or Azurite](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | `Route66SagasTests` and fresh tables |
+
+[Store contract tests](SagaStateStoreContractTests.cs) check that stale updates and deletes cannot affect a replacement saga under the same key. They also cover pending messages without live state and the cutoff for resending. [Schema tests](SagaStoreSchemaTests.cs) call `EnsureCreatedAsync` twice to check that existing data survives. [MongoDB index tests](MongoDbSagaStoreIndexTests.cs) compare filters locally and use a real server to inspect the query plan.
+
+### Local containers
+
+Use a separate disposable container per provider, bind ports to loopback and pass test credentials through private environment variables. The following configurations exercised the suite locally.
+
+| Provider | Container image | Before running the tests |
+|---|---|---|
+| PostgreSQL | `postgres:17` | Create an isolated database using `POSTGRES_DB` and a user with permission to create schemas and tables. Wait for `pg_isready`. |
+| SQL Server | `mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04` | Review the image licence. After server startup, create a test database with permission to create schemas, tables and indexes. |
+| MongoDB | `mongo:7` | Wait for the server to accept commands. A root user created by the image authenticates against `admin`. The fixtures also need access to newly named databases. |
+| Azure Tables | `mcr.microsoft.com/azure-storage/azurite:3.37.0` | Run the table service on container port 10002. For a custom account, provide `AZURITE_ACCOUNTS` privately and include the account name in the path of the local `TableEndpoint`. Use the published host port. |
+
+Check the test output for skipped cases. Leaving a provider variable unset skips that provider even when its container is running. Stop and remove only the disposable instances you started for the run.

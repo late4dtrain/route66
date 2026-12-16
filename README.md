@@ -2,15 +2,16 @@
 
 Route66 is a message routing library for .NET that decouples message senders from their handlers via a transport abstraction. Each message type is routed to one transport: handled in the same process, or sent through Azure Service Bus or RabbitMQ as a CloudEvent. This document covers the shared concepts and the Direct setup.
 
-Each transport has its own guide, listing all of its options:
+## Start here
 
-- [Direct](src/Late4dTrain.Route66.Direct/README.md): commands, queries and events handled in the same process
-- [Azure Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md): commands and queries to queues, events to topics
-- [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md): commands and queries to queues, events to exchanges
-
-[Sagas](src/Late4dTrain.Route66.Sagas/README.md) coordinate processes that span several messages, on any transport.
-
-**Demos:** [demo/](demo/README.md) has a runnable demo for each transport (Direct, Azure Service Bus and RabbitMQ), and one that uses all three at once, covering commands, queries, events, scheduling and sagas.
+| I want to… | Read or run |
+|---|---|
+| Send a first message without infrastructure | [Direct console example](src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md#dispatch-a-command) |
+| Connect a command, event and query | [Define the contracts](src/Late4dTrain.Route66.Core/README.md) and [register the application](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md) |
+| Use a broker | [Service Bus worker](src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ subscriber](src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) |
+| Complete or cancel a saga | [Decide inside the handler](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) or [map a final event](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation) |
+| Run a complete application | [Demo setup and project guides](demo/README.md), including a [mixed workflow](demo/mixed/README.md) using all three transports |
+| Verify a change | [Build and test the solution](#running-the-tests) |
 
 **On this page**
 
@@ -26,28 +27,30 @@ Each transport has its own guide, listing all of its options:
 
 | Package | Description |
 |---|---|
-| `Late4dTrain.Route66.Core` | Core abstractions (message, handler, router and transport interfaces) and the `Route66Router` that every transport adds routes to |
-| `Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection` | `AddRoute66` and the `Route66Builder` that each transport's `Use…` method extends |
-| `Late4dTrain.Route66.Direct` | Direct transport implementation ([guide](src/Late4dTrain.Route66.Direct/README.md)) |
-| `Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection` | `UseDirect` for wiring up Direct routes |
-| `Late4dTrain.Route66.Serialization.SystemTextJson` | `SystemTextJsonMessageSerializer`, the default serializer for broker transports |
-| `Late4dTrain.Route66.AzureServiceBus` | Azure Service Bus transport implementation ([guide](src/Late4dTrain.Route66.AzureServiceBus/README.md)) |
-| `Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` | `UseAzureServiceBus` for wiring up Azure Service Bus routes |
-| `Late4dTrain.Route66.RabbitMq` | RabbitMQ transport implementation ([guide](src/Late4dTrain.Route66.RabbitMq/README.md)) |
-| `Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection` | `UseRabbitMq` for wiring up RabbitMQ routes |
-| `Late4dTrain.Route66.Sagas` | Sagas: steps, the engine, the state store contract and an in-memory store ([guide](src/Late4dTrain.Route66.Sagas/README.md)) |
-| `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas` for registering sagas and their store |
-| `Late4dTrain.Route66.Sagas.SqlServer`, `.PostgreSql`, `.MongoDb`, `.AzureTableStorage` | Durable saga stores: `UseSqlServerStore`, `UsePostgreSqlStore`, `UseMongoDbStore`, `UseAzureTableStore`; each has a guide with its limits ([SQL Server](src/Late4dTrain.Route66.Sagas.SqlServer/README.md), [PostgreSQL](src/Late4dTrain.Route66.Sagas.PostgreSql/README.md), [MongoDB](src/Late4dTrain.Route66.Sagas.MongoDb/README.md), [Azure Tables](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md)) |
+| [`Late4dTrain.Route66.Core`](src/Late4dTrain.Route66.Core/README.md) | Message, handler, router and transport contracts, dispatch and receive processing |
+| [`Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md) | `AddRoute66`, shared configuration and handler registration |
+| [`Late4dTrain.Route66.Direct`](src/Late4dTrain.Route66.Direct/README.md) | Dispatch and schedule work in the same process |
+| [`Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md) | `UseDirect` and local route declarations |
+| [`Late4dTrain.Route66.Serialization.SystemTextJson`](src/Late4dTrain.Route66.Serialization.SystemTextJson/README.md) | Default broker message serializer and contract compatibility |
+| [`Late4dTrain.Route66.AzureServiceBus`](src/Late4dTrain.Route66.AzureServiceBus/README.md) | Queues, topics, subscriptions and query replies |
+| [`Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) | `UseAzureServiceBus`, entity setup and hosted receivers |
+| [`Late4dTrain.Route66.RabbitMq`](src/Late4dTrain.Route66.RabbitMq/README.md) | Queues, exchanges, bindings and query replies |
+| [`Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) | `UseRabbitMq`, topology and hosted consumers |
+| [`Late4dTrain.Route66.Sagas`](src/Late4dTrain.Route66.Sagas/README.md) | Lifecycle decisions, retries, buffered messages and in-memory storage |
+| [`Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | `UseSagas`, lifecycle mappings and store setup |
+| Durable saga stores | [SQL Server](src/Late4dTrain.Route66.Sagas.SqlServer/README.md) · [PostgreSQL](src/Late4dTrain.Route66.Sagas.PostgreSql/README.md) · [MongoDB](src/Late4dTrain.Route66.Sagas.MongoDb/README.md) · [Azure Tables](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) |
 
 ## Installing
 
-> **Not on nuget.org yet.** The packages below are what the [release](#releasing) pipeline publishes, and nothing has been released so far. Until the first release, reference the projects directly, as the [demos](demo/README.md) do:
->
-> ```xml
-> <ProjectReference Include="…/src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection.csproj" />
-> ```
+To build against this checkout, add project references as the [demos](demo/README.md) do. For example, from an application directory next to the `route66` checkout, run the following for the in-memory saga example.
 
-Install one package for each thing you want. Each one brings the rest it needs, so an application that routes messages through Direct and sends to RabbitMQ installs two:
+```sh
+dotnet add reference ../route66/src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection
+dotnet add reference ../route66/src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection
+dotnet add package Microsoft.Extensions.DependencyInjection
+```
+
+When using a feed that contains the [released packages](#releasing), install the DI package for each component you need. For example, an application using Direct and RabbitMQ can install these two packages.
 
 ```sh
 dotnet add package Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection
@@ -145,7 +148,7 @@ A handler receives a context rather than just the message:
 
 Commands don't return a result, which keeps their handlers the same whether a command is handled directly or sent over a broker.
 
-**Cancellation.** The token you pass to `SendAsync`, `PublishAsync` or `QueryAsync` reaches the handler unchanged, so a caller using Direct who gives up cancels the handler. A message received from a broker is given the receive loop's token instead, which is cancelled when the host stops. Cancelling a `QueryAsync` sent over a broker throws `OperationCanceledException`, not `QueryTimeoutException`, and the query stops waiting for its answer.
+**Cancellation.** Direct passes the caller’s token to the handler. Handlers should observe it and pass it to asynchronous operations. Broker handlers receive a local token from the receiver. Cancelling a remote `QueryAsync` stops the caller waiting and raises `OperationCanceledException`. The remote handler may still finish. [Saga cancellation](src/Late4dTrain.Route66.Sagas/README.md#what-a-terminal-call-commits) is a separate business decision.
 
 ```csharp
 public class CreateDinnerHandler : ICommandHandler<CreateDinner>
@@ -182,7 +185,7 @@ public class DinnerCreatedAuditHandler : IEventHandler<DinnerCreated>
 Direct keeps `Receive<TMessage>()` for local routes and handler registration. Pair `WithHandler<THandler>()` only with `Receive`; it registers the selected handler as transient. `Send<TCommand>()`, `Publish<TEvent>()`, and `Query<TQuery>()` declare route intent, while `ScheduleSend<TCommand>()` and `SchedulePublish<TEvent>()` make scheduled intent visible. These operation declarations do not register handlers. `ScheduleSend` and `Send` share one command route; `SchedulePublish` and `Publish` share one event route, so either route supports immediate and scheduled dispatch. A saga mapping already registers its own handler adapter, so its Direct route uses `Receive<T>()` without `WithHandler`.
 
 ```csharp
-services.AddRoute66(route66 => 
+services.AddRoute66(route66 =>
   route66.UseDirect(direct =>
   {
       direct.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>();
@@ -314,7 +317,7 @@ Azure Service Bus serializes messages with System.Text.Json by default; set `ser
 ```csharp
 services.AddRoute66(options =>
 {
-    options.UseRabbitMq("amqp://user:password@localhost:5672/", rabbitMq =>
+    options.UseRabbitMq(rabbitMqConnectionString, rabbitMq =>
     {
         rabbitMq.Send<MakeDinner>().To("make-dinner");                          // queue
         rabbitMq.Publish<DinnerIsReady>().To("dinner-events", "dinner.ready");  // exchange, optional routing key
@@ -331,20 +334,13 @@ services.AddRoute66(options =>
 
 All RabbitMQ options are in the [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md).
 
-The broker tests in `Late4dTrain.Route66.RabbitMq.Tests` are skipped unless `ROUTE66_RABBITMQ_CONNECTION_STRING` points at a broker, for example:
-
-```sh
-docker run -d --name route66-rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine
-ROUTE66_RABBITMQ_CONNECTION_STRING=amqp://route66:route66@localhost:5672/ dotnet test src/Route66.slnx
-```
-
-The scheduling broker test needs RabbitMQ 4.4 or later.
+The [RabbitMQ test guide](src/Late4dTrain.Route66.RabbitMq.Tests/README.md) covers running against an isolated broker. The scheduling test requires RabbitMQ 4.4 or later.
 
 ---
 
 ## Configuration: appsettings.json and environment variables
 
-Everything set up in code can come from configuration instead: `appsettings.json`, environment variables, user secrets, Azure Key Vault, or any other `IConfiguration` source. Code and configuration combine.
+Use `IConfiguration` for supported routes and settings. Register handlers, sagas, custom serializers and custom stores in code. The example assumes the application has registered its command and query handlers, a distributed cache and the contracts assembly. Supply `Route66__AzureServiceBus__ConnectionString` and `Route66__Sagas__SqlServer__ConnectionString` privately through the environment or another configuration provider.
 
 ```csharp
 builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66 =>
@@ -371,7 +367,6 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66
       "MessageTypes": [ "com.late4dtrain.get_menu" ]
     },
     "AzureServiceBus": {
-      "ConnectionString": "Endpoint=sb://…;SharedAccessKeyName=…;SharedAccessKey=…",
       "MaxConcurrentMessages": 4,
       "EnsureCreated": true,
       "AnswerQueue": "dinners-answers",
@@ -386,17 +381,16 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66
     },
     "Sagas": {
       "HandledMessageIdsToKeep": 100,
-      "SqlServer": { "ConnectionString": "Server=…", "TableName": "Sagas", "EnsureCreated": true }
+      "SqlServer": { "TableName": "Sagas", "EnsureCreated": true }
     }
   }
 }
 ```
 
-The same as environment variables, as a container or a CI pipeline sets them. Sections are joined with `__`, and list entries are numbered:
+For instance, configure the message prefix and first Service Bus send route with these environment variables. Use `__` between sections and zero-based list indexes.
 
 ```sh
 Route66__MessageTypePrefix=com.late4dtrain
-Route66__AzureServiceBus__ConnectionString=Endpoint=sb://…
 Route66__AzureServiceBus__Send__0__MessageType=com.late4dtrain.make_dinner
 Route66__AzureServiceBus__Send__0__Queue=make-dinner
 ```
@@ -604,7 +598,7 @@ For a brokered query, Route66 returns the exception as a failed answer and dead-
 
 ### Messages delivered more than once
 
-A broker can deliver a message more than once, under the same message ID. For example, if the connection drops just after a message's handlers finish, its acknowledgement is lost and the broker delivers it again. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#consistency) always recognise and skip a message they've already handled. Ordinary handlers can do the same:
+A broker can redeliver a message after a lost acknowledgement. [Sagas](src/Late4dTrain.Route66.Sagas/README.md#duplicate-delivery) skip deliveries whose producer source and message ID are still remembered by the active record. A later start can recreate a deleted saga. For ordinary broker handlers, enable a shared cache to reduce duplicate processing.
 
 ```csharp
 services.AddStackExchangeRedisCache(redis => redis.Configuration = configuration.GetConnectionString("Redis"));
@@ -632,11 +626,11 @@ services.AddRoute66(options =>
 
 **If the cache can't be reached:** messages are still handled, as they would be without it, and a warning is logged (events 1004 and 1005). A cache outage never stops messages being processed.
 
-**What it doesn't catch:** two deliveries of the same message handled at the very same moment, by different instances, both run, because the ID is only remembered once the handlers finish. That's rare, but a handler whose effects mustn't happen twice should still check, for example by recording `context.MessageId` in the same database transaction as its change.
+**Concurrent deliveries.** Two instances can both start handling the same delivery before either has saved its cache entry. If an effect must happen only once, record a stable business operation key in the same transaction as the change. Different producers may reuse a `MessageId`.
 
 **Queries aren't checked either.** A query delivered again is handled and answered again, because the application that asked is waiting for an answer and a skipped query would never get one.
 
-**Direct messages** are never delivered twice, so they aren't checked.
+**Direct dispatch** bypasses the broker cache. Application retries and saga resends can still invoke a handler again.
 
 To keep the IDs somewhere else, register your own `IHandledMessageStore` in place of `RememberHandledMessages`. Don't do both: `RememberHandledMessages` removes any `IHandledMessageStore` already registered, and it runs from configuration (`RememberHandledMessagesFor`) before the `AddRoute66` callback, so a store registered before `AddRoute66` is dropped without a word. Register yours inside the callback, after any configuration has been applied.
 
@@ -1041,7 +1035,7 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 
 ### Serialization
 
-Broker transports serialize a message's body with `SystemTextJsonMessageSerializer` unless you replace it. It uses System.Text.Json with its **default** options, which is not what an ASP.NET Core application's JSON looks like:
+Broker transports use [`SystemTextJsonMessageSerializer`](src/Late4dTrain.Route66.Serialization.SystemTextJson/README.md) by default. Its System.Text.Json options are independent of ASP.NET Core configuration.
 
 | | What goes on the wire |
 |---|---|
@@ -1050,7 +1044,7 @@ Broker transports serialize a message's body with `SystemTextJsonMessageSerializ
 | Enums | Numbers, so `Spice.Hot` is `1`. Renumbering an enum changes the meaning of messages already in a queue. |
 | `null` | Written |
 
-There is no overload that takes `JsonSerializerOptions`: to change any of this, implement `IMessageSerializer`. The options you registered for ASP.NET Core don't apply here, and neither does `[JsonPropertyName]`'s absence — attributes on the message type do apply, since they're part of the type.
+Contract attributes such as `[JsonPropertyName]` apply. To supply custom `JsonSerializerOptions`, implement `IMessageSerializer`.
 
 **Serialize the message's own type, not an interface.** The serializer works from the static type it's called with, which is the type you pass to `SendAsync`, `PublishAsync` or `QueryAsync`:
 
@@ -1063,7 +1057,7 @@ await router.SendAsync(command);                          // {} — and typed "�
 
 The second sends an empty body under the interface's name, and no route matches it either. Dispatching from a `List<ICommand>`, or from a variable the compiler widened, does this silently. Keep the concrete type, or call through a generic method that preserves it.
 
-**A custom serializer:** `IMessageSerializer.ContentType` is sent as `datacontenttype`, so return the media type there, for example `application/x-protobuf`. Receiving uses `DeserializeAsync`, and rejects a message whose `datacontenttype` is a different media type. A message that carries no `datacontenttype` at all is accepted, and parameters are ignored, so `application/json; charset=utf-8` matches `application/json`.
+**Custom serializers** return text. Route66 encodes it as UTF-8 and sends `IMessageSerializer.ContentType` as `datacontenttype`. A receiver rejects a different media type. An absent content type is accepted and parameters are ignored, so `application/json; charset=utf-8` matches `application/json`.
 
 Set `Serializer` inside each transport's callback; it applies to that `UseAzureServiceBus` or `UseRabbitMq` call's routes. Direct messages are never serialized, so no serializer is involved.
 
@@ -1169,13 +1163,15 @@ services.AddRoute66(route66 =>
     });
 });
 
+await using var provider = services.BuildServiceProvider();
 await provider.GetRequiredService<IEventRouter>().PublishAsync(new DinnerOrdered(dinnerId, "Ramen"));
 
 var stored = await provider.GetRequiredService<ISagaStateStore>().FindAsync("dinner", dinnerId.ToString());
-stored!.State.Should().Be("""{"Dish":"Ramen"}""");
+var state = JsonSerializer.Deserialize<DinnerState>(stored!.State!);
+state!.Dish.Should().Be("Ramen");
 ```
 
-The state comes back as the JSON it's stored as, so deserialize it to assert on properties rather than on the string. A saga that has finished is deleted, so `FindAsync` then returns `null`.
+For a terminal step, assert that the record disappears after the last message is delivered. If sending fails, the store retains the unsent messages with a null `State`. Test both [explicit completion and cancellation](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) and [automatic terminal mappings](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation).
 
 **Time** comes from the `TimeProvider` in the container, both for a delay's due time and for the Direct scheduler's wait. Register `Microsoft.Extensions.TimeProvider.Testing`'s `FakeTimeProvider` as `TimeProvider` and a test can `Advance` past a scheduled message's delay instead of waiting for it. That's how this repository's own scheduling tests run.
 
@@ -1183,7 +1179,25 @@ The state comes back as the JSON it's stored as, so deserialize it to assert on 
 
 ## Running the tests
 
-Tests that need a real broker, database or Azure service are skipped unless an environment variable points at one:
+From the repository root, use the .NET 10 SDK. The solution includes the libraries, all five test projects and the demos.
+
+```sh
+dotnet build src/Route66.slnx
+dotnet test src/Route66.slnx --no-build
+dotnet format src/Route66.slnx --verify-no-changes --no-restore
+```
+
+For a focused run, each test project has its own guide.
+
+| Project | What it checks |
+|---|---|
+| [Core](src/Late4dTrain.Route66.Core.Tests/README.md) | Routing, CloudEvents, query answers, diagnostics and configuration |
+| [Direct](src/Late4dTrain.Route66.Direct.Tests/README.md) | Handler scopes, registration, scheduling and cancellation |
+| [Service Bus](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md) | Queues, subscriptions, queries, settlement and mixed routing |
+| [RabbitMQ](src/Late4dTrain.Route66.RabbitMq.Tests/README.md) | Publishing, bindings, acknowledgements, delayed delivery and replies |
+| [Sagas](src/Late4dTrain.Route66.Sagas.Tests/README.md) | Lifecycle, conflicts, duplicate handling, resending and store contracts |
+
+Leave the variables below unset for local unit tests. For integration tests supply them through the environment of the test process and rerun the same command. Use isolated test resources. Fixtures create entities and write data, and some store tests leave schema objects behind.
 
 | Variable | Tests |
 |---|---|
@@ -1191,10 +1205,11 @@ Tests that need a real broker, database or Azure service are skipped unless an e
 | `ROUTE66_SERVICEBUS_CONNECTION_STRING` | Service Bus namespace tests (Standard tier, with the Manage claim) |
 | `ROUTE66_SQLSERVER_CONNECTION_STRING`, `ROUTE66_POSTGRESQL_CONNECTION_STRING`, `ROUTE66_MONGODB_CONNECTION_STRING`, `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | The saga stores' tests |
 
-The **Integration tests** GitHub workflow runs all of them.
-- **Containers:** RabbitMQ, PostgreSQL, MongoDB and, if chosen, SQL Server run as containers on the runner.
-- **Azure:** [Terraform](deploy/azure/terraform/README.md) creates a Service Bus namespace and storage account for the run, and destroys them afterwards.
-- **Starting it:** it's started by hand from the Actions tab, and needs a one-off Azure sign-in setup, described with the Terraform.
+The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from Actions or through the release workflow.
+
+- RabbitMQ, PostgreSQL, MongoDB and optionally SQL Server run in containers.
+- With Azure enabled, [Terraform](deploy/azure/terraform/README.md) uses remote state for the run. The workflow verifies that the Service Bus and Azure Tables tests ran, then a separate job handles cleanup.
+- With Azure disabled, the workflow uses Azurite for Azure Tables and skips the Service Bus namespace tests.
 
 ## Releasing
 
@@ -1254,7 +1269,7 @@ python3 build/release.py verify rabbitmq/v1.4.0 artifacts
 2. **In GitHub:**
    - **Environment:** create the environment `nuget`. Give it required reviewers if a person should approve each publish.
    - **Secret:** add `NUGET_USER`, the nuget.org profile name (not the email address) that owns the policy.
-3. **Azure:** the test step needs the same Azure secrets as the Integration tests workflow; see [deploy/azure/terraform](deploy/azure/terraform/README.md#setting-up-the-workflow).
+3. **Azure integration tests** require the identity settings and remote state configuration described in [GitHub Actions setup](deploy/azure/terraform/README.md#github-actions-setup).
 4. **SQL Server tests (optional):** set the repository variable `ROUTE66_RELEASE_SQL_SERVER` to `true` to run them before each release. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
 
 **Licence:** the repository has no licence yet, so the packages would be published without one, and nobody could legally use them. The package check warns about this on every release. Choose a licence, then either:
@@ -1262,6 +1277,10 @@ python3 build/release.py verify rabbitmq/v1.4.0 artifacts
 - add a `LICENSE` file and point `<PackageLicenseFile>` at it.
 
 ## Project structure
+
+The [solution](src/Route66.slnx) groups projects by component. The [package index](#packages) links to each library’s guide. The [test project index](#running-the-tests) and [demo index](demo/README.md) cover the test and application projects.
+
+Selected entry points under `src/`
 
 ```
 Late4dTrain.Route66.Core/
@@ -1324,7 +1343,19 @@ Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/
 
 Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/
   DirectRoute66BuilderExtensions.cs    UseDirect
-  Route66DirectOptions.cs             Receive
+  Route66DirectOptions.cs             Receive, Send, Publish, Query, ScheduleSend and SchedulePublish
+
+Late4dTrain.Route66.AzureServiceBus/
+  ServiceBusEntityCreator.cs          Provision queues, topics and subscriptions
+  ServiceBusReceiveLoop.cs            Receive and settle deliveries
+  ServiceBusAnswerReceiver.cs         Listen for query replies
+
+Late4dTrain.Route66.RabbitMq/
+  RabbitMqEntityCreator.cs            Provision queues, exchanges and bindings
+  RabbitMqReceiveLoop.cs              Consume and settle deliveries
+
+Late4dTrain.Route66.{AzureServiceBus,RabbitMq}.Extensions.Microsoft.DependencyInjection/
+  Transport registration, configuration, connection caches and hosted services
 
 Late4dTrain.Route66.Core.Tests/
   MessageContextTests.cs

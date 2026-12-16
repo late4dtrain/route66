@@ -1,6 +1,6 @@
 # Direct demo
 
-An API whose messages never leave the process. It shows commands, a query, an event with two handlers, scheduling and cancelling, and a saga.
+The [Direct API](Route66.Demo.Direct/README.md) handles every message in one process. Use the .NET 10 SDK from the repository root. No broker or database is required.
 
 ```sh
 dotnet run --project demo/direct/Route66.Demo.Direct
@@ -30,9 +30,11 @@ sequenceDiagram
     Order->>Router: Publish DinnerOrdered
     Router-->>Board: DinnerOrdered
     Router-->>Saga: DinnerOrdered (starts saga)
-    Saga->>Router: Send CookDinner
+    Saga->>Saga: Buffer CookDinner
     Saga->>Router: ScheduleSend CheckOnDinner (+20 s)
     Router->>Scheduler: Hold CheckOnDinner until due
+    Saga->>Saga: Save state with CookDinner
+    Saga->>Router: Send CookDinner
     Router->>Cook: CookDinner
     Cook->>Router: SchedulePublish DinnerCooked (+3 s)
     Router->>Scheduler: Hold DinnerCooked until due
@@ -73,7 +75,10 @@ sequenceDiagram
         Serve->>Router: Publish DinnerServed
         Router-->>Board: DinnerServed
         Router-->>Saga: DinnerServed
-        Saga->>Router: Cancel CheckOnDinner; EndsWith completes saga
+        opt Check still scheduled
+            Saga->>Router: Cancel CheckOnDinner
+        end
+        Saga->>Saga: EndsWith completes saga and removes state
     end
 
     opt Review posted
@@ -86,58 +91,76 @@ sequenceDiagram
 
 | Endpoint | Message | What it shows |
 |---|---|---|
-| `POST /dinners` | `OrderDinner`, a command | One handler, which publishes `DinnerOrdered`; two handlers react to that |
+| `POST /dinners` | `OrderDinner`, a command | One handler publishes `DinnerOrdered` to the board and the saga. |
 | `GET /dinners/{id}` | `GetDinner`, a query | Answered from the dinner board that the event handlers keep |
-| `POST /dinners/{id}/serve?inSeconds=5` | `ServeDinner`, scheduled command | Sent later; the response's `scheduledMessageId` cancels it |
-| `DELETE /dinners/{id}/serve/{scheduledMessageId}` | | Cancels serving; answers 409 once it's too late |
-| `POST /dinners/{id}/reviews` | `DinnerReviewed`, an event | Published to two handlers: the board and the chef |
-| `GET /dinners/{id}/saga` | | The dinner saga's stored state, while it runs |
+| `POST /dinners/{id}/serve?inSeconds=5` | `ServeDinner`, scheduled command | Returns a `scheduledMessageId` and delivery time. The default delay is five seconds. |
+| `DELETE /dinners/{id}/serve/{scheduledMessageId}` | Cancel scheduled `ServeDinner` | Withdraws a pending command or returns 409 once it's too late. |
+| `POST /dinners/{id}/reviews` | `DinnerReviewed`, an event | Published to both the board and the chef. |
+| `GET /dinners/{id}/saga` | Direct store read | Returns the dinner saga's stored state while it runs. |
 
 ## Trying it
 
-```sh
-curl -i -X POST localhost:5066/dinners -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-12' \
-     -d '{"dish":"Risotto","guests":2}'                    # note the dinnerId
-curl localhost:5066/dinners/<dinnerId>                     # "ordered", then "cooked" three seconds later
-curl localhost:5066/dinners/<dinnerId>/saga                # the saga's state, and its scheduled CheckOnDinner
-curl -X POST 'localhost:5066/dinners/<dinnerId>/serve?inSeconds=5'
+In a second terminal, use Bash, `curl` and `jq` to capture the ID returned by the order's HTTP 202 response. The [demo index](../README.md#first-run) also has a PowerShell walkthrough.
+
+```bash
+api=http://localhost:5066
+id=$(curl -fsS "$api/dinners" -H 'Content-Type: application/json' -H 'X-Correlation-Id: table-12' \
+    -d '{"dish":"Risotto","guests":2}' | jq -er .dinnerId)
+dinner="$api/dinners/$id"
+curl -fsS "$dinner" | jq
+sleep 4
+curl -fsS "$dinner/saga" | jq
 ```
 
-Wait five seconds, then check that the dinner is served:
+The board starts as `ordered`. After the three-second cooking delay, the saga should show `Status` set to `cooked` and a `ScheduledCheckId`. Schedule serving one minute ahead and withdraw it.
 
-```sh
-curl localhost:5066/dinners/<dinnerId>                     # "served"; the saga is finished, so /saga answers 404
+```bash
+serve=$(curl -fsS -X POST "$dinner/serve?inSeconds=60" | jq -er .scheduledMessageId)
+curl -i -X DELETE "$dinner/serve/$serve"
+curl -fsS "$dinner/saga" | jq
 ```
 
-**Things to try:**
-- **Make the table wait:** order a dinner and don't serve it for 20 seconds. The saga's `CheckOnDinner` comes due, and it logs a warning, up to three times.
-- **Cancel serving:** order another dinner, wait until it is cooked, schedule its serve with `inSeconds=60`, then cancel it with the `DELETE` before it is due. Its board entry remains cooked.
-- **Write a review:** post one to see an event reach two handlers.
+HTTP 204 means the scheduler removed that `ServeDinner` command. The saga remains active and its separate reminder still fires. If you wait, the saga logs a warning every 20 seconds for up to three checks. Even after the last check it waits for `DinnerServed`.
+
+Schedule serving again. This time let it run and leave a review.
+
+```bash
+curl -fsS -X POST "$dinner/serve?inSeconds=5" | jq
+sleep 6
+curl -i "$dinner/saga"
+curl -i "$dinner/reviews" -H 'Content-Type: application/json' \
+    -d '{"stars":5,"comment":"Perfectly al dente."}'
+curl -fsS "$dinner" | jq
+```
+
+`DinnerSaga` implements `IEndSagaHandler<DinnerSagaState, DinnerServed>` and maps `.EndsWith<DinnerServed>(message => message.DinnerId)`. The handler cancels any outstanding check. When it returns successfully, Route66 finishes the saga automatically. The saga endpoint now returns 404, while the board still shows `served` and five stars. The chef's log contains the comment.
+
+For a workflow that decides its own outcome, see [conditional completion in the mixed demo](../mixed/README.md#the-code) and [saga completion and cancellation](../../src/Late4dTrain.Route66.Sagas/README.md).
 
 ## The code
 
 | File | What it is |
 |---|---|
-| [Program.cs](Route66.Demo.Direct/Program.cs) | Handlers in the container, `UseDirect` and `UseSagas`, and the conversation per request |
-| [Controllers/DinnersController.cs](Route66.Demo.Direct/Controllers/DinnersController.cs) | The endpoints: send, query, schedule, cancel, publish |
+| [Program.cs](Route66.Demo.Direct/Program.cs) | Direct send and receive routes, handler registration, saga mappings and the conversation per request |
+| [Controllers/DinnersController.cs](Route66.Demo.Direct/Controllers/DinnersController.cs) | HTTP endpoints for sending, querying, scheduling, cancelling and publishing |
 | [Messages/](Route66.Demo.Direct/Messages) | The commands, events and query |
 | [Handlers/](Route66.Demo.Direct/Handlers) | One handler per command and query, and two for events |
-| [Sagas/DinnerSaga.cs](Route66.Demo.Direct/Sagas/DinnerSaga.cs) | The saga: what it sends and schedules at each step, and its state |
+| [Sagas/DinnerSaga.cs](Route66.Demo.Direct/Sagas/DinnerSaga.cs) | How the saga changes its state, sends commands and schedules reminders |
 
-**Message types aren't named here:** direct messages never leave the process, so they don't need names on the wire.
+Direct messages never leave the process, so they don't need names on the wire.
 
 **Saga state** lives in the in-memory store, so it's lost when the demo stops. See the [sagas guide](../../src/Late4dTrain.Route66.Sagas/README.md) for durable stores.
 
 ## The logs
 
-Each line ends with Route66's scope for the message being handled: its `MessageType`, `MessageId` and `CorrelationId`, and, for one sent from a handler, its `CausationId`. Direct messages are handled inside the handler that sent them, so a line shows the whole chain, `OrderDinner` → `DinnerOrdered` → `CookDinner`:
+The log scope identifies the current `MessageType`, `MessageId` and `CorrelationId`. A message sent from a handler also has a `CausationId`. Nested Direct handlers show the full chain, such as `OrderDinner` → `DinnerOrdered` → `CookDinner`.
 
 ```
 info: …OrderDinnerHandler => MessageType:…OrderDinner MessageId:7f0a909b-… CorrelationId:table-7 Taking an order for Ramen, for 1.
 info: …CookDinnerHandler  => …OrderDinner … => …DinnerOrdered … CausationId:7f0a909b-… => …CookDinner … Cooking Ramen; it'll be ready in 00:00:03.
 ```
 
-To see each message Route66 handles, schedules and cancels, turn its logs up to Debug:
+For logs of each message Route66 handles, schedules and cancels, restart the API with Debug logging.
 
 ```sh
 dotnet run --project demo/direct/Route66.Demo.Direct -- --Logging:LogLevel:Late4dTrain.Route66=Debug

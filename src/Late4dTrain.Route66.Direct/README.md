@@ -4,29 +4,25 @@ Dispatches commands, queries and events to handlers in the same process, through
 
 | Package | Contains |
 |---|---|
-| `Late4dTrain.Route66.Direct` | `DirectCommandTransport`, `DirectQueryTransport`, `DirectEventTransport` |
-| `Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection` | `UseDirect` and `Route66DirectOptions` |
+| `Late4dTrain.Route66.Direct` | `DirectCommandTransport`, `DirectQueryTransport`, `DirectEventTransport` and `DirectScheduler` |
+| [`Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection`](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md) | `UseDirect`, `Route66DirectOptions` and a complete console example |
 
 Messages, handlers and routers are described in the [main README](../../README.md).
 
 ## Quick start
 
 ```csharp
-// Receive declares local handlers; operation calls declare the route intent separately.
+using Late4dTrain.Route66.DependencyInjection;
+
 services.AddRoute66(options =>
 {
     options.UseDirect(direct =>
     {
         direct.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>();
         direct.Receive<GetDinner>().WithHandler<GetDinnerHandler>();
-        direct.Receive<DinnerCreated>().WithHandler<DinnerCreatedAuditHandler>();
-        direct.Receive<DinnerCreated>().WithHandler<DinnerCreatedProjectionHandler>();
-
-        direct.Send<CreateDinner>();
-        direct.ScheduleSend<CreateDinner>(); // Same route, explicitly declared for scheduled dispatch.
-        direct.Query<GetDinner>();
-        direct.Publish<DinnerCreated>();
-        direct.SchedulePublish<DinnerCreated>();
+        direct.Receive<DinnerCreated>()
+            .WithHandler<DinnerCreatedAuditHandler>()
+            .WithHandler<DinnerCreatedProjectionHandler>();
     });
 });
 ```
@@ -40,11 +36,11 @@ await eventRouter.PublishAsync(new DinnerCreated(dinnerId), cancellationToken);
 await eventRouter.SchedulePublishAsync(new DinnerCreated(nextDinnerId), TimeSpan.FromMinutes(5), cancellationToken);
 ```
 
-Both `DinnerCreated` handlers run for each publication, in registration order. In Direct they are two handlers in the same process; a brokered publish can instead reach independent services through separate subscriptions or queues.
+Both `DinnerCreated` handlers run sequentially in one process for each publication. The [Direct demo](../../demo/direct/README.md) shows the complete setup, including a saga.
 
 ## Options
 
-`UseDirect(Action<Route66DirectOptions> configure)` runs `configure` once, then adds a direct route for every message type it registered.
+`UseDirect()` accepts an optional callback. `Receive<TMessage>()` selects the local routes, so the quick start can dispatch both immediate and scheduled messages without additional declarations.
 
 When `AddRoute66` was given configuration, the routes are added only once the whole `AddRoute66` callback has finished, so that configured routes can name message types by their wire names. That's when a clash with another transport's route for the same type is reported, rather than at the `UseDirect` call itself.
 
@@ -64,9 +60,7 @@ Within one `UseDirect` call, declaring the same route again is ignored — but o
 
 `ScheduleSend<TCommand>()` and `SchedulePublish<TEvent>()` select the same routes as `Send<TCommand>()` and `Publish<TEvent>()`. They make scheduled use visible in configuration; they don't create separate scheduled-only routes. At runtime, call `ScheduleSendAsync` or `SchedulePublishAsync`. Either the immediate or scheduled call can use the route.
 
-Pair `WithHandler<THandler>()` only with `Receive<TMessage>()`. It registers only the handler contract inferred for that message; the handler must implement that contract. To add several event handlers, repeat `Receive<TEvent>().WithHandler<THandler>()` for each implementation. Repeating the same typed implementation does not add another service, and an existing typed registration retains its lifetime. Handler registrations complete at the end of the `UseDirect` callback.
-
-A type that implements more than one message interface can be declared with the matching operation for each intended route. `Send<TCommand>()`, `Publish<TEvent>()`, `Query<TQuery>()`, and their schedule variants add only the route named by the operation. `Receive<TMessage>()` selects every supported route kind for that type.
+Pair `WithHandler<THandler>()` only with `Receive<TMessage>()`. It infers one handler contract, checking command, query and event in that order. For a type with multiple kinds, register any other handler interfaces directly in DI. The handler must be a concrete, closed implementation of the inferred interface. Route66 adds these registrations after the `AddRoute66` callback and before resolving configured names. An existing unkeyed registration of the same interface and implementation type keeps its lifetime.
 
 ### Handler rules
 
@@ -80,7 +74,7 @@ For each Direct route, the required handler count depends on the message kind:
 
 - The check counts registrations of the handler interface. `services.AddTransient<ICommandHandler<CreateDinner>, CreateDinnerHandler>()` counts; `services.AddTransient<CreateDinnerHandler>()` doesn't.
 - Any lifetime works: transient, scoped or singleton.
-- A type that isn't a command, query or event adds no route.
+- `Receive<TMessage>()` rejects a type that implements only `IMessage`. Use `ICommand`, `IQuery<TResult>` or `IEvent`.
 - Event handlers run in the order the container enumerates them, which is registration order for ordinary registrations. Decorators or open-generic registrations can change it, so don't depend on the order for correctness.
 
 ### From configuration
@@ -88,8 +82,15 @@ For each Direct route, the required handler count depends on the message kind:
 When `AddRoute66` was given configuration, `UseDirect()` also reads its `Direct` section. There `MessageTypes` explicitly lists messages to dispatch directly, by their CloudEvents type names:
 
 ```json
-"Direct": { "MessageTypes": [ "com.late4dtrain.get_menu", "com.late4dtrain.dinner_is_ready" ] }
+{
+  "Route66": {
+    "MessageTypePrefix": "com.late4dtrain",
+    "Direct": { "MessageTypes": [ "com.late4dtrain.get_menu", "com.late4dtrain.dinner_is_ready" ] }
+  }
+}
 ```
+
+Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `options.UseDirect()`. Register the handlers in code. This example assumes the types are `GetMenu` and `DinnerIsReady` with no overriding `[MessageType]`.
 
 `MessageTypes` is the only key this section takes; any other stops the application at startup, naming its path. So does a name that matches no message type, or more than one.
 
@@ -121,7 +122,7 @@ See [Configuration](../../README.md#configuration-appsettingsjson-and-environmen
 
 ## Combining with broker transports
 
-Direct routes share one router with the broker transports. Each message type is routed by exactly one transport:
+Direct and broker transports share one router. Each combination of message type and operation kind has one outgoing route. A broker receive declaration can coexist with a Direct route for the same message. Both use the same registered handlers.
 
 ```csharp
 services.AddRoute66(options =>
@@ -160,7 +161,7 @@ Each message's handlers run inside a `handle {message type}` span, which is a ch
 |---|---|---|
 | No handler registered for a routed command or query | During `AddRoute66` | `No command handler registered for command type <FullName>` (or `query`) |
 | More than one handler registered for a command or query | During `AddRoute66` | `Multiple command handlers registered for command type <FullName>. Exactly one handler is required.` |
-| The same message type routed twice, by any transports | During `AddRoute66` | `Multiple routes registered for command type <FullName>. Exactly one route is required.` |
+| A second route for the same kind and type outside the original Direct block | During `AddRoute66` | `Multiple routes registered for command type <FullName>. Exactly one route is required.` |
 | Sending, querying or publishing a type with no route | At dispatch | `No route found for command type <FullName>` (or `query`, `event`) |
 
 All of these are `InvalidOperationException`.
@@ -171,3 +172,7 @@ All of these are `InvalidOperationException`.
 | Scheduling after the scheduler is disposed | When scheduling | `ObjectDisposedException` |
 | A key under `Direct` other than `MessageTypes` | During `AddRoute66` | `InvalidOperationException` naming the setting's path |
 | A `MessageTypes` name matching no type, or several | During `AddRoute66` | `InvalidOperationException` naming the setting and the names it matched |
+
+## Testing
+
+[Direct tests](../Late4dTrain.Route66.Direct.Tests/README.md) exercise registration, handler scopes, error propagation and scheduling without any external services. Use a fake `TimeProvider` to advance scheduled messages deterministically.

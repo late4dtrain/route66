@@ -2,6 +2,8 @@
 
 Status: implemented.
 
+**Implementation clarification.** The original proposal below used `IsFinished` for both terminal outcomes. The [current contract](../src/Late4dTrain.Route66.Sagas/README.md#what-a-terminal-call-commits) uses `IsFinished` for success and `IsCancelled` for cancellation. The runner checks their union through an internal `IsTerminal` property when saving state. The [regression tests](../src/Late4dTrain.Route66.Sagas.Tests/SagaTests.cs) cover explicit calls, automatic roles, late delivery and pending cancellation events.
+
 ## Assessment
 
 The proposed four interfaces are viable. They make each message's role visible on the saga class and allow Route66 to finish or cancel a saga automatically when a terminal handler succeeds. Keep the fluent lifecycle mappings as well, with validation that the mapping and interface agree.

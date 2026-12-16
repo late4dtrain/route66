@@ -5,7 +5,7 @@ A saga coordinates a process that spans several messages, such as an order that 
 | Package | Contains |
 |---|---|
 | `Late4dTrain.Route66.Sagas` | `ISagaHandler<,>` and the start, continue, end and cancel handler interfaces; `ISagaContext<,>`, `ISagaStateStore`, the engine, and `InMemorySagaStateStore` |
-| `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` | `UseSagas`, `Route66SagaOptions` and `SagaRegistration<,>` |
+| [`Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) | `UseSagas`, `Route66SagaOptions` and `SagaRegistration<,>` |
 | `Late4dTrain.Route66.Sagas.SqlServer` | `UseSqlServerStore`: saga state in a SQL Server table ([guide](../Late4dTrain.Route66.Sagas.SqlServer/README.md)) |
 | `Late4dTrain.Route66.Sagas.PostgreSql` | `UsePostgreSqlStore`: saga state in a PostgreSQL table ([guide](../Late4dTrain.Route66.Sagas.PostgreSql/README.md)) |
 | `Late4dTrain.Route66.Sagas.MongoDb` | `UseMongoDbStore`: saga state in a MongoDB collection ([guide](../Late4dTrain.Route66.Sagas.MongoDb/README.md)) |
@@ -15,63 +15,129 @@ Messages, handlers and routing are described in the [main README](../../README.m
 
 ## Quick start
 
-```csharp
-public class CheckoutState
-{
-    public decimal Total { get; set; }
-    public string? Status { get; set; }
-}
+### Finish or cancel from a handler
 
-public class CheckoutSaga :
-    IStartSagaHandler<CheckoutState, OrderPlaced>,
-    IEndSagaHandler<CheckoutState, PaymentReceived>,
-    ICancelSagaHandler<CheckoutState, PaymentDeadlinePassed>
-{
-    public async Task HandleAsync(ISagaContext<CheckoutState, OrderPlaced> context, CancellationToken cancellationToken = default)
-    {
-        context.State.Total = context.Message.Total;
-        context.State.Status = "awaiting payment";
-        await context.ScheduleSendAsync(new PaymentDeadlinePassed(context.Message.OrderId), TimeSpan.FromMinutes(30), cancellationToken);
-    }
+A checkout starts when the customer places an order. A payment review can leave it pending, approve it or decline it. Use `IContinueSagaHandler` for that decision. Call **`context.Finish()`** on approval and **`context.Cancel()`** on decline. Returning without either call keeps this checkout active.
 
-    public async Task HandleAsync(ISagaContext<CheckoutState, PaymentReceived> context, CancellationToken cancellationToken = default)
-    {
-        await context.PublishAsync(new OrderConfirmed(context.Message.OrderId), cancellationToken);
-    }
-
-    public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed> context, CancellationToken cancellationToken = default)
-    {
-        await context.PublishAsync(new OrderCancelled(context.Message.OrderId), cancellationToken);
-    }
-}
-```
+Run this as `Program.cs` in a .NET 10 console app with implicit usings enabled. Reference [Direct registration](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md), [saga registration](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) and `Microsoft.Extensions.DependencyInjection`. The example runs in memory with no broker or database.
 
 ```csharp
-services.AddRoute66(options =>
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
+services.AddRoute66(routes =>
 {
-    // Receive messages through Direct; declare the saga's outgoing routes explicitly.
-    options.UseDirect(direct =>
+    routes.UseDirect(direct =>
     {
         direct.Receive<OrderPlaced>();
-        direct.Receive<PaymentReceived>();
-        direct.ScheduleSend<PaymentDeadlinePassed>();
-        direct.Publish<OrderConfirmed>();
-        direct.Publish<OrderCancelled>();
+        direct.Receive<PaymentReviewed>();
+        direct.Receive<CheckoutClosed>().WithHandler<PrintOutcome>();
     });
 
-    options.UseSagas(sagas =>
+    routes.UseSagas(sagas =>
     {
         sagas.UseInMemoryStore();
         sagas.Add<CheckoutSaga, CheckoutState>()
-            .Named("late4dtrain.checkout")
-            .StartsWith<OrderPlaced>(message => message.OrderId)
-            .EndsWith<PaymentReceived>(message => message.OrderId)
-            .CancelsWith<PaymentDeadlinePassed>(message => message.OrderId);
+            .Named("checkout")
+            .StartsWith<OrderPlaced>(m => m.OrderId)
+            .ContinuesWith<PaymentReviewed>(m => m.OrderId);
     });
 });
+
+await using var provider = services.BuildServiceProvider();
+var router = provider.GetRequiredService<IEventRouter>();
+var store = provider.GetRequiredService<ISagaStateStore>();
+
+foreach (var decision in new[] { Decision.Approved, Decision.Declined })
+{
+    var id = Guid.NewGuid();
+    await router.PublishAsync(new OrderPlaced(id, 42m));
+    await router.PublishAsync(new PaymentReviewed(id, Decision.Pending));
+    Console.WriteLine(await store.FindAsync("checkout", id.ToString()) is null ? "closed" : "waiting");
+    await router.PublishAsync(new PaymentReviewed(id, decision));
+    Console.WriteLine(await store.FindAsync("checkout", id.ToString()) is null ? "closed" : "waiting");
+}
+
+public enum Decision { Pending, Approved, Declined }
+public record OrderPlaced(Guid OrderId, decimal Total) : IEvent;
+public record PaymentReviewed(Guid OrderId, Decision Decision) : IEvent;
+public record CheckoutClosed(Guid OrderId, decimal Total, string Outcome) : IEvent;
+
+public sealed class CheckoutState
+{
+    public decimal Total { get; set; }
+}
+
+public sealed class CheckoutSaga :
+    IStartSagaHandler<CheckoutState, OrderPlaced>,
+    IContinueSagaHandler<CheckoutState, PaymentReviewed>
+{
+    public Task HandleAsync(ISagaContext<CheckoutState, OrderPlaced> context, CancellationToken token)
+    {
+        if (context.IsNew)
+            context.State.Total = context.Message.Total;
+
+        return Task.CompletedTask;
+    }
+
+    public async Task HandleAsync(ISagaContext<CheckoutState, PaymentReviewed> context, CancellationToken token)
+    {
+        var review = context.Message;
+        switch (review.Decision)
+        {
+            case Decision.Approved:
+                await context.PublishAsync(new CheckoutClosed(review.OrderId, context.State.Total, "paid"), token);
+                context.Finish();
+                return;
+
+            case Decision.Declined:
+                await context.PublishAsync(new CheckoutClosed(review.OrderId, context.State.Total, "cancelled"), token);
+                context.Cancel();
+                return;
+
+            default:
+                return; // Still waiting for a final decision.
+        }
+    }
+}
+
+public sealed class PrintOutcome : IEventHandler<CheckoutClosed>
+{
+    public Task HandleAsync(IMessageContext<CheckoutClosed> context, CancellationToken token)
+    {
+        Console.WriteLine($"{context.Message.Outcome} {context.Message.Total}");
+        return Task.CompletedTask;
+    }
+}
 ```
 
-The saga class declares each message's role through its handler interface, and the matching `StartsWith`, `ContinuesWith`, `EndsWith` or `CancelsWith` mapping registers its adapter as transient. End and cancel handlers automatically apply their outcome after returning successfully. Direct `Receive` calls select local routes for incoming saga messages. `ScheduleSend` marks the deadline command's route for scheduled use, and `Publish` declares the saga's outgoing event routes. These declarations do not need `WithHandler` or separate `AddTransient` calls for the saga adapters. For a broker, use `Receive<T>().From(queue)` or the Service Bus topic subscription form instead.
+Run `dotnet run`. The first checkout prints `waiting`, `paid 42`, `closed`. The second prints `waiting`, `cancelled 42`, `closed`. Each decision uses the total saved by the start handler. A further `PaymentReviewed` for either closed order is ignored. Sending `OrderPlaced` again can start a new checkout.
+
+### Choose the lifecycle role
+
+| What the incoming message means | Interface | Mapping | On a successful return |
+|---|---|---|---|
+| It can start the workflow | `IStartSagaHandler<TState, TMessage>` | `StartsWith` | Create or update state unless the handler finishes or cancels |
+| The next step depends on state | `IContinueSagaHandler<TState, TMessage>` | `ContinuesWith` | Update state unless the handler finishes or cancels |
+| It always means success | `IEndSagaHandler<TState, TMessage>` | `EndsWith` | Finish automatically |
+| It always means cancellation | `ICancelSagaHandler<TState, TMessage>` | `CancelsWith` | Cancel automatically |
+
+If the payment service emits separate final events, use the [automatic checkout example](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation). The saga can implement both terminal roles or neither. Only a start message can create missing state.
+
+**An early return still counts as success.** An end or cancel handler cannot veto its mapping by returning early. Use a continuation for a deadline that might be stale, or for two events that can arrive in either order. [TableSaga](../../demo/mixed/Route66.Demo.Mixed.Api/Sagas/TableSaga.cs) waits for both drinks and dinner, then calls `Finish()` from whichever step runs last.
+
+### What a terminal call commits
+
+- `Finish()` and `Cancel()` record a decision for the current attempt. The handler keeps executing until it returns or throws. Repeating the same decision is harmless. Opposite decisions, including a conflict with an automatic role, throw `InvalidOperationException` before saving.
+- After a successful handler return, the runner clears live state for either outcome. With no outgoing messages it deletes the existing record, or skips insertion for a new saga. Otherwise it saves a record with `State == null` and the final messages. The record disappears after delivery. `FindAsync` can therefore return a record for a closed saga while delivery is pending.
+- `IsFinished` means successful completion. `IsCancelled` means business cancellation. Both start as `false` on each attempt. Automatic roles set their outcome after the handler returns. Neither flag is an audit history. Publish a domain event or keep an application record if the outcome must remain visible.
+- Cancelling a `CancellationToken` requests that an operation stop. To abort before saving, propagate cancellation from the handler, for example with `token.ThrowIfCancellationRequested()`. A thrown handler exception discards the attempt's changes and buffered messages. Cancellation after a save cannot roll it back.
+- `Cancel()` does not reverse earlier work or withdraw scheduled messages. If a refund needs acknowledgement, save a `RefundPending` stage, send a refund command and return. Cancel only once a later message confirms the refund. See [Consistency](#consistency) for immediate operations and retries.
 
 ## Steps
 
@@ -82,13 +148,13 @@ A saga implements the lifecycle interface that matches each mapped message: `ISt
 | `State` | The saga's state, loaded before the step and saved after it. Change it in place. |
 | `SagaKey` | The key this saga instance is found by |
 | `IsNew` | `true` when this message started the saga |
-| `Finish()` | Conditionally completes a start or continue step; state is removed after buffered messages are sent |
+| `Finish()` | Request successful completion. The save clears live state and retains any undelivered messages. |
 | `Cancel()` | Conditionally cancels a start or continue step; this does not undo earlier work |
-| `IsFinished`, `IsCancelled` | Whether this step requested a terminal outcome; end and cancel roles apply theirs after the handler returns |
+| `IsFinished`, `IsCancelled` | Distinct success and cancellation flags for the current attempt |
 | `Message`, `MessageId`, `CorrelationId`, `CausationId` | As on any handler's context |
 | `SendAsync`, `PublishAsync`, `ScheduleSendAsync`, `QueryAsync`, … | As on any handler's context; see [Consistency](#consistency) for when they happen |
 
-A saga is created per step, as a transient, so it has nowhere to keep anything between steps: that's what `State` is for. (Registering `TSaga` yourself with another lifetime wins, which defeats this — don't.)
+Route66 registers the saga as transient unless it already has a registration. A retry can run the same handler instance again with a fresh context. Keep workflow data in `State` and read the outcome from the current context.
 
 ### State
 
@@ -117,7 +183,7 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 | `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
 | `UseStore<TStore>()`, `UseStore(serviceProvider => store)` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
 | `UnsentMessageResendInterval` | How often the resender looks for messages sagas stored but couldn't send, and how long such messages wait before it sends them. Default: 30 seconds. See [Consistency](#consistency). |
-| `HandledMessageIdsToKeep` | How many of the messages a saga handled most recently it remembers by ID, to skip one delivered again. Default: 100. See [Consistency](#consistency). |
+| `HandledMessageIdsToKeep` | Number of recent delivery keys retained per saga. Defaults to 100. See [duplicate delivery](#duplicate-delivery). |
 | `Add<TSaga, TState>()` | Registers a saga and returns its `SagaRegistration` |
 
 | `SagaRegistration<TSaga, TState>` member | What it does |
@@ -137,56 +203,72 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 
 ## How a step runs
 
-1. **Finding the saga:** the message's key is taken by its mapping, and the saga is looked up by its name and that key. If an earlier step's messages are still stored unsent, they go out first, so the saga's messages keep their order.
-2. **Already handled:** if the saga remembers the message's ID, the message was delivered again, and it is logged and skipped.
-3. **No saga is running:** a `StartsWith` message begins one with a new `TState`. A `ContinuesWith` message is logged and ignored.
+1. **Find the saga.** The runner looks up the saga by name and key. It sends pending messages first, except when a Direct handler calls back into the same saga during delivery. In that case the outer sender retains the batch.
+2. **Check for duplicates.** A remembered delivery key is logged and skipped. Broker keys include the producer’s source.
+3. **Missing state.** A `StartsWith` message can begin a saga. The runner logs and ignores continuation, end and cancel messages for missing keys.
 4. The step runs.
-5. **Saving:** the state is saved together with the commands and events the step sent or published, and the message's ID, in one write. A new saga is inserted, an existing one updated. `EndsWith`, `CancelsWith`, `Finish()` or `Cancel()` clears the state; unsent messages remain until delivered, then the record is deleted. A saga that starts and terminates in one step without sending anything is never stored.
+5. **Save.** The store writes state, pending messages and recent delivery keys together. `EndsWith`, `CancelsWith`, `Finish()` and `Cancel()` all clear live state. A saga that starts and ends in a single step with no pending messages needs no record.
 6. **Sending:** the stored messages go out, then they are cleared from the saga, and a terminal saga is deleted.
 
 ## Consistency
 
 **Concurrent messages.** Two messages for the same saga can be handled at once, by parallel consumers or several instances. Every save is conditional on the version the step loaded. If another message saved first, the save fails with `SagaConflictException`, and the step runs again on the newer state. The same happens when two starting messages race: the second runs again as a continuation of the saga the first one created.
 
-A step gets five attempts in all, and sending a previous step's leftover messages uses one of them, so a step that finds leftovers has four attempts left for conflicts. After the last one the `SagaConflictException` leaves the handler. What happens then depends on how the message arrived: a broker delivers it again, and with Direct delivery it reaches whoever called `SendAsync` or `PublishAsync`, because the saga is an ordinary handler there and nothing redelivers it.
+The runner retries a conflicting save or delete if the attempt number is below five. Draining earlier pending messages also advances that counter. An exhausted `SagaConflictException` reaches the Direct caller or the broker receiver. A concurrent cancellation can remove the state before the retry. In that case a non-start message is ignored.
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
-**Sending after the save.** Once saved, the messages are sent and then cleared from the saga. If sending fails, the step still counts as done, and the message that triggered it isn't delivered again. The messages stay stored and go out either with the saga's next step, before it runs, or through the resender.
+**Sending after the save.** A delivery failure normally logs a warning and leaves the messages in the store. The next dispatch for that key tries to send them before running another step. The resender can also recover them. If cancellation interrupts delivery after the save, the exception can reach the caller and the saved changes remain in place.
 
 **Direct calls back into the same saga.** A Direct command or event can reach the same saga key while its saved batch is going out. That step runs inline and saves its changes with any new messages appended to the batch. Route66 finishes the original batch before sending the new messages. A failed send leaves the outstanding batch available for retry with the original message IDs.
 
 **The resender.** A hosted service started by `UseSagas` looks for sagas whose messages have been unsent for longer than `UnsentMessageResendInterval`, and sends them. That covers a failed send and an application that stopped between saving and sending. Run the application on the .NET Generic Host or ASP.NET Core for it to run.
 
-- **Timing.** The resender waits one interval before its first sweep and again after each sweep finishes. Each sweep processes up to 100 sagas.
-- **Retries.** When a sweep is full, the resender keeps the same cutoff for the next sweep. If a send fails, it conditionally writes the unchanged record back to refresh its modification time. That lets other eligible sagas go first, even when the store scans in key order. The failed messages keep their original IDs and become eligible again on a later pass. A concurrent change wins the version check. Custom stores should update the modification time on every successful write, even when the contents are unchanged.
-- **Clocks.** The resender calculates the cutoff using the application's clock. SQL Server, PostgreSQL and Azure Tables timestamp records on the server. MongoDB and the in-memory store use the writing application's clock. Clock differences can affect when a record becomes eligible.
+- The resender waits one interval before the first sweep and again after each sweep. Each sweep processes up to 100 sagas.
+- When a full sweep makes progress, the next sweep keeps its cutoff so the resender can work through the backlog. On a failed delivery in a full batch, the resender tries to refresh that record’s timestamp using a version-checked write. Other eligible sagas can then go first. A concurrent change takes precedence. The pending messages retain their original IDs.
+- The resender calculates the cutoff from the application’s `TimeProvider`. SQL Server, PostgreSQL and Azure Tables stamp changes using the service clock. MongoDB and the in-memory store use the writing host’s clock. Keep those clocks aligned to avoid premature or late retries.
 
 **At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
 
 **Don't rename or move a message class while any are stored unsent.** A stored message keeps its .NET type name and assembly, and is resolved by that name when it's sent. If the type can no longer be found, the saga can never get past sending its leftovers: every later step fails first, and the resender logs a failure each sweep, forever. Before renaming or moving a message type, or retiring its assembly, let the stored messages drain — and remember that a saga waiting on a reminder may hold them for as long as that reminder.
 
-**If a step throws** — anything other than a conflict — nothing is saved: not the state, not the messages it sent, not the message's ID. The exception leaves the handler, so a broker delivers the message again and the whole step runs again from the state it had before.
+**If the handler throws**, the runner leaves this attempt’s state changes, buffered messages and incoming message ID unsaved. Direct propagates the exception. A broker receiver applies its own retry and settlement rules. External side effects performed by the handler may already have happened.
 
-**What isn't held.** Scheduling, cancelling a scheduled message, and queries happen straight away. A step that runs again because of a conflict schedules its message again, so a reminder may arrive twice. Steps that handle reminders should check the state, as with any [scheduled message](../../README.md#cancelling-a-scheduled-message):
+### Timeouts and stale reminders
+
+Scheduling, withdrawing scheduled messages and queries happen immediately. A retried handler may schedule the same reminder twice. Give a deadline its own identity and save that identity in state. A replacement deadline should use a new identity. The [Direct dinner saga](../../demo/direct/Route66.Demo.Direct/Sagas/DinnerSaga.cs) also saves the scheduler's ID to withdraw a reminder.
+
+For example, extend a checkout with a nullable `Guid? ActiveDeadlineId` in its state. On a new order, set it to a fresh GUID and use `context.ScheduleSendAsync(new PaymentDeadlinePassed(orderId, deadlineId), TimeSpan.FromMinutes(30), token)`. Add `direct.ScheduleSend<PaymentDeadlinePassed>()`, implement `IContinueSagaHandler<CheckoutState, PaymentDeadlinePassed>` and map `.ContinuesWith<PaymentDeadlinePassed>(m => m.OrderId)`. Clear or replace the active deadline when payment is extended.
 
 ```csharp
-public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed> context, CancellationToken cancellationToken = default)
+// Command contract
+public record PaymentDeadlinePassed(Guid OrderId, Guid DeadlineId) : ICommand;
+```
+
+```csharp
+// Inside CheckoutSaga
+public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed> context, CancellationToken token)
 {
-    if (context.State.Status != "awaiting payment")
-    {
-        return;   // already paid or cancelled
-    }
-    // …
+    if (context.Message.DeadlineId != context.State.ActiveDeadlineId)
+        return; // An old timer fired after the deadline changed.
+
+    await context.PublishAsync(
+        new CheckoutClosed(context.Message.OrderId, context.State.Total, "expired"), token);
+    context.Cancel();
 }
 ```
 
-**Duplicates are skipped.** Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same write as its state. Direct deliveries use the message ID. Broker deliveries use the CloudEvents `source` and `id` together, so different producers can use the same ID. Handlers and logs still see the original ID.
+Use `CancelScheduledSendAsync<PaymentDeadlinePassed>(scheduled.Id, token)` to attempt withdrawal if the transport supports it. The scheduled message ID identifies a scheduled delivery. The deadline ID identifies the business decision and protects against an old delivery even after a new saga starts under the same order ID.
 
-When upgrading from ID-only detection, existing sagas have no producer information for earlier broker deliveries. A redelivery of one of those messages can run again after the upgrade. No store schema change is needed.
+### Duplicate delivery
 
-What duplicate detection doesn't cover:
-- **Ordinary handlers** have separate, optional [duplicate detection for broker deliveries](../../README.md#messages-delivered-more-than-once). Make their effects idempotent even when that option is enabled.
+Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same write as its state. Direct deliveries use the message ID. Broker deliveries use CloudEvents `source` and `id` together, so different producers can reuse an ID. Handlers and logs still see the original ID.
+
+When upgrading from ID-only detection, existing saga records lack producer information for earlier broker deliveries. Redelivery of one of those messages can run the step again. No store schema change is needed.
+
+Duplicate detection has several limits.
+
+- **Ordinary handlers** have separate, optional [duplicate detection for broker deliveries](../../README.md#messages-delivered-more-than-once). Keep their effects idempotent even when that option is enabled.
 - **After a saga ends or is cancelled:** its record is deleted, IDs included. A duplicate of its starting message that arrives later starts it again. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
 - **An older message:** one delivered again after the saga has handled `HandledMessageIdsToKeep` newer ones runs again.
 - **Different IDs:** two separate sends of an equal message are two messages, and both run.
@@ -267,7 +349,7 @@ Each store's guide covers its limits in detail. In short:
 
 A saga's state should stay small anyway: it is read and written on every step. Keep references to large data, not the data itself.
 
-The stores open a connection per operation and rely on each driver's connection pooling. SQL Server uses `Microsoft.Data.SqlClient` 5.2, PostgreSQL `Npgsql` 8.0, MongoDB `MongoDB.Driver` 3.13 and Azure Table Storage `Azure.Data.Tables` 12.13. These are the newest lines that still support .NET Standard 2.1.
+SQL Server and PostgreSQL open connections per operation. MongoDB and Azure Tables use their respective clients. For driver dependencies see the [package list](../../README.md#installing).
 
 ### Writing a store
 
@@ -283,26 +365,25 @@ The stores open a connection per operation and rely on each driver's connection 
 
 Treat versions as opaque. After deleting a saga and creating another with the same name and key, an update or delete using the old version must fail. The in-memory store uses one counter across all keys. SQL Server, PostgreSQL and MongoDB start each new counter at a random 62-bit offset, so existing records and schemas need no migration. Azure Table Storage uses its own ETag.
 
-A store may reformat the JSON, as long as the values read back the same. Deleting a saga that is already gone is a conflict too, because another message finished it first.
+A store may reformat JSON if the values read back the same. Deleting an already removed record is a conflict. A record with null state and pending messages must remain discoverable by `FindWithUnsentMessagesAsync`. Refresh the modification time on every successful write, even if the contents are unchanged, so the resender can defer failed deliveries.
 
-`Late4dTrain.Route66.Sagas.Tests` has a contract test suite, `SagaStateStoreContractTests<TFixture>`, that every store passes. A store's fixture only says how to create it. The durable stores run it against real databases when these are set, and skip it otherwise:
-
-| Variable | Example |
-|---|---|
-| `ROUTE66_SQLSERVER_CONNECTION_STRING` | `Server=localhost,1433;Database=route66_tests;User ID=sa;Password=…;TrustServerCertificate=true` |
-| `ROUTE66_POSTGRESQL_CONNECTION_STRING` | `Host=localhost;Username=route66;Password=…;Database=route66` |
-| `ROUTE66_MONGODB_CONNECTION_STRING` | `mongodb://localhost:27017` |
-| `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | Azurite's development storage connection string, with its `TableEndpoint` |
+The [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) explains how to run `SagaStateStoreContractTests<TFixture>` and which environment variables enable each durable store. For a new store, derive a fixture from `SagaStateStoreContractFixture` and a concrete test class from the generic suite.
 
 ## Configuration
 
 When `AddRoute66` was given configuration, `UseSagas` reads its `Sagas` section. A store's `Use…Store()`, without a connection string, reads its subsection of it. Saga definitions stay in code. See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for the rules.
 
+For example, supply `Route66__Sagas__SqlServer__ConnectionString` through a private environment variable, pass `configuration.GetSection("Route66")` to `AddRoute66`, and select `sagas.UseSqlServerStore()` in code.
+
 ```json
-"Sagas": {
-  "UnsentMessageResendInterval": "00:00:30",
-  "HandledMessageIdsToKeep": 100,
-  "SqlServer": { "ConnectionString": "Server=…", "Schema": "messaging", "TableName": "Sagas", "EnsureCreated": true }
+{
+  "Route66": {
+    "Sagas": {
+      "UnsentMessageResendInterval": "00:00:30",
+      "HandledMessageIdsToKeep": 100,
+      "SqlServer": { "Schema": "messaging", "TableName": "Sagas", "EnsureCreated": true }
+    }
+  }
 }
 ```
 
@@ -323,7 +404,7 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 
 | Level | What's logged |
 |---|---|
-| Debug | A saga starting and finishing, and a step running again because another message changed the saga first |
+| Debug | A saga started (5001), finished successfully (5002), was cancelled (5007) or retried after a conflict (5005) |
 | Information | A message skipped as already handled, or ignored because its saga isn't running; the resender sending a saga's leftover messages |
 | Warning | A step's messages that couldn't be sent after it was saved (they're kept with the saga), and a failed resend |
 | Error | The resender failing to search the store |
@@ -346,7 +427,8 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 | A message type mapped twice in one saga | During `AddRoute66` | `<Saga> already maps <Message>. …` |
 | A saga maps a query | During `AddRoute66` | `A saga can only handle commands and events; <Message> is neither.` |
 | A command handled by both a saga and an `ICommandHandler` | During `AddRoute66` | `Multiple command handlers registered for command type <FullName>. Exactly one handler is required.` |
-| Five saves in a row lost a race | When handling | `SagaConflictException` |
+| A version conflict exhausts the retry budget | When handling | `SagaConflictException` |
+| A step requests both outcomes, explicitly or through its mapping | Before saving | `InvalidOperationException` |
 | `EnsureCreated()` or `EnsureSagaStoreCreatedAsync()` for a store that doesn't implement `ISagaStoreSchema` | At startup | `InvalidOperationException`: `The saga store <Type> can't create its own schema: …` |
 | A message gives no saga key | When handling | `InvalidOperationException`: `A message for <Saga> gave no saga key.` |
 | An Azure Table store's state, unsent messages or handled IDs over 32,768 characters | When saving | `InvalidOperationException` |
@@ -354,4 +436,4 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 | `HandledMessageIdsToKeep` below 1 | During `AddRoute66` | `ArgumentOutOfRangeException` |
 | `Named("")`, or whitespace | During `AddRoute66` | `ArgumentException` |
 
-All but the last three are `InvalidOperationException`; `SagaConflictException` carries the saga's `SagaName` and `SagaKey`.
+`SagaConflictException` carries the saga’s `SagaName` and `SagaKey`. Check these values when diagnosing competing updates.

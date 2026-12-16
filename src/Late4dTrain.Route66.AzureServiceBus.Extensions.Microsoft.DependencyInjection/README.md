@@ -1,0 +1,65 @@
+# Register Azure Service Bus with Microsoft DI
+
+`Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection` adds `UseAzureServiceBus` to `AddRoute66`. It brings in the Service Bus transport and shared Route66 registration services.
+
+## Receive a command and publish an event
+
+This .NET worker uses `Microsoft.Extensions.Hosting`. Supply a namespace connection string through your configuration provider under `ConnectionStrings:ServiceBus` (environment variable `ConnectionStrings__ServiceBus`). The worker needs Listen on the `make-dinner` queue and Send on the `dinner-events` topic. Provision both before starting it.
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+
+var builder = Host.CreateApplicationBuilder(args);
+var connection = builder.Configuration.GetConnectionString("ServiceBus")
+    ?? throw new InvalidOperationException("Configure ConnectionStrings:ServiceBus.");
+
+builder.Services.AddRoute66(routes =>
+{
+    routes.MessageTypePrefix = "com.example.dinners";
+    routes.UseAzureServiceBus(connection, bus =>
+    {
+        bus.Receive<MakeDinner>().WithHandler<KitchenHandler>().From("make-dinner");
+        bus.Publish<DinnerIsReady>().To("dinner-events");
+    });
+});
+
+await builder.Build().RunAsync();
+
+public sealed record MakeDinner(Guid DinnerId) : ICommand;
+public sealed record DinnerIsReady(Guid DinnerId) : IEvent;
+
+public sealed class KitchenHandler : ICommandHandler<MakeDinner>
+{
+    public Task HandleAsync(IMessageContext<MakeDinner> context, CancellationToken cancellationToken)
+        => context.PublishAsync(new DinnerIsReady(context.Message.DinnerId), cancellationToken);
+}
+```
+
+In the sending application, use the same contracts and prefix, configure `bus.Send<MakeDinner>().To("make-dinner")`, and inject `ICommandRouter`. A subscriber uses `bus.Receive<DinnerIsReady>().WithHandler<BoardHandler>().From("dinner-events", "order-board")`. Give independent subscribers different subscription names. Replicas of one service can share a subscription.
+
+## Registration and lifetime
+
+- For development, append `.EnsureCreated()` to the `UseAzureServiceBus(…)` call. It needs Manage permission and creates missing entities for that call at host startup. Add a subscription receive route in the subscriber to include its subscription.
+- `UseAzureServiceBus()` reads `Route66:AzureServiceBus` when `AddRoute66` receives `builder.Configuration.GetSection("Route66")`. Set `Route66__AzureServiceBus__ConnectionString` privately for this overload. To use another namespace, pass a separate configuration section. [See all settings](../Late4dTrain.Route66.AzureServiceBus/README.md#configuration).
+- Each outgoing message kind and type has one route across transports. A receive declaration is independent. Each received command or query needs exactly one handler by the end of `AddRoute66`. Events allow zero or more. Chain `WithHandler` calls before `From` for event fan-out.
+- `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each message gets a fresh scope shared by all its event handlers.
+- DI caches a client per connection string. A hosted service starts and stops one processor per queue or topic subscription in each namespace. `MaxConcurrentMessages` defaults to 1 per processor. When running without a host, call `EnsureServiceBusEntitiesCreatedAsync()` on the provider if you opted in to creation, then start and stop the resolved `ServiceBusReceiveLoop` instances. Dispose the provider asynchronously.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Registration reports a missing source | Finish each `Receive<T>().WithHandler<H>()` chain with `From(queue)` or `From(topic, subscription)`. |
+| Registration reports that an entity already has a receiver | Combine all types received from that queue or topic subscription in one `UseAzureServiceBus` call. In one namespace the check ignores entity-name casing and credentials and spans all `AddRoute66` calls on the same service collection. |
+| No messages arrive | Start the host. Check Listen permission and the subscription's type filters. |
+| Dead-letter reason `Route66.Rejected` | Read the description. Compare the sender's CloudEvents type and serializer with the receiving route. |
+| A query times out | Receive queries from a queue. The asker needs a session-enabled `AnswerQueue` in the same namespace and a positive `QueryTimeout` (default 30 seconds). Check that the answerer can send to that queue. |
+
+See [Service Bus delivery, scheduling and queries](../Late4dTrain.Route66.AzureServiceBus/README.md), the [Service Bus demo](../../demo/servicebus/README.md) and [Route66 registration](../../README.md#registration).
