@@ -11,7 +11,7 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 
 // Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
 // in one row, so they are written together, with a version counter that every update and delete checks.
-public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
     private const int PrimaryKeyViolation = 2627;
@@ -148,6 +148,32 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
     {
         return FindPendingAsync(sagaNames ?? throw new ArgumentNullException(nameof(sagaNames)), changedBefore, maxCount, cancellationToken);
+    }
+
+    async Task<IReadOnlyList<string>> ISagaPendingDeliveryQuery.FindPendingKeysAsync(
+        string sagaName, string receiptId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureFitsTheColumns(sagaName, string.Empty);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        // Keep the indexed name predicate and verify the exact bytes, including trailing spaces.
+        command.CommandText = $@"SELECT [SagaKey] FROM {_table}
+WHERE [SagaName] = @SagaName AND CONVERT(VARBINARY(MAX), [SagaName]) = CONVERT(VARBINARY(MAX), @SagaName)
+  AND [UnsentMessages] IS NOT NULL
+  AND (LEFT([UnsentMessages], LEN(@Prefix)) COLLATE Latin1_General_100_BIN2 <> @Prefix
+       OR CHARINDEX(@ReceiptId, [UnsentMessages] COLLATE Latin1_General_100_BIN2) > 0)";
+        command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
+        command.Parameters.Add("@Prefix", SqlDbType.NVarChar, PendingDeliveryFilter.Prefix.Length).Value = PendingDeliveryFilter.Prefix;
+        command.Parameters.Add("@ReceiptId", SqlDbType.NVarChar, 64).Value = receiptId;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var keys = new List<string>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            keys.Add(reader.GetString(0));
+        }
+
+        return keys;
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

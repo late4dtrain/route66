@@ -7,10 +7,9 @@ internal enum ReceiptMode { None, ReserveInbox, CheckInboxHandlers, OutboxWithSa
 
 internal delegate ReceiptMode ReceiptSelection(Type contract);
 
-// Registered separately from the handler so an ordinary decorator cannot
-// hide the saga's saved sends. Recovery never calls the decorated business handler.
+// Registered in saga mapping order. Recovery has no incoming payload, so it
+// cannot run the handler or reevaluate a decorator's validation or key mapping.
 internal interface ISagaMessageRecovery<TMessage>
 {
-    Type AdapterType { get; }
-    Task RetryPendingAsync(MessageContext<TMessage> context, CancellationToken token);
+    Task RetryPendingAsync(MessageMetadata metadata, CancellationToken token);
 }

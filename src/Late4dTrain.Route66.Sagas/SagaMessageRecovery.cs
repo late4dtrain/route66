@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -8,10 +11,9 @@ using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Sagas;
 
-// A committed ordinary receipt can also cover the decorator around a saga.
-// Only retry messages already authorized and saved by this delivery. In
-// particular, never start a new saga behind a decorator after a terminal delete.
-internal sealed class SagaMessageRecovery<TSaga, TState, TMessage, TAdapter> : ISagaMessageRecovery<TMessage>
+// A committed receipt or cache entry permits recovery of this delivery's
+// pending sends only. The business step and its key selector never run here.
+internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessageRecovery<TMessage>
     where TSaga : class
     where TState : class, new()
     where TMessage : IMessage
@@ -30,27 +32,59 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage, TAdapter> : I
         _settings = settings;
     }
 
-    public Type AdapterType => typeof(TAdapter);
-
-    public async Task RetryPendingAsync(MessageContext<TMessage> context, CancellationToken token)
+    public async Task RetryPendingAsync(MessageMetadata metadata, CancellationToken token)
     {
         var name = _definition.Name;
-        var key = _definition.MappingFor(typeof(TMessage)).KeyOf(context.Message!);
-        var stored = await _store.FindAsync(name, key, token);
-        if (stored?.UnsentMessages is null)
+        var receipt = metadata.ReceiptId;
+        var keys = await PendingKeysAsync(name, receipt, token);
+        foreach (var key in keys)
         {
-            return;
+            token.ThrowIfCancellationRequested();
+            // Cleanup or another delivery may already have replaced the record.
+            var stored = await _store.FindAsync(name, key, token);
+            if (stored?.UnsentMessages is null)
+            {
+                continue;
+            }
+
+            SagaHistory history;
+            try
+            {
+                history = SagaHistory.Read(stored);
+                if (!history.BelongsTo(_settings.Source)
+                    || !UnsentMessages.MatchesDelivery(stored.UnsentMessages, receipt, metadata, history))
+                {
+                    continue;
+                }
+            }
+            catch (JsonException)
+            {
+                // An unreadable candidate has no provable link to this delivery.
+                // Leave it to the hosted resender to report and handle.
+                continue;
+            }
+
+            if (!OutboxDelivery.TryJoin(_store, name, key))
+            {
+                using var independent = OutboxScope.Enter(null);
+                var pending = history.ForDelivery(stored, _settings.Source);
+                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token);
+            }
+        }
+    }
+
+    private async Task<IEnumerable<string>> PendingKeysAsync(string name, string receipt, CancellationToken token)
+    {
+        if (_store is ISagaPendingDeliveryQuery query)
+        {
+            return await query.FindPendingKeysAsync(name, receipt, token);
         }
 
-        var history = SagaHistory.Read(stored);
-        if (!history.BelongsTo(_settings.Source) || !history.MessageIds.Contains(context.HandledKey)
-            || OutboxDelivery.TryJoin(_store, name, key))
-        {
-            return;
-        }
-
-        using var independent = OutboxScope.Enter(null);
-        var pending = history.ForDelivery(stored, _settings.Source);
-        await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token);
+        // Existing custom stores have only the resender query. Do not apply
+        // the resender's age threshold or silently miss a later page.
+        var pending = _store is ISagaOutboxQuery scoped
+            ? await scoped.FindWithUnsentMessagesAsync(new[] { name }, DateTimeOffset.MaxValue, int.MaxValue, token)
+            : await _store.FindWithUnsentMessagesAsync(DateTimeOffset.MaxValue, int.MaxValue, token);
+        return pending.Where(saga => saga.SagaName == name).Select(saga => saga.SagaKey);
     }
 }

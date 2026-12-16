@@ -11,7 +11,11 @@ Run `dotnet test src/Late4dTrain.Route66.Outbox.Tests` from the repository root.
 | [SQL Server and PostgreSQL](RelationalOutboxTests.cs) | Commit visibility through a separate connection, rollback of business data and messages, recovery by a second provider, lease ownership and cleanup |
 | [MongoDB](MongoDbOutboxTests.cs) | Transaction rollback, duplicate business keys, restart after a failed publish, leases and retention |
 
-The [shared event tests](../Late4dTrain.Route66.Inbox.Tests/MixedSubscriberReceiptTests.cs) in the inbox project exercise both receipt types. Run `dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter FullyQualifiedName~MixedSubscriberReceiptTests` to check saga recovery on Direct and broker redeliveries without a broker or database.
+The inbox project exercises both receipt types in the [shared event](../Late4dTrain.Route66.Inbox.Tests/MixedSubscriberReceiptTests.cs), [saga recovery](../Late4dTrain.Route66.Inbox.Tests/SagaReceiptRecoveryTests.cs) and [saga-only cache](../Late4dTrain.Route66.Inbox.Tests/SagaOnlyCacheTests.cs) suites. Run these without a broker or database to check recovery order, replacement protection, decorators and cache hits.
+
+```sh
+dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName~MixedSubscriberReceiptTests|FullyQualifiedName~SagaReceiptRecoveryTests|FullyQualifiedName~SagaOnlyCacheTests"
+```
 
 Set `ROUTE66_SQLSERVER_CONNECTION_STRING` or `ROUTE66_POSTGRESQL_CONNECTION_STRING` for a dedicated test database. The tests create a shared `route66_outbox` table and temporary order tables. They remove their business tables and receipts. The outbox schema remains.
 

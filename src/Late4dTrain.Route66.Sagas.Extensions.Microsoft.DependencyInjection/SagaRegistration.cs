@@ -124,8 +124,7 @@ public class SagaRegistration<TSaga, TState>
 
         _definition.Map(messageType, message => sagaKey((TMessage)message), role);
         _services.AddTransient(handlerType, adapterType);
-        _services.AddTransient(typeof(ISagaMessageRecovery<TMessage>),
-            typeof(SagaMessageRecovery<,,,>).MakeGenericType(typeof(TSaga), typeof(TState), messageType, adapterType));
+        _services.AddTransient<ISagaMessageRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
 
         return this;
     }

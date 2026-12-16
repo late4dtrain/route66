@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -17,6 +18,13 @@ namespace Late4dTrain.Route66.Sagas;
 // recognise a repeat.
 internal class UnsentMessage
 {
+    // Store the incoming identity with the actual saved step, even when a
+    // decorator changes the payload used to select the saga key. Keep first
+    // for the text stores' candidate filter. Earlier batches omit this field.
+    [JsonPropertyOrder(-1)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InputReceipt { get; set; }
+
     public string Kind { get; set; } = string.Empty;
 
     // The message's .NET type: full name and assembly name, without a version, so an upgrade can still read it.
@@ -69,7 +77,22 @@ internal static class UnsentMessages
 
     private static List<UnsentMessage> Read(string messages)
     {
-        return JsonSerializer.Deserialize<List<UnsentMessage>>(messages) ?? new List<UnsentMessage>();
+        var batch = JsonSerializer.Deserialize<List<UnsentMessage>>(messages);
+        if (batch is null || batch.Any(message => message is null))
+        {
+            throw new JsonException("Invalid saga outbox batch.");
+        }
+
+        return batch;
+    }
+
+    internal static bool MatchesDelivery(string messages, string receiptId, MessageMetadata metadata, SagaHistory history)
+    {
+        // A query can return unrelated candidates. In particular a business
+        // payload containing the receipt text is not itself proof of ownership.
+        return Read(messages).Any(message => message.InputReceipt is not null
+            ? message.InputReceipt == receiptId
+            : message.CausationId == metadata.MessageId && history.MessageIds.Contains(metadata.HandledKey));
     }
 
     // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal

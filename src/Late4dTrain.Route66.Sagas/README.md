@@ -274,7 +274,9 @@ Use `CancelScheduledSendAsync<PaymentDeadlinePassed>(scheduled.Id, token)` to at
 
 Set a stable [`Source`](../../README.md#setting-the-source) for each application. All replicas sharing saga work need the same source, saga names and outgoing routes. The default source is the entry assembly name. A background sweep only considers registered saga names, then checks the owning source before sending. A handler that encounters another source's record for the same name and key fails before changing that record. Keep storage names unique across independent applications or provision separate stores.
 
-The engine stores the instance ID, owning source and recent delivery keys together in the existing `HandledMessageIds` JSON field. No schema migration is required. The reader accepts earlier ID arrays and adds the metadata when it next saves a step or clears pending messages on an active saga. Pending legacy records have no owner and are matched by registered saga name alone. **Upgrade all writers and resenders together** because older runners expect an array and cannot read the new JSON object. Drain old outboxes before changing the source, and keep the source stable while any active saga still belongs to it.
+The engine stores the instance ID, owning source and recent delivery keys together in the existing `HandledMessageIds` JSON field. The reader accepts earlier ID arrays and adds the metadata when it next saves a step or clears pending messages on an active saga. Pending legacy records have no owner and are matched by registered saga name alone. **Upgrade all writers and resenders together** because older runners expect an array and cannot read the new JSON object. Drain old outboxes before changing the source, and keep the source stable while any active saga still belongs to it.
+
+Route66 saves the original delivery identity as `InputReceipt` on each pending message in `UnsentMessages`. A durable store preserves that association across restarts without a schema migration. For older messages without this field, recovery checks both the causation ID and the saga's retained delivery history. Keep the hosted resender running for older batches that cannot be matched and for inputs that never arrive again.
 
 ### Duplicate delivery
 
@@ -284,22 +286,22 @@ When upgrading from ID-only detection, existing saga records lack producer infor
 
 Duplicate detection has several limits.
 
-- **Ordinary handlers** have separate [duplicate detection](../../README.md#messages-delivered-more-than-once). Their receipts cover only their own work.
-- **After a saga ends or is cancelled**, its record retains the history until pending messages are sent. Deletion removes that history. A later duplicate start can create a new saga, even while the ordinary subscribers still have a receipt. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
-- **An older message:** one delivered again after the saga has handled `HandledMessageIdsToKeep` newer ones runs again.
+- **Ordinary receipts and broker cache entries** provide [separate protection](../../README.md#messages-delivered-more-than-once). A matching committed receipt or cache hit prevents another lifecycle step.
+- **After a saga ends or is cancelled**, its record retains the history until pending messages are sent. Deletion removes that history. Without a matching receipt or cache entry, a later duplicate start can create a new saga. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
+- **An older message** can run again once it falls outside the saga's retained history and any separate duplicate protection.
 - **Different IDs:** two separate sends of an equal message are two messages, and both run.
 
 ### Shared events and ordinary receipts
 
 An event can reach both ordinary subscribers and saga adapters. On the first attempt, they run in registration order. A saga commits its state and pending messages independently of the ordinary subscribers' [inbox](../Late4dTrain.Route66.Inbox/README.md#transaction-boundary-and-retries) or [outbox](../Late4dTrain.Route66.Outbox/README.md#transaction-boundary).
 
-On redelivery, a committed ordinary receipt skips the ordinary subscribers. Route66 still invokes recognized saga adapters in registration order. Each saga checks its own history and can retry pending sends. For example, if the order projection committed and a saga's final publication failed, redelivery can send that publication with its original ID without updating the projection again. A saga that still remembers the incoming ID skips the step itself, even if sending the final message just deleted the record.
+On redelivery, a committed ordinary receipt allows **recovery only**. Route66 skips subscriber callbacks, decorators, saga key selectors and lifecycle steps. It checks for pending sends from that delivery in saga registration order. A duplicate cancellation cannot delete a replacement saga at the same key. A duplicate start cannot recreate a deleted saga while the receipt still exists.
 
-For broker deliveries, inbox contracts and messages selected for the outbox with registered saga adapters bypass the [handled-message cache](../../README.md#messages-delivered-more-than-once). A stale cache entry cannot prevent these recovery attempts.
+For example, an order projection commits and a saga's final notification fails. Redelivery retries that notification with its original outgoing ID without updating the projection again. If recovery finishes the terminal saga's pending work, Route66 can delete its record. A further duplicate has no pending work to recover.
 
-**Decorators.** A command or event decorator can hide the adapter's identity from the dispatcher. The saga runner still isolates its sends from the ordinary outbox. Forward the original message ID and keep the saga key stable. Route66 retains the producer identity and retry state for that dispatch even when a decorator wraps the public context.
+**Decorators.** Forward the original message ID when wrapping the public context. The saga runner retains the producer identity and retry state and isolates its sends from the ordinary outbox. If the decorator normalizes an order key, [recovery](SagaMessageRecovery.cs) can find the saved sends for the step that actually ran. If the decorator ignored an invalid message, redelivery has no saved sends to recover and never evaluates the missing key.
 
-When a committed receipt skips a decorator, Route66 uses the registered saga mapping to look for pending sends. [Recovery](SagaMessageRecovery.cs) checks the application source and the delivery in the saga's history. It can drain saved messages without running the decorator or starting a new saga. Keep the hosted [resender](#consistency) running for cases where no redelivery arrives.
+**Broker cache.** For contracts selected by `UseInbox` or `UseOutbox`, Route66 distinguishes the handlers it resolves. Events shared by ordinary and saga subscribers bypass the [handled-message cache](../../README.md#messages-delivered-more-than-once). A command or event handled only by saga adapters keeps the configured cache and creates no ordinary receipt. A hit permits only recovery of pending sends for that delivery.
 
 ## Stores
 
@@ -397,7 +399,9 @@ A store may reformat JSON if the values read back the same. Deleting an already 
 
 The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
 
-The [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) explains how to run `SagaStateStoreContractTests<TFixture>` and which environment variables enable each durable store. For a new store, derive a fixture from `SagaStateStoreContractFixture` and a concrete test class from the generic suite.
+[Duplicate recovery](SagaMessageRecovery.cs) uses a separate lookup in the built-in stores. With an existing custom store, Route66 uses `FindWithUnsentMessagesAsync` with `DateTimeOffset.MaxValue` and `int.MaxValue` to find all pending candidates, filtering by name at the store when supported. Preserve the full pending-message JSON, including `InputReceipt`. Recovery reloads a candidate and verifies the owner and delivery before sending its batch.
+
+The [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) explains how to run `SagaStateStoreContractTests<TFixture>` and which environment variables enable each durable store. For custom stores, adapt the tests for the public interfaces you implement. The built-in suite also tests the internal pending-delivery lookup.
 
 ## Configuration
 

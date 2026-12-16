@@ -8,6 +8,7 @@ public class MessageMetadata
 {
     private readonly string? _source;
     private string? _handledKey;
+    private string? _receiptId;
 
     public MessageMetadata(string messageId, string correlationId, string? causationId)
     {
@@ -34,7 +35,7 @@ public class MessageMetadata
 
     // Use the same identity convention for durable inbox and outbox receipts. Direct IDs
     // cannot collide with producer-scoped broker keys, even if the ID looks like a digest.
-    internal string ReceiptId => Hash((IsBrokerDelivery ? "broker:" : "direct:") + HandledKey);
+    internal string ReceiptId => _receiptId ??= Hash((IsBrokerDelivery ? "broker:" : "direct:") + HandledKey);
 
     internal static string ReceiptOwner(string source) => Hash(source);
 

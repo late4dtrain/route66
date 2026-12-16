@@ -72,15 +72,25 @@ public sealed class MongoDbInboxStore : IInboxStore
                     return null;
                 }
 
-                // The primary can enforce _id uniqueness before the first commit reaches a
-                // majority. A local match justifies waiting, never skipping. Without that
-                // exact match an E11000 may belong to an unrelated unique index.
-                var duplicateKey = exception is MongoWriteException { WriteError.Code: DuplicateKey }
-                    or MongoCommandException { Code: DuplicateKey };
-                if (started.Elapsed >= TimeSpan.FromSeconds(30) ||
-                    (duplicateKey && !await _receipts.WithReadConcern(ReadConcern.Local).Find(completed).AnyAsync(token)))
+                if (started.Elapsed >= TimeSpan.FromSeconds(30))
                 {
                     throw;
+                }
+
+                if (exception is MongoWriteException { WriteError.Code: DuplicateKey } or
+                    MongoCommandException { Code: DuplicateKey })
+                {
+                    // A local commit can precede majority visibility. Cleanup can also
+                    // remove an expired receipt between the failed insert and both reads.
+                    var local = await _receipts.WithReadConcern(ReadConcern.Local)
+                        .Find(Filter.Eq("_id", key)).FirstOrDefaultAsync(token);
+                    var canRetry = local is null
+                        ? IsReceiptKeyConflict(exception)
+                        : local.GetValue("completedAt", BsonNull.Value).IsBsonDateTime;
+                    if (!canRetry)
+                    {
+                        throw;
+                    }
                 }
 
                 // Retry reservation only, before any handler code has run. Surface sustained
@@ -94,6 +104,24 @@ public sealed class MongoDbInboxStore : IInboxStore
                 throw;
             }
         }
+    }
+
+    private static bool IsReceiptKeyConflict(MongoException exception)
+    {
+        (BsonDocument? details, string? message) = exception switch
+        {
+            MongoWriteException write => (write.WriteError.Details, write.WriteError.Message),
+            MongoCommandException command => (command.Result, command.ErrorMessage),
+            _ => (null, null)
+        };
+        if (details?.GetValue("keyPattern", BsonNull.Value) is BsonDocument pattern)
+        {
+            return pattern.ElementCount == 1 && pattern.Contains("_id");
+        }
+
+        // InsertOne can expose only errInfo and the server's E11000 text. Require
+        // the exact primary index marker so an unrelated unique index fails fast.
+        return message?.Contains(" index: _id_ dup key:", StringComparison.Ordinal) == true;
     }
 
     public async Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token)

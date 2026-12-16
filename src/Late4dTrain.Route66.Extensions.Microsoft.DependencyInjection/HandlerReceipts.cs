@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Handling;
 using Microsoft.Extensions.DependencyInjection;
@@ -55,70 +54,26 @@ internal sealed class HandlerReceipts
 
         var inbox = registrations.SingleOrDefault(r => r._inbox);
         var outbox = registrations.SingleOrDefault(r => !r._inbox);
-        var ordinary = new HashSet<Type>();
-        var sagas = new HashSet<Type>();
-        foreach (var descriptor in services)
+        // Only saga mappings are stable here. The provider can still gain or lose
+        // ordinary subscribers, including an explicitly registered IEnumerable.
+        var sagas = services.Where(d => !d.IsKeyedService && d.ServiceType.IsConstructedGenericType
+                && d.ServiceType.GetGenericTypeDefinition() == typeof(ISagaMessageRecovery<>))
+            .Select(d => d.ServiceType.GenericTypeArguments[0]).ToHashSet();
+
+        services.Replace(ServiceDescriptor.Singleton<ReceiptSelection>(contract =>
         {
-            var type = descriptor.ServiceType;
-            if (descriptor.IsKeyedService || !type.IsConstructedGenericType)
+            if (inbox?.Includes(contract) == true)
             {
-                continue;
-            }
-
-            var definition = type.GetGenericTypeDefinition();
-            if (definition == typeof(ISagaMessageRecovery<>))
-            {
-                sagas.Add(type.GenericTypeArguments[0]);
-                continue;
-            }
-
-            if (definition != typeof(ICommandHandler<>) && definition != typeof(IEventHandler<>))
-            {
-                continue;
-            }
-
-            var contract = type.GenericTypeArguments[0];
-            if (!typeof(IManagesOwnOutbox).IsAssignableFrom(descriptor.ImplementationType))
-            {
-                ordinary.Add(contract);
-            }
-            else
-            {
-                sagas.Add(contract);
-            }
-        }
-
-        services.Replace(ServiceDescriptor.Singleton<ReceiptSelection>(provider =>
-        {
-            var registered = provider.GetService<IServiceProviderIsService>();
-            return contract =>
-            {
-                if (sagas.Contains(contract) && outbox?.Includes(contract) == true)
-                {
-                    return ReceiptMode.OutboxWithSaga;
-                }
-
-                if (inbox?.Includes(contract) != true)
-                {
-                    return ReceiptMode.None;
-                }
-
-                if (sagas.Contains(contract))
-                {
-                    return ReceiptMode.CheckInboxHandlers;
-                }
-
-                if (ordinary.Contains(contract) || typeof(ICommand).IsAssignableFrom(contract))
-                {
-                    return ReceiptMode.ReserveInbox;
-                }
-
-                // An open generic or later registration can add an ordinary subscriber to
-                // an otherwise saga-only event. Let DI apply the actual generic constraints.
-                return registered?.IsService(typeof(IEventHandler<>).MakeGenericType(contract)) == false
-                    ? ReceiptMode.None
+                // Commands require exactly one handler. Events need the final DI
+                // enumeration to tell empty, ordinary and saga-only groups apart.
+                return typeof(ICommand).IsAssignableFrom(contract) && !sagas.Contains(contract)
+                    ? ReceiptMode.ReserveInbox
                     : ReceiptMode.CheckInboxHandlers;
-            };
+            }
+
+            return sagas.Contains(contract) && outbox?.Includes(contract) == true
+                ? ReceiptMode.OutboxWithSaga
+                : ReceiptMode.None;
         }));
     }
 

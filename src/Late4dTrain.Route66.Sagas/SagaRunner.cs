@@ -140,6 +140,15 @@ internal static class SagaRunner
             await step.HandleAsync(sagaContext, cancellationToken);
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
+            if (sagaContext.HeldMessages.Count != 0 && dispatch is { } current)
+            {
+                var receipt = current.Metadata.ReceiptId;
+                foreach (var message in sagaContext.HeldMessages)
+                {
+                    message.InputReceipt = receipt;
+                }
+            }
+
             var record = new SagaRecord(
                 sagaContext.IsTerminal ? null : JsonSerializer.Serialize(sagaContext.State),
                 UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages),

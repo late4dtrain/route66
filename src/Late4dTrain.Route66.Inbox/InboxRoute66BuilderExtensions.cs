@@ -24,11 +24,11 @@ public static class InboxRoute66BuilderExtensions
         }
 
         configure(options);
-        var factory = options.StoreFactory ?? throw new InvalidOperationException("UseInbox requires an inbox store.");
+        var store = options.StoreRegistration ?? throw new InvalidOperationException("UseInbox requires an inbox store.");
         var settings = new InboxSettings(options);
         HandlerReceipts.Register(services, options.Contracts, inbox: true);
         services.AddSingleton(settings);
-        services.AddSingleton(factory);
+        services.Add(store);
         services.AddSingleton(provider => new InboxMaintenance(
             provider.GetRequiredService<IInboxStore>(), settings,
             provider.GetRequiredService<MessageEnvelopeFactory>(),

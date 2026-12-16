@@ -84,17 +84,19 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 - Register `UseInbox` once per service collection with exactly one store. Repeat `For<T>()` to select incoming contracts. Omitting the filter covers all commands and events with ordinary handlers. Queries, unsubscribed events and messages handled only by saga adapters bypass the inbox.
 - Set a stable `Source` for the receiving application. Replicas must share this value and the same store. Give independent applications different values. Changing the source makes existing receipts ineligible for duplicate detection and cleanup by the new application.
 - Broker identities combine the producer's source and message ID. Direct identities use the message ID in a separate namespace. Ordinary Direct sends generate fresh IDs. The contract, correlation ID and business key do not distinguish two receipts. Give different messages unique IDs across contracts and retain business constraints for operations that can arrive under different IDs.
-- Enrolled broker deliveries bypass the `RememberHandledMessages` cache for both lookup and storage. Existing cache entries cannot suppress these deliveries. An unavailable store fails the attempt before any `HandleAsync` runs. Duplicate detection protects handler execution. For shared events, late registrations or open generic subscriptions, Route66 may still need to construct subscribers to identify their roles.
+- Broker deliveries that use an inbox receipt bypass `RememberHandledMessages` reads and writes. This includes events shared by ordinary handlers and sagas. A message handled exclusively by saga adapters keeps the configured broker cache. A cache hit can still recover pending saga sends.
 
 ## Transaction boundary and retries
 
-1. Route66 reserves the incoming identity before running the handler. A concurrent delivery can proceed after rollback. Only a committed receipt proves that the work finished.
+1. Route66 reserves the incoming identity before calling `HandleAsync`. An unavailable inbox fails the attempt. A concurrent delivery can proceed after rollback. Only a committed receipt proves that the work finished.
 2. Inject the scoped `IInboxSession` into a scoped or transient handler. Access its properties inside `HandleAsync` and assign the transaction to every participating database command. Await all work before returning. Leave commit, rollback and disposal to Route66.
 3. Successful completion commits the receipt and enlisted writes together. A handler exception or cancellation observed before commit releases the reservation and rolls back the writes. Each [local retry](../../README.md#handler-retries-and-recoverability) gets a fresh scope and transaction. A broker can also redeliver the same ID.
 
+Route66 resolves the event's subscribers in the attempt scope **before** opening the inbox transaction. This includes late registrations and applicable open generic handlers. Constructors can run on a duplicate, so keep side effects and session access in `HandleAsync`. An empty subscriber list or a list containing only saga adapters creates no inbox receipt.
+
 An event has one receipt for all ordinary subscribers. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 
-For [events shared with sagas](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), a committed receipt skips ordinary subscribers on redelivery. Route66 still calls recognized saga adapters in registration order. Each saga can retry pending messages and uses its own history to decide whether to run a step. A saga commit survives a later subscriber's rollback.
+For [events shared with sagas](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), a saga commit survives a later subscriber's rollback. Once the ordinary receipt commits, redelivery skips the subscriber callbacks and saga steps. Route66 can still retry sends saved for that delivery in saga registration order. A duplicate cancellation therefore leaves a replacement saga at the same key intact.
 
 Use fresh IDs for nested Direct sends. Explicitly reusing an active caller's delivery identity would make the child wait for the caller to commit. Route66 rejects that send with `InvalidOperationException`.
 
@@ -147,4 +149,11 @@ Monitor `route66.skipped_messages` with `route66.skip_reason=inbox_duplicate`. T
 
 ## Test and custom stores
 
-`UseInMemoryStore()` keeps receipts within one process and cannot enlist application writes. Its contents disappear on restart. For a custom implementation, pass an [`IInboxStore`](IInboxStore.cs) instance or singleton factory to `UseStore`. Reserve atomically per owner and ID, return `null` only for committed duplicates, roll back on uncommitted disposal and limit cleanup to expired completed receipts for that owner. Implement `IInboxSession` on relational transactions to expose their connection and transaction. See the [test guide](../Late4dTrain.Route66.Inbox.Tests/README.md) for the provider checks.
+`UseInMemoryStore()` keeps receipts within one process and cannot enlist application writes. Its contents disappear on restart. For a custom [`IInboxStore`](IInboxStore.cs), select one registration form.
+
+| Registration | Store lifetime |
+|---|---|
+| `inbox.UseStore(store)` | The caller owns the instance. Dispose it after all providers sharing it have stopped. |
+| `inbox.UseStore(provider => new MyInboxStore(...))` | DI owns the singleton returned by the factory and disposes it with the provider. |
+
+Reserve atomically per owner and ID, return `null` only for committed duplicates, roll back on uncommitted disposal and limit cleanup to expired completed receipts for that owner. Implement `IInboxSession` on relational transactions to expose their connection and transaction. See the [test guide](../Late4dTrain.Route66.Inbox.Tests/README.md) for the provider checks.

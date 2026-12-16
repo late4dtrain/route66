@@ -72,14 +72,25 @@ public class ReceivedMessageProcessor
         }
 
         var metadata = isQuery ? null : new MessageMetadata(envelope);
-        // A cached key must never veto an inbox transaction or hide a saga's pending sends.
-        var useCache = metadata is not null && _handledMessages is not null && !_handlerRunner.BypassesHandledMessageCache(messageType);
-        if (useCache && await WasHandledAsync(metadata!, messageType, cancellationToken))
+        // Only the resolved handler list can distinguish saga-only deliveries from
+        // mixed groups. Defer that check and reuse its result across local retries.
+        Task<bool>? cacheRead = null;
+        Func<Task<bool>>? checkSagaCache = null;
+        if (metadata is not null && _handledMessages is not null)
         {
-            CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, envelope.Id);
-            _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
-            Activity.Current?.SetTag("route66.skip_reason", AlreadyHandled);
-            return ReceiveResult.Handled;
+            var mode = _handlerRunner.ReceiptsFor(messageType);
+            if (mode == ReceiptMode.None)
+            {
+                cacheRead = WasHandledAsync(metadata, messageType, cancellationToken);
+                if (await cacheRead)
+                {
+                    return ReceiveResult.Handled;
+                }
+            }
+            else if (mode is ReceiptMode.CheckInboxHandlers or ReceiptMode.OutboxWithSaga)
+            {
+                checkSagaCache = () => cacheRead ??= WasHandledAsync(metadata, messageType, cancellationToken);
+            }
         }
 
         object message;
@@ -105,14 +116,14 @@ public class ReceivedMessageProcessor
 
         try
         {
-            await _handlerRunner.RunAsync(messageType, message, metadata, cancellationToken);
+            await _handlerRunner.RunAsync(messageType, message, metadata, cancellationToken, checkSagaCache);
         }
         catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
             return ReceiveResult.Rejected(exception.Message);
         }
 
-        if (useCache)
+        if (cacheRead is not null && !await cacheRead)
         {
             await RememberAsync(metadata, messageType, cancellationToken);
         }
@@ -199,13 +210,21 @@ public class ReceivedMessageProcessor
 
         try
         {
-            return await _handledMessages.WasHandledAsync(metadata.HandledKey, cancellationToken);
+            if (!await _handledMessages.WasHandledAsync(metadata.HandledKey, cancellationToken))
+            {
+                return false;
+            }
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             CoreLog.HandledMessageCheckFailed(_logger, exception, messageType.FullName, metadata.MessageId);
             return false;
         }
+
+        CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, metadata.MessageId);
+        _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
+        Activity.Current?.SetTag("route66.skip_reason", AlreadyHandled);
+        return true;
     }
 
     // The handlers have succeeded, so the message is settled as handled whether or not it could be remembered.

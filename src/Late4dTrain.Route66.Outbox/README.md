@@ -91,9 +91,9 @@ To send to a broker, replace the outgoing Direct event route with a [Service Bus
 
 ### Events shared with sagas
 
-When a redelivery finds a committed receipt, the dispatcher checks for any ordinary batch due for dispatch. Route66 skips the ordinary subscribers and calls recognized saga adapters in registration order. Each adapter can retry its own pending messages and checks its own delivery history before running another step.
+When a redelivery finds a committed receipt, the dispatcher checks for any ordinary batch due for dispatch. Route66 skips subscriber callbacks and saga lifecycle steps. It checks for pending saga sends from the original delivery in saga registration order, including when decorators wrap the adapters. Recovery uses the saved delivery identity and leaves a replacement saga at the same key untouched.
 
-Brokered messages selected for the outbox with registered saga adapters bypass [handled-message cache](../../README.md#messages-delivered-more-than-once) reads and writes. An old entry cannot prevent these saga adapters from seeing the delivery. Other outbox contracts retain their usual broker cache behavior.
+An outbox event shared by ordinary subscribers and sagas bypasses [handled-message cache](../../README.md#messages-delivered-more-than-once) reads and writes. A message handled exclusively by saga adapters keeps the configured cache and creates no ordinary receipt. A cache hit can still retry saved saga sends. Ordinary outbox contracts without sagas retain their usual broker cache behavior.
 
 The saga runner suspends the ordinary outbox while it runs a command or event, even when a decorator calls the adapter. The decorator's sends before and after the call remain in the surrounding ordinary batch. A rollback can discard those sends while the saga's saved messages remain available for delivery. If a committed receipt skips the decorator on redelivery, [saga recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) can retry saved messages without invoking the decorator again.
 

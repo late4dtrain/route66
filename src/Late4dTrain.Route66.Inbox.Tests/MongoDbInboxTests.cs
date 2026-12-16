@@ -114,6 +114,38 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
     });
 
     [SkippableFact]
+    public Task PurgingTheConflictingReceiptBeforeVerification_AllowsAFreshReservation() => WithDatabaseAsync(async orders =>
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var store = new MongoDbInboxStore(orders.Database, Receipts);
+        await store.InitializeAsync(token);
+        await using (var first = await store.BeginAsync("owner", "same", token))
+        {
+            Assert.NotNull(first);
+            await first.CommitAsync(token);
+        }
+
+        // The real insert loses to the existing _id. Run cleanup before the
+        // store can check whether the conflicting receipt is still present.
+        var purged = 0;
+        var database = ReceiptInterceptor.Wrap(orders.Database, onDuplicate: async () =>
+        {
+            purged += await store.PurgeAsync("owner", TimeSpan.Zero, 1, token);
+        });
+        var replica = new MongoDbInboxStore(database, Receipts);
+        await using (var fresh = await replica.BeginAsync("owner", "same", token))
+        {
+            Assert.Equal(1, purged);
+            Assert.NotNull(fresh);
+            await fresh.CommitAsync(token);
+        }
+
+        Assert.Null(await store.BeginAsync("owner", "same", token));
+        Assert.Equal(1, await orders.ReceiptCountAsync());
+    });
+
+    [SkippableFact]
     public Task AUniqueIndexOnTheInboxItself_DoesNotStartWaitingForAnUnrelatedKey() => WithDatabaseAsync(async orders =>
     {
         var store = new MongoDbInboxStore(orders.Database, Receipts);
@@ -127,9 +159,17 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
             await first.CommitAsync(default);
         }
 
+        var conflicts = 0;
+        var database = ReceiptInterceptor.Wrap(orders.Database, onDuplicate: () =>
+        {
+            conflicts++;
+            return Task.CompletedTask;
+        });
+        var replica = new MongoDbInboxStore(database, Receipts);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var error = await Assert.ThrowsAsync<MongoWriteException>(() => store.BeginAsync("owner", "other", timeout.Token));
+        var error = await Assert.ThrowsAsync<MongoWriteException>(() => replica.BeginAsync("owner", "other", timeout.Token));
         Assert.Equal(ServerErrorCategory.DuplicateKey, error.WriteError.Category);
+        Assert.Equal(1, conflicts);
         Assert.Equal(1, await orders.ReceiptCountAsync());
     });
 
@@ -150,7 +190,7 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         // majority read while letting MongoDB enforce the real _id constraint.
         var reads = new List<ReadConcern>();
         var localRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var database = ReadLag.Wrap(orders.Database, concern =>
+        var database = ReceiptInterceptor.Wrap(orders.Database, concern =>
         {
             reads.Add(concern);
             if (concern.Equals(ReadConcern.Local))
@@ -285,17 +325,19 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
     public sealed record PlaceOrder(int Id) : ICommand;
     public sealed record Placed(int Id) : IEvent;
 
-    public class ReadLag : DispatchProxy
+    public class ReceiptInterceptor : DispatchProxy
     {
         private object _target = null!;
-        private Func<ReadConcern, bool> _hide = null!;
+        private Func<ReadConcern, bool>? _hide;
+        private Func<Task>? _onDuplicate;
 
-        public static T Wrap<T>(T target, Func<ReadConcern, bool> hide) where T : class
+        public static T Wrap<T>(T target, Func<ReadConcern, bool>? hide = null, Func<Task>? onDuplicate = null) where T : class
         {
-            var proxy = Create<T, ReadLag>();
-            var interceptor = (ReadLag)(object)proxy;
+            var proxy = Create<T, ReceiptInterceptor>();
+            var interceptor = (ReceiptInterceptor)(object)proxy;
             interceptor._target = target;
             interceptor._hide = hide;
+            interceptor._onDuplicate = onDuplicate;
             return proxy;
         }
 
@@ -303,13 +345,31 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         {
             if (_target is IMongoCollection<BsonDocument> collection &&
                 targetMethod!.Name == nameof(IMongoCollection<BsonDocument>.FindAsync) &&
-                args?[0] is FilterDefinition<BsonDocument> && _hide(collection.Settings.ReadConcern))
+                args?[0] is FilterDefinition<BsonDocument> && _hide?.Invoke(collection.Settings.ReadConcern) == true)
             {
                 args[0] = Builders<BsonDocument>.Filter.Eq("_id", "absent");
             }
 
             var result = targetMethod!.Invoke(_target, args);
-            return result is IMongoCollection<BsonDocument> next ? Wrap(next, _hide) : result;
+            if (result is Task insert && targetMethod.Name == nameof(IMongoCollection<BsonDocument>.InsertOneAsync) && _onDuplicate is not null)
+            {
+                return ObserveInsertAsync(insert, _onDuplicate);
+            }
+
+            return result is IMongoCollection<BsonDocument> next ? Wrap(next, _hide, _onDuplicate) : result;
+        }
+
+        private static async Task ObserveInsertAsync(Task insert, Func<Task> onDuplicate)
+        {
+            try
+            {
+                await insert;
+            }
+            catch (MongoWriteException exception) when (exception.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                await onDuplicate();
+                throw;
+            }
         }
     }
 

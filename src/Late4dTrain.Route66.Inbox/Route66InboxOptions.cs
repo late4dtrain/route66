@@ -9,7 +9,7 @@ public sealed class Route66InboxOptions
 {
     internal Route66InboxOptions(IServiceCollection services) => Services = services;
     internal IServiceCollection Services { get; }
-    internal Func<IServiceProvider, IInboxStore>? StoreFactory { get; private set; }
+    internal ServiceDescriptor? StoreRegistration { get; private set; }
     internal HashSet<Type> Contracts { get; } = new();
 
     /// <summary>Create the inbox schema on first use. Application tables are provisioned separately.</summary>
@@ -40,16 +40,22 @@ public sealed class Route66InboxOptions
             throw new ArgumentNullException(nameof(store));
         }
 
-        UseStore(_ => store);
+        EnsureStoreNotSelected();
+        // An instance stays with its caller. DI owns the singleton returned by a factory.
+        StoreRegistration = ServiceDescriptor.Singleton<IInboxStore>(store);
     }
 
     public void UseStore(Func<IServiceProvider, IInboxStore> factory)
     {
-        if (StoreFactory is not null)
+        EnsureStoreNotSelected();
+        StoreRegistration = ServiceDescriptor.Singleton<IInboxStore>(factory ?? throw new ArgumentNullException(nameof(factory)));
+    }
+
+    private void EnsureStoreNotSelected()
+    {
+        if (StoreRegistration is not null)
         {
             throw new InvalidOperationException("Select exactly one inbox store.");
         }
-
-        StoreFactory = factory ?? throw new ArgumentNullException(nameof(factory));
     }
 }

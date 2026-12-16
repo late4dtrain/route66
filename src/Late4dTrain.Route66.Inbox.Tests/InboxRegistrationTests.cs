@@ -8,6 +8,7 @@ using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
@@ -26,6 +27,63 @@ public class InboxRegistrationTests
         })));
         services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore()));
         Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore())));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstanceAndAFactoryCannotBothSupplyTheStore(bool instanceFirst)
+    {
+        var services = new ServiceCollection();
+        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(routes => routes.UseInbox(options =>
+        {
+            if (instanceFirst)
+            {
+                options.UseStore(new TestStore());
+                options.UseStore(_ => new TestStore());
+            }
+            else
+            {
+                options.UseStore(_ => new TestStore());
+                options.UseStore(new TestStore());
+            }
+        })));
+    }
+
+    [Fact]
+    public async Task ACallerProvidedStoreOutlivesTheProvidersSharingIt()
+    {
+        using var store = new DisposableStore();
+        var services = new ServiceCollection();
+        services.AddRoute66(routes => routes.UseInbox(options => options.UseStore(store)));
+
+        using (var first = services.BuildServiceProvider())
+        {
+            Assert.Same(store, first.GetRequiredService<IInboxStore>());
+        }
+        Assert.Equal(0, store.Disposals);
+
+        await using (var second = services.BuildServiceProvider())
+        {
+            Assert.Same(store, second.GetRequiredService<InboxMaintenance>().Store);
+        }
+        Assert.Equal(0, store.Disposals);
+    }
+
+    [Fact]
+    public async Task TheProviderDisposesItsFactoryCreatedSingletonOnce()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(routes => routes.UseInbox(options => options.UseStore(_ => new DisposableStore())));
+
+        DisposableStore store;
+        await using (var provider = services.BuildServiceProvider())
+        {
+            store = Assert.IsType<DisposableStore>(provider.GetRequiredService<IInboxStore>());
+            Assert.Same(store, provider.GetRequiredService<InboxMaintenance>().Store);
+            Assert.Equal(0, store.Disposals);
+        }
+        Assert.Equal(1, store.Disposals);
     }
 
     [Fact]
@@ -214,6 +272,56 @@ public class InboxRegistrationTests
         Assert.Equal(3, handlers.Steps.Count);
     }
 
+    [Fact]
+    public async Task RemovingTheLastSubscriberBeforeBuildingTheProviderLeavesNoReceipt()
+    {
+        var services = new ServiceCollection();
+        var subscriber = new Recorders();
+        var store = new InMemoryInboxStore();
+        services.AddSingleton<IEventHandler<Notice>>(subscriber);
+        services.AddRoute66(routes =>
+        {
+            routes.UseDirect(direct => direct.Publish<Notice>());
+            routes.UseInbox(options => options.UseStore(store));
+        });
+        services.RemoveAll<IEventHandler<Notice>>();
+
+        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("notice-1", "conversation", null));
+        await using (var empty = services.BuildServiceProvider())
+        {
+            await empty.GetRequiredService<IEventRouter>().PublishAsync(new Notice());
+        }
+        Assert.Empty(subscriber.Steps);
+
+        services.AddSingleton<IEventHandler<Notice>>(subscriber);
+        await using var restored = services.BuildServiceProvider();
+        var router = restored.GetRequiredService<IEventRouter>();
+        await router.PublishAsync(new Notice());
+        await router.PublishAsync(new Notice());
+        Assert.Equal("notice", Assert.Single(subscriber.Steps));
+    }
+
+    [Fact]
+    public async Task ExplicitlyRegisteredSubscriberCollectionsUseTheInbox()
+    {
+        var services = new ServiceCollection();
+        var subscriber = new Recorders();
+        services.AddSingleton<IEnumerable<IEventHandler<Notice>>>(new IEventHandler<Notice>[] { subscriber });
+        services.AddRoute66(routes =>
+        {
+            routes.UseDirect(direct => direct.Publish<Notice>());
+            routes.UseInbox(options => options.UseInMemoryStore());
+        });
+        await using var provider = services.BuildServiceProvider();
+        var router = provider.GetRequiredService<IEventRouter>();
+        using var incoming = MessageScope.BeginSendingAs(new MessageMetadata("notice-2", "conversation", null));
+
+        await router.PublishAsync(new Notice());
+        await router.PublishAsync(new Notice());
+
+        Assert.Equal("notice", Assert.Single(subscriber.Steps));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -383,7 +491,20 @@ public class InboxRegistrationTests
         }
     }
 
-    private sealed class TestStore : IInboxStore
+    private sealed class DisposableStore : TestStore, IDisposable, IAsyncDisposable
+    {
+        public int Disposals { get; private set; }
+
+        public void Dispose() => Disposals++;
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return default;
+        }
+    }
+
+    private class TestStore : IInboxStore
     {
         private readonly InMemoryInboxStore _inner = new();
         public int Initializations { get; private set; }
