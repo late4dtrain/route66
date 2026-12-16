@@ -62,6 +62,8 @@ Each JSON field uses `NVARCHAR(MAX)`. Choose bounded correlation keys, and keep 
 
 ## Operating it
 
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) searches pending rows by the exact saga name and checks `UnsentMessages` for the original delivery identity. The lookup also includes older batches that lack `InputReceipt`. The existing JSON column needs no migration.
+
 The filtered index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `UpdatedAt` and `Version` for failed deliveries so later rows get a turn. Use these queries with the default table to inspect outstanding work and count active sagas separately.
 
 ```sql

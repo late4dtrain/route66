@@ -1,6 +1,4 @@
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 
@@ -20,12 +18,6 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession
     public DbConnection Connection => Session<IOutboxSession>().Connection;
     public DbTransaction Transaction => Session<IOutboxSession>().Transaction;
 
-    internal static string Hash(string value)
-    {
-        using var hash = SHA256.Create();
-        return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", string.Empty);
-    }
-
     public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
     {
         if (!_dispatcher.Settings.AppliesTo(contract))
@@ -36,8 +28,7 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession
 
         token.ThrowIfCancellationRequested();
         await _dispatcher.EnsureReadyAsync(token);
-        // Broker keys already incorporate the producing source. Separate them from arbitrary Direct IDs.
-        var id = Hash((metadata.IsBrokerDelivery ? "broker:" : "direct:") + metadata.HandledKey);
+        var id = metadata.ReceiptId;
         var transaction = await _dispatcher.Store.BeginAsync(_dispatcher.Owner, id, token);
         if (transaction is null)
         {

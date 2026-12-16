@@ -9,7 +9,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
 // shared between instances of it.
-public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
     // Allocate under the dictionary lock, across keys, so deleting a saga never resets its version.
@@ -78,6 +78,26 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
     {
         cancellationToken.ThrowIfCancellationRequested();
         return FindPendingAsync(new HashSet<string>(sagaNames, StringComparer.Ordinal), changedBefore, maxCount);
+    }
+
+    Task<IReadOnlyList<string>> ISagaPendingDeliveryQuery.FindPendingKeysAsync(
+        string sagaName, string receiptId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var keys = new List<string>();
+        lock (_sagas)
+        {
+            foreach (var saga in _sagas)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (saga.Key.SagaName == sagaName && PendingDeliveryFilter.MayMatch(saga.Value.Record.UnsentMessages, receiptId))
+                {
+                    keys.Add(saga.Key.SagaKey);
+                }
+            }
+        }
+
+        return Task.FromResult<IReadOnlyList<string>>(keys);
     }
 
     private Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(HashSet<string>? sagaNames, DateTimeOffset changedBefore, int maxCount)

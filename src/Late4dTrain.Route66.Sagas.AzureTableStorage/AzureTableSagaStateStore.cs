@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
 // Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
 // the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
 // keys. The entity's ETag is the version, so Azure itself rejects stale updates.
-public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
 {
     // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
     // separate properties, so each has this limit.
@@ -102,6 +102,27 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
     {
         return FindPendingAsync(new HashSet<string>(sagaNames, StringComparer.Ordinal), changedBefore, maxCount, cancellationToken);
+    }
+
+    async Task<IReadOnlyList<string>> ISagaPendingDeliveryQuery.FindPendingKeysAsync(
+        string sagaName, string receiptId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // Table Storage cannot search inside the JSON. Read only pending payloads in this partition.
+        var query = _table.QueryAsync<TableEntity>(
+            TableClient.CreateQueryFilter($"PartitionKey eq {Escape(sagaName)} and HasUnsentMessages eq {true}"),
+            select: new[] { "RowKey", UnsentMessagesProperty },
+            cancellationToken: cancellationToken);
+        var keys = new List<string>();
+        await foreach (var entity in query)
+        {
+            if (PendingDeliveryFilter.MayMatch(entity.GetString(UnsentMessagesProperty), receiptId))
+            {
+                keys.Add(Uri.UnescapeDataString(entity.RowKey));
+            }
+        }
+
+        return keys;
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

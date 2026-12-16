@@ -4,6 +4,8 @@
 
 Use the SQL Server or PostgreSQL provider in this package with the corresponding ADO.NET driver from your application. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
 
+The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
+
 ## PostgreSQL example
 
 Reference this project, `Npgsql` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). The example uses the .NET Generic Host with implicit usings. Supply `ConnectionStrings__Orders` privately and create an application table with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
@@ -81,11 +83,19 @@ To send to a broker, replace the outgoing Direct event route with a [Service Bus
 ## Transaction boundary
 
 1. `For<T>()` selects the **incoming** handler contract. Repeat it for more types. Omitting it covers all ordinary commands and events. Register `UseOutbox` once for a service collection and select one store.
-2. Route66 reserves a receipt for this application and incoming delivery. Duplicate committed deliveries skip the handler. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
+2. Route66 reserves a receipt for this application and incoming delivery. A committed receipt skips the ordinary handlers on redelivery. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
 3. Inject `IOutboxSession` into a scoped or transient handler and read its properties inside `HandleAsync`. Assign the supplied transaction to **every** database command. Independently opened connections, external APIs, files and other databases are outside this transaction. Never commit or dispose the session yourself.
 4. Await `SendAsync` and `PublishAsync` through the context or an injected Route66 router. Each call validates its route and takes a JSON snapshot with its own ID, correlation and causation. It completes when buffered. The handler must await all its work. Queries, scheduling and cancellation of scheduled messages happen immediately.
-5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run together in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes. Saga adapters retain their [own store and outbox](../Late4dTrain.Route66.Sagas/README.md#consistency), independent of this transaction.
+5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes.
 6. Route66 commits the receipt and ordered batch with the application writes, releases the transaction and attempts delivery. A post-commit delivery failure leaves pending work. It does not undo the order or retry the original handler. A Direct recipient therefore runs after the parent commit and may run later during recovery.
+
+### Events shared with sagas
+
+When a redelivery finds a committed receipt, the dispatcher checks for any ordinary batch due for dispatch. Route66 skips subscriber callbacks and saga lifecycle steps. It checks for pending saga sends from the original delivery in saga registration order, including when decorators wrap the adapters. Recovery uses the saved delivery identity and leaves a replacement saga at the same key untouched.
+
+An outbox event shared by ordinary subscribers and sagas bypasses [handled-message cache](../../README.md#messages-delivered-more-than-once) reads and writes. A message handled exclusively by saga adapters keeps the configured cache and creates no ordinary receipt. A cache hit can still retry saved saga sends. Ordinary outbox contracts without sagas retain their usual broker cache behavior.
+
+The saga runner suspends the ordinary outbox while it runs a command or event, even when a decorator calls the adapter. The decorator's sends before and after the call remain in the surrounding ordinary batch. A rollback can discard those sends while the saga's saved messages remain available for delivery. If a committed receipt skips the decorator on redelivery, [saga recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) can retry saved messages without invoking the decorator again.
 
 ## Recovery and duplicates
 

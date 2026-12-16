@@ -200,6 +200,8 @@ public class Route66Builder
         {
             HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(Services, queryType, resultType);
         }
+
+        HandlerReceipts.ConfigureSelection(Services);
     }
 
     private Dictionary<string, List<Type>> NameMessageTypes()

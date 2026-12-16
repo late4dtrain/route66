@@ -1,0 +1,229 @@
+using System.Diagnostics;
+using MongoDB.Bson;
+using MongoDB.Driver;
+
+namespace Late4dTrain.Route66.Inbox.MongoDb;
+
+/// <summary>Transaction-backed receipts for a replica set or sharded cluster. The caller owns the client.</summary>
+public sealed class MongoDbInboxStore : IInboxStore
+{
+    private const int DuplicateKey = 11000;
+    private const int WriteConflict = 112;
+    private static readonly FilterDefinitionBuilder<BsonDocument> Filter = Builders<BsonDocument>.Filter;
+    private static readonly TransactionOptions Options = new(
+        readConcern: ReadConcern.Snapshot, readPreference: ReadPreference.Primary, writeConcern: WriteConcern.WMajority);
+
+    private readonly IMongoDatabase _database;
+    private readonly IMongoCollection<BsonDocument> _receipts;
+
+    public MongoDbInboxStore(IMongoDatabase database, string collectionName = "route66_inbox")
+    {
+        _database = database ?? throw new ArgumentNullException(nameof(database));
+        if (string.IsNullOrWhiteSpace(collectionName))
+        {
+            throw new ArgumentException("An inbox collection name is required.", nameof(collectionName));
+        }
+
+        _receipts = database.GetCollection<BsonDocument>(collectionName)
+            .WithReadPreference(ReadPreference.Primary)
+            .WithReadConcern(ReadConcern.Majority)
+            .WithWriteConcern(WriteConcern.WMajority);
+    }
+
+    public async Task InitializeAsync(CancellationToken token)
+    {
+        var index = new CreateIndexModel<BsonDocument>(
+            Builders<BsonDocument>.IndexKeys.Ascending("_id.owner").Ascending("completedAt").Ascending("_id.id"),
+            new CreateIndexOptions { Name = "route66_inbox_completed" });
+        await _receipts.Indexes.CreateOneAsync(index, cancellationToken: token);
+    }
+
+    public async Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)
+    {
+        var key = new BsonDocument { ["owner"] = owner, ["id"] = id };
+        var started = Stopwatch.StartNew();
+        var delay = 10;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var reservation = ObjectId.GenerateNewId();
+            var session = await _database.Client.StartSessionAsync(cancellationToken: token);
+            var transaction = new Transaction(this, session, key, reservation);
+            try
+            {
+                session.StartTransaction(Options);
+                await _receipts.InsertOneAsync(session, new BsonDocument
+                {
+                    ["_id"] = key,
+                    ["reservation"] = reservation
+                }, cancellationToken: token);
+                return transaction;
+            }
+            catch (MongoException exception) when (exception is
+                MongoWriteException { WriteError.Code: DuplicateKey or WriteConflict } or
+                MongoCommandException { Code: DuplicateKey or WriteConflict })
+            {
+                await transaction.DisposeAsync();
+                // An in-flight insert can conflict and then roll back. Only an exact committed
+                // receipt is a duplicate. Never treat an unrelated unique index as success.
+                var completed = Filter.Eq("_id", key) & Filter.Type("completedAt", BsonType.DateTime);
+                if (await _receipts.Find(completed).AnyAsync(token))
+                {
+                    return null;
+                }
+
+                if (started.Elapsed >= TimeSpan.FromSeconds(30))
+                {
+                    throw;
+                }
+
+                if (exception is MongoWriteException { WriteError.Code: DuplicateKey } or
+                    MongoCommandException { Code: DuplicateKey })
+                {
+                    // A local commit can precede majority visibility. Cleanup can also
+                    // remove an expired receipt between the failed insert and both reads.
+                    var local = await _receipts.WithReadConcern(ReadConcern.Local)
+                        .Find(Filter.Eq("_id", key)).FirstOrDefaultAsync(token);
+                    var canRetry = local is null
+                        ? IsReceiptKeyConflict(exception)
+                        : local.GetValue("completedAt", BsonNull.Value).IsBsonDateTime;
+                    if (!canRetry)
+                    {
+                        throw;
+                    }
+                }
+
+                // Retry reservation only, before any handler code has run. Surface sustained
+                // contention to normal recovery instead of waiting indefinitely.
+                await Task.Delay(delay, token);
+                delay = Math.Min(250, delay * 2);
+            }
+            catch
+            {
+                await transaction.DisposeAsync();
+                throw;
+            }
+        }
+    }
+
+    private static bool IsReceiptKeyConflict(MongoException exception)
+    {
+        (BsonDocument? details, string? message) = exception switch
+        {
+            MongoWriteException write => (write.WriteError.Details, write.WriteError.Message),
+            MongoCommandException command => (command.Result, command.ErrorMessage),
+            _ => (null, null)
+        };
+        if (details?.GetValue("keyPattern", BsonNull.Value) is BsonDocument pattern)
+        {
+            return pattern.ElementCount == 1 && pattern.Contains("_id");
+        }
+
+        // InsertOne can expose only errInfo and the server's E11000 text. Require
+        // the exact primary index marker so an unrelated unique index fails fast.
+        return message?.Contains(" index: _id_ dup key:", StringComparison.Ordinal) == true;
+    }
+
+    public async Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (maxCount <= 0)
+        {
+            return 0;
+        }
+
+        // The server clock is common to every replica. Limit the size of the subsequent $in filter.
+        var cutoff = new BsonDocument("$subtract", new BsonArray { "$$NOW", (long)Math.Ceiling(retention.TotalMilliseconds) });
+        var expired = Filter.Eq("_id.owner", owner) & Filter.Type("completedAt", BsonType.DateTime)
+            & new BsonDocument("$expr", new BsonDocument("$lte", new BsonArray { "$completedAt", cutoff }));
+        var candidates = await _receipts.Find(expired)
+            .Sort(Builders<BsonDocument>.Sort.Ascending("completedAt").Ascending("_id.id"))
+            .Limit(Math.Min(maxCount, 10_000))
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("reservation"))
+            .ToListAsync(token);
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        // A concurrent purge and redelivery can reuse a key. Match the original reservation too.
+        var result = await _receipts.DeleteManyAsync(expired & Filter.In("_id", candidates.Select(row => row["_id"]))
+            & Filter.In("reservation", candidates.Select(row => row["reservation"])), token);
+        return (int)result.DeletedCount;
+    }
+
+    private sealed class Transaction : IInboxTransaction, IMongoDbInboxSession
+    {
+        private readonly MongoDbInboxStore _store;
+        private readonly FilterDefinition<BsonDocument> _reservation;
+        private bool _disposed;
+
+        public Transaction(MongoDbInboxStore store, IClientSessionHandle session, BsonDocument key, ObjectId reservation)
+        {
+            _store = store;
+            Session = session;
+            _reservation = Filter.Eq("_id", key) & Filter.Eq("reservation", reservation);
+        }
+
+        public IClientSessionHandle Session { get; }
+        public IMongoDatabase Database => _store._database;
+
+        public async Task CommitAsync(CancellationToken token)
+        {
+            if (_disposed || !Session.IsInTransaction)
+            {
+                throw new InvalidOperationException("This inbox transaction has ended.");
+            }
+
+            var result = await _store._receipts.UpdateOneAsync(Session, _reservation,
+                Builders<BsonDocument>.Update.CurrentDate("completedAt"), cancellationToken: token);
+            if (result.MatchedCount != 1)
+            {
+                throw new InvalidOperationException("The inbox receipt is missing from the handler transaction.");
+            }
+
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await Session.CommitTransactionAsync(token);
+                    return;
+                }
+                catch (MongoException exception) when (exception.HasErrorLabel("UnknownTransactionCommitResult"))
+                {
+                    // A lost response does not imply rollback. Retry only this commit on the
+                    // same session and check this exact reservation before surfacing the error.
+                    token.ThrowIfCancellationRequested();
+                    if (attempt < 3)
+                    {
+                        continue;
+                    }
+
+                    if (await _store._receipts.Find(_reservation).AnyAsync(token))
+                    {
+                        return;
+                    }
+
+                    throw;
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            using (Session)
+            {
+                if (Session.IsInTransaction)
+                {
+                    await Session.AbortTransactionAsync(CancellationToken.None);
+                }
+            }
+        }
+    }
+}

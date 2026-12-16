@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Messaging;
+
+namespace Late4dTrain.Route66.Sagas;
+
+// A committed receipt or cache entry permits recovery of this delivery's
+// pending sends only. The business step and its key selector never run here.
+internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessageRecovery<TMessage>
+    where TSaga : class
+    where TState : class, new()
+    where TMessage : IMessage
+{
+    private readonly SagaDefinition<TSaga, TState> _definition;
+    private readonly ISagaStateStore _store;
+    private readonly IRoute66Router _router;
+    private readonly SagaSettings _settings;
+
+    public SagaMessageRecovery(SagaDefinition<TSaga, TState> definition, ISagaStateStore store,
+        IRoute66Router router, SagaSettings settings)
+    {
+        _definition = definition;
+        _store = store;
+        _router = router;
+        _settings = settings;
+    }
+
+    public async Task RetryPendingAsync(MessageMetadata metadata, CancellationToken token)
+    {
+        var name = _definition.Name;
+        var receipt = metadata.ReceiptId;
+        var keys = await PendingKeysAsync(name, receipt, token);
+        foreach (var key in keys)
+        {
+            token.ThrowIfCancellationRequested();
+            // Cleanup or another delivery may already have replaced the record.
+            var stored = await _store.FindAsync(name, key, token);
+            if (stored?.UnsentMessages is null)
+            {
+                continue;
+            }
+
+            SagaHistory history;
+            try
+            {
+                history = SagaHistory.Read(stored);
+                if (!history.BelongsTo(_settings.Source)
+                    || !UnsentMessages.MatchesDelivery(stored.UnsentMessages, receipt, metadata, history))
+                {
+                    continue;
+                }
+            }
+            catch (JsonException)
+            {
+                // An unreadable candidate has no provable link to this delivery.
+                // Leave it to the hosted resender to report and handle.
+                continue;
+            }
+
+            if (!OutboxDelivery.TryJoin(_store, name, key))
+            {
+                using var independent = OutboxScope.Enter(null);
+                var pending = history.ForDelivery(stored, _settings.Source);
+                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token);
+            }
+        }
+    }
+
+    private async Task<IEnumerable<string>> PendingKeysAsync(string name, string receipt, CancellationToken token)
+    {
+        if (_store is ISagaPendingDeliveryQuery query)
+        {
+            return await query.FindPendingKeysAsync(name, receipt, token);
+        }
+
+        // Existing custom stores have only the resender query. Do not apply
+        // the resender's age threshold or silently miss a later page.
+        var pending = _store is ISagaOutboxQuery scoped
+            ? await scoped.FindWithUnsentMessagesAsync(new[] { name }, DateTimeOffset.MaxValue, int.MaxValue, token)
+            : await _store.FindWithUnsentMessagesAsync(DateTimeOffset.MaxValue, int.MaxValue, token);
+        return pending.Where(saga => saga.SagaName == name).Select(saga => saga.SagaKey);
+    }
+}

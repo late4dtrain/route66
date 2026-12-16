@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>inbox</Route66Component>
+        <Description>Durable duplicate detection for Route66 command and event handlers with SQL Server and PostgreSQL transactions.</Description>
+        <PackageTags>route66;messaging;inbox;postgresql;sqlserver</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <RootNamespace>Late4dTrain.Route66.Inbox</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox.Tests" />
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox.MongoDb" />
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
+        <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+    </ItemGroup>
+</Project>
