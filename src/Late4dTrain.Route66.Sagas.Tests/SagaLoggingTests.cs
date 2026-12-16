@@ -18,6 +18,17 @@ public class SagaLoggingTests
 
     [Theory]
     [AutoData]
+    public void Saga_WhenCancelled_LogsCancellationInsteadOfSuccessfulCompletion(SagaFixture fixture)
+    {
+        this.Given(_ => fixture.GivenTheCheckoutSaga())
+            .When(_ => fixture.WhenAnOrderIsPlacedFor(42m))
+            .And(_ => fixture.AndThePaymentDeadlinePasses())
+            .Then(_ => fixture.ThenTheSagaShouldLogThatItStartedAndWasCancelled())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void Saga_GivenTheSameEventTwice_LogsTheSecondAsAlreadyHandled(SagaFixture fixture)
     {
         this.Given(_ => fixture.GivenTheCheckoutSaga())

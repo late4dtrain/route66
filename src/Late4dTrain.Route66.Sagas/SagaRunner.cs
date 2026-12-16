@@ -84,7 +84,7 @@ internal static class SagaRunner
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
             var record = new SagaRecord(
-                sagaContext.IsFinished || sagaContext.IsCancelled ? null : JsonSerializer.Serialize(sagaContext.State),
+                sagaContext.IsTerminal ? null : JsonSerializer.Serialize(sagaContext.State),
                 UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages),
                 JsonSerializer.Serialize(Remember(handledMessageIds, handledKey, settings.HandledMessageIdsToKeep)));
             string? savedVersion;
