@@ -4,7 +4,7 @@ using Late4dTrain.Route66.Receiving;
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Process-local test store. Does not enlist database writes or survive a restart.</summary>
-public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLookup, IReservationDomain
 {
     object IReservationDomain.ReservationDomain => this;
 
@@ -28,6 +28,45 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
         lock (_rows)
         {
             return Task.FromResult(_rows.TryGetValue((owner, id), out var entry) && entry.Committed);
+        }
+    }
+
+    public Task<string?> FindOperationAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            return Task.FromResult(_rows.TryGetValue((owner, id), out var entry) && entry.Committed ? entry.Operation : null);
+        }
+    }
+
+    public Task<bool> CancelAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            var now = _clock.GetUtcNow();
+            if (!CanCancel(owner, id, now))
+            {
+                return Task.FromResult(false);
+            }
+            FinishSchedule(owner, id, now);
+            return Task.FromResult(true);
+        }
+    }
+
+    private bool CanCancel(string owner, string id, DateTimeOffset now) =>
+        _rows.TryGetValue((owner, id), out var entry) && entry.DueAt > now &&
+        entry.Lease is null && !entry.Cancelling && entry.Payload is not null;
+
+    // The last child starts retention only after the parent also finished its immediate batch.
+    private void FinishSchedule(string owner, string id, DateTimeOffset now)
+    {
+        var parent = _rows[(owner, id)].Parent!;
+        _rows.Remove((owner, id));
+        if (--parent.Pending == 0 && parent.Payload is null)
+        {
+            parent.Completed = now;
         }
     }
 
@@ -67,7 +106,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
         {
             var now = _clock.GetUtcNow();
             var row = _rows.Where(item => item.Key.Owner == owner && (id is null || item.Key.Id == id)
-                    && item.Value.Payload is not null && item.Value.Available <= now)
+                    && item.Value.Payload is not null && item.Value.Available <= now && !item.Value.Cancelling)
                 .OrderBy(item => item.Value.Available).FirstOrDefault();
             if (row.Value is null)
             {
@@ -77,7 +116,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
             var entry = row.Value;
             entry.Lease = Guid.NewGuid().ToString("N");
             entry.Available = AddDelay(now, leaseDuration);
-            return Task.FromResult<OutboxBatch?>(new OutboxBatch(owner, row.Key.Id, entry.Lease, entry.Payload!, entry.Index));
+            return Task.FromResult<OutboxBatch?>(new OutboxBatch(owner, row.Key.Id, entry.Lease, entry.Payload!, entry.Index, entry.DueAt));
         }
     }
 
@@ -86,15 +125,21 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
         token.ThrowIfCancellationRequested();
         lock (_rows)
         {
-            if (!_rows.TryGetValue((batch.Owner, batch.Id), out var entry) || entry.Lease != batch.LeaseId || entry.Index != nextIndex - 1)
+            var now = _clock.GetUtcNow();
+            if (!_rows.TryGetValue((batch.Owner, batch.Id), out var entry) || entry.Lease is null ||
+                entry.Lease != batch.LeaseId || entry.Available <= now || entry.Index != nextIndex - 1)
             {
                 return Task.FromResult(false);
             }
 
             entry.Index = nextIndex;
-            if (completed)
+            if (completed && entry.Parent is not null)
             {
-                entry.Completed = _clock.GetUtcNow();
+                FinishSchedule(batch.Owner, batch.Id, now);
+            }
+            else if (completed)
+            {
+                entry.Completed = entry.Pending == 0 ? now : null;
                 entry.Payload = null;
                 entry.Lease = null;
             }
@@ -108,9 +153,11 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
         token.ThrowIfCancellationRequested();
         lock (_rows)
         {
-            if (_rows.TryGetValue((batch.Owner, batch.Id), out var entry) && entry.Lease == batch.LeaseId)
+            var now = _clock.GetUtcNow();
+            if (_rows.TryGetValue((batch.Owner, batch.Id), out var entry) && entry.Lease is not null &&
+                entry.Lease == batch.LeaseId && entry.Available > now)
             {
-                entry.Available = AddDelay(_clock.GetUtcNow(), delay);
+                entry.Available = AddDelay(now, delay);
                 entry.Lease = null;
             }
         }
@@ -142,6 +189,11 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
     {
         public TaskCompletionSource<bool> Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Committed { get; set; }
+        public string? Operation { get; set; }
+        public Entry? Parent { get; set; }
+        public DateTimeOffset? DueAt { get; set; }
+        public int Pending { get; set; }
+        public bool Cancelling { get; set; }
         public string? Payload { get; set; }
         public string? Lease { get; set; }
         public int Index { get; set; }
@@ -154,6 +206,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
         private readonly InMemoryOutboxStore _store;
         private readonly (string Owner, string Id) _key;
         private readonly Entry _entry;
+        private readonly List<string> _cancellations = new();
 
         public Reservation(InMemoryOutboxStore store, (string Owner, string Id) key, Entry entry)
         {
@@ -162,7 +215,26 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
             _entry = entry;
         }
 
-        public Task CommitAsync(string? payload, CancellationToken token)
+        public Task<bool> CancelAsync(string id, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            lock (_store._rows)
+            {
+                if (_entry.Finished.Task.IsCompleted)
+                {
+                    throw new InvalidOperationException("This outbox transaction has ended.");
+                }
+                if (!_store.CanCancel(_key.Owner, id, _store._clock.GetUtcNow()))
+                {
+                    return Task.FromResult(false);
+                }
+                _cancellations.Add(id);
+                _store._rows[(_key.Owner, id)].Cancelling = true;
+                return Task.FromResult(true);
+            }
+        }
+
+        public Task CommitAsync(string? payload, string? operation, IReadOnlyList<OutboxSchedule> schedules, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             lock (_store._rows)
@@ -172,9 +244,33 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
                     throw new InvalidOperationException("This outbox transaction has ended.");
                 }
 
-                _entry.Available = _store._clock.GetUtcNow();
+                var children = schedules.ToDictionary(s => (_key.Owner, s.Id), s => new Entry
+                {
+                    Committed = true,
+                    Payload = s.Payload,
+                    Parent = _entry,
+                    DueAt = s.DueAt,
+                    Available = s.DueAt
+                });
+                if (children.Keys.Any(_store._rows.ContainsKey))
+                {
+                    throw new InvalidOperationException("An outbox schedule ID is already reserved.");
+                }
+                token.ThrowIfCancellationRequested();
+                var now = _store._clock.GetUtcNow();
+                foreach (var child in children)
+                {
+                    _store._rows.Add(child.Key, child.Value);
+                }
+                foreach (var id in _cancellations)
+                {
+                    _store.FinishSchedule(_key.Owner, id, now);
+                }
+                _entry.Available = now;
                 _entry.Payload = payload;
-                _entry.Completed = payload is null ? _entry.Available : null;
+                _entry.Operation = operation;
+                _entry.Pending = children.Count;
+                _entry.Completed = payload is null && children.Count == 0 ? now : null;
                 _entry.Committed = true;
                 _entry.Finished.SetResult(true);
             }
@@ -188,6 +284,10 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IR
             {
                 if (_entry.Finished.TrySetResult(false))
                 {
+                    foreach (var id in _cancellations)
+                    {
+                        _store._rows[(_key.Owner, id)].Cancelling = false;
+                    }
                     _store._rows.Remove(_key);
                 }
             }

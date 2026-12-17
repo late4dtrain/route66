@@ -2,7 +2,7 @@ using MongoDB.Driver;
 
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
-/// <summary>Use the session overload for every MongoDB operation that belongs to this handler's transaction.</summary>
+/// <summary>Use the session overload for every MongoDB operation that belongs to this handler or producer transaction.</summary>
 public interface IMongoDbOutboxSession
 {
     IClientSessionHandle Session { get; }

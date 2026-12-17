@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
+using System.Diagnostics.Metrics;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
@@ -18,12 +20,18 @@ public sealed class OutboxDispatcher
     private readonly SemaphoreSlim _initialize = new(1, 1);
     private volatile bool _ready;
 
-    internal OutboxDispatcher(IOutboxStore store, OutboxSettings settings, Route66Router router, MessageEnvelopeFactory factory, ILogger logger)
+    private readonly Histogram<double> _lateness;
+
+    internal OutboxDispatcher(IOutboxStore store, OutboxSettings settings, Route66Router router, MessageEnvelopeFactory factory,
+        ILogger logger, TimeProvider clock, Route66Metrics metrics)
     {
         Store = store;
         Settings = settings;
         Router = router;
         Logger = logger;
+        Clock = clock;
+        Operations = metrics.Meter.CreateCounter<long>("route66.outbox.operations", "{operation}");
+        _lateness = metrics.Meter.CreateHistogram<double>("route66.outbox.schedule.lateness", "s");
         TypeNames = factory.TypeNames;
         Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         _ready = !settings.EnsureCreated;
@@ -35,6 +43,8 @@ public sealed class OutboxDispatcher
     internal Route66Router Router { get; }
     internal ILogger Logger { get; }
     internal MessageTypeNames TypeNames { get; }
+    internal TimeProvider Clock { get; }
+    internal Counter<long> Operations { get; }
 
     internal async Task EnsureReadyAsync(CancellationToken token)
     {
@@ -107,8 +117,13 @@ public sealed class OutboxDispatcher
             }
 
             using var independent = OutgoingCaptureScope.Suppress();
+            if (batch.DueAt is { } dueAt)
+            {
+                _lateness.Record(Math.Max(0, (Clock.GetUtcNow() - dueAt).TotalSeconds));
+            }
             var messages = JsonSerializer.Deserialize<StoredMessage[]>(batch.Payload);
-            if (messages is null || batch.NextIndex < 0 || batch.NextIndex >= messages.Length)
+            if (messages is null || batch.NextIndex < 0 || batch.NextIndex >= messages.Length ||
+                (batch.DueAt.HasValue && messages.Length != 1))
             {
                 throw new JsonException("Invalid outbox batch or position.");
             }
@@ -117,7 +132,7 @@ public sealed class OutboxDispatcher
             {
                 token.ThrowIfCancellationRequested();
                 var message = messages[index];
-                if (string.IsNullOrEmpty(message.Id) || string.IsNullOrEmpty(message.CorrelationId))
+                if (message is null || string.IsNullOrWhiteSpace(message.Id) || string.IsNullOrWhiteSpace(message.CorrelationId))
                 {
                     throw new JsonException("Missing outbox message identity.");
                 }
@@ -144,6 +159,20 @@ public sealed class OutboxDispatcher
         }
     }
 
+    internal string ValidateRoute(string kind, Type contract)
+    {
+        var routes = kind == "command" ? Router.CommandTypes : Router.EventTypes;
+        if (!routes.Contains(contract))
+        {
+            throw new InvalidOperationException($"No route found for {kind} type {contract.FullName}");
+        }
+
+        // Check the same wire-name lookup as replay before committing application data.
+        var name = TypeNames.Get(contract);
+        _senders.GetOrAdd((kind, name), Resolve);
+        return name;
+    }
+
     // Resolve solely against registered routes. Never load an arbitrary CLR type from persisted data.
     private Send Resolve((string Kind, string Contract) key)
     {
@@ -160,11 +189,11 @@ public sealed class OutboxDispatcher
     }
 
     private Task SendCommandAsync<TCommand>(JsonElement data, CancellationToken token) where TCommand : ICommand =>
-        Router.SendAsync(Read<TCommand>(data), token);
+        Router.SendAsync(ReadSnapshot<TCommand>(data), token);
 
     private Task PublishEventAsync<TEvent>(JsonElement data, CancellationToken token) where TEvent : IEvent =>
-        Router.PublishAsync(Read<TEvent>(data), token);
+        Router.PublishAsync(ReadSnapshot<TEvent>(data), token);
 
-    private T Read<T>(JsonElement data) => data.Deserialize<T>(Settings.Json) is { } message
+    internal T ReadSnapshot<T>(JsonElement data) => data.Deserialize<T>(Settings.Json) is { } message
         ? message : throw new JsonException("The stored message was null.");
 }

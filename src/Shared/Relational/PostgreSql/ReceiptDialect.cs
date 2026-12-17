@@ -10,13 +10,15 @@ namespace Late4dTrain.Route66.Relational;
 internal sealed class ReceiptDialect
 {
     public const int PayloadSize = 0;
-    public const string Now = "CAST(EXTRACT(EPOCH FROM statement_timestamp()) * 1000 AS bigint)";
+    // PostgreSQL rounds numeric-to-bigint casts. Never advance a deadline to the next millisecond early.
+    public const string Now = "CAST(FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) AS bigint)";
 
     public string Table { get; }
     public string CompletedIndex { get; }
     public string PendingIndex { get; }
     public string Resource { get; }
     public object ReservationDomain { get; }
+    public object? DatabaseLocation { get; }
 
     public ReceiptDialect(string schema, string table, string path = "Store", string? connectionString = null,
         string? reservationDomain = null)
@@ -24,11 +26,11 @@ internal sealed class ReceiptDialect
         Table = Quote(schema, $"{path}:Schema") + "." + Quote(table, $"{path}:TableName");
         CompletedIndex = Quote(table + "_completed", $"{path}:TableName");
         PendingIndex = Quote(table + "_pending", $"{path}:TableName");
-        // PostgreSQL E literals treat backslashes specially. Keep the lock key identical
-        // to previous deployments, independent of standard_conforming_strings.
+        // Escape PostgreSQL E literals independently of standard_conforming_strings.
         Resource = (schema + "." + table).Replace("\\", "\\\\").Replace("'", "''");
+        DatabaseLocation = Location(connectionString, path);
         ReservationDomain = DeliveryReservation.ForResource((typeof(NpgsqlConnection), Table),
-            Location(connectionString, path), reservationDomain);
+            DatabaseLocation, reservationDomain);
     }
 
     private static string Quote(string name, string setting)
@@ -52,7 +54,13 @@ internal sealed class ReceiptDialect
         return () => new NpgsqlConnection(connectionString);
     }
 
-    private static object? Location(string? connectionString, string path)
+    public static object? LocationOf(DbConnection connection) =>
+        connection is NpgsqlConnection pg && Location(pg.ConnectionString, "transaction") is { } location &&
+        location.Database == pg.Database ? location : null;
+
+    public static bool Accepts(DbTransaction transaction) => transaction is NpgsqlTransaction;
+
+    private static (string Host, int Port, string Database)? Location(string? connectionString, string path)
     {
         if (connectionString is null)
         {

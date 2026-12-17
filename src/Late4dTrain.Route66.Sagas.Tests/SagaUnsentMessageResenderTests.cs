@@ -90,7 +90,8 @@ public class SagaUnsentMessageResenderTests
     public sealed record Notice(int Index) : IEvent;
 
     private static UnsentMessage Message(int index) =>
-        UnsentMessages.Event(new Notice(index), new MessageMetadata($"message-{index}", "conversation", "start"));
+        UnsentMessages.Event(new Notice(index), new MessageMetadata($"message-{index}", "conversation", "start"),
+            new MessageMetadata("start", "conversation", null).Identity.StorageKey);
 
     public sealed class ResenderFixture : IEventHandler<Notice>, IAsyncDisposable
     {
@@ -134,7 +135,7 @@ public class SagaUnsentMessageResenderTests
             FailFirst = 1;
             await SeedAsync(100);
             var original = await Store.FindAsync("test", "000");
-            _replacement = new SagaRecord(null, UnsentMessages.Append(original!.UnsentMessages, [Message(101)]), """["new"]""");
+            _replacement = new SagaRecord(null, UnsentMessages.Append(original!.UnsentMessages, [Message(101)]), original.HandledMessageIds);
             BeforeFailure = () => Store.UpdateAsync("test", "000", _replacement, original.Version);
         }
 
@@ -208,7 +209,9 @@ public class SagaUnsentMessageResenderTests
         {
             for (var i = 0; i < count; i++)
             {
-                var record = new SagaRecord("""{"Step":1}""", UnsentMessages.Append(null, [Message(i)]), """["start"]""");
+                var history = new SagaHistory { InstanceId = $"instance-{i}" };
+                var record = new SagaRecord("""{"Step":1}""", UnsentMessages.Append(null, [Message(i)]),
+                    history.Remember("start", new SagaSettings(100, "tests", ["test"])));
                 await Store.InsertAsync("test", $"{i:D3}", record);
             }
         }

@@ -7,8 +7,6 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 public class SqlServerSagaStoreOptions
 {
     public bool EnsureCreated { get; set; }
-    /// <summary>Use the version 2 binary primary key. Existing tables require a separate offline migration.</summary>
-    public bool UseExactKeys { get; set; }
     public string ConnectionString { get; set; } = string.Empty;
     public string Schema { get; set; } = "dbo";
     public string TableName { get; set; } = "Route66Sagas";

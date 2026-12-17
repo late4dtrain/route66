@@ -96,9 +96,9 @@ public class SqlServerReceiptTests
             var store = CreateStore();
             await store.InitializeAsync(default);
             await using (var pending = await store.BeginAsync("owner", "pending", default))
-                await pending!.CommitAsync("batch", default);
+                await pending!.CommitAsync("batch", null, [], default);
             await using (var completed = await store.BeginAsync("owner", "completed", default))
-                await completed!.CommitAsync(null, default);
+                await completed!.CommitAsync(null, null, [], default);
 
             if (dropPending)
                 await ExecuteAsync($"DROP INDEX {Quote(name + "_pending")} ON {_table}");

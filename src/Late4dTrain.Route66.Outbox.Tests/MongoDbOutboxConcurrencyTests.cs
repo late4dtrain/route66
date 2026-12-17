@@ -101,7 +101,7 @@ public class MongoDbOutboxConcurrencyTests
         private async Task CommitAsync()
         {
             await using var reservation = await _store.BeginAsync("owner", "same", _timeout.Token);
-            await reservation.ShouldNotBeNull().CommitAsync(null, _timeout.Token);
+            await reservation.ShouldNotBeNull().CommitAsync(null, null, [], _timeout.Token);
         }
 
         public async Task GivenACommitWithDelayedMajorityVisibility(bool cancel)
@@ -166,7 +166,7 @@ public class MongoDbOutboxConcurrencyTests
         public async Task WhenTheReplicaCommitsAReplacement()
         {
             await using var replacement = await _replica.BeginAsync("owner", "same", _timeout.Token);
-            await replacement.ShouldNotBeNull().CommitAsync(null, _timeout.Token);
+            await replacement.ShouldNotBeNull().CommitAsync(null, null, [], _timeout.Token);
         }
 
         public async Task GivenAnExpiringReceipt()

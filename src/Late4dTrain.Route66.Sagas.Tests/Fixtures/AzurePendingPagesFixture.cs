@@ -29,16 +29,16 @@ public sealed class AzurePendingPagesFixture : IAsyncDisposable
         _lookup = new AzureTableSagaStateStore(new AzureTableSagaStoreOptions { ConnectionString = connection, TableName = name });
 
         // Seed in transactions to avoid over a thousand setup requests. The last page contains
-        // both a terminal matching record and a terminal legacy record.
+        // both a terminal matching record and a terminal record missing its receipt.
         var current = $$"""[{"InputReceipt":"{{Receipt}}","Kind":"event"}]""";
-        const string legacy = """[{"Kind":"event"}]""";
+        const string incomplete = """[{"Kind":"event"}]""";
         foreach (var batch in Enumerable.Range(0, Count).Chunk(100))
         {
             await table.SubmitTransactionAsync(batch.Select(index => new TableTransactionAction(
                 TableTransactionActionType.Add, new TableEntity(Saga, Key(index))
                 {
                     ["HasUnsentMessages"] = true,
-                    ["UnsentMessages"] = index == Count - 1 ? legacy : current
+                    ["UnsentMessages"] = index == Count - 1 ? incomplete : current
                 })));
         }
     }
@@ -46,8 +46,8 @@ public sealed class AzurePendingPagesFixture : IAsyncDisposable
     public async Task WhenLookingForPendingKeysByReceipt() =>
         _keys = await _lookup.FindPendingKeysAsync(Saga, Receipt);
 
-    public void ThenEveryPendingKeyIsReturnedOnce() =>
-        _keys.ShouldBe(Enumerable.Range(0, Count).Select(Key), ignoreOrder: true);
+    public void ThenOnlyMatchingKeysAreReturnedOnce() =>
+        _keys.ShouldBe(Enumerable.Range(0, Count - 1).Select(Key), ignoreOrder: true);
 
     public async ValueTask DisposeAsync()
     {

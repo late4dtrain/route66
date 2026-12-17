@@ -32,7 +32,7 @@ public class InMemoryOutboxStoreTests
             competing.IsCompleted.ShouldBeFalse();
             if (commit)
             {
-                await first!.CommitAsync(null, default);
+                await first!.CommitAsync(null, null, [], default);
             }
         }
 
@@ -44,7 +44,7 @@ public class InMemoryOutboxStoreTests
         else
         {
             second.ShouldNotBeNull();
-            await second!.CommitAsync("batch", default);
+            await second!.CommitAsync("batch", null, [], default);
             (await store.ClaimAsync("orders", "same", TimeSpan.FromMinutes(1), default))!.Payload.ShouldBe("batch");
         }
     }
@@ -115,7 +115,7 @@ public class InMemoryOutboxStoreTests
             await using var transaction = await _store.BeginAsync("orders", "one", default);
             transaction.ShouldNotBeNull();
             (await Lookup.IsCommittedAsync("orders", "one", default)).ShouldBeFalse();
-            await transaction.CommitAsync("batch", default);
+            await transaction.CommitAsync("batch", null, [], default);
         }
 
         public async Task ThenLookupTracksTheReceiptWithoutClaimingOrRetainingIt()
@@ -148,7 +148,7 @@ public class InMemoryOutboxStoreTests
         public async Task ThenOnlyTheOriginalReservationCanCommit()
         {
             _failure.ShouldBeAssignableTo<OperationCanceledException>();
-            await _reservation!.CommitAsync(null, default);
+            await _reservation!.CommitAsync(null, null, [], default);
             (await _store.BeginAsync("orders", "same", default)).ShouldBeNull();
         }
 
@@ -232,7 +232,7 @@ public class InMemoryOutboxStoreTests
     private static async Task CommitAsync(IOutboxStore store, string owner, string id, string? payload)
     {
         await using var transaction = await store.BeginAsync(owner, id, default);
-        await transaction!.CommitAsync(payload, default);
+        await transaction!.CommitAsync(payload, null, [], default);
     }
 
     private sealed class ManualClock : TimeProvider

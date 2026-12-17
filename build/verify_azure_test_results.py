@@ -24,12 +24,25 @@ if not options.azurite:
     scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusNamespaceTests"] = (
         "ExpiredLock_FailsCompletionAfterTheCallbackReturns",
     )
-# These classes also contain component tests. Only their integration methods count.
-mixed = {
-    "RabbitMqTelemetryTests": "SendingAndReceiving_ThroughTheBroker_IsOneTrace",
-    "MongoDbSagaStoreIndexTests": "TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
-}
 if options.integration:
+    # These classes also contain component tests. Only their integration methods count.
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqTelemetryTests"] = (
+        "SendingAndReceiving_ThroughTheBroker_IsOneTrace",
+    )
+    scenarios["Late4dTrain.Route66.Sagas.Tests.MongoDbSagaStoreIndexTests"] = (
+        "TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
+        "PendingLookup_SkipsAnArrayContainingAStringAndFindsTheMatchingBatch",
+    )
+    scenarios["Late4dTrain.Route66.Outbox.Tests.MongoDbOutboxTests"] = (
+        "BorrowedProducer_StagesWithoutOwningTheSession",
+        "ProducerSchedules_RetainTheLedgerUntilTheLastChildFinishes",
+        "ProducerReservations_RequireAnActiveTransactionOnTheConfiguredClient",
+        "ScheduledHandlerWork_FencesExpiredLeasesAndCannotBeCancelledAfterDeferral",
+        "IncompleteReceiptsCannotBeClaimedOrPurged",
+    )
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqProducerBrokerTests"] = (
+        "ConfirmationBeforeCheckpoint_ReplaysTheSameIdAndProtectsTheConsumer",
+    )
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqBrokerTests"] = (
         "AnUnboundExchangeReturnsARequiredEvent",
         "ARequiredEventReachesEveryMatchingQueue",
@@ -40,38 +53,48 @@ if options.integration:
         "ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
     )
     for name in ("RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
-                 "RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests",
+                 "RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests", "RabbitMqProducerBrokerTests",
                  "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
                  "MongoDbOutboxConcurrencyTests",
                  "PostgreSqlReceiptTests", "PostgreSqlNestedDeliveryTests", "PostgreSqlSagaStateStoreTests",
                  "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
         required[name] = []
-    for suite, method in mixed.items():
-        required[suite + "/" + method] = []
 if options.sql_server:
-    scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaMigrationTests"] = (
-        "ExactKeysRequireTheCorrectSchemaAndProtectBothNamesAndKeys",
+    scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaIdentityTests"] = (
+        "ExactKeysSeparateNamesAndKeysAfterRepeatedCreation",
         "AChangedIndexCannotTurnAConflictIntoAnApparentlySuccessfulInsert",
-        "CopyChecksTheWholeMappingPreservesVersionsAndRecoversADuplicate",
+        "PendingMessagesKeepExactKeysAcrossStoreRestart",
     )
     required["SqlServerSagaWriteTests"] = []
-    required["SqlServerSagaMigrationTests"] = []
+    required["SqlServerSagaIdentityTests"] = []
     required["SqlServerReceiptTests"] = []
     required["SqlServerSagaStateStoreTests"] = []
     required["SqlServerSagaStoreSchemaTests"] = []
 
-for suite, methods in scenarios.items():
-    for method in methods:
-        required[suite.split(".")[-1] + "/" + method] = []
-
 # Both engines use the same test methods with the variable name as the theory argument.
 # Use only the name's prefix since xUnit truncates long argument values in display names.
-relational = ("RelationalInboxTests", "RelationalOutboxTests")
+relational = ("RelationalInboxTests", "RelationalOutboxTests", "RelationalProducerTests", "EntityFrameworkProducerTests")
+scenarios["Late4dTrain.Route66.Outbox.Tests.RelationalProducerTests"] = (
+    "BorrowedTransactionsLeaveCommitAndRollbackToTheCaller",
+    "InactiveOrUnrelatedTransactionsCannotReserveAnOperation",
+    "OwnedOperationsReserveOnceAndRetainSchedulesUntilCancellation",
+    "RepeatedInitializationPreservesPendingBatchesAndSchedules",
+    "RejectedCancellationLeavesDueWorkClaimableBeforeTheCallerCommits",
+    "ScheduledChildrenFenceStaleLeasesAndProtectTheirParent",
+)
+scenarios["Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests.EntityFrameworkProducerTests"] = (
+    "RetryingTheWholeTransactionCommitsOneOrderAndOneBatch",
+)
+engines = [engine for engine, enabled in (("POSTGRESQL", options.integration), ("SQLSERVER", options.sql_server)) if enabled]
+suffixes = ["/" + engine for engine in engines]
 for suite in relational:
-    if options.integration:
-        required[suite + "/POSTGRESQL"] = []
-    if options.sql_server:
-        required[suite + "/SQLSERVER"] = []
+    for suffix in suffixes:
+        required[suite + suffix] = []
+for suite, methods in scenarios.items():
+    name = suite.split(".")[-1]
+    for method in methods:
+        for suffix in suffixes if name in relational else [""]:
+            required[name + "/" + method + suffix] = []
 
 for path in options.directory.glob("*.trx"):
     root = ET.parse(path).getroot()
@@ -83,19 +106,15 @@ for path in options.directory.glob("*.trx"):
             name = suite.split(".")[-1]
             case = method.get("name", "").partition("(")[0]
             scenario = name + "/" + case if case in scenarios.get(suite, ()) else None
-            if name in mixed:
-                name += "/" + case
             definitions[test.get("id")] = name, scenario
     for result in root.findall(".//{*}UnitTestResult"):
         name, scenario = definitions.get(result.get("testId"), ("", None))
-        if scenario:
-            required[scenario].append(result.get("outcome", ""))
+        suffix = ""
         if name in relational:
-            for engine in ("POSTGRESQL", "SQLSERVER"):
-                if "ROUTE66_" + engine in result.get("testName", ""):
-                    name += "/" + engine
-        if name in required:
-            required[name].append(result.get("outcome", ""))
+            suffix = next(("/" + engine for engine in engines if "ROUTE66_" + engine in result.get("testName", "")), "")
+        for key in (name, scenario):
+            if key and key + suffix in required:
+                required[key + suffix].append(result.get("outcome", ""))
 
 failed = [name for name, outcomes in required.items() if not outcomes or any(outcome != "Passed" for outcome in outcomes)]
 if failed:

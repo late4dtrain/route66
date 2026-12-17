@@ -178,15 +178,28 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         var filter = Builders<BsonDocument>.Filter;
         // A literal search can rule out only a plain, unescaped leading receipt.
         var prefix = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix) + @"[^""\\]*""");
-        var receipt = new BsonRegularExpression(Regex.Escape(receiptId));
-        var candidates = HasUnsentMessages & filter.Eq("_id.sagaName", sagaName)
+        var receipt = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix + receiptId + "\""));
+        var candidates = HasPendingBatch & filter.Eq("_id.sagaName", sagaName)
             & (filter.Not(filter.Regex("unsentMessages", prefix)) | filter.Regex("unsentMessages", receipt));
-        var rows = await _sagas.Find(candidates, new FindOptions { Collation = Collation.Simple })
+        using var rows = await _sagas.Find(candidates, new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
-            .Project(Builders<BsonDocument>.Projection.Include("_id"))
-            .ToListAsync(cancellationToken);
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("unsentMessages"))
+            .ToCursorAsync(cancellationToken);
 
-        return rows.Select(row => row["_id"]["sagaKey"].AsString).ToList();
+        var keys = new List<string>();
+        while (await rows.MoveNextAsync(cancellationToken))
+        {
+            foreach (var row in rows.Current)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (PendingDeliveryFilter.MayMatch(row["unsentMessages"].AsString, receiptId))
+                {
+                    keys.Add(row["_id"]["sagaKey"].AsString);
+                }
+            }
+        }
+
+        return keys;
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
@@ -221,9 +234,14 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
     // index for a query that implies the index's filter, and "not null" doesn't imply "a string".
     internal static FilterDefinition<BsonDocument> HasUnsentMessages { get; } = Builders<BsonDocument>.Filter.Type("unsentMessages", BsonType.String);
 
+    // A BSON array containing a string also passes the partial index's $type filter.
+    // Exclude such rows before they can fill the hosted resender's entire page.
+    private static FilterDefinition<BsonDocument> HasPendingBatch { get; } = HasUnsentMessages
+        & Builders<BsonDocument>.Filter.Not(Builders<BsonDocument>.Filter.Type("unsentMessages", BsonType.Array));
+
     internal static FilterDefinition<BsonDocument> UnsentChangedBefore(DateTimeOffset changedBefore)
     {
-        return HasUnsentMessages & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
+        return HasPendingBatch & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
     }
 
     // Field order matters when MongoDB compares embedded documents, so the id is always built the same way.

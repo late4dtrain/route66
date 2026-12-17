@@ -2,30 +2,34 @@ using System.Data.Common;
 
 namespace Late4dTrain.Route66.Outbox;
 
-/// <summary>The active handler transaction. Assign both properties to application commands. Route66 owns its lifetime.</summary>
+/// <summary>The active provider session. Assign both properties to application commands inside the callback.</summary>
 public interface IOutboxSession
 {
     DbConnection Connection { get; }
     DbTransaction Transaction { get; }
 }
 
-/// <summary>Disposal without a commit rolls back the receipt, outgoing batch and enlisted writes.</summary>
+/// <summary>One reservation for an incoming delivery or producer operation. Disposal rolls back uncommitted owned work.</summary>
 public interface IOutboxTransaction : IAsyncDisposable
 {
-    /// <summary>Commit a pending batch, or a completed receipt when no messages were sent.</summary>
-    Task CommitAsync(string? payload, CancellationToken token);
+    /// <summary>Save the immediate batch, producer ledger and schedules atomically. Only commit owned transactions.</summary>
+    Task CommitAsync(string? payload, string? operation, IReadOnlyList<OutboxSchedule> schedules, CancellationToken token);
+
+    /// <summary>Stage cancellation of a pending schedule belonging to this reservation's owner.</summary>
+    Task<bool> CancelAsync(string id, CancellationToken token);
 }
 
 /// <summary>A leased batch with a zero-based cursor identifying the next message to dispatch.</summary>
 public sealed class OutboxBatch
 {
-    public OutboxBatch(string owner, string id, string leaseId, string payload, int nextIndex)
+    public OutboxBatch(string owner, string id, string leaseId, string payload, int nextIndex, DateTimeOffset? dueAt)
     {
         Owner = owner;
         Id = id;
         LeaseId = leaseId;
         Payload = payload;
         NextIndex = nextIndex;
+        DueAt = dueAt;
     }
 
     public string Owner { get; }
@@ -33,6 +37,7 @@ public sealed class OutboxBatch
     public string LeaseId { get; }
     public string Payload { get; }
     public int NextIndex { get; }
+    public DateTimeOffset? DueAt { get; }
 }
 
 /// <summary>Outbox persistence shared by the receiving application's replicas. Payloads are opaque.</summary>

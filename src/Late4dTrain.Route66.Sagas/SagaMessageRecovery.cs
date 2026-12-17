@@ -38,9 +38,8 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
 
     public async Task RecoverAsync(DeliveryInfo delivery, CancellationToken token)
     {
-        var metadata = delivery.Metadata;
         var name = _definition.Name;
-        var receipt = metadata.Identity.StorageKey;
+        var receipt = delivery.Metadata.Identity.StorageKey;
         var keys = await PendingKeysAsync(name, receipt, token);
         foreach (var key in keys)
         {
@@ -52,12 +51,11 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
                 continue;
             }
 
-            SagaHistory history;
             try
             {
-                history = SagaHistory.Read(stored);
+                var history = SagaHistory.Read(stored);
                 if (!history.BelongsTo(_settings.Source)
-                    || !UnsentMessages.MatchesDelivery(stored.UnsentMessages, receipt, metadata, history))
+                    || !UnsentMessages.MatchesDelivery(stored.UnsentMessages, receipt))
                 {
                     continue;
                 }
@@ -72,8 +70,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
             if (!OutboxDelivery.TryJoin(_store, name, key))
             {
                 using var independent = OutgoingCaptureScope.Suppress();
-                var pending = history.ForDelivery(stored, _settings.Source);
-                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token, recoveryInput: metadata);
+                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, stored, token, receipt);
             }
         }
     }
@@ -85,7 +82,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
             return await query.FindPendingKeysAsync(name, receipt, token);
         }
 
-        // Older stores have no receipt lookup. Check one bounded page without
+        // For stores without indexed receipt lookup, check one bounded page without
         // the age threshold and leave the rest to the hosted resender.
         var pending = _store is ISagaOutboxQuery scoped
             ? await scoped.FindWithUnsentMessagesAsync(new[] { name }, DateTimeOffset.MaxValue, FallbackCandidateLimit, token)

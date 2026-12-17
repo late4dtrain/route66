@@ -6,17 +6,16 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.PostgreSql;
 
 /// <summary>PostgreSQL outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class PostgreSqlOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLookup, IReservationDomain
 {
     public object ReservationDomain { get; }
 
     private readonly ReceiptDatabase _database;
+    private readonly OutboxTransactions _transactions;
+    private const string Now = ReceiptDialect.Now;
     private readonly string _initialize;
     private readonly string _lookup;
-    private readonly string _reserve;
-    private readonly string _complete;
     private readonly string _purge;
-    private readonly string _commitBatch;
     private readonly string _claimNext;
     private readonly string _claimById;
     private readonly string _advance;
@@ -44,8 +43,9 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxReceiptLookup, 
         ReservationDomain = names.ReservationDomain;
         _initialize = CreateTableScript(names);
         _lookup = $@"SELECT 1 FROM {table}
-WHERE owner_id = @owner AND receipt_id = @id AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL);";
-        _reserve = $@"INSERT INTO {table} (owner_id, receipt_id) VALUES (@owner, @id)
+WHERE owner_id = @owner AND receipt_id = @id
+    AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL OR pending_children > 0);";
+        var reserve = $@"INSERT INTO {table} (owner_id, receipt_id) VALUES (@owner, @id)
 ON CONFLICT (owner_id, receipt_id) DO NOTHING;";
         _purge = $@"WITH expired AS (
     SELECT owner_id, receipt_id FROM {table}
@@ -54,16 +54,21 @@ ON CONFLICT (owner_id, receipt_id) DO NOTHING;";
 )
 DELETE FROM {table} AS receipt USING expired
 WHERE receipt.owner_id = expired.owner_id AND receipt.receipt_id = expired.receipt_id;";
-        const string reserved = "owner_id = @owner AND receipt_id = @id AND available_at_ms IS NULL AND completed_at_ms IS NULL";
-        const string owned = "owner_id = @owner AND receipt_id = @id AND lease_id = @lease";
-        _complete = $"UPDATE {table} SET completed_at_ms = {ReceiptDialect.Now} WHERE {reserved};";
-        _commitBatch = $"UPDATE {table} SET payload = @payload, available_at_ms = {ReceiptDialect.Now} WHERE {reserved};";
+        const string owned = "owner_id = @owner AND receipt_id = @id AND lease_id = @lease AND available_at_ms > " + Now;
+        const string finishChild = owned + " AND parent_id IS NOT NULL AND next_index = 0";
+        const string cancellable = "owner_id = @owner AND receipt_id = @id AND parent_id IS NOT NULL AND lease_id IS NULL AND due_at_ms > " + Now;
+        _transactions = new OutboxTransactions(_database, names, reserve,
+            $"SELECT operation_data FROM {table} WHERE owner_id = @owner AND receipt_id = @id;",
+            $"DELETE FROM {table} WHERE {finishChild} RETURNING parent_id;",
+            $"SELECT 1 FROM {table} WHERE {cancellable} FOR UPDATE;",
+            $"DELETE FROM {table} WHERE {cancellable} RETURNING parent_id;");
         _claimNext = Claim(table, string.Empty);
         _claimById = Claim(table, " AND receipt_id = @id");
-        _advance = $"UPDATE {table} SET next_index = @next WHERE {owned} AND next_index = @next - 1;";
+        _advance = $"UPDATE {table} SET next_index = @next WHERE {owned} AND parent_id IS NULL AND next_index = @next - 1;";
         _finish = $@"UPDATE {table} SET next_index = @next, payload = NULL, lease_id = NULL,
-available_at_ms = NULL, completed_at_ms = {ReceiptDialect.Now} WHERE {owned} AND next_index = @next - 1;";
-        _defer = $"UPDATE {table} SET lease_id = NULL, available_at_ms = {ReceiptDialect.Now} + @duration WHERE {owned};";
+available_at_ms = NULL, completed_at_ms = CASE WHEN pending_children = 0 THEN {Now} END
+WHERE {owned} AND parent_id IS NULL AND next_index = @next - 1;";
+        _defer = $"UPDATE {table} SET lease_id = NULL, available_at_ms = {Now} + @duration WHERE {owned};";
     }
 
     /// <summary>Run the script in one transaction, including the schema lock.</summary>
@@ -75,37 +80,53 @@ available_at_ms = NULL, completed_at_ms = {ReceiptDialect.Now} WHERE {owned} AND
 CREATE TABLE IF NOT EXISTS {names.Table} (
     owner_id varchar(64) COLLATE ""C"" NOT NULL,
     receipt_id varchar(64) COLLATE ""C"" NOT NULL,
+    operation_data text NULL,
+    parent_id varchar(64) COLLATE ""C"" NULL,
+    pending_children integer NOT NULL DEFAULT 0,
     payload text NULL,
     next_index integer NOT NULL DEFAULT 0,
     lease_id varchar(64) COLLATE ""C"" NULL,
+    due_at_ms bigint NULL,
     available_at_ms bigint NULL,
     completed_at_ms bigint NULL,
     PRIMARY KEY (owner_id, receipt_id)
 );
+-- Require every outbox column before provisioning indexes on an existing table.
+SELECT owner_id, receipt_id, operation_data, parent_id, pending_children, payload,
+       next_index, lease_id, due_at_ms, available_at_ms, completed_at_ms
+FROM {names.Table} WHERE FALSE;
 CREATE INDEX IF NOT EXISTS {names.PendingIndex} ON {names.Table}
     (owner_id, available_at_ms, receipt_id) WHERE available_at_ms IS NOT NULL;
 CREATE INDEX IF NOT EXISTS {names.CompletedIndex} ON {names.Table}
     (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;";
 
-    public Task InitializeAsync(CancellationToken token) => _database.InitializeAsync(_initialize, token);
+    public Task InitializeAsync(CancellationToken token) => _transactions.InitializeAsync(_initialize, token);
 
     public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token) =>
         _database.ExistsAsync(_lookup, owner, id, token);
 
     public Task<IOutboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
-        _database.ReserveAsync<IOutboxTransaction>(_reserve, owner, id,
-            (connection, transaction) => new Session(this, owner, id, connection, transaction), token);
+        _transactions.BeginAsync(owner, id, token);
+
+    public Task<IOutboxTransaction?> BeginBorrowedAsync(string owner, string id, object transaction, CancellationToken token) =>
+        _transactions.BeginBorrowedAsync(owner, id, transaction, token);
+
+    public Task<string?> FindOperationAsync(string owner, string id, CancellationToken token) =>
+        _transactions.FindOperationAsync(owner, id, token);
+
+    public Task<bool> CancelAsync(string owner, string id, CancellationToken token) =>
+        _transactions.FinishChildAsync(owner, id, null, token);
 
     private static string Claim(string table, string filter) =>
         $@"WITH candidate AS (
     SELECT owner_id, receipt_id FROM {table}
-    WHERE owner_id = @owner{filter} AND available_at_ms <= {ReceiptDialect.Now}
+    WHERE owner_id = @owner{filter} AND available_at_ms <= {Now}
     ORDER BY available_at_ms, receipt_id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-UPDATE {table} AS batch SET lease_id = @lease, available_at_ms = {ReceiptDialect.Now} + @duration
+UPDATE {table} AS batch SET lease_id = @lease, available_at_ms = {Now} + @duration
 FROM candidate
 WHERE batch.owner_id = candidate.owner_id AND batch.receipt_id = candidate.receipt_id
-RETURNING batch.receipt_id, batch.payload, batch.next_index;";
+RETURNING batch.receipt_id, batch.payload, batch.next_index, batch.due_at_ms;";
 
     public async Task<OutboxBatch?> ClaimAsync(string owner, string? id, TimeSpan leaseDuration, CancellationToken token)
     {
@@ -115,12 +136,19 @@ RETURNING batch.receipt_id, batch.payload, batch.next_index;";
         ReceiptDatabase.AddDuration(command, leaseDuration);
         await using var reader = await command.ExecuteReaderAsync(token);
         return await reader.ReadAsync(token)
-            ? new OutboxBatch(owner, reader.GetString(0), lease, reader.GetString(1), reader.GetInt32(2))
+            ? new OutboxBatch(owner, reader.GetString(0), lease, reader.GetString(1), reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)))
             : null;
     }
 
     public async Task<bool> AdvanceAsync(OutboxBatch batch, int nextIndex, bool completed, CancellationToken token)
     {
+        if (batch.DueAt is not null)
+        {
+            return completed && nextIndex == 1 &&
+                await _transactions.FinishChildAsync(batch.Owner, batch.Id, batch.LeaseId, token);
+        }
+
         await using var connection = await _database.OpenAsync(token);
         await using var command = ReceiptDatabase.Command(connection, completed ? _finish : _advance, batch.Owner, batch.Id, batch.LeaseId);
         ReceiptDatabase.Add(command, "@next", DbType.Int32, nextIndex);
@@ -137,15 +165,4 @@ RETURNING batch.receipt_id, batch.payload, batch.next_index;";
 
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
         _database.PurgeAsync(_purge, owner, retention, maxCount, token);
-
-    private sealed class Session : ReceiptSession, IOutboxTransaction, IOutboxSession
-    {
-        private readonly PostgreSqlOutboxStore _store;
-
-        public Session(PostgreSqlOutboxStore store, string owner, string id, DbConnection connection, DbTransaction transaction)
-            : base(owner, id, connection, transaction) => _store = store;
-
-        public Task CommitAsync(string? payload, CancellationToken token) =>
-            CompleteAsync(payload is null ? _store._complete : _store._commitBatch, payload, token);
-    }
 }

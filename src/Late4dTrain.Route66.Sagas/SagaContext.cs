@@ -15,11 +15,14 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
 {
     private readonly IMessageContext<TMessage> _context;
     private readonly IRoute66Router _router;
+    private readonly string _inputReceipt;
 
-    public SagaContext(IMessageContext<TMessage> context, IRoute66Router router, string sagaKey, TState state, bool isNew)
+    public SagaContext(IMessageContext<TMessage> context, IRoute66Router router, string sagaKey, TState state, bool isNew,
+        string inputReceipt)
     {
         _context = context;
         _router = router;
+        _inputReceipt = inputReceipt;
         SagaKey = sagaKey;
         State = state;
         IsNew = isNew;
@@ -85,7 +88,7 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
             throw new InvalidOperationException($"No route found for command type {typeof(TCommand).FullName}");
         }
 
-        HeldMessages.Add(UnsentMessages.Command(message, NextMessage()));
+        HeldMessages.Add(UnsentMessages.Command(message, NextMessage(), _inputReceipt));
         return Task.CompletedTask;
     }
 
@@ -97,7 +100,7 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
             throw new InvalidOperationException($"No route found for event type {typeof(TEvent).FullName}");
         }
 
-        HeldMessages.Add(UnsentMessages.Event(message, NextMessage()));
+        HeldMessages.Add(UnsentMessages.Event(message, NextMessage(), _inputReceipt));
         return Task.CompletedTask;
     }
 

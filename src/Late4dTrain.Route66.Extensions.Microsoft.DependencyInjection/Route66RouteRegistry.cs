@@ -22,6 +22,7 @@ internal class Route66RouteRegistry
     public HashSet<ServiceDescriptor> RequiredSingletons { get; } = new();
 
     public Uri? Source { get; set; }
+    public bool RequiresSource { get; set; }
     public string? MessageTypePrefix { get; set; }
 
     public RecoverabilityPolicy? DefaultPolicy { get; set; }
@@ -66,6 +67,10 @@ internal class Route66RouteRegistry
 
         public Snapshot(Route66RouteRegistry routes)
         {
+            if (routes.RequiresSource && string.IsNullOrWhiteSpace(routes.Source?.OriginalString))
+            {
+                throw new InvalidOperationException("A registered service requires an explicit, stable Route66 Source.");
+            }
             _commands = new(routes._commandRoutes);
             _events = new(routes._eventRoutes);
             _queries = new(routes._queryRoutes);

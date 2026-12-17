@@ -93,8 +93,7 @@ internal class SagaUnsentMessageResender
                         }
 
                         owned = stored;
-                        var pending = history.ForDelivery(stored, _settings.Source);
-                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, pending, cancellationToken);
+                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored, cancellationToken);
                         SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
                     }
 
@@ -126,7 +125,7 @@ internal class SagaUnsentMessageResender
                 break;
             }
 
-            // Older custom stores have no name filter. A shared name can also contain another source's
+            // A custom store can omit the name filter. A shared name can also contain another source's
             // messages. Widen the search without sending twice or refreshing somebody else's records.
             limit = limit > int.MaxValue / 2 ? int.MaxValue : limit * 2;
         }

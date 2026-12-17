@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <Route66Component>outbox</Route66Component>
-        <Description>Transactional outbox for Route66 command and event handlers with an in-memory store and pluggable persistence.</Description>
+        <Description>Transactional publishing and durable schedules for Route66 producers and handlers with an in-memory store and pluggable persistence.</Description>
         <PackageTags>route66;messaging;outbox;transactions</PackageTags>
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>Late4dTrain.Route66.Outbox</RootNamespace>

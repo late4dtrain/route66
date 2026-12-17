@@ -15,7 +15,7 @@ internal sealed class ReceiptDatabase
     public async Task<DbConnection> OpenAsync(CancellationToken token) =>
         await ReceiptDialect.OpenAsync(_factory, token);
 
-    public async Task InitializeAsync(string sql, CancellationToken token)
+    public async Task InitializeAsync(string sql, CancellationToken token, Action<DbConnection>? initialized = null)
     {
         await using var connection = await OpenAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
@@ -24,6 +24,7 @@ internal sealed class ReceiptDatabase
         command.CommandText = sql;
         await command.ExecuteNonQueryAsync(token);
         await transaction.CommitAsync(token);
+        initialized?.Invoke(connection);
     }
 
     public async Task<bool> ExistsAsync(string sql, string owner, string id, CancellationToken token)
@@ -42,19 +43,9 @@ internal sealed class ReceiptDatabase
         try
         {
             transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
-            await using (var command = Command(connection, sql, owner, id))
+            if (!await TryReserveAsync(transaction, sql, owner, id, token))
             {
-                command.Transaction = transaction;
-                var affected = await ReceiptDialect.AffectedAsync(command, token);
-                if (affected == 0)
-                {
-                    return null;
-                }
-
-                if (affected != 1)
-                {
-                    throw new InvalidOperationException("Expected to reserve exactly one receipt.");
-                }
+                return null;
             }
 
             token.ThrowIfCancellationRequested();
@@ -74,6 +65,41 @@ internal sealed class ReceiptDatabase
                 }
             }
         }
+    }
+
+    // Use the same lock, insert and row-count checks whether the caller or Route66 owns the transaction.
+    public static async Task<bool> TryReserveAsync(DbTransaction transaction, string sql, string owner, string id, CancellationToken token)
+    {
+        await using var command = Command(transaction, sql, owner, id);
+        return await ReceiptDialect.AffectedAsync(command, token) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidOperationException("Expected to reserve exactly one receipt.")
+        };
+    }
+
+    public static DbConnection ActiveConnection(DbTransaction transaction)
+    {
+        // Some drivers keep Connection populated after rollback. Reading IsolationLevel also
+        // verifies that this particular transaction is current before issuing any SQL.
+        try
+        {
+            _ = transaction.IsolationLevel;
+            return transaction.Connection is { State: ConnectionState.Open } connection
+                ? connection : throw new InvalidOperationException("An active transaction is required.");
+        }
+        catch (ObjectDisposedException error)
+        {
+            throw new InvalidOperationException("An active transaction is required.", error);
+        }
+    }
+
+    public static DbCommand Command(DbTransaction transaction, string sql, string owner, string id, string? lease = null)
+    {
+        var command = Command(ActiveConnection(transaction), sql, owner, id, lease);
+        command.Transaction = transaction;
+        return command;
     }
 
     public async Task<int> PurgeAsync(string sql, string owner, TimeSpan retention, int maxCount, CancellationToken token)
@@ -127,11 +153,13 @@ internal abstract class ReceiptSession : IAsyncDisposable
 {
     private readonly string _owner;
     private readonly string _id;
+    private readonly bool _ownsTransaction;
 
-    protected ReceiptSession(string owner, string id, DbConnection connection, DbTransaction transaction)
+    protected ReceiptSession(string owner, string id, DbConnection connection, DbTransaction transaction, bool ownsTransaction = true)
     {
         _owner = owner;
         _id = id;
+        _ownsTransaction = ownsTransaction;
         Connection = connection;
         Transaction = transaction;
     }
@@ -139,10 +167,10 @@ internal abstract class ReceiptSession : IAsyncDisposable
     public DbConnection Connection { get; }
     public DbTransaction Transaction { get; }
 
-    protected async Task CompleteAsync(string sql, string? payload, CancellationToken token)
+    protected async Task CompleteAsync(string sql, string? payload, CancellationToken token, Action<DbCommand>? configure = null)
     {
-        await using var command = ReceiptDatabase.Command(Connection, sql, _owner, _id);
-        command.Transaction = Transaction;
+        await using var command = ReceiptDatabase.Command(Transaction, sql, _owner, _id);
+        configure?.Invoke(command);
         if (payload is not null)
         {
             ReceiptDatabase.Add(command, "@payload", DbType.String, payload, ReceiptDialect.PayloadSize);
@@ -154,11 +182,19 @@ internal abstract class ReceiptSession : IAsyncDisposable
         }
 
         token.ThrowIfCancellationRequested();
-        await Transaction.CommitAsync(token);
+        if (_ownsTransaction)
+        {
+            await Transaction.CommitAsync(token);
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
+        if (!_ownsTransaction)
+        {
+            return;
+        }
+
         // Both providers roll back uncommitted work on transaction disposal.
         await using var closing = Connection;
         await Transaction.DisposeAsync();
