@@ -25,6 +25,33 @@ public class Route66RabbitMqOptions
     // The query expires from its queue at the same time.
     public TimeSpan QueryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
+    // Router factories and provisioning resolve later. Keep their configuration independent
+    // of options and route builders retained by the application.
+    internal Route66RabbitMqOptions Snapshot()
+    {
+        var snapshot = new Route66RabbitMqOptions
+        {
+            ConnectionString = ConnectionString,
+            Serializer = Serializer,
+            MaxConcurrentMessages = MaxConcurrentMessages,
+            QueryTimeout = QueryTimeout
+        };
+        snapshot.CommandRoutes.AddRange(CommandRoutes);
+        snapshot.EventRoutes.AddRange(EventRoutes);
+        snapshot.QueryRoutes.AddRange(QueryRoutes);
+        foreach (var route in ReceiveRoutes)
+        {
+            var copy = new RabbitMqReceiveRoute(route.MessageType, route.QueueName);
+            copy.Bindings.AddRange(route.Bindings);
+            snapshot.ReceiveRoutes.Add(copy);
+        }
+        foreach (var registration in HandlerRegistrations)
+        {
+            snapshot.HandlerRegistrations.Add(registration.Snapshot());
+        }
+        return snapshot;
+    }
+
     public RabbitMqCommandRouteBuilder Send<TCommand>() where TCommand : ICommand
     {
         return new RabbitMqCommandRouteBuilder(typeof(TCommand), this);

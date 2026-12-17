@@ -1,12 +1,16 @@
 # Transactional inbox for command and event handlers
 
-`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The SQL Server and PostgreSQL stores in this package share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
+For registration, hosted maintenance and the in-memory store, reference [the DI package](../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md). See [installation options](../../README.md#installing) for project references and package feeds.
+
+`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The [SQL Server](../Late4dTrain.Route66.Inbox.SqlServer/README.md) and [PostgreSQL](../Late4dTrain.Route66.Inbox.PostgreSql/README.md) stores share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
 
 **Outgoing messages are immediate.** A notification sent before a handler fails can reach its recipient even though the database changes roll back. Choose the [transactional outbox](../Late4dTrain.Route66.Outbox/README.md) for handlers that need to save outgoing commands or events with their writes and dispatch them after commit.
 
 ## PostgreSQL example
 
-Use a .NET console application with implicit usings, `Microsoft.Extensions.Hosting`, `Npgsql`, this package and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). Supply `ConnectionStrings__Orders` privately through the host configuration. Create the business table once with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
+Reference `Late4dTrain.Route66.Inbox.PostgreSql` to include the driver and registration methods.
+
+Use a .NET console application with implicit usings, `Microsoft.Extensions.Hosting` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). Supply `ConnectionStrings__Orders` privately through the host configuration. Create the business table once with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
 
 The example delivers the same command twice with the same message ID. Both sends complete and the handler inserts one row. A fresh ID on each program run lets you repeat the example.
 
@@ -33,8 +37,7 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), routes 
     routes.UseInbox(inbox =>
     {
         inbox.For<PlaceOrder>();
-        inbox.UsePostgreSql(() => new NpgsqlConnection(connection));
-        inbox.EnsureCreated = true;
+        inbox.UsePostgreSqlStore(() => new NpgsqlConnection(connection)).EnsureCreated();
     });
 });
 
@@ -75,7 +78,7 @@ public sealed class PlaceOrderHandler(IInboxSession inbox) : ICommandHandler<Pla
 }
 ```
 
-For **SQL Server**, reference `Microsoft.Data.SqlClient`, use `uniqueidentifier` for the order ID and replace the PostgreSQL factory with `inbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlConnection(connection))`. Remove the `Npgsql` import. Each factory call must return a fresh connection. Route66 opens it and owns its transaction and disposal.
+For **SQL Server**, reference `Late4dTrain.Route66.Inbox.SqlServer`, use `uniqueidentifier` for the order ID and remove the `Npgsql` import. Set the store registration to `inbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection)).EnsureCreated()`. Each factory call must return a fresh connection. Route66 opens it and owns its transaction and disposal.
 
 For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md), configure a receive route for `PlaceOrder` and keep the host running. The receiver obtains the delivery identity from the envelope. `BeginSendingAs` above simulates a redelivery over Direct.
 
@@ -92,9 +95,11 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 2. Inject the scoped `IInboxSession` into a scoped or transient handler. Access its properties inside `HandleAsync` and assign the transaction to every participating database command. Await all work before returning. Leave commit, rollback and disposal to Route66.
 3. Successful completion commits the receipt and enlisted writes together. A handler exception or cancellation observed before commit releases the reservation and rolls back the writes. Each [local retry](../../README.md#handler-retries-and-recoverability) gets a fresh scope and transaction. A broker can also redeliver the same ID.
 
-Route66 resolves the event's subscribers in the attempt scope **before** opening the inbox transaction. This includes late registrations and applicable open generic handlers. Constructors can run on a duplicate, so keep side effects and session access in `HandleAsync`. An empty subscriber list or a list containing only saga adapters creates no inbox receipt.
+Route66 resolves the event's subscribers in the attempt scope **before** opening the inbox transaction. This includes late registrations and applicable open generic handlers. Constructors can run on a duplicate, so keep side effects and session access in `HandleAsync`. An empty subscriber list or a list containing only `IIndependentHandler` implementations creates no inbox receipt.
 
-Even if the same type implements both `ICommand` and `IEvent`, Direct publish checks the event subscribers before opening a transaction. When only saga adapters remain, the built-in stores can [look up a receipt from a previous deployment](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts). Implement [`ICommittedReceiptLookup`](../Late4dTrain.Route66.Core/Receiving/ICommittedReceiptLookup.cs) on custom stores or forward it through a store decorator for the same protection.
+Even if the same type implements both `ICommand` and `IEvent`, Direct publish checks the event subscribers before opening a transaction. When only independent handlers remain, even without a recovery participant, the built-in stores can [look up a receipt committed by ordinary subscribers](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts). Implement [`IInboxReceiptLookup`](../Late4dTrain.Route66.Inbox/IInboxStore.cs) on custom stores or forward it through a store decorator for the same protection.
+
+The inbox defers ordinary command construction so a duplicate can finish without creating a handler. A factory returning `ICommandHandler<T>` hides the implementation. With read-only lookup, Route66 checks for a commit first, then inspects the factory result on a miss. With a reservation-only custom store, expose an independent handler through its implementation type, an instance or a typed `Func<IServiceProvider, MyIndependentHandler>` delegate. An opaque factory without a recovery mapping is treated as ordinary in that configuration.
 
 An event has one receipt for all ordinary subscribers. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 
@@ -112,7 +117,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseInbox` i
 {
   "Route66": {
     "Inbox": {
-      "EnsureCreated": false,
+      "Store": { "EnsureCreated": false },
       "Retention": "7.00:00:00",
       "CleanupInterval": "00:01:00",
       "BatchSize": 1000
@@ -123,12 +128,12 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseInbox` i
 
 | Option | Behavior |
 |---|---|
-| `EnsureCreated` | Provision the inbox schema on first handling or cleanup. Provision business tables separately. |
+| `Store:EnsureCreated` | Provision the inbox schema on first handling or cleanup. Provision business tables separately. |
 | `Retention` | Minimum age of a completed receipt before removal, at least one millisecond. Choose a period longer than expected retries, broker redeliveries and manual replays. |
 | `CleanupInterval` | Delay after each cleanup pass. It must be at least one millisecond and fit a .NET timer. |
 | `BatchSize` | Positive maximum number of expired receipts removed per pass. Handler concurrency is configured separately. |
 
-For deployment with separate schema permissions, run `await provider.GetRequiredService<IInboxStore>().InitializeAsync(token)` during provisioning, then leave `EnsureCreated` off at runtime. The [SQL definitions](Relational/RelationalInboxSql.cs) create `dbo.route66_inbox` on SQL Server or `public.route66_inbox` on PostgreSQL with a composite primary key and a completed-receipt index. SQL Server uses transaction-owned application locks and `DATEDIFF_BIG`. PostgreSQL uses `ON CONFLICT` and `SKIP LOCKED`.
+For deployment with separate schema permissions, run `await provider.GetRequiredService<IInboxStore>().InitializeAsync(token)` during provisioning, then leave `EnsureCreated` off at runtime. The [PostgreSQL definitions](../Late4dTrain.Route66.Inbox.PostgreSql/PostgreSqlInboxStore.cs) and [SQL Server definitions](../Late4dTrain.Route66.Inbox.SqlServer/SqlServerInboxStore.cs) create `dbo.route66_inbox` on SQL Server or `public.route66_inbox` on PostgreSQL with a composite primary key and a completed-receipt index. SQL Server uses transaction-owned application locks and `DATEDIFF_BIG`. PostgreSQL uses `ON CONFLICT` and `SKIP LOCKED`.
 
 ## Cleanup and monitoring
 
@@ -159,3 +164,9 @@ Monitor `route66.skipped_messages` with `route66.skip_reason=inbox_duplicate`. T
 | `inbox.UseStore(provider => new MyInboxStore(...))` | DI owns the singleton returned by the factory and disposes it with the provider. |
 
 Reserve atomically per owner and ID, return `null` only for committed duplicates, roll back on uncommitted disposal and limit cleanup to expired completed receipts for that owner. Implement `IInboxSession` on relational transactions to expose their connection and transaction. See the [test guide](../Late4dTrain.Route66.Inbox.Tests/README.md) for the provider checks.
+
+## Nested Direct deliveries
+
+A nested call cannot reuse an active ancestor’s reservation. The guard checks the consumer, delivery key and storage resource before it opens a connection. Both features share this check. Keep their tables or collections separate because they have different storage contracts. Direct sends normally get a fresh ID.
+
+For memory stores the resource is the store instance. For SQL it is the table or lock resource in the configured database. MongoDB uses the configured servers, database and collection. A connection factory can hide its target. Give independent databases distinct `ReservationDomain` values when they use the same resource names, and give aliases of one database the same value. See [nested deliveries](../../README.md#nested-deliveries-and-reservations). Wrappers should forward `IReservationDomain.ReservationDomain` and read-only lookup. If either store lacks a domain, the same consumer and delivery ID conflict with an active ancestor across both features.

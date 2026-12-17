@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Relational;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -16,20 +17,21 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
 {
     private readonly PostgreSqlSagaStoreOptions _options;
-    private readonly string _connectionString;
+    private readonly Func<NpgsqlConnection> _connectionFactory;
     private readonly string _table;
 
-    public PostgreSqlSagaStateStore(PostgreSqlSagaStoreOptions options)
+    public PostgreSqlSagaStateStore(PostgreSqlSagaStoreOptions options, Func<NpgsqlConnection>? connectionFactory = null)
     {
-        _options = options;
-        _connectionString = options.ConnectionString;
-        _table = options.QualifiedTableName;
+        _options = options.Snapshot(connectionFactory is not null);
+        _connectionFactory = connectionFactory ?? (() => new NpgsqlConnection(_options.ConnectionString));
+        _table = _options.QualifiedTableName;
     }
 
     // Creates the table and its index if they don't exist; run it as part of your database migrations. The partial index
     // keeps the resender's search for unsent messages cheap.
     public static string GetCreateTableScript(PostgreSqlSagaStoreOptions options)
     {
+        options.ValidateNames("Sagas:Store");
         var table = options.QualifiedTableName;
         var index = $"\"{(options.TableName + "_unsent").Replace("\"", "\"\"")}\"";
 
@@ -138,11 +140,11 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
     {
         cancellationToken.ThrowIfCancellationRequested();
         await using var connection = await OpenAsync(cancellationToken);
-        // jsonb reorders properties. Inspect the first envelope directly to recognize older batches.
+        // Only the head can be replayed. Missing or null receipts are legacy candidates.
+        // Extract the field once instead of formatting and searching the entire jsonb batch.
         await using var command = new NpgsqlCommand($@"SELECT saga_key FROM {_table}
 WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
-  AND (unsent_messages -> 0 ->> 'InputReceipt' IS NULL
-       OR strpos(unsent_messages::text COLLATE ""C"", @receipt_id) > 0)", connection);
+  AND COALESCE(unsent_messages -> 0 ->> 'InputReceipt', @receipt_id) COLLATE ""C"" = @receipt_id", connection);
         command.Parameters.Add(new NpgsqlParameter("saga_name", NpgsqlDbType.Varchar) { Value = sagaName });
         command.Parameters.Add(new NpgsqlParameter("receipt_id", NpgsqlDbType.Text) { Value = receiptId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -186,13 +188,8 @@ WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
         return sagas;
     }
 
-    private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
-    {
-        var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        return connection;
-    }
+    private Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken) =>
+        ConnectionFactory.OpenAsync<NpgsqlConnection>(_connectionFactory, cancellationToken);
 
     private static NpgsqlCommand Command(NpgsqlConnection connection, string sql, string sagaName, string sagaKey)
     {

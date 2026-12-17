@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>outbox-postgresql</Route66Component>
+        <Description>PostgreSQL transactional outbox for Route66 command and event handlers.</Description>
+        <PackageTags>route66;messaging;outbox;postgresql</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Npgsql" Version="8.0.9" />
+        <ProjectReference Include="../Late4dTrain.Route66.Outbox/Late4dTrain.Route66.Outbox.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />
+        <Compile Include="../Shared/Relational/*.cs" Link="Relational/%(Filename)%(Extension)" />
+        <Compile Include="../Shared/Relational/PostgreSql/*.cs" Link="Relational/%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>

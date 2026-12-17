@@ -1,5 +1,7 @@
 # Route66 Azure Service Bus tests
 
+[Registration snapshots](ServiceBusOptionsSnapshotTests.cs) exercise deferred router and provisioning resolution after the original options change. These checks require no broker.
+
 The [Service Bus transport](../Late4dTrain.Route66.AzureServiceBus/README.md) tests use fakes for [entity creation](ServiceBusEntityCreationTests.cs), [message settlement](ServiceBusReceiveTests.cs), [queries](ServiceBusQueryTests.cs), [scheduling](ServiceBusTransportTests.cs) and [routing alongside Direct](MixedTransportRoutingTests.cs). They also check configuration, handler registration, logs and traces.
 
 The receive tests use a recording receiver to check that local retries keep the incoming message ID and settle one delivery exactly once. A successful retry completes it. Exhaustion dead-letters it with the handler failure by default, or abandons it under `TransportDefault`. Explicit permanent rejection bypasses retries.

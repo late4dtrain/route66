@@ -144,13 +144,12 @@ public class OutboxRegistrationTests
             _configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Outbox:PollInterval"] = "00:00:12",
-                ["Outbox:BatchSize"] = "20",
-                ["Outbox:EnsureCreated"] = "true"
+                ["Outbox:BatchSize"] = "20"
             }).Build();
 
         public void WhenCodeOverridesTheBatchSize() => _services.AddRoute66(_configuration, r => r.UseOutbox(o =>
         {
-            o.UsePostgreSql(() => throw new InvalidOperationException("Unexpected connection"));
+            o.UsePostgreSqlStore(() => throw new InvalidOperationException("Unexpected connection")).EnsureCreated();
             o.BatchSize = 5;
         }));
 

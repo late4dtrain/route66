@@ -332,7 +332,6 @@ public class SagaFixture
         services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Debug).AddFakeLogging());
         services.AddMetrics();
         services.AddSingleton(_recorder);
-        services.AddSingleton(store);
         services.AddTransient<IEventHandler<OrderConfirmed>, OrderConfirmedHandler>();
         services.AddTransient<IEventHandler<OrderCancelled>, OrderCancelledHandler>();
 
@@ -351,7 +350,7 @@ public class SagaFixture
 
             route66Options.UseSagas(sagas =>
             {
-                sagas.UseInMemoryStore();
+                sagas.UseStore(store);
                 sagas.HandledMessageIdsToKeep = handledMessageIdsToKeep;
                 sagas.Add<CheckoutSaga, CheckoutState>()
                     .Named(SagaName)
@@ -363,8 +362,6 @@ public class SagaFixture
             });
         });
 
-        // The test's store replaces the in-memory one UseSagas registered.
-        services.AddSingleton(store);
         _serviceProvider = services.BuildServiceProvider();
         var meterFactory = _serviceProvider.GetRequiredService<IMeterFactory>();
         _conflicts = new MetricCollector<long>(meterFactory, Route66Telemetry.MeterName, "route66.saga.conflicts");

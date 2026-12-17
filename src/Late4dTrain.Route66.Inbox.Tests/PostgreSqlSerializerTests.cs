@@ -21,43 +21,59 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 [Trait("Category", "Integration")]
 public class PostgreSqlSerializerTests
 {
+    // Keep pooled socket I/O on the thread pool through BDDfy steps and asynchronous cleanup.
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates(bool useOutbox)
-    {
-        const string variable = RelationalInboxFixture.PostgreSql;
-        var value = Environment.GetEnvironmentVariable(variable);
-        Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this PostgreSQL integration test.");
-        var settings = new NpgsqlConnectionStringBuilder(value!)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates(
+        bool useOutbox, bool decoratedCommand) =>
+        Task.Run(async () =>
         {
-            Pooling = true,
-            Multiplexing = false,
-            MinPoolSize = 0,
-            MaxPoolSize = 1,
-            Timeout = 2
-        };
-        await using var pool = NpgsqlDataSource.Create(settings);
-        var scenario = new Scenario(pool);
-        await using var provider = scenario.BuildProvider(useOutbox);
-        try
-        {
-            this.Given(_ => scenario.GivenAMixedEventReceiver(provider))
-                .When(_ => scenario.WhenTheBrokerDeliversTheEventTwice())
-                .Then(_ => scenario.ThenBothDeliveriesShouldSucceed())
-                .And(_ => scenario.ThenOnlyTheFirstDeliveryShouldReadTheBodyAndRunSubscribers())
-                .BDDfy();
-        }
-        finally
-        {
-            await scenario.PurgeReceiptAsync(provider);
-        }
-    }
+            const string variable = RelationalInboxFixture.PostgreSql;
+            var value = Environment.GetEnvironmentVariable(variable);
+            Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this PostgreSQL integration test.");
+            var settings = new NpgsqlConnectionStringBuilder(value!)
+            {
+                Pooling = true,
+                Multiplexing = false,
+                MinPoolSize = 0,
+                MaxPoolSize = 1,
+                Timeout = 2
+            };
+            await using var pool = NpgsqlDataSource.Create(settings);
+            var scenario = new Scenario(pool, decoratedCommand);
+            await using var provider = scenario.BuildProvider(useOutbox);
+            try
+            {
+                this.Given(_ => scenario.GivenAReceiptProtectedReceiver(provider))
+                    .When(_ => scenario.WhenTheBrokerDeliversTheMessageTwice())
+                    .Then(_ => scenario.ThenBothDeliveriesShouldSucceed())
+                    .And(_ => scenario.ThenOnlyTheFirstDeliveryShouldReadTheBodyAndRunSubscribers())
+                    .BDDfy();
+            }
+            finally
+            {
+                await scenario.PurgeReceiptAsync(provider);
+            }
+        });
 
+    public sealed record Submit : ICommand;
     public sealed record Submitted : IEvent;
     public sealed class State { }
 
-    private sealed class Scenario(NpgsqlDataSource pool) : IMessageSerializer, IEventHandler<Submitted>, IStartSagaHandler<State, Submitted>
+    private sealed class Decorator(Scenario scenario, ICommandHandler<Submit> adapter) : ICommandHandler<Submit>
+    {
+        public Task HandleAsync(IMessageContext<Submit> context, CancellationToken token)
+        {
+            scenario.OrdinaryCalls++;
+            return adapter.HandleAsync(context, token);
+        }
+    }
+
+    private sealed class Scenario(NpgsqlDataSource pool, bool decoratedCommand) : IMessageSerializer,
+        IEventHandler<Submitted>, IStartSagaHandler<State, Submitted>, IStartSagaHandler<State, Submit>
     {
         private readonly Uri _source = new($"urn:orders:{Guid.NewGuid():N}");
         private readonly SystemTextJsonMessageSerializer _json = new();
@@ -65,7 +81,7 @@ public class PostgreSqlSerializerTests
         private bool _firstHandled;
         private bool _secondHandled;
         private int _reads;
-        private int _ordinaryCalls;
+        public int OrdinaryCalls { get; set; }
         private int _sagaCalls;
 
         public ServiceProvider BuildProvider(bool useOutbox)
@@ -79,21 +95,31 @@ public class PostgreSqlSerializerTests
                 routes.UseSagas(sagas =>
                 {
                     sagas.UseInMemoryStore();
-                    sagas.Add<Scenario, State>().Named("orders").StartsWith<Submitted>(_ => "one");
+                    sagas.Add<Scenario, State>().Named("orders")
+                        .StartsWith<Submitted>(_ => "one")
+                        .StartsWith<Submit>(_ => "one");
                 });
                 if (useOutbox)
                 {
-                    routes.UseOutbox(options => options.UsePostgreSql(pool.CreateConnection));
+                    routes.UseOutbox(options => options.UsePostgreSqlStore(pool.CreateConnection));
                 }
                 else
                 {
-                    routes.UseInbox(options => options.UsePostgreSql(pool.CreateConnection));
+                    routes.UseInbox(options => options.UsePostgreSqlStore(pool.CreateConnection));
                 }
             });
+            if (decoratedCommand)
+            {
+                var adapter = services.Single(d => d.ServiceType == typeof(ICommandHandler<Submit>));
+                services.Remove(adapter);
+                services.AddTransient<ICommandHandler<Submit>>(provider => new Decorator(this,
+                    (ICommandHandler<Submit>)ActivatorUtilities.CreateInstance(provider, adapter.ImplementationType!)));
+            }
+
             return services.BuildServiceProvider(validateScopes: true);
         }
 
-        public async Task GivenAMixedEventReceiver(IServiceProvider provider)
+        public async Task GivenAReceiptProtectedReceiver(IServiceProvider provider)
         {
             if (provider.GetService<IOutboxStore>() is { } outbox)
             {
@@ -104,11 +130,14 @@ public class PostgreSqlSerializerTests
                 await provider.GetRequiredService<IInboxStore>().InitializeAsync(default);
             }
 
-            _receiver = new ReceivedMessageProcessor(new Dictionary<string, Type> { ["submitted"] = typeof(Submitted) },
+            _receiver = new ReceivedMessageProcessor(new Dictionary<string, Type>
+            {
+                ["submitted"] = decoratedCommand ? typeof(Submit) : typeof(Submitted)
+            },
                 this, provider.GetRequiredService<HandlerRunner>());
         }
 
-        public async Task WhenTheBrokerDeliversTheEventTwice()
+        public async Task WhenTheBrokerDeliversTheMessageTwice()
         {
             var delivery = new MessageEnvelope("input", "urn:sender", "submitted", DateTimeOffset.UtcNow,
                 ContentType, "conversation", null, "{}"u8.ToArray());
@@ -125,7 +154,7 @@ public class PostgreSqlSerializerTests
         public void ThenOnlyTheFirstDeliveryShouldReadTheBodyAndRunSubscribers()
         {
             _reads.ShouldBe(1);
-            _ordinaryCalls.ShouldBe(1);
+            OrdinaryCalls.ShouldBe(1);
             _sagaCalls.ShouldBe(1);
         }
 
@@ -151,7 +180,13 @@ public class PostgreSqlSerializerTests
 
         public Task HandleAsync(IMessageContext<Submitted> context, CancellationToken token)
         {
-            _ordinaryCalls++;
+            OrdinaryCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task HandleAsync(ISagaContext<State, Submit> context, CancellationToken token)
+        {
+            _sagaCalls++;
             return Task.CompletedTask;
         }
 

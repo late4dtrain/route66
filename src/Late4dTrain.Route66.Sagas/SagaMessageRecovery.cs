@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 
@@ -13,7 +15,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // A committed receipt or cache entry permits recovery of this delivery's
 // pending sends only. The business step and its key selector never run here.
-internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessageRecovery<TMessage>
+internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateRecovery<TMessage>
     where TSaga : class
     where TState : class, new()
     where TMessage : IMessage
@@ -34,10 +36,11 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
         _settings = settings;
     }
 
-    public async Task RetryPendingAsync(MessageMetadata metadata, CancellationToken token)
+    public async Task RecoverAsync(DeliveryInfo delivery, CancellationToken token)
     {
+        var metadata = delivery.Metadata;
         var name = _definition.Name;
-        var receipt = metadata.ReceiptId;
+        var receipt = metadata.Identity.StorageKey;
         var keys = await PendingKeysAsync(name, receipt, token);
         foreach (var key in keys)
         {
@@ -59,7 +62,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
                     continue;
                 }
             }
-            catch (JsonException)
+            catch (Exception error) when (error is JsonException or ArgumentException { InnerException: EncoderFallbackException })
             {
                 // An unreadable candidate has no provable link to this delivery.
                 // Leave it to the hosted resender to report and handle.
@@ -68,7 +71,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
 
             if (!OutboxDelivery.TryJoin(_store, name, key))
             {
-                using var independent = OutboxScope.Enter(null);
+                using var independent = OutgoingCaptureScope.Suppress();
                 var pending = history.ForDelivery(stored, _settings.Source);
                 await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token, recoveryInput: metadata);
             }

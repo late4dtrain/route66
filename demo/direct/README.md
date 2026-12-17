@@ -137,6 +137,38 @@ curl -fsS "$dinner" | jq
 
 For a workflow that decides its own outcome, see [conditional completion in the mixed demo](../mixed/README.md#the-code) and [saga completion and cancellation](../../src/Late4dTrain.Route66.Sagas/README.md).
 
+## Optional PostgreSQL inbox
+
+This variation records requests for extra dinner ticket copies. It adds a single [transactional inbox](../../src/Late4dTrain.Route66.Inbox.PostgreSql/README.md) command. The original dinner board, saga and scheduler stay in memory. The default build omits the database provider.
+
+Stop the default API. Choose an isolated PostgreSQL database and create the business table once in that database.
+
+```sql
+CREATE TABLE public.route66_demo_tickets (
+    dinner_id uuid PRIMARY KEY,
+    copies integer NOT NULL
+);
+```
+
+Supply `ConnectionStrings__DinnerTickets` privately through the host environment. The demo user needs permission to create the `public.route66_demo_inbox` receipt table and its index and to read and write both tables. Start the optional build from the repository root.
+
+```sh
+dotnet run --project demo/direct/Route66.Demo.Direct -p:Route66InboxDemo=true
+```
+
+Order a dinner in the [request collection](Route66.Demo.Direct/Route66.Demo.Direct.http), then run its last three requests. Alternatively use Bash with `dinner` from [Trying it](#trying-it) for a fresh order.
+
+```bash
+request=33559883-9e92-46c4-93c4-82453058b657
+curl -fsS -X POST "$dinner/ticket-copies/$request" | jq .copies
+curl -fsS -X POST "$dinner/ticket-copies/$request" | jq .copies
+curl -fsS -X POST "$dinner/ticket-copies/ffc1bdd0-3204-4a7d-a916-7c157e1b823b" | jq .copies
+```
+
+Expect **1, 1, 2**. Each call sends a command under an ID derived from the dinner ID and request ID. The [handler](Route66.Demo.Direct/Tickets/RecordTicketCopyHandler.cs) increments the count using both `IInboxSession.Connection` and `IInboxSession.Transaction`. Its write and the receipt commit together. Failure before commit rolls back both. The second request finds the committed receipt and skips the increment. A new request ID counts another copy. A separate read returns the current total.
+
+You can restart the optional app and repeat the last URL. The counter remains at two while its receipt is retained. Ticket records are independent of the in-memory board, so the endpoint accepts a dinner ID even after the board resets. Cleanup defaults to seven days of receipt retention. After a receipt is purged, the same request can increment again. Stop the API and run the original command without the opt-in property to return to the default demo.
+
 ## The code
 
 | File | What it is |

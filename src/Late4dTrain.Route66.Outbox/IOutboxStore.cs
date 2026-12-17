@@ -55,3 +55,15 @@ public interface IOutboxStore
     /// <summary>Remove at most maxCount completed receipts older than retention. Never purge pending batches.</summary>
     Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token);
 }
+
+/// <summary>Read-only historical lookup. Include committed pending work without reserving or extending retention.</summary>
+public interface IOutboxReceiptLookup
+{
+    Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token);
+}
+
+/// <summary>For provider-specific proxies. Only available during an enrolled callback.</summary>
+public interface IOutboxSessionAccessor
+{
+    T GetRequired<T>() where T : class;
+}

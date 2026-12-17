@@ -5,4 +5,16 @@
       <ProjectReference Include="..\..\..\src\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 
+    <!-- Opt in with -p:Route66InboxDemo=true. The ordinary demo needs no database driver. -->
+    <PropertyGroup Condition="'$(Route66InboxDemo)' == 'true'">
+        <DefineConstants>$(DefineConstants);POSTGRESQL_INBOX_DEMO</DefineConstants>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(Route66InboxDemo)' == 'true'">
+        <ProjectReference Include="..\..\..\src\Late4dTrain.Route66.Inbox.PostgreSql\Late4dTrain.Route66.Inbox.PostgreSql.csproj" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(Route66InboxDemo)' != 'true'">
+        <Compile Remove="Tickets/**/*.cs" />
+    </ItemGroup>
+
 </Project>

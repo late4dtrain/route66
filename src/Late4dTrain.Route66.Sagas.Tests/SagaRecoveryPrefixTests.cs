@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Text.Json;
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -17,6 +18,24 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaRecoveryPrefixTests
 {
+    [Theory]
+    [InlineAutoData(@"\uD800", false)]
+    [InlineAutoData(@"\uDC00", false)]
+    [InlineAutoData(null, false)]
+    [InlineAutoData(@"\uD800", true)]
+    [InlineAutoData(null, true)]
+    public async Task AnUnpairedSurrogateCannotInterruptRecoveryOfAnEscapedReceipt(string? escape, bool inTail, RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAnEscapedReceiptAndACorruptCopy(escape, inTail))
+                .When(_ => fixture.WhenTheStartIsRecovered())
+                .Then(_ => fixture.ThenOnlyTheValidNoticeWasRecovered())
+                .And(_ => fixture.AndTheCorruptRecordIsUntouched())
+                .BDDfy();
+        }
+    }
+
     [Theory]
     [AutoData]
     public async Task DuplicateRecoveryCannotJumpTheQueueOrClearANestedTerminalTail(RecoveryFixture fixture)
@@ -83,7 +102,7 @@ public class SagaRecoveryPrefixTests
 
     public sealed class RecoveryFixture : IAsyncDisposable
     {
-        private readonly Recorder _recorder = new() { FinishOnRetry = true };
+        private readonly Recorder _recorder = new();
         private readonly MessageMetadata _start = new("start", "conversation", null);
         private ServiceProvider _services = null!;
         private ISagaStateStore Store => _services.GetRequiredService<ISagaStateStore>();
@@ -91,9 +110,45 @@ public class SagaRecoveryPrefixTests
         private StoredSagaState _original = null!;
         private UnsentMessage[] _batch = null!;
         private UnsentMessage[] _tail = null!;
+        private StoredSagaState _corrupt = null!;
+
+        public async Task GivenAnEscapedReceiptAndACorruptCopy(string? escape, bool inTail)
+        {
+            _services = Build(_recorder);
+            using (MessageScope.BeginSendingAs(_start))
+            {
+                await _services.GetRequiredService<ICommandRouter>().SendAsync(new Start(Emit: true));
+            }
+
+            _original = (await Store.FindAsync("workflow", "one"))!;
+            var receipt = _start.Identity.StorageKey;
+            var batch = _original.UnsentMessages!;
+            // The text filter inspects only the first receipt. A corrupt tail reaches the
+            // runtime through the ordinary fast path for a matching first envelope.
+            var malformed = batch.Replace(receipt, (escape ?? "\uD800") + receipt[1..], StringComparison.Ordinal);
+            var copy = inTail ? batch[..^1] + "," + malformed[1..] : " " + malformed;
+            await Store.InsertAsync("workflow", "corrupt", new SagaRecord(_original.State, copy, _original.HandledMessageIds));
+            _corrupt = (await Store.FindAsync("workflow", "corrupt"))!;
+            var valid = batch.Replace(receipt, $@"\u{(int)receipt[0]:X4}" + receipt[1..], StringComparison.Ordinal);
+            await Store.UpdateAsync("workflow", "one", new SagaRecord(_original.State, valid, _original.HandledMessageIds), _original.Version);
+        }
+
+        public Task WhenTheStartIsRecovered() => RecoverAsync<Start>(_services, _start);
+
+        public async Task ThenOnlyTheValidNoticeWasRecovered()
+        {
+            var notice = Read(_original).ShouldHaveSingleItem();
+            _recorder.Attempts.ShouldBe(new[] { notice.MessageId, notice.MessageId });
+            _recorder.Starts.ShouldBe(1);
+            (await Store.FindAsync("workflow", "one"))!.UnsentMessages.ShouldBeNull();
+        }
+
+        public async Task AndTheCorruptRecordIsUntouched() =>
+            (await Store.FindAsync("workflow", "corrupt")).ShouldBeEquivalentTo(_corrupt);
 
         public async Task GivenAFailedParentAndANestedContinuation()
         {
+            _recorder.FinishOnRetry = true;
             _services = Build(_recorder);
             using (MessageScope.BeginSendingAs(_start))
             {
@@ -156,7 +211,8 @@ public class SagaRecoveryPrefixTests
             services.GetRequiredService<SagaDefinition<Workflow, State>>(),
             services.GetRequiredService<ISagaStateStore>(), services.GetRequiredService<IRoute66Router>(),
             services.GetRequiredService<SagaSettings>());
-        return recovery.RetryPendingAsync(input, CancellationToken.None);
+        var operation = typeof(ICommand).IsAssignableFrom(typeof(T)) ? HandlerOperation.Command : HandlerOperation.Event;
+        return recovery.RecoverAsync(new DeliveryInfo(typeof(T), operation, input), CancellationToken.None);
     }
 
     private static ServiceProvider Build(Recorder recorder)
@@ -192,6 +248,7 @@ public class SagaRecoveryPrefixTests
     {
         public async Task HandleAsync(ISagaContext<State, Start> context, CancellationToken token)
         {
+            recorder.Starts++;
             if (context.Message.Reenter)
             {
                 await context.SendAsync(new Continue(false), token);
@@ -217,9 +274,10 @@ public class SagaRecoveryPrefixTests
 
     public sealed class Recorder : IEventHandler<Notice>
     {
+        public int Starts { get; set; }
         public List<MessageMetadata> Continuations { get; } = new();
         public List<string> Attempts { get; } = new();
-        public bool FinishOnRetry { get; init; }
+        public bool FinishOnRetry { get; set; }
 
         public async Task HandleAsync(IMessageContext<Notice> context, CancellationToken token)
         {

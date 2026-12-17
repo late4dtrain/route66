@@ -1,5 +1,4 @@
 using Late4dTrain.Route66.Outbox.Tests.Fixtures;
-using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using static Late4dTrain.Route66.Outbox.Tests.Fixtures.RelationalOutboxFixture;
 
@@ -9,8 +8,8 @@ namespace Late4dTrain.Route66.Outbox.Tests;
 public class RelationalOutboxTests
 {
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalOutboxFixture.SqlServer)]
+    [InlineData(RelationalOutboxFixture.PostgreSql)]
     public async Task HandlerFailureRollsBackTheOrderReceiptAndMessagesSoTheSameDeliveryCanRetry(string variable)
     {
         await using var fixture = new RelationalOutboxFixture(variable);
@@ -39,8 +38,8 @@ public class RelationalOutboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalOutboxFixture.SqlServer)]
+    [InlineData(RelationalOutboxFixture.PostgreSql)]
     public async Task PublicationFailureCommitsAndAnotherProviderResumesAtTheFailedMessageWithItsOriginalIdentity(string variable)
     {
         await using var fixture = new RelationalOutboxFixture(variable);
@@ -78,10 +77,10 @@ public class RelationalOutboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer, true)]
-    [InlineData(SqlServer, false)]
-    [InlineData(PostgreSql, true)]
-    [InlineData(PostgreSql, false)]
+    [InlineData(RelationalOutboxFixture.SqlServer, true)]
+    [InlineData(RelationalOutboxFixture.SqlServer, false)]
+    [InlineData(RelationalOutboxFixture.PostgreSql, true)]
+    [InlineData(RelationalOutboxFixture.PostgreSql, false)]
     public async Task ConcurrentDeliveryIsADuplicateOnlyIfTheFirstTransactionCommits(string variable, bool commit)
     {
         await using var fixture = new RelationalOutboxFixture(variable);
@@ -118,8 +117,8 @@ public class RelationalOutboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalOutboxFixture.SqlServer)]
+    [InlineData(RelationalOutboxFixture.PostgreSql)]
     public async Task ReclaimingAnExpiredLeaseRetainsProgressAndFencesThePreviousWorker(string variable)
     {
         await using var fixture = new RelationalOutboxFixture(variable);
@@ -128,7 +127,7 @@ public class RelationalOutboxTests
         await store.InitializeAsync(default);
         var owner = Guid.NewGuid().ToString("N");
         var id = fixture.Incoming.MessageId;
-        ICommittedReceiptLookup lookup = other;
+        var lookup = Assert.IsAssignableFrom<IOutboxReceiptLookup>(other);
         Assert.False(await lookup.IsCommittedAsync(owner, id, default));
         await CommitAsync(store, owner, id, "batch");
         Assert.True(await lookup.IsCommittedAsync(owner, id, default));
@@ -170,8 +169,8 @@ public class RelationalOutboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalOutboxFixture.SqlServer)]
+    [InlineData(RelationalOutboxFixture.PostgreSql)]
     public async Task PurgeHonoursTheRetentionWindowBatchSizeAndApplicationOwner(string variable)
     {
         await using var fixture = new RelationalOutboxFixture(variable);

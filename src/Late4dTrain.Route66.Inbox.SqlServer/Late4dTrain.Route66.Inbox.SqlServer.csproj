@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>inbox-sqlserver</Route66Component>
+        <Description>SQL Server transactional inbox for Route66 command and event handlers.</Description>
+        <PackageTags>route66;messaging;inbox;sqlserver</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.3" />
+        <ProjectReference Include="../Late4dTrain.Route66.Inbox/Late4dTrain.Route66.Inbox.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection.csproj" />
+        <Compile Include="../Shared/Relational/*.cs" Link="Relational/%(Filename)%(Extension)" />
+        <Compile Include="../Shared/Relational/SqlServer/*.cs" Link="Relational/%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>

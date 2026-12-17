@@ -363,7 +363,7 @@ public class InboxRegistrationTests
             {
                 _configuredBatchSize = o.BatchSize;
                 o.BatchSize = batchSize;
-                o.UseSqlServer(() => throw new InvalidOperationException("Unexpected connection"));
+                o.UseSqlServerStore(() => throw new InvalidOperationException("Unexpected connection"));
             }));
             await using var provider = _services.BuildServiceProvider(validateScopes: true);
             _effectiveBatchSize = provider.GetRequiredService<InboxSettings>().BatchSize;
@@ -430,8 +430,7 @@ public class InboxRegistrationTests
             _store.Unavailable = true;
             routes.UseInbox(options =>
             {
-                options.UseStore(_store);
-                options.EnsureCreated = true;
+                options.UseStore(_store).EnsureCreated();
             });
             routes.UseDirect(direct =>
             {

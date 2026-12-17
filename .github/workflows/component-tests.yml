@@ -25,6 +25,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Check the package graph and release tooling offline
+        run: |
+          python3 -B build/release.py check
+          python3 -B -m unittest discover -s build -p 'test_*.py' -v
+
       - name: Run component tests
         run: >-
           dotnet test src/Route66.slnx --configuration Release

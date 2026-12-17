@@ -51,10 +51,24 @@ The call prints `Table 42` before it returns. A handler exception reaches the ca
 
 With `services.AddRoute66(configuration.GetSection("Route66"), routes => routes.UseDirect())`, list CloudEvents type names in `Route66:Direct:MessageTypes`. Configuration supplies routes. Register handlers in code.
 
+## Adding a durable receipt
+
+For a database-backed handler, reference the chosen [provider](../../README.md#packages). For example, `Late4dTrain.Route66.Inbox.SqlServer` brings the Inbox registration layer. Inside the same `AddRoute66` callback, alongside `UseDirect`, add the following to protect the `PrintTicket` delivery.
+
+```csharp
+routes.UseInbox(inbox =>
+{
+    inbox.For<PrintTicket>();
+    inbox.UseSqlServerStore(connectionString);
+});
+```
+
+Provision the schema separately or chain `.EnsureCreated()` in development. The example's console output is an external effect and can repeat after failure. For atomic database writes, inject `IInboxSession` and use its connection and transaction. Direct assigns a new ID on each ordinary send. Retrying an application request with a new ID still needs a business idempotency key.
+
 ## Lifetimes and troubleshooting
 
 - `WithHandler` adds a transient service for the closed handler interface. An existing unkeyed registration of the same interface and implementation type keeps its lifetime. To use a scoped handler, register it with `services.AddScoped<ICommandHandler<PrintTicket>, PrintTicketHandler>()` and use `Receive<PrintTicket>()`.
-- Each dispatch creates a fresh scope. All handlers of one event share that scope and run sequentially. The router and in-memory scheduler are singletons. Disposing the provider drops pending schedules and waits for running scheduled handlers.
+- Each dispatch attempt creates a fresh scope. All handlers of one event share that scope and run sequentially. The router and in-memory scheduler are singletons. Disposing the provider drops pending schedules and waits for running scheduled handlers.
 - **Missing or multiple handlers** — By the end of `AddRoute66`, each routed command or query needs exactly one registration for its handler interface. Registering only the concrete class will fail. Events can have zero or more handlers.
 - **Multiple routes** — Repeated declarations for the same kind and type coalesce inside one `UseDirect` block. Check other blocks and broker sends for a competing route.
 - **A scheduled handler failed** — Check log event 2003, `ScheduledMessageFailed`. Scheduling returns before the handler runs.

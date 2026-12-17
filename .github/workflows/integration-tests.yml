@@ -13,7 +13,7 @@ on:
         type: boolean
         default: true
       sql_server:
-        description: Run the SQL Server saga store tests. Starting the SQL Server container accepts its licence terms (https://go.microsoft.com/fwlink/?linkid=857698)
+        description: Run SQL Server saga, inbox and outbox tests. Starting the SQL Server container accepts its licence terms (https://go.microsoft.com/fwlink/?linkid=857698)
         type: boolean
         default: false
       location:
@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       sql_server:
-        description: Run the SQL Server saga store tests, which accepts the SQL Server container's licence terms
+        description: Run SQL Server saga, inbox and outbox tests, accepting the SQL Server container's licence terms
         type: boolean
         default: false
       location:
@@ -173,15 +173,18 @@ jobs:
           echo "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
           echo "ROUTE66_INBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
           if docker inspect azurite >/dev/null 2>&1; then
-            wait_for azurite "docker logs azurite 2>&1 | grep -q 'successfully listening'"
+            wait_for azurite "docker logs azurite 2>&1 | grep -Eq 'Azurite Table service successfully (started|listening)'"
           fi
 
       - name: Test
         run: dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results
 
-      - name: Verify real Azure tests ran
-        if: inputs.azure
-        run: python3 build/verify_azure_test_results.py test-results
+      - name: Check every enabled integration service ran successfully
+        run: |
+          checks=(--integration)
+          if [[ "${{ inputs.azure }}" != true ]]; then checks+=(--azurite); fi
+          if [[ "${{ inputs.sql_server }}" == true ]]; then checks+=(--sql-server); fi
+          python3 -B build/verify_azure_test_results.py test-results "${checks[@]}"
 
       - name: Upload the test results
         if: always()

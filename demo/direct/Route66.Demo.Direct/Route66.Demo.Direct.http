@@ -53,3 +53,13 @@ Content-Type: application/json
 X-Correlation-Id: table-12
 
 { "stars": 5, "comment": "Perfectly al dente." }
+
+### Optional PostgreSQL inbox demo. Run with -p:Route66InboxDemo=true after following the README.
+# A new dinner and request pair records one ticket copy.
+POST {{host}}/dinners/{{order.response.body.$.dinnerId}}/ticket-copies/33559883-9e92-46c4-93c4-82453058b657
+
+### Redeliver the same request. The response still shows one copy.
+POST {{host}}/dinners/{{order.response.body.$.dinnerId}}/ticket-copies/33559883-9e92-46c4-93c4-82453058b657
+
+### A different request adds a second copy.
+POST {{host}}/dinners/{{order.response.body.$.dinnerId}}/ticket-copies/ffc1bdd0-3204-4a7d-a916-7c157e1b823b

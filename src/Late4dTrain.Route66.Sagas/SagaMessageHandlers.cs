@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -12,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // A saga takes part in dispatch as an ordinary handler of each message it maps, so it works for messages dispatched
 // Direct and received from brokers alike.
-internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCommand>, IManagesOwnOutbox
+internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCommand>, IIndependentHandler
     where TSaga : class
     where TState : class, new()
     where TCommand : ICommand
@@ -49,7 +50,7 @@ internal class SagaCommandHandler<TSaga, TState, TCommand> : ICommandHandler<TCo
     }
 }
 
-internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>, IManagesOwnOutbox
+internal class SagaEventHandler<TSaga, TState, TEvent> : IEventHandler<TEvent>, IIndependentHandler
     where TSaga : class
     where TState : class, new()
     where TEvent : IEvent

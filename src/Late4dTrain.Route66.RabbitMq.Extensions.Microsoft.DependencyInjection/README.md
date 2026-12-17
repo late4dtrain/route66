@@ -48,13 +48,29 @@ Start the worker before publishing. In the publisher, use the same message contr
 
 ## Registration and lifetime
 
+Finish route declarations and set concurrency and timeout options inside `UseRabbitMq`. Route66 snapshots these values when that callback returns. Later edits to a retained options object do not change a provider's routes or provisioning. Keep a supplied serializer safe for concurrent use.
+
 - `BoundTo` describes bindings for `EnsureCreated()`. If infrastructure already provisions the exchange, queue and binding, omit both calls. Keep `From("order-board-events")` to start consuming.
 - For configuration-based routes, pass `builder.Configuration.GetSection("Route66")` to `AddRoute66` and call `routes.UseRabbitMq()`. Supply `Route66__RabbitMq__ConnectionString` privately. [See all settings](../Late4dTrain.Route66.RabbitMq/README.md#configuration).
 - Use `Send<TCommand>().To(queue)` or `Query<TQuery>().To(queue)` for outbound work. Each outgoing message kind and type has one route across transports. Queries require a positive `QueryTimeout` (default 30 seconds) and use direct reply-to.
 - Received commands and queries require exactly one handler by the end of `AddRoute66`. Events allow zero or more. Chain `WithHandler` calls before `From` to register multiple event handlers.
 - `MaxConcurrentMessages` sets consumer concurrency and prefetch per queue. It defaults to 1. Registration rejects zero in both code and configuration.
-- `WithHandler` adds a transient service under the closed handler interface. A matching unkeyed typed registration keeps its lifetime. Omit `WithHandler` when DI already supplies the handler, including a saga adapter. Each delivery gets its own scope shared by all its event handlers.
+- `WithHandler` adds a transient service under the closed handler interface. A matching unkeyed typed registration keeps its lifetime. Omit `WithHandler` when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches separate publishing and receiving connections per URI and one query channel per URI. A hosted service starts and stops one consumer per queue on each broker and virtual host. Without a host, call `EnsureRabbitMqEntitiesCreatedAsync()` on the provider if you opted in, then start and stop the resolved `RabbitMqReceiveLoop` instances. Dispose the provider asynchronously.
+
+## Protecting a projection
+
+To update a PostgreSQL projection atomically with the incoming receipt, reference [`Late4dTrain.Route66.Inbox.PostgreSql`](../Late4dTrain.Route66.Inbox.PostgreSql/README.md). Add this selection inside the receiving application's `AddRoute66` callback.
+
+```csharp
+routes.UseInbox(inbox =>
+{
+    inbox.For<DinnerIsReady>();
+    inbox.UsePostgreSqlStore(boardConnection);
+});
+```
+
+Use the injected `IInboxSession` connection and transaction for the projection write. Console output and sends remain immediate. Provision the database schema separately, or chain `.EnsureCreated()` on `UsePostgreSqlStore` in development. The broker's `EnsureCreated()` provisions only the queue, exchange and binding. See [store configuration](../../README.md#store-registration-and-configuration).
 
 ## Troubleshooting
 

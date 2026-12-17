@@ -8,5 +8,6 @@
     <ItemGroup>
         <PackageReference Include="MongoDB.Driver" Version="3.13.0" />
         <ProjectReference Include="..\Late4dTrain.Route66.Inbox\Late4dTrain.Route66.Inbox.csproj" />
+        <ProjectReference Include="..\Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 </Project>

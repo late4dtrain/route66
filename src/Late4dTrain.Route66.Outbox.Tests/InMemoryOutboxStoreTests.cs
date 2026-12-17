@@ -98,7 +98,7 @@ public class InMemoryOutboxStoreTests
         private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
         private readonly ManualClock _clock = new();
         private readonly InMemoryOutboxStore _store;
-        private ICommittedReceiptLookup Lookup => _store;
+        private IOutboxReceiptLookup Lookup => _store;
         private IOutboxTransaction? _reservation;
         private OutboxBatch _first = null!;
         private OutboxBatch _replacement = null!;

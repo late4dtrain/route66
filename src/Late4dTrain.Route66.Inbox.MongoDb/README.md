@@ -6,6 +6,22 @@ Use a **transaction-capable replica set or sharded cluster**. A single-member re
 
 ## Register the provider
 
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
+```sh
+dotnet add package Late4dTrain.Route66.Inbox.MongoDb
+```
+
+The package brings in the Inbox registration layer and MongoDB driver. Choose one of the following ways to register it.
+
+- `inbox.UseMongoDbStore(database)` borrows an `IMongoDatabase`. Keep its client alive for the lifetime of the host.
+- `inbox.UseMongoDbStore(connectionString, options => options.DatabaseName = "orders")` creates a client for the provider. The provider disposes the client. Supply credentials privately.
+- `inbox.UseMongoDbStore()` reads `Route66:Inbox:Store` when you pass the `Route66` configuration section to `AddRoute66`. Set `ConnectionString` privately and optionally configure `DatabaseName` (default `route66`), `CollectionName` (default `route66_inbox`) and `EnsureCreated` (default `false`). A callback can override settings after binding. The explicit overloads use code settings.
+
+Set `Store:ReservationDomain` or `options.ReservationDomain` to the same stable cluster label when different seed lists point at one cluster. Use distinct labels for independent clusters that share database and collection names. See [nested deliveries](../../README.md#nested-deliveries-and-reservations).
+
+Choose a dedicated receipt collection before processing messages. Set `Store:EnsureCreated` to `true` when binding configuration or chain `.EnsureCreated()` in code to provision it automatically. Keep the application `Source`, database and collection name stable so replicas can recognize committed deliveries.
+
 Reference this package, `Microsoft.Extensions.Hosting` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). This example uses the .NET Generic Host with implicit usings and a private `ConnectionStrings__Orders` setting. Create the `orders` collection in the `orders` database before running the example. Keep one `MongoClient` alive for the lifetime of the host. The application owns it.
 
 ```csharp
@@ -33,8 +49,7 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), routes 
     routes.UseInbox(inbox =>
     {
         inbox.For<PlaceOrder>();
-        inbox.UseMongoDb(database);
-        inbox.EnsureCreated = true;
+        inbox.UseMongoDbStore(database).EnsureCreated();
     });
 });
 
@@ -76,7 +91,7 @@ Inject the scoped `IMongoDbInboxSession` and use its properties inside `HandleAs
 
 ## Provisioning and cleanup
 
-`UseMongoDb(database)` defaults to `route66_inbox`. Pass a second argument to choose a different collection. `EnsureCreated` defaults to `false`. Enabling it creates the collection and `route66_inbox_completed` index at first use or cleanup. For deployment with separate schema permissions, run `await new MongoDbInboxStore(database, "route66_inbox").InitializeAsync(token)` ahead of the application using the configured collection name.
+`UseMongoDbStore(database)` defaults to `route66_inbox`. Use `inbox.UseMongoDbStore(database, o => o.CollectionName = "receipts")` for a custom collection. `EnsureCreated` defaults to `false`. Enabling it creates the collection and `route66_inbox_completed` index at first use or cleanup. For deployment with separate schema permissions, run `await new MongoDbInboxStore(database, "route66_inbox").InitializeAsync(token)` ahead of the application using the configured collection name.
 
 Cleanup uses the server clock and matches the original reservation when deleting expired receipts. This protects a new delivery that reused a key during a concurrent purge. Each pass removes up to `BatchSize` receipts, capped at 10,000 by this provider. The default worker retains receipts for seven days and removes up to 1,000 per pass with a one-minute delay between passes.
 

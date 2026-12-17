@@ -94,7 +94,7 @@ For the [Service Bus demo](../../../demo/servicebus/README.md#test-namespace-fro
   ROUTE66_AZURE_TABLES_CONNECTION_STRING="$(terraform output -raw storage_connection_string)"
   [[ -n "$ROUTE66_SERVICEBUS_CONNECTION_STRING" && -n "$ROUTE66_AZURE_TABLES_CONNECTION_STRING" ]] || exit 1
   export ROUTE66_SERVICEBUS_CONNECTION_STRING ROUTE66_AZURE_TABLES_CONNECTION_STRING
-  dotnet test ../../../src/Route66.slnx
+  dotnet test ../../../src/Route66.slnx --configuration Release
 )
 ```
 
@@ -125,7 +125,7 @@ For the [Service Bus demo](../../../demo/servicebus/README.md#test-namespace-fro
         if (!$env:ROUTE66_SERVICEBUS_CONNECTION_STRING -or !$env:ROUTE66_AZURE_TABLES_CONNECTION_STRING) {
             throw 'Missing Azure test settings.'
         }
-        dotnet test ../../../src/Route66.slnx
+        dotnet test ../../../src/Route66.slnx --configuration Release
     } finally {
         Remove-Item Env:ROUTE66_SERVICEBUS_CONNECTION_STRING, Env:ROUTE66_AZURE_TABLES_CONNECTION_STRING -ErrorAction SilentlyContinue
         terraform plan -destroy -lock-timeout=5m -out=destroy.tfplan
@@ -172,10 +172,14 @@ Select [Integration tests](../../../.github/workflows/integration-tests.yml) in 
 | Input | Default | Effect |
 |---|---|---|
 | `azure` | On | Provisions Azure resources. Turn off to use Azurite for Azure Tables and skip Service Bus namespace tests. |
-| `sql_server` | Off | Starts SQL Server for saga store tests, which involves accepting [its licence terms](https://go.microsoft.com/fwlink/?linkid=857698). |
+| `sql_server` | Off | Starts SQL Server for the saga, inbox and outbox provider tests, which involves accepting [its licence terms](https://go.microsoft.com/fwlink/?linkid=857698). |
 | `location` | `westeurope` | Selects the Azure region. |
 
-With Azure enabled, the test job records a new target before provisioning. [init-ci.sh](init-ci.sh) initializes the backend and writes the state key to the workflow summary. The job runs `dotnet test src/Route66.slnx` in Release mode, then [checks the TRX results](../../../build/verify_azure_test_results.py) for passing Service Bus namespace and Azure Tables store and schema tests.
+With Azure enabled, the test job records a new target before provisioning. [init-ci.sh](init-ci.sh) initializes the backend and writes the state key to the workflow summary. The job runs `dotnet test src/Route66.slnx --configuration Release`, then [checks the TRX results](../../../build/verify_azure_test_results.py) for enabled suites.
+
+The workflow also starts RabbitMQ, PostgreSQL and a MongoDB replica set in containers. It sets separate MongoDB variables for Sagas, Inbox and Outbox. The SQL Server opt-in covers all three features. These databases are outside Terraform. For local runs, see the [test settings](../../../README.md#running-the-tests).
+
+Result checks require Azure Tables in both modes. With `azure` enabled, the workflow also requires the Service Bus namespace tests. With `azure` disabled, Azurite provides Tables and Service Bus coverage is skipped. Tables persists a single saga entity. Transactional Inbox and Outbox tests require a supported relational database or MongoDB replica set.
 
 The independent cleanup job reuses the original target even when only cleanup is retried. If the target is missing or the subscription or backend settings have changed, cleanup stops before Terraform runs. Use the provisioning summary to recover the original target. The Release workflow invokes the Azure-enabled integration workflow and waits for cleanup before publishing.
 
