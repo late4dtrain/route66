@@ -17,17 +17,34 @@ public class SagaKeyFormatTests
     internal static readonly DateTime First = new(2026, 12, 17, 8, 15, 45, 100, DateTimeKind.Utc);
     private static readonly DateTime Second = First.AddMilliseconds(555);
 
+    public enum FormatSelection { Default, BeforeMapping, AfterMapping }
+
     [Theory]
-    [InlineAutoData(true)]
-    [InlineAutoData(false)]
-    public async Task APreciseKeyAppliesToAllMappingsRegardlessOfRegistrationOrder(bool before, Scenario scenario)
+    [InlineAutoData(FormatSelection.Default)]
+    [InlineAutoData(FormatSelection.BeforeMapping)]
+    [InlineAutoData(FormatSelection.AfterMapping)]
+    public async Task APreciseKeyAppliesToAllMappingsRegardlessOfRegistrationOrder(FormatSelection selection, Scenario scenario)
     {
         await using (scenario)
         {
-            this.Given(_ => scenario.GivenAClockSaga(before))
+            this.Given(_ => scenario.GivenAClockSaga(selection))
                 .When(_ => scenario.WhenTwoStartsADuplicateAndTheirContinuationsArrive())
                 .Then(_ => scenario.ThenEachWorkflowAdvancesTwice())
                 .And(_ => scenario.AndTheNotificationsHaveIndependentIdentities())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [InlineAutoData(FormatSelection.BeforeMapping)]
+    [InlineAutoData(FormatSelection.AfterMapping)]
+    public async Task AnExplicitOffsetFormatRejectsDateTimeOnEveryMapping(FormatSelection selection, Scenario scenario)
+    {
+        await using (scenario)
+        {
+            this.Given(_ => scenario.GivenAClockSaga(selection, SagaKeyFormat.DateTimeOffsetInstant))
+                .When(_ => scenario.WhenBothMappingsReceiveUtcDates())
+                .Then(_ => scenario.ThenBothDatesAreRejectedBeforeProcessing())
                 .BDDfy();
         }
     }
@@ -43,11 +60,14 @@ public class SagaKeyFormatTests
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
             var instant = new DateTimeOffset(First).ToOffset(TimeSpan.FromHours(offset));
-            SagaKeyFormat.Legacy.Format(First).ShouldBe("12/17/2026 08:15:45");
-            SagaKeyFormat.Legacy.Format(First).ShouldBe(SagaKeyFormat.Legacy.Format(Second));
-            SagaKeyFormat.UtcDateTime.Format(First.AddTicks(1)).ShouldBe("utc1:2026-12-17T08:15:45.1000001Z");
-            SagaKeyFormat.DateTimeOffsetInstant.Format(instant.AddTicks(1)).ShouldBe("instant1:2026-12-17T08:15:45.1000001Z");
-            SagaKeyFormat.DateTimeOffsetInstant.Format(instant).ShouldBe(SagaKeyFormat.DateTimeOffsetInstant.Format(new DateTimeOffset(First)));
+            var format = SagaKeyFormat.Default;
+            format.Format("Order-ABC ").ShouldBe("Order-ABC ");
+            format.Format(1234.56m).ShouldBe("1234.56");
+            format.Format(Guid.Empty).ShouldBe(Guid.Empty.ToString("D"));
+            format.Format(First).ShouldNotBe(format.Format(Second));
+            format.Format(First.AddTicks(1)).ShouldBe("utc1:2026-12-17T08:15:45.1000001Z");
+            format.Format(instant.AddTicks(1)).ShouldBe("instant1:2026-12-17T08:15:45.1000001Z");
+            format.Format(instant).ShouldBe(SagaKeyFormat.DateTimeOffsetInstant.Format(new DateTimeOffset(First)));
         }
         finally
         {
@@ -56,12 +76,14 @@ public class SagaKeyFormatTests
     }
 
     [Theory]
-    [InlineData(DateTimeKind.Unspecified)]
-    [InlineData(DateTimeKind.Local)]
-    public async Task NonUtcDatesFailBeforeRunningAStep(DateTimeKind kind)
+    [InlineData(DateTimeKind.Unspecified, FormatSelection.Default)]
+    [InlineData(DateTimeKind.Local, FormatSelection.Default)]
+    [InlineData(DateTimeKind.Unspecified, FormatSelection.BeforeMapping)]
+    [InlineData(DateTimeKind.Local, FormatSelection.AfterMapping)]
+    public async Task NonUtcDatesFailBeforeRunningAStep(DateTimeKind kind, FormatSelection selection)
     {
         await using var scenario = new Scenario();
-        scenario.GivenAClockSaga(true);
+        scenario.GivenAClockSaga(selection);
         await Assert.ThrowsAsync<InvalidOperationException>(() => scenario.Router.SendAsync(new Start(DateTime.SpecifyKind(First, kind))));
         scenario.Notices.ShouldBeEmpty();
     }
@@ -101,10 +123,14 @@ public class SagaKeyFormatTests
     public sealed class Scenario : IEventHandler<Notice>, IAsyncDisposable
     {
         private ServiceProvider _provider = null!;
+        private Exception? _startFailure;
+        private Exception? _continueFailure;
         internal ICommandRouter Router => _provider.GetRequiredService<ICommandRouter>();
         internal List<(Notice Notice, string Id)> Notices { get; } = new();
 
-        public void GivenAClockSaga(bool before)
+        public void GivenAClockSaga(FormatSelection selection) => GivenAClockSaga(selection, SagaKeyFormat.UtcDateTime);
+
+        public void GivenAClockSaga(FormatSelection selection, SagaKeyFormat format)
         {
             var services = new ServiceCollection();
             services.AddSingleton<IEventHandler<Notice>>(this);
@@ -120,18 +146,31 @@ public class SagaKeyFormatTests
                 {
                     sagas.UseInMemoryStore();
                     var registration = sagas.Add<Clock, State>().Named("clock");
-                    if (before)
+                    if (selection == FormatSelection.BeforeMapping)
                     {
-                        registration.UseKeyFormat(SagaKeyFormat.UtcDateTime);
+                        registration.UseKeyFormat(format);
                     }
                     registration.StartsWith<Start>(start => start.Time).ContinuesWith<Continue>(step => step.Time);
-                    if (!before)
+                    if (selection == FormatSelection.AfterMapping)
                     {
-                        registration.UseKeyFormat(SagaKeyFormat.UtcDateTime);
+                        registration.UseKeyFormat(format);
                     }
                 });
             });
             _provider = services.BuildServiceProvider();
+        }
+
+        public async Task WhenBothMappingsReceiveUtcDates()
+        {
+            _startFailure = await Record.ExceptionAsync(() => Router.SendAsync(new Start(First)));
+            _continueFailure = await Record.ExceptionAsync(() => Router.SendAsync(new Continue(First)));
+        }
+
+        public void ThenBothDatesAreRejectedBeforeProcessing()
+        {
+            _startFailure.ShouldBeOfType<InvalidOperationException>();
+            _continueFailure.ShouldBeOfType<InvalidOperationException>();
+            Notices.ShouldBeEmpty();
         }
 
         public async Task WhenTwoStartsADuplicateAndTheirContinuationsArrive()

@@ -1,4 +1,4 @@
-# Transactional outbox for ordinary handlers
+# Transactional outbox for producers and handlers
 
 For registration, hosted maintenance and the in-memory store, reference [the DI package](../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md). See [installation options](../../README.md#installing) for project references and package feeds.
 
@@ -7,6 +7,128 @@ For registration, hosted maintenance and the in-memory store, reference [the DI 
 For durable storage, choose the [SQL Server](../Late4dTrain.Route66.Outbox.SqlServer/README.md), [PostgreSQL](../Late4dTrain.Route66.Outbox.PostgreSql/README.md) or [MongoDB](../Late4dTrain.Route66.Outbox.MongoDb/README.md) provider. The in-memory store is for tests.
 
 The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
+
+## Producers in APIs and jobs
+
+Use a producer when an application write and its messages must succeed together outside a handler. Register a stable `Source` shared only by replicas of that application. Use the same routes, wire names and snapshot settings on every replica. See [how to provision the store](#provision-an-outbox).
+
+| Mode | Incoming work | Explicit producer operations |
+| --- | --- | --- |
+| Default | All ordinary handlers, or those selected by `For<T>()` | Disabled |
+| `EnableProducers = true` | Same selection as the default | Enabled |
+| `ProducerOnly = true` | No incoming policy. Combining this mode with `For<T>()` fails registration. | Enabled |
+
+All modes register one store, dispatcher and hosted worker. Keep the host running or call [`DrainAsync`](#recovery-and-duplicates) regularly. Code sending through a router outside an enrolled callback still goes directly to the transport.
+
+### Submit an order
+
+This example uses the PostgreSQL provider and an existing `orders(id uuid PRIMARY KEY)` table. The application registers outgoing routes for the event and command and provides the database setting privately. Import `Late4dTrain.Route66.DependencyInjection` and `Late4dTrain.Route66.Outbox`.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.Source = new Uri("urn:shop:orders-api");
+    // Register OrderPlaced and CheckPayment on the application's transports.
+    routes.UseOutbox(options =>
+    {
+        options.ProducerOnly = true;
+        options.UsePostgreSqlStore(connection);
+    });
+});
+```
+
+Inject `IProducerOutbox` into the API endpoint. Use an idempotency key that survives HTTP retries and a fingerprint computed from the canonical immutable request, including its tenant. Keep the business ID stable. Only run enlisted database commands inside the callback.
+
+```csharp
+var result = await producer.ExecuteAsync(requestKey, fingerprint, async (writer, ct) =>
+{
+    var session = writer.GetRequired<IOutboxSession>();
+    await using var insert = session.Connection.CreateCommand();
+    insert.Transaction = session.Transaction;
+    insert.CommandText = "INSERT INTO orders (id) VALUES (@id)";
+    var parameter = insert.CreateParameter();
+    parameter.ParameterName = "@id";
+    parameter.Value = orderId;
+    insert.Parameters.Add(parameter);
+    await insert.ExecuteNonQueryAsync(ct);
+
+    await writer.PublishAsync(new OrderPlaced(orderId), ct);
+    await writer.ScheduleSendAsync(new CheckPayment(orderId), TimeSpan.FromHours(1), ct);
+}, token);
+```
+
+Route66 reserves the operation before invoking the callback. The store commits the business write, operation record, immediate batch and schedules together. Route66 releases the transaction before attempting immediate delivery. If delivery fails, the worker can retry the original snapshot. Each scheduled child has its own due time and cannot block the immediate batch. For MongoDB, request [`IMongoDbOutboxSession`](../Late4dTrain.Route66.Outbox.MongoDb/README.md) and pass its session to every write.
+
+Use `writer.GetRequired<T>()` for the provider's business session. Leave commit and disposal to the owner of the transaction. Every immediate or scheduled message in a transaction needs a distinct message ID. Route66 assigns these IDs automatically unless you explicitly supply one with `MessageScope.BeginSendingAs`.
+
+| Outcome | Application action |
+| --- | --- |
+| `Committed` | The transaction committed. Return the saved message IDs and cancellation handles as needed. Delivery can still be pending. |
+| `AlreadyCommitted` | A matching operation exists. The callback was skipped. Reuse `MessageIds` and `Schedules`. |
+| `ProducerConflictException` | A different request reused a key, or the caller-owned transaction could not reserve it. Roll back any caller transaction and verify the original request. |
+| `ProducerCommitIndeterminateException` | The commit response could not be confirmed. Look up the key with the original fingerprint and reconcile before retrying. |
+| `Staged` | The caller must still commit its own transaction. Staging never dispatches. |
+
+When an owned commit throws, Route66 releases the session and checks the stored generation, fingerprint, message IDs and schedule handles against the attempt. If it cannot confirm the exact result, it raises `ProducerCommitIndeterminateException`.
+
+Use `await producer.FindAsync(requestKey, fingerprint, token)` outside the transaction after a lost response. A matching result is committed. A missing result alone cannot prove rollback. Reconcile with application state and retry only with the same identity. The library never automatically repeats the callback after a failed commit. Keep database uniqueness constraints beyond outbox retention. A completed operation may be purged and a later submission with the same key can run again.
+
+### Recurring jobs
+
+Give each occurrence its own key. Derive it from the original scheduled instant so a retry of that occurrence uses the same key even after a restart. For a job with no input beyond the occurrence, the operation version and instant identify the request.
+
+```csharp
+var instant = scheduledFor.UtcDateTime.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+await producer.ExecuteAsync($"billing/{instant}", $"invoice-v1/{instant}",
+    (writer, ct) => writer.SendAsync(new GenerateInvoices(scheduledFor), ct), token);
+```
+
+### Join a transaction
+
+Provision the store before opening the application transaction. For SQL, call `producer.StageAsync(transaction, key, fingerprint, callback, token)` with an active `DbTransaction` on the configured database. For MongoDB, import `Late4dTrain.Route66.Outbox.MongoDb` and pass an active session from the configured client. The callback runs after reservation and receives the writer for that same transaction. Commit only after successful staging. Roll back on **every** exception, including a duplicate, then check the committed operation using a new transaction or connection. Do not commit unrelated writes in a failed attempt. Polling discovers committed work without application notifications.
+
+For EF Core on .NET 10, add `Late4dTrain.Route66.Outbox.EntityFrameworkCore` alongside the SQL provider. Import `Late4dTrain.Route66.Outbox.EntityFrameworkCore`. Keep the business write and `SaveChangesAsync` inside the reservation.
+
+```csharp
+await using var db = await factory.CreateDbContextAsync(token);
+await using var transaction = await db.Database.BeginTransactionAsync(token);
+await producer.StageAsync(db, requestKey, fingerprint, async (writer, ct) =>
+{
+    db.Orders.Add(new Order { Id = orderId });
+    await db.SaveChangesAsync(ct);
+    await writer.PublishAsync(new OrderPlaced(orderId), ct);
+}, token);
+await transaction.CommitAsync(token);
+```
+
+On a transient database error, [retry the entire transaction with a fresh context](../Late4dTrain.Route66.Outbox.EntityFrameworkCore/README.md#retry-the-entire-operation) and the original key and fingerprint. Route66 never owns the caller's connection, transaction, session or context.
+
+### Durable scheduling in handlers
+
+Inject `IOutboxScheduler` into an enrolled ordinary handler. The scheduler uses the same transaction as the handler receipt, including when the handler sends nothing immediately. This example assumes an application method that stores the cancellation handle using the same enlisted session.
+
+```csharp
+public async Task HandleAsync(IMessageContext<PlaceOrder> context, CancellationToken token)
+{
+    var handle = await scheduler.SchedulePublishAsync(
+        new PaymentReminder(context.Message.Id), TimeSpan.FromDays(1), token);
+    await SaveReminderIdAsync(session, context.Message.Id, handle.Id, token);
+}
+```
+
+- The writer and scoped scheduler accept a nonnegative delay or an absolute `DateTimeOffset`. The store checks due times against its clock, rounding up to its precision. Work already due becomes eligible at commit. The worker uses a normal send or publish, even on Direct. Poll intervals and outages can delay delivery.
+- Persist `handle.Id` to reconstruct an `OutboxScheduleHandle`. Use `producer.CancelAsync(handle, token)` outside a transaction or `writer.CancelAsync` or `scheduler.CancelAsync` inside a callback. An enlisted cancellation becomes effective only if the transaction commits. It succeeds only for that owner, before the original due time and while unleased. Deferring a failed send never reopens the cancellation window. A stale handle cannot cancel work created after retention.
+- Router queries and the original router scheduling and withdrawal methods keep their immediate semantics. They do not participate in durable scheduling. Use the explicit writer or scoped scheduler for work that must roll back. Never nest producer operations in another callback, let a writer escape, or run parallel operations on the provider session.
+- Every snapshot records its creation time (`CreatedAt`) separately from the optional event occurrence time (`occurredAt`). The dispatcher defers batches without `CreatedAt` and scheduled records containing more than one message. Due time and retry availability are store metadata. The original body, identity and correlation survive replay. A producer's `MessageIds` includes immediate and scheduled messages in capture order, and `Schedules` contains the original handles, even if later cancelled.
+- Retention begins after the immediate batch and every child have completed or been cancelled. A pending child keeps the parent receipt and operation alive. The guarantee is local to the database transaction. HTTP calls, writes to other databases and commands outside the session require their own consistency strategy.
+
+### Provision an outbox
+
+1. Provision the [PostgreSQL](../Late4dTrain.Route66.Outbox.PostgreSql/README.md) or [SQL Server](../Late4dTrain.Route66.Outbox.SqlServer/README.md) tables and indexes, or the [MongoDB](../Late4dTrain.Route66.Outbox.MongoDb/README.md) collection and indexes. The initial schema includes handler receipts, producer operations and schedules. Repeating setup preserves committed work. Setup does not convert earlier development schemas.
+2. For a new installation, enable `EnsureCreated()` for the first owned operation or worker sweep, or provision storage during deployment. Complete setup before borrowing a transaction or session. Verify submission, commit lookup, cancellation and replay before accepting traffic.
+3. To stop publishing, disable new staging and keep workers running until outstanding schedules have been delivered, cancelled or reconciled. Retain operation records for the full deduplication window.
+
+Custom stores implement [`IOutboxStore` and `IOutboxTransaction`](IOutboxStore.cs). `CommitAsync` saves the immediate payload, operation record and schedules atomically. `CancelAsync` stages a cancellation in the same transaction. Pass `null` for `OutboxBatch.DueAt` on immediate batches. Implement [`IProducerOutboxStore`](IProducerOutboxStore.cs) for producer lookup and cancellation, and `IBorrowedOutboxStore` to stage work in caller-owned transactions. The caller controls commit, rollback and disposal of any borrowed transaction.
 
 ## PostgreSQL example
 
@@ -88,7 +210,7 @@ To send to a broker, replace the outgoing Direct event route with a [Service Bus
 1. `For<T>()` selects the **incoming** handler contract. Repeat it for more types. Omitting it covers all ordinary commands and events. Register `UseOutbox` once for a service collection and select one store.
 2. Route66 reserves a receipt for this application and incoming delivery. A committed receipt skips the ordinary handlers on redelivery. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
 3. Inject `IOutboxSession` into a scoped or transient handler and read its properties inside `HandleAsync`. Assign the supplied transaction to **every** database command. Independently opened connections, external APIs, files and other databases are outside this transaction. Never commit or dispose the session yourself.
-4. Await `SendAsync` and `PublishAsync` through the context or an injected Route66 router. Each call validates its route and takes a JSON snapshot with its own ID, correlation and causation. It completes when buffered. The handler must await all its work. Queries, scheduling and cancellation of scheduled messages happen immediately.
+4. Await `SendAsync` and `PublishAsync` through the context or an injected Route66 router. Each call validates its route and takes a JSON snapshot with its own ID, correlation and causation. It completes when buffered. The handler must await all its work. Router queries, scheduling and cancellation happen immediately. Use the scoped `IOutboxScheduler` for transactional schedules.
 5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes.
 6. Route66 commits the receipt and ordered batch with the application writes, releases the transaction and attempts delivery. A post-commit delivery failure leaves pending work. It does not undo the order or retry the original handler. A Direct recipient therefore runs after the parent commit and may run later during recovery.
 
@@ -111,6 +233,8 @@ Dispatching a command or event outside the `For<T>()` selection does not resolve
 `UseOutbox` registers a hosted worker. Keep the host running for automatic sweeps. A manually built provider can call `await provider.GetRequiredService<OutboxDispatcher>().DrainAsync(token)` repeatedly. It returns the number of batches claimed, including deferred failures. The worker also removes expired **completed** receipts. Pending batches remain until delivered. No handler instance, open transaction or in-memory timer is required to resume pending work in a durable store.
 
 Replicas use leases and conditional updates. Each confirmed message advances the saved cursor. A later failure leaves the successful prefix alone. A crash between a successful send and its progress write can repeat that send. A lease that expires while delivery is still running can also produce a duplicate. Choose a lease long enough for the entire batch, including Direct handler retries. Every replay uses the original outgoing IDs. Make consumers idempotent. Ordering applies within a batch only.
+
+Route66 serializes each captured message and checks that the registered contract can read the snapshot before commit. It reads the snapshot again at dispatch. Keep constructors and JSON converters free of side effects. Invalid snapshots fail inside the callback so the transaction owner can roll back.
 
 Use equivalent routes, type names and serializer settings on every replica. The outbox stores the mapped contract name and operation and only resolves registered outgoing routes. Keep those names stable with `[MessageType]`. Pending work follows the current route. Drain before removing or changing routes or changing `Source`. A broken route or unreadable payload remains pending and is deferred, letting other batches proceed.
 
@@ -135,7 +259,9 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 
 | Option | Meaning |
 |---|---|
-| `Store:EnsureCreated` | Create the store on first use or sweep. Application tables are always your responsibility. |
+| `ProducerOnly` | Enable explicit producers without enrolling handlers. Defaults to false. |
+| `EnableProducers` | Enable explicit producers alongside enrolled handlers. Defaults to false. |
+| `Store:EnsureCreated` | Create the store on first owned use or sweep. Provision before borrowing a transaction. Application tables are always your responsibility. |
 | `PollInterval` | Time between worker sweeps. |
 | `RetryDelay` | Minimum delay before another attempt after a dispatch failure. Independent of the handler retry policy. |
 | `LeaseDuration` | Time before another dispatcher can recover an abandoned batch. |

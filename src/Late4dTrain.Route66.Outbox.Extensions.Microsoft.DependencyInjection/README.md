@@ -20,4 +20,6 @@ Select one store for the service collection. The in-memory implementation is loc
 - Chain `.EnsureCreated()` to opt into lazy provisioning on the first delivery or worker pass. The host runs batch dispatch and cleanup. Initializing Route66 objects never creates business tables.
 - A provider can register `options.AddSession<TSession, TProxy>()`. Its scoped proxy injects `IOutboxSessionAccessor` and calls `GetRequired<TSession>()` from its property getters only during a callback. The transaction implements the session interface. Route66 controls disposal.
 
+For [APIs and jobs](../Late4dTrain.Route66.Outbox/README.md#producers-in-apis-and-jobs), set a stable `routes.Source` and use `options.ProducerOnly = true` without handler filters, or `options.EnableProducers = true` alongside the handler selection. Both register `IProducerOutbox` and use the same store and worker. These flags also bind from the `Outbox` configuration section. In enrolled handlers, inject [`IOutboxScheduler`](../Late4dTrain.Route66.Outbox/README.md#durable-scheduling-in-handlers) for transactional scheduling.
+
 See the [outbox guide](../Late4dTrain.Route66.Outbox/README.md) for enlistment, duplicate handling, guarantees and manual operations.

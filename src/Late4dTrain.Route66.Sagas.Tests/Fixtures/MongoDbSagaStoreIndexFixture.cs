@@ -6,10 +6,16 @@ using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
-public class MongoDbSagaStoreIndexFixture
+public class MongoDbSagaStoreIndexFixture : IDisposable
 {
+    private const string SagaName = "Late4dTrain.Checkout";
+    private const string Batch = """[{"InputReceipt":"order","Kind":"event"}]""";
+    private const string History = """{"InstanceId":"checkout","Owner":"urn:shop","MessageIds":["order"]}""";
     private readonly string _collectionName = DurableStores.FreshName("indexed");
     private readonly DateTimeOffset _cutOff = DateTimeOffset.UtcNow.AddMinutes(1);
+    private MongoClient? _client;
+    private MongoDbSagaStateStore? _store;
+    private IReadOnlyList<string>? _keys;
     private IMongoDatabase? _database;
     private BsonDocument? _plan;
     private BsonDocument? _query;
@@ -22,17 +28,57 @@ public class MongoDbSagaStoreIndexFixture
         Skip.If(Unavailable is not null, Unavailable);
     }
 
-    public void GivenACollectionTheStoreHasCreated()
+    public async Task GivenACollectionTheStoreHasCreated()
     {
         var connectionString = DurableStores.ConnectionString(DurableStores.MongoDbVariable)!;
-        var options = new MongoDbSagaStoreOptions { ConnectionString = connectionString, DatabaseName = DatabaseName, CollectionName = _collectionName };
+        var options = new MongoDbSagaStoreOptions { DatabaseName = DatabaseName, CollectionName = _collectionName };
 
-        using var store = new MongoDbSagaStateStore(options);
-        store.EnsureCreatedAsync().GetAwaiter().GetResult();
-        store.InsertAsync("Late4dTrain.Checkout", Guid.NewGuid().ToString(), new SagaRecord("""{"Step":1}""", """[{"Kind":"event"}]""", null)).GetAwaiter().GetResult();
-        store.InsertAsync("Late4dTrain.Checkout", Guid.NewGuid().ToString(), new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
+        _client = new MongoClient(connectionString);
+        _database = _client.GetDatabase(DatabaseName);
+        _store = new MongoDbSagaStateStore(options, _database);
+        await _store.EnsureCreatedAsync();
+        await _store.InsertAsync(SagaName, "pending", new SagaRecord("""{"Step":1}""", Batch, History));
+        await _store.InsertAsync(SagaName, "idle", new SagaRecord("""{"Step":1}""", null, History));
+    }
 
-        _database = new MongoClient(connectionString).GetDatabase(DatabaseName);
+    public async Task AndAnArrayContainingThePendingJson()
+    {
+        await _store!.InsertAsync(SagaName, "malformed", new SagaRecord(null, Batch, History));
+        await _database!.GetCollection<BsonDocument>(_collectionName).UpdateOneAsync(
+            Builders<BsonDocument>.Filter.Eq("_id.sagaKey", "malformed"),
+            Builders<BsonDocument>.Update.Set("unsentMessages", new BsonArray { Batch }));
+    }
+
+    public async Task WhenFindingPendingDeliveries()
+    {
+        _keys = await ((ISagaPendingDeliveryQuery)_store!).FindPendingKeysAsync(SagaName, "order");
+    }
+
+    public void ThenOnlyTheStringBatchShouldMatch() => _keys!.ShouldBe(new[] { "pending" });
+
+    public async Task AndOnlyTheStringBatchCanOccupyAResenderPage()
+    {
+        var candidates = await _store!.FindWithUnsentMessagesAsync(_cutOff, 100);
+        candidates.ShouldHaveSingleItem().SagaKey.ShouldBe("pending");
+    }
+
+    public void Dispose()
+    {
+        if (_client is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _store?.Dispose();
+            _database?.DropCollection(_collectionName);
+        }
+        finally
+        {
+            _client.Dispose();
+            _client = null;
+        }
     }
 
     public void WhenMongoDbPlansTheResendersQuery()
@@ -68,7 +114,8 @@ public class MongoDbSagaStoreIndexFixture
         var condition = Render(MongoDbSagaStateStore.HasUnsentMessages).Elements.Single();
 
         query.Contains(condition.Name).ShouldBeTrue();
-        query[condition.Name].ShouldBe(condition.Value);
+        query[condition.Name]["$type"].ShouldBe(condition.Value["$type"]);
+        query[condition.Name]["$not"]["$type"].AsInt32.ShouldBe((int)BsonType.Array);
     }
 
     private static string? Unavailable => DurableStores.Unavailable(DurableStores.MongoDbVariable, "MongoDB");

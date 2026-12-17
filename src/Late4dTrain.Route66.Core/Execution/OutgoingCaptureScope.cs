@@ -32,6 +32,9 @@ public sealed class OutgoingCaptureScope : IDisposable
 
     public static OutgoingCaptureScope? Suppress() => Current.Value is null ? null : new(null, null);
 
+    /// <summary>True only inside the active, unsuppressed capture that owns this scope.</summary>
+    public bool IsCurrent => ReferenceEquals(Current.Value, this) && _capture is not null;
+
     internal static IOutgoingMessageCapture? For(IRoute66Router router)
     {
         var scope = Current.Value;

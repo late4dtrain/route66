@@ -98,7 +98,7 @@ public class RelationalOutboxTests
             concurrent = other.BeginAsync(owner, id, token);
             if (commit)
             {
-                await first.CommitAsync(null, token);
+                await first.CommitAsync(null, null, [], token);
             }
         }
 
@@ -110,7 +110,7 @@ public class RelationalOutboxTests
         else
         {
             Assert.NotNull(second);
-            await second.CommitAsync(null, token);
+            await second.CommitAsync(null, null, [], token);
         }
 
         Assert.Equal(1, await store.PurgeAsync(owner, TimeSpan.Zero, 10, token));
@@ -193,6 +193,6 @@ public class RelationalOutboxTests
     {
         await using var transaction = await store.BeginAsync(owner, id, default);
         Assert.NotNull(transaction);
-        await transaction.CommitAsync(payload, default);
+        await transaction.CommitAsync(payload, null, [], default);
     }
 }

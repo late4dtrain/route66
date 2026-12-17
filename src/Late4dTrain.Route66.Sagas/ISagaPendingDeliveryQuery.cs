@@ -12,7 +12,7 @@ public interface ISagaPendingDeliveryQuery
 {
     /// <summary>
     /// Find candidate saga keys for duplicate recovery, without applying the hosted resender's age or page limits.
-    /// Include records whose first pending message matches the receipt and legacy batches missing that field.
+    /// Match the InputReceipt of the first pending message.
     /// Include terminal records with pending sends even when their state is null.
     /// </summary>
     /// <param name="sagaName">The registered saga name, matched using ordinal equality.</param>

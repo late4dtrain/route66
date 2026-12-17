@@ -20,12 +20,18 @@ public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaO
 
     private const int SagaNameLength = 200;
     private const int SagaKeyLength = 250;
+    private const string NameBytes = "CONVERT(VARBINARY(400), @SagaName)";
+    private const string KeyBytes = "CONVERT(VARBINARY(500), @SagaKey)";
+    private const string NamePredicate = "[SagaNameBytes] = " + NameBytes;
+    private const string IdentityPredicate = NamePredicate + " AND [SagaKeyBytes] = " + KeyBytes;
+
+    // The readable computed columns are for operators. Recover work from the same bytes used for CRUD.
+    private const string NameProjection = "CONVERT(NVARCHAR(200), [SagaNameBytes])";
+    private const string KeyProjection = "CONVERT(NVARCHAR(250), [SagaKeyBytes])";
 
     private readonly SqlServerSagaStoreOptions _options;
     private readonly Func<SqlConnection> _connectionFactory;
     private readonly string _table;
-    private readonly string _namePredicate;
-    private readonly string _identityPredicate;
     private volatile bool _validated;
 
     public SqlServerSagaStateStore(SqlServerSagaStoreOptions options, Func<SqlConnection>? connectionFactory = null)
@@ -33,59 +39,40 @@ public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaO
         _options = options.Snapshot(connectionFactory is not null);
         _connectionFactory = connectionFactory ?? (() => new SqlConnection(_options.ConnectionString));
         _table = _options.QualifiedTableName;
-        _namePredicate = _options.UseExactKeys
-            ? "[SagaNameBytes] = CONVERT(VARBINARY(400), @SagaName)"
-            : "[SagaName] = @SagaName";
-        _identityPredicate = _namePredicate + (_options.UseExactKeys
-            ? " AND [SagaKeyBytes] = CONVERT(VARBINARY(500), @SagaKey)"
-            : " AND [SagaKey] = @SagaKey");
     }
 
-    // Creates the table and its index if they don't exist; run it as part of your database migrations. The primary key fits
-    // SQL Server's 900-byte limit: saga names up to 200 characters and keys up to 250. The filtered index keeps the
-    // resender's search for unsent messages cheap.
+    // The two bounded binary columns fit SQL Server's 900-byte primary key limit and preserve
+    // UTF-16 identity independently of database collation and trailing spaces.
     public static string GetCreateTableScript(SqlServerSagaStoreOptions options)
     {
         options.ValidateNames("Sagas:Store");
         var table = options.QualifiedTableName;
         var tableName = options.TableName.Replace("]", "]]");
-        var identity = options.UseExactKeys ? @"[SagaNameBytes] VARBINARY(400) NOT NULL,
-    [SagaKeyBytes] VARBINARY(500) NOT NULL,
-    [SagaName] AS CONVERT(NVARCHAR(200), [SagaNameBytes]),
-    [SagaKey] AS CONVERT(NVARCHAR(250), [SagaKeyBytes])" : $@"[SagaName] NVARCHAR({SagaNameLength}) NOT NULL,
-    [SagaKey] NVARCHAR({SagaKeyLength}) NOT NULL";
-        var primaryKey = options.UseExactKeys ? "[SagaNameBytes], [SagaKeyBytes]" : "[SagaName], [SagaKey]";
 
         return $@"IF SCHEMA_ID(N'{options.Schema.Replace("'", "''")}') IS NULL
 EXEC(N'CREATE SCHEMA {options.QualifiedSchemaName.Replace("'", "''")}');
 IF OBJECT_ID(N'{table.Replace("'", "''")}', N'U') IS NULL
 CREATE TABLE {table} (
-    {identity},
+    [SagaNameBytes] VARBINARY(400) NOT NULL,
+    [SagaKeyBytes] VARBINARY(500) NOT NULL,
+    [SagaName] AS {NameProjection},
+    [SagaKey] AS {KeyProjection},
     [State] NVARCHAR(MAX) NULL,
     [UnsentMessages] NVARCHAR(MAX) NULL,
     [HandledMessageIds] NVARCHAR(MAX) NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
-    CONSTRAINT [PK_{tableName}] PRIMARY KEY ({primaryKey})
+    CONSTRAINT [PK_{tableName}] PRIMARY KEY ([SagaNameBytes], [SagaKeyBytes])
 );
 {SchemaCheck(options)}
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{options.TableName.Replace("'", "''")}_Unsent' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
 CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;";
     }
 
-    // Keep the legacy layout and exact layout separate even if the deployment points at the wrong table.
-    internal static string SchemaCheck(SqlServerSagaStoreOptions options)
+    private static string SchemaCheck(SqlServerSagaStoreOptions options)
     {
         var table = options.QualifiedTableName.Replace("'", "''");
-        if (!options.UseExactKeys)
-        {
-            return $@"IF OBJECT_ID(N'{table}', N'U') IS NULL
-    OR COL_LENGTH(N'{table}', N'SagaName') IS NULL OR COL_LENGTH(N'{table}', N'SagaKey') IS NULL
-    OR COL_LENGTH(N'{table}', N'SagaNameBytes') IS NOT NULL OR COL_LENGTH(N'{table}', N'SagaKeyBytes') IS NOT NULL
-    THROW 51066, 'Expected the legacy Route66 saga table. Check TableName and UseExactKeys.', 1;";
-        }
-
         return $@"IF NOT EXISTS (
     SELECT 1 FROM sys.indexes AS i
     WHERE i.[object_id] = OBJECT_ID(N'{table}', N'U') AND i.is_primary_key = 1 AND i.is_disabled = 0
@@ -98,10 +85,10 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
       AND (SELECT COUNT(*) FROM sys.columns AS c WHERE c.[object_id] = i.[object_id]
            AND c.system_type_id = TYPE_ID(N'varbinary') AND c.is_ansi_padded = 1 AND c.is_computed = 0 AND
              ((c.name = N'SagaNameBytes' AND c.max_length = 400) OR (c.name = N'SagaKeyBytes' AND c.max_length = 500))) = 2)
-    THROW 51066, 'Expected the exact Route66 saga table. Provision or migrate before enabling UseExactKeys.', 1;";
+    THROW 51066, 'Expected the Route66 saga table with a binary primary key. Check the schema and table name.', 1;";
     }
 
-    /// <summary>Check the selected identity layout without provisioning or changing data.</summary>
+    /// <summary>Check the binary saga identity columns and primary key without changing data.</summary>
     public async Task ValidateSchemaAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await ConnectionFactory.OpenAsync<SqlConnection>(_connectionFactory, cancellationToken);
@@ -129,7 +116,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
     {
         EnsureFitsTheColumns(sagaName, sagaKey);
         await using var connection = await OpenAsync(cancellationToken);
-        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version] FROM {_table} WHERE {_identityPredicate}", sagaName, sagaKey);
+        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version] FROM {_table} WHERE {IdentityPredicate}", sagaName, sagaKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         return await reader.ReadAsync(cancellationToken)
@@ -145,11 +132,10 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
     {
         EnsureFitsTheColumns(sagaName, sagaKey);
         await using var connection = await OpenAsync(cancellationToken);
-        var columns = _options.UseExactKeys ? "[SagaNameBytes], [SagaKeyBytes]" : "[SagaName], [SagaKey]";
-        var values = _options.UseExactKeys ? "CONVERT(VARBINARY(400), @SagaName), CONVERT(VARBINARY(500), @SagaKey)" : "@SagaName, @SagaKey";
         await using var command = Command(
             connection,
-            $"INSERT INTO {_table} ({columns}, [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt]) VALUES ({values}, @State, @UnsentMessages, @HandledMessageIds, @Version, SYSUTCDATETIME(), SYSUTCDATETIME())",
+            $@"INSERT INTO {_table} ([SagaNameBytes], [SagaKeyBytes], [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt])
+VALUES ({NameBytes}, {KeyBytes}, @State, @UnsentMessages, @HandledMessageIds, @Version, SYSUTCDATETIME(), SYSUTCDATETIME())",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -177,7 +163,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [HandledMessageIds] = @HandledMessageIds, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE {_identityPredicate} AND [Version] = @Version",
+            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [HandledMessageIds] = @HandledMessageIds, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE {IdentityPredicate} AND [Version] = @Version",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -194,7 +180,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"DELETE FROM {_table} WHERE {_identityPredicate} AND [Version] = @Version",
+            $"DELETE FROM {_table} WHERE {IdentityPredicate} AND [Version] = @Version",
             sagaName,
             sagaKey);
         command.Parameters.Add("@Version", SqlDbType.BigInt).Value = ParseVersion(sagaName, sagaKey, version);
@@ -220,19 +206,18 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         EnsureFitsTheColumns(sagaName, string.Empty);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        // Keep the indexed name predicate and verify the exact bytes, including trailing spaces.
-        // A JSON escape within the leading digest can hide a match from the literal search.
-        var exactName = _options.UseExactKeys ? _namePredicate :
-            "[SagaName] = @SagaName AND CONVERT(VARBINARY(MAX), [SagaName]) = CONVERT(VARBINARY(MAX), @SagaName)";
+        // Decode only the first envelope's properties. Matching the string bytes keeps the
+        // receipt exact across collations, JSON escaping and property order.
         command.CommandText = $@"SELECT {KeyProjection} FROM {_table}
-WHERE {exactName}
+WHERE {NamePredicate}
   AND [UnsentMessages] IS NOT NULL
-  AND (LEFT([UnsentMessages], LEN(@Prefix)) COLLATE Latin1_General_100_BIN2 <> @Prefix
-       OR CHARINDEX(N'\', SUBSTRING([UnsentMessages], LEN(@Prefix) + 1, 64) COLLATE Latin1_General_100_BIN2) > 0
-       OR CHARINDEX(@ReceiptId, [UnsentMessages] COLLATE Latin1_General_100_BIN2) > 0)";
+  AND EXISTS (
+      SELECT 1 FROM OPENJSON(CASE WHEN ISJSON([UnsentMessages]) = 1 THEN [UnsentMessages] END, '$[0]')
+      WHERE CONVERT(VARBINARY(MAX), [key]) = CONVERT(VARBINARY(MAX), N'InputReceipt') AND [type] = 1
+        AND CONVERT(VARBINARY(MAX), [value]) = @ReceiptId
+  )";
         command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
-        command.Parameters.Add("@Prefix", SqlDbType.NVarChar, PendingDeliveryFilter.Prefix.Length).Value = PendingDeliveryFilter.Prefix;
-        command.Parameters.Add("@ReceiptId", SqlDbType.NVarChar, 64).Value = receiptId;
+        command.Parameters.Add("@ReceiptId", SqlDbType.VarBinary, -1).Value = Encoding.Unicode.GetBytes(receiptId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var keys = new List<string>();
         while (await reader.ReadAsync(cancellationToken))
@@ -272,13 +257,11 @@ WHERE {exactName}
                     parameters.Add(parameter);
                 }
 
-                var column = _options.UseExactKeys ? "[SagaNameBytes]" : "CONVERT(VARBINARY(MAX), [SagaName])";
-                filter = $" AND {column} IN ({string.Join(", ", parameters)})";
+                filter = $" AND [SagaNameBytes] IN ({string.Join(", ", parameters)})";
             }
         }
 
-        var nameProjection = _options.UseExactKeys ? "CONVERT(NVARCHAR(200), [SagaNameBytes])" : "[SagaName]";
-        command.CommandText = $"SELECT {top} {nameProjection}, {KeyProjection} FROM {_table} WHERE [UnsentMessages] IS NOT NULL AND [UpdatedAt] < @ChangedBefore{filter} ORDER BY [UpdatedAt]";
+        command.CommandText = $"SELECT {top} {NameProjection}, {KeyProjection} FROM {_table} WHERE [UnsentMessages] IS NOT NULL AND [UpdatedAt] < @ChangedBefore{filter} ORDER BY [UpdatedAt]";
         command.Parameters.Add("@ChangedBefore", SqlDbType.DateTime2).Value = changedBefore.UtcDateTime;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -294,9 +277,6 @@ WHERE {exactName}
 
         return sagas;
     }
-
-    // The readable computed columns are for operators. Recover work by the same bytes used for CRUD.
-    private string KeyProjection => _options.UseExactKeys ? "CONVERT(NVARCHAR(250), [SagaKeyBytes])" : "[SagaKey]";
 
     // SqlClient would silently cut a longer name or key to the column's size, so two sagas whose keys share their first
     // 250 characters would be one row. The message gives lengths only: a key can be a business identifier.

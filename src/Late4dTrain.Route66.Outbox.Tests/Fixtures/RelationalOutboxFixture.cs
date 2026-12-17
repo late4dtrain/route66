@@ -18,6 +18,7 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
     public const string PostgreSql = "ROUTE66_POSTGRESQL_CONNECTION_STRING";
 
     private readonly Func<DbConnection> _connect;
+    private readonly NpgsqlDataSource? _postgres;
     private readonly Action<Route66OutboxOptions> _register;
     private readonly Func<IOutboxStore> _createStore;
     private readonly string _table = $"route66_orders_{Guid.NewGuid():N}";
@@ -30,7 +31,10 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this outbox integration test.");
         if (variable == PostgreSql)
         {
-            _connect = () => new NpgsqlConnection(value);
+            // Share a real pool between this scenario's replicas without inheriting sockets
+            // from previous test cases or leaving them open after the scenario ends.
+            _postgres = NpgsqlDataSource.Create(value!);
+            _connect = _postgres.CreateConnection;
             _register = options => options.UsePostgreSqlStore(_connect).EnsureCreated();
             _createStore = () => new PostgreSqlOutboxStore(_connect);
         }
@@ -102,6 +106,7 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await using var postgres = _postgres;
         if (_created)
         {
             await ExecuteAsync($"DROP TABLE {_table}");

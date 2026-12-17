@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.Routing;
@@ -18,12 +19,19 @@ public static class OutboxRoute66BuilderExtensions
         var section = builder.Configuration?.GetSection("Outbox");
         if (section is not null)
         {
-            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize");
+            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize", "ProducerOnly", "EnableProducers");
             section.Bind(options);
+            options.ProducerOnly = section.GetOptionalFlag("ProducerOnly");
+            options.EnableProducers = section.GetOptionalFlag("EnableProducers");
         }
 
         configure(options);
-        services.AddScoped(provider => new HandlerOutbox(provider.GetRequiredService<OutboxSettings>(), provider.GetRequiredService<OutboxDispatcher>));
+        if (options.ProducerOnly || options.EnableProducers)
+        {
+            builder.RequireSource();
+            services.AddSingleton<IProducerOutbox>(provider => new ProducerOutbox(provider.GetRequiredService<OutboxDispatcher>()));
+        }
+        services.AddScoped(provider => new HandlerOutbox(provider.GetRequiredService<OutboxDispatcher>));
         var settings = options.RegisterStore();
         services.AddSingleton(settings);
         services.AddSingleton(provider => new OutboxDispatcher(
@@ -31,7 +39,13 @@ public static class OutboxRoute66BuilderExtensions
             provider.GetRequiredService<OutboxSettings>(),
             provider.GetRequiredService<Route66Router>(),
             provider.GetRequiredService<MessageEnvelopeFactory>(),
-            provider.GetService<ILoggerFactory>()?.CreateLogger<OutboxDispatcher>() ?? (ILogger)NullLogger.Instance));
+            provider.GetService<ILoggerFactory>()?.CreateLogger<OutboxDispatcher>() ?? (ILogger)NullLogger.Instance,
+            provider.GetService<TimeProvider>() ?? TimeProvider.System,
+            provider.GetRequiredService<Route66Metrics>()));
+        if (!options.ProducerOnly)
+        {
+            services.AddScoped<IOutboxScheduler>(provider => provider.GetRequiredService<HandlerOutbox>());
+        }
         services.AddScoped<IOutboxSessionAccessor>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddScoped<IOutboxSession>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddSingleton<IHostedService>(provider => new OutboxWorker(

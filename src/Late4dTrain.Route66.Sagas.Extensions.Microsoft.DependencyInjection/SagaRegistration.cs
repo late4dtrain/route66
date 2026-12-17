@@ -47,7 +47,7 @@ public class SagaRegistration<TSaga, TState>
         return this;
     }
 
-    /// <summary>Apply one key format to all steps, including those already mapped. Defaults to SagaKeyFormat.Legacy.</summary>
+    /// <summary>Apply one key format to all steps, including those already mapped. Defaults to SagaKeyFormat.Default.</summary>
     public SagaRegistration<TSaga, TState> UseKeyFormat(SagaKeyFormat format)
     {
         EnsureConfiguring();

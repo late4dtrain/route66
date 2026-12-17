@@ -10,7 +10,7 @@ public static class PendingDeliveryFilter
     /// <summary>Leading text of a batch with an explicit incoming delivery identifier.</summary>
     public static string Prefix { get; } = "[{\"InputReceipt\":\"";
 
-    /// <summary>Keep possible matches, including legacy batches. The runtime verifies ownership and the exact prefix.</summary>
+    /// <summary>Match only the first pending message's receipt. The runtime also verifies ownership.</summary>
     public static bool MayMatch(string? messages, string receiptId)
     {
         if (messages is null)
@@ -30,20 +30,19 @@ public static class PendingDeliveryFilter
             }
         }
 
-        // A store can reformat JSON or escape individual characters. Keep legacy
-        // and unreadable batches for the runtime's ownership and history checks.
+        // A store can reformat JSON or escape individual characters.
         try
         {
             using var document = JsonDocument.Parse(messages);
             var batch = document.RootElement;
-            return batch.ValueKind != JsonValueKind.Array || batch.GetArrayLength() == 0
-                || batch[0].ValueKind != JsonValueKind.Object
-                || !batch[0].TryGetProperty("InputReceipt", out var receipt)
-                || receipt.ValueKind != JsonValueKind.String || receipt.ValueEquals(receiptId);
+            return batch.ValueKind == JsonValueKind.Array && batch.GetArrayLength() > 0
+                && batch[0].ValueKind == JsonValueKind.Object
+                && batch[0].TryGetProperty("InputReceipt", out var receipt)
+                && receipt.ValueKind == JsonValueKind.String && receipt.ValueEquals(receiptId);
         }
         catch (JsonException)
         {
-            return true;
+            return false;
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException { InnerException: EncoderFallbackException })
         {

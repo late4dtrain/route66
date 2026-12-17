@@ -65,12 +65,16 @@ internal static class SagaRunner
         var mapping = definition.MappingFor(typeof(TMessage));
         var sagaKey = mapping.KeyOf(context.Message!);
         var step = (ISagaHandler<TState, TMessage>)saga;
-        var handledKey = dispatch?.Metadata.Identity.HandledKey ?? delivery?.Metadata.Identity.HandledKey ?? context.MessageId;
+        var input = dispatch?.Metadata ?? delivery?.Metadata ??
+            new MessageMetadata(context.MessageId, context.CorrelationId, context.CausationId);
+        // A Direct ID can equal a broker cache key. Use the transport-qualified
+        // receipt for both step deduplication and its pending messages.
+        var inputReceipt = input.Identity.StorageKey;
 
         for (var attempt = 1; ; attempt++)
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
-            var history = stored is null ? new SagaHistory() : SagaHistory.Read(stored);
+            var history = stored is null ? new SagaHistory { Owner = settings.Source } : SagaHistory.Read(stored);
             if (attempts.InstanceId is not null && attempts.InstanceId != history.InstanceId)
             {
                 // A successful version check on a retry would otherwise apply the old step to a new run.
@@ -94,15 +98,14 @@ internal static class SagaRunner
 
             // A terminal record and its delivery history disappear once its last send succeeds.
             // Remember the result of this lookup before draining the outbox.
-            var alreadyHandled = history.MessageIds.Contains(handledKey);
+            var alreadyHandled = history.MessageIds.Contains(inputReceipt);
 
             // Direct handlers can call back into this saga while its outbox is being sent. The outer sender
             // still owns that batch. Save the nested step's messages behind it instead of sending it again.
             if (stored?.UnsentMessages is not null && !OutboxDelivery.TryJoin(store, definition.Name, sagaKey))
             {
                 // An earlier step's messages go out before this step runs, so the saga's messages keep their order.
-                var pending = history.ForDelivery(stored, settings.Source);
-                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, pending, cancellationToken);
+                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, stored, cancellationToken);
                 if (!alreadyHandled)
                 {
                     continue;
@@ -133,25 +136,16 @@ internal static class SagaRunner
             }
 
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
-            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew);
+            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew, inputReceipt);
             cancellationToken.ThrowIfCancellationRequested();
             await step.HandleAsync(sagaContext, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
-            if (sagaContext.HeldMessages.Count != 0 && dispatch is { } current)
-            {
-                var receipt = current.Metadata.Identity.StorageKey;
-                foreach (var message in sagaContext.HeldMessages)
-                {
-                    message.InputReceipt = receipt;
-                }
-            }
-
             var record = new SagaRecord(
                 sagaContext.IsTerminal ? null : JsonSerializer.Serialize(sagaContext.State),
                 UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages),
-                history.Remember(handledKey, settings));
+                history.Remember(inputReceipt, settings));
             string? savedVersion;
             try
             {

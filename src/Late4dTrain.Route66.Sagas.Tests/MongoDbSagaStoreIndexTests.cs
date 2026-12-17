@@ -20,13 +20,34 @@ public class MongoDbSagaStoreIndexTests
     [SkippableTheory]
     [Trait("Category", "Integration")]
     [AutoData]
+    public void PendingLookup_SkipsAnArrayContainingAStringAndFindsTheMatchingBatch(MongoDbSagaStoreIndexFixture fixture)
+    {
+        fixture.SkipUnlessMongoDbIsAvailable();
+
+        using (fixture)
+        {
+            this.Given(_ => fixture.GivenACollectionTheStoreHasCreated())
+                .And(_ => fixture.AndAnArrayContainingThePendingJson())
+                .When(_ => fixture.WhenFindingPendingDeliveries())
+                .Then(_ => fixture.ThenOnlyTheStringBatchShouldMatch())
+                .And(_ => fixture.AndOnlyTheStringBatchCanOccupyAResenderPage())
+                .BDDfy();
+        }
+    }
+
+    [SkippableTheory]
+    [Trait("Category", "Integration")]
+    [AutoData]
     public void TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection(MongoDbSagaStoreIndexFixture fixture)
     {
         fixture.SkipUnlessMongoDbIsAvailable();
 
-        this.Given(_ => fixture.GivenACollectionTheStoreHasCreated())
-            .When(_ => fixture.WhenMongoDbPlansTheResendersQuery())
-            .Then(_ => fixture.ThenItShouldReadTheUnsentIndexAndNotScanTheCollection())
-            .BDDfy();
+        using (fixture)
+        {
+            this.Given(_ => fixture.GivenACollectionTheStoreHasCreated())
+                .When(_ => fixture.WhenMongoDbPlansTheResendersQuery())
+                .Then(_ => fixture.ThenItShouldReadTheUnsentIndexAndNotScanTheCollection())
+                .BDDfy();
+        }
     }
 }

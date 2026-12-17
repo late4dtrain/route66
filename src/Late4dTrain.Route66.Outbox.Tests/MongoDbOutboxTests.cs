@@ -15,7 +15,7 @@ using TestStack.BDDfy;
 namespace Late4dTrain.Route66.Outbox.Tests;
 
 [Trait("Category", "Integration")]
-public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : IClassFixture<MongoDbOutboxTests.ClientFixture>
+public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : IClassFixture<MongoDbOutboxTests.ClientFixture>
 {
     private const string Variable = "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING";
     private const string Collection = "outgoing";
@@ -75,7 +75,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
                 .BDDfy();
         });
 
-    public sealed class DatabaseFixture : IAsyncDisposable
+    public sealed partial class DatabaseFixture : IAsyncDisposable
     {
         private static readonly TimeSpan Lease = TimeSpan.FromMinutes(1);
         private IMongoDatabase _database = null!;
@@ -195,7 +195,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
             {
                 transaction.ShouldNotBeNull();
                 (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeFalse();
-                await transaction.CommitAsync("batch", default);
+                await transaction.CommitAsync("batch", null, [], default);
             }
             (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeTrue();
             (await _lookup.IsCommittedAsync("billing", "one", default)).ShouldBeFalse();
@@ -312,7 +312,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
     {
         await using var transaction = await store.BeginAsync(owner, id, default);
         transaction.ShouldNotBeNull();
-        await transaction.CommitAsync(payload, default);
+        await transaction.CommitAsync(payload, null, [], default);
     }
 
     private static async Task DeliverAsync(IServiceProvider provider, string id = "order-1")

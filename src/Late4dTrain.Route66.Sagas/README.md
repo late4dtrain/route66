@@ -194,7 +194,7 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 | `EndsWith<TMessage>(message => key)` | Runs for a running saga, then completes it after the handler returns successfully |
 | `CancelsWith<TMessage>(message => key)` | Runs for a running saga, then cancels it after the handler returns successfully |
 | `Named(string)` | The saga's name in the store. Set it so that renaming the class doesn't orphan stored sagas. Defaults to the class's full name. |
-| `UseKeyFormat(SagaKeyFormat)` | Choose one key format for every lifecycle mapping, including mappings declared earlier. The default is `Legacy`. |
+| `UseKeyFormat(SagaKeyFormat)` | Restrict all lifecycle mappings to one key format, including mappings declared earlier. The default is `SagaKeyFormat.Default`. |
 
 - **Keys** must be present on every message. A mapping that returns `null` throws when the message arrives. Each message type maps to a saga once. See [Choosing a key format](#choosing-a-key-format) before using a timestamp as a key.
 - **Requirements:** a saga needs at least one `StartsWith`, and its class must implement exactly the lifecycle interface matching every mapping. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
@@ -205,9 +205,11 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 
 ### Choosing a key format
 
-Prefer a stable business ID or GUID common to every step. The default `SagaKeyFormat.Legacy` preserves strings and formats `IFormattable` values with the invariant culture. Other values use `ToString()`. The default date format discards fractional seconds, so two timestamps in one second can identify the same workflow. An explicit invariant round-trip string selected by every mapping is also suitable when the application owns the key convention.
+Prefer a stable business ID or GUID common to every step. `SagaKeyFormat.Default` preserves strings exactly, including case and trailing spaces. It formats numbers and other `IFormattable` identifiers with the invariant culture. For custom keys, return a stable string from the mapping or supply a stable `ToString()` implementation.
 
-For a time-based workflow, choose one of the precise formats in `Late4dTrain.Route66.Sagas`. For example, both messages below carry a UTC `DateTime` named `WindowStart`.
+Timestamp keys preserve all seven fractional digits automatically. The default chooses the format below from the input type. Keep that type consistent across starts, continuations, completions and cancellations. A UTC `DateTime` and a `DateTimeOffset` use distinct prefixes even for the same instant.
+
+To enforce a single timestamp type, call `UseKeyFormat`. In this example both messages must carry a UTC `DateTime` named `WindowStart`.
 
 ```csharp
 sagas.Add<WindowSaga, WindowState>()
@@ -222,17 +224,7 @@ sagas.Add<WindowSaga, WindowState>()
 | `UtcDateTime` | A UTC `DateTime`. Local and unspecified values are rejected. | `utc1:2026-12-17T08:15:45.1000001Z` |
 | `DateTimeOffsetInstant` | A `DateTimeOffset` normalised to UTC. Different offsets for the same instant share a key. | `instant1:2026-12-17T08:15:45.1000001Z` |
 
-The selected format applies to **all** starts, continuations, completions and cancellations. A wrong key type raises `InvalidOperationException` before loading state. Use `SagaKeyFormat.UtcDateTime.Format(timestamp)` to compute the same key for an administrative lookup. Test that each producer and serializer preserves all seven fractional digits.
-
-### Migrating existing keys
-
-Changing formats changes persisted identity. Keep the current format until completion or migrate active and terminal records together. Avoid switching while old writers or resenders are running.
-
-1. Inventory all records, including terminal records awaiting delivery. Back up the source and rehearse restoring it. Record the saga name, stored key, current version, target key and expected counts. Compare names and keys exactly, including case and trailing spaces.
-2. Recover the original timestamp from business data. The legacy text alone cannot restore lost digits. Stop if a row has no authoritative mapping, represents several workflows, or collides with another target key. Never fabricate extra records from an ambiguous history.
-3. Pause receivers, resenders and direct writers across every replica. Recheck versions and counts. Copy to a separate, empty destination using the provider's offline tooling. Preserve state, pending messages, IDs, delivery history, ownership, instance identity and versions wherever supported. See the [SQL Server migration](../Late4dTrain.Route66.Sagas.SqlServer/README.md#offline-migration) for an executable copy script.
-4. Compare records and counts before switching. Check a duplicate of a pending terminal delivery against an isolated rehearsal copy. It should resend the original outgoing ID and skip the completed step. Keep the same `Source` and saga name on every replica. Start one replica before increasing traffic.
-5. Before any new writes, rollback can select the preserved source and old configuration. After traffic resumes, pause and reconcile new writes and sends before reversing the migration. Restoring an older snapshot can lose work or repeat business effects.
+An invalid timestamp or a key of the wrong type for an explicit format raises `InvalidOperationException` before loading state. For a store lookup, compute the text with `SagaKeyFormat.Default.Format(timestamp)`. Check that each producer and serializer preserves the timestamp precision and UTC designation.
 
 ## How a step runs
 
@@ -309,17 +301,13 @@ Use `CancelScheduledSendAsync<PaymentDeadlinePassed>(scheduled.Id, token)` to at
 
 Set a stable [`Source`](../../README.md#setting-the-source) for each application. All replicas sharing saga work need the same source, saga names and outgoing routes. The default source is the entry assembly name. A background sweep only considers registered saga names, then checks the owning source before sending. A handler that encounters another source's record for the same name and key fails before changing that record. Keep storage names unique across independent applications or provision separate stores.
 
-The engine stores the instance ID, owning source and recent delivery keys together in the `HandledMessageIds` JSON field. Keep the source stable while sagas are active or have pending messages. Changing it can prevent the application from finding work it owns.
+The engine stores the instance ID, owning source and a nonempty list of recent delivery keys together in the `HandledMessageIds` JSON field. Keep the source stable while sagas are active or have pending messages. Changing it can prevent the application from finding work it owns.
 
-The reader also accepts a null history or an array of delivery keys. These records have no owner, so a resender selects them by registered saga name alone. Route66 records ownership when it next saves a step or clears pending messages on an active saga.
-
-Route66 saves the original delivery identity as `InputReceipt` on each pending message in `UnsentMessages`. A durable store preserves that association across restarts. If the field is missing or null, duplicate recovery requires a matching causation ID and exactly one retained history entry matching the incoming delivery. Keep the hosted resender running for ambiguous batches and for inputs that never arrive again.
+Each pending message in `UnsentMessages` must preserve the original delivery identity as `InputReceipt`. Duplicate recovery checks the owner and the first receipt before retrying a send. The engine checks the entire batch for missing identities, contract names, operations or payloads before replay. An incomplete history or envelope leaves the batch pending. Inspect the stored record and resender logs if a batch stays pending. Keep the hosted resender running for inputs that never arrive again.
 
 ### Duplicate delivery
 
-Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same write as its state. Direct deliveries use the message ID. Broker deliveries use CloudEvents `source` and `id` together, so different producers can reuse an ID. Handlers and logs still see the original ID.
-
-A history containing only message IDs cannot identify the producer of a broker delivery. Redelivery in that case can run the step again.
+Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same write as its state. History and pending messages use the same opaque receipt key. Direct keys derive from the message ID. Broker keys derive from CloudEvents `source` and `id` together, so different producers can reuse an ID. The two kinds of key remain distinct even if a Direct caller uses a broker cache key as its message ID. Handlers and logs still see the original ID.
 
 Duplicate detection has several limits.
 
@@ -395,19 +383,21 @@ sagas.UseSqlServerStore(connectionString, sqlServer =>
 | `MongoDbSagaStoreOptions` | `ConnectionString`, `DatabaseName` (`route66`), `CollectionName` (`route66_sagas`), `EnsureCreated` (`false`) |
 | `AzureTableSagaStoreOptions` | `ConnectionString`, `TableName` (`Route66Sagas`), `EnsureCreated` (`false`) |
 
-With the default options, `GetCreateTableScript` and `EnsureCreated()` produce the following SQL Server table and index.
+With the default options, `GetCreateTableScript` and `EnsureCreated()` produce the following SQL Server table and index. The [binary primary key](../Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) preserves case and trailing spaces even under a case-insensitive collation.
 
 ```sql
 CREATE TABLE [dbo].[Route66Sagas] (
-    [SagaName] NVARCHAR(200) NOT NULL,
-    [SagaKey] NVARCHAR(250) NOT NULL,
+    [SagaNameBytes] VARBINARY(400) NOT NULL,
+    [SagaKeyBytes] VARBINARY(500) NOT NULL,
+    [SagaName] AS CONVERT(NVARCHAR(200), [SagaNameBytes]),
+    [SagaKey] AS CONVERT(NVARCHAR(250), [SagaKeyBytes]),
     [State] NVARCHAR(MAX) NULL,
     [UnsentMessages] NVARCHAR(MAX) NULL,
     [HandledMessageIds] NVARCHAR(MAX) NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
-    CONSTRAINT [PK_Route66Sagas] PRIMARY KEY ([SagaName], [SagaKey])
+    CONSTRAINT [PK_Route66Sagas] PRIMARY KEY ([SagaNameBytes], [SagaKeyBytes])
 );
 CREATE INDEX [IX_Route66Sagas_Unsent] ON [dbo].[Route66Sagas] ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;
 ```
@@ -419,7 +409,7 @@ Each store's guide covers its limits in detail. In short:
 | Store | Saga name | Saga key | State | Other |
 |---|---|---|---|---|
 | [In-memory](#registration) | Any | Any | Any | Lost when the application stops; not shared between instances |
-| [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md#limits) | 200 characters | 250 characters | 2 GB (`NVARCHAR(MAX)`) | Name and key limits keep the primary key within SQL Server's 900-byte limit; longer ones throw `InvalidOperationException` |
+| [SQL Server](../Late4dTrain.Route66.Sagas.SqlServer/README.md#limits) | 200 UTF-16 code units | 250 UTF-16 code units | 2 GB (`NVARCHAR(MAX)`) | The combined primary key fits within SQL Server's 900-byte limit. Longer names or keys throw `InvalidOperationException`. |
 | [PostgreSQL](../Late4dTrain.Route66.Sagas.PostgreSql/README.md#limits) | 200 characters | 250 characters | About 255 MB (`jsonb`) | `jsonb` reformats the JSON text; the values are unchanged |
 | [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md#limits) | Any | Any | 16 MB per document | State is stored as JSON text, so it can't be queried field by field |
 | [Azure Table Storage](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits) | About 1 KiB, escaped | About 1 KiB, escaped | 32,768 characters, and the same again for a step's unsent messages and for the handled message IDs | Larger states throw `InvalidOperationException` before anything is sent; names and keys are URI-escaped |
@@ -430,7 +420,7 @@ SQL Server and PostgreSQL accept connection strings, typed factories, or factori
 
 ### Writing a store
 
-`ISagaStateStore` keeps each saga's `SagaRecord` under its name and key, with an opaque version token. The record holds the state, the unsent messages and the handled message IDs, all JSON, any of them `null`; the store writes them together:
+`ISagaStateStore` keeps each saga's `SagaRecord` under its name and key, with an opaque version token. The store writes the state, pending messages and delivery history together. Preserve the engine's complete `HandledMessageIds` JSON object, including the owner, instance ID and delivery keys, even when the state is null. Preserve `InputReceipt` on every pending message.
 
 | Method | Must |
 |---|---|
@@ -446,7 +436,7 @@ A store may reformat JSON if the values read back the same. Deleting an already 
 
 The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
 
-For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and include every key whose first pending message has the requested `InputReceipt` or a missing or null receipt. Include terminal records and apply no resender age cutoff. `PendingDeliveryFilter.MayMatch` compares the first envelope’s receipt, including escaped values. Malformed Unicode in one receipt cannot interrupt recovery of other batches. Route66 reloads each candidate and checks ownership and delivery identity before sending.
+For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and include every key whose first pending message has the requested `InputReceipt`. Include terminal records and apply no resender age cutoff. `PendingDeliveryFilter.MayMatch` compares the first envelope’s receipt, including escaped values. Malformed Unicode in one receipt cannot interrupt recovery of other batches. Route66 reloads each candidate and checks ownership and delivery identity before sending.
 
 Without this lookup, each duplicate checks **one page of up to 100 pending records per saga mapping** through `FindWithUnsentMessagesAsync`. Route66 requests the saga name filter when the store supports `ISagaOutboxQuery`. Otherwise unrelated saga names count toward the limit. This bounds the reads on redelivery. Matching work beyond that page stays pending for the [hosted resender](#consistency), so keep it running or implement the targeted lookup.
 

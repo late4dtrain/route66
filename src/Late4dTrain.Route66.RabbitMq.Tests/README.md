@@ -29,3 +29,5 @@ The broker tests exercise actual delivery, [redelivery and dead-lettering](Rabbi
 In the receive fixture, a failing handler without a policy reaches the quorum queue's delivery limit after three attempts. With one local retry and the default exhaustion action, the dead-letter queue receives the message after two handler attempts.
 
 The broker cancellation test deletes and recreates its own isolated test queue while the consumer is active. The channel shutdown test closes the application's receiving connection with the queue still present. Both wait for exactly one replacement consumer, then send a probe command to verify processing and acknowledgement.
+
+The [producer replay test](RabbitMqProducerBrokerTests.cs) loses the first outbox checkpoint after RabbitMQ confirms a publish. A second service provider reclaims the expired lease. An audit queue sees the same message ID twice, while a consumer with outbox receipts acknowledges both deliveries and processes the order once. The test uses an in-memory store shared across publisher instances to control lease expiry.

@@ -70,7 +70,7 @@ Schema names allow up to 63 UTF-8 bytes. Table names allow up to 56 to leave spa
 
 ## Consistency
 
-Use deterministic `varchar` or `text` collations for both identity columns. A nondeterministic collation can equate distinct keys. On PostgreSQL 12 and later, run `await store.ValidateKeyComparisonAsync(token)` on a provisioned `PostgreSqlSagaStateStore` as a read-only deployment check. It checks the column types, minimum lengths and collations and throws `InvalidOperationException` on incompatibility. Keep the standard composite primary key. For [key migrations](../Late4dTrain.Route66.Sagas/README.md#migrating-existing-keys), retain version counters and compare JSON values after `jsonb` normalisation.
+Use deterministic `varchar` or `text` collations for both identity columns. A nondeterministic collation can equate distinct keys. On PostgreSQL 12 and later, run `await store.ValidateKeyComparisonAsync(token)` on a provisioned `PostgreSqlSagaStateStore` as a read-only deployment check. It checks the column types, minimum lengths and collations and throws `InvalidOperationException` on incompatibility. Keep the standard composite primary key.
 
 - Each insert starts the `bigint` version counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key.
 - Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`.
@@ -79,7 +79,7 @@ Use deterministic `varchar` or `text` collations for both identity columns. A no
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) examines pending rows for the exact saga name. PostgreSQL compares the first envelope's `InputReceipt` in `unsent_messages` using the `C` collation. It also returns batches with a missing or null receipt for verification. This avoids reloading a saga when only a message body or a later envelope contains the receipt.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) examines pending rows for the exact saga name. PostgreSQL compares the first envelope's `InputReceipt` in `unsent_messages` using the `C` collation. The receipt must be a JSON string and match exactly. This avoids reloading a saga when only a message body or a later envelope contains the receipt.
 
 The partial index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updated_at` and `version` for failed deliveries so later rows get a turn. Use these queries with the default table to check the backlog and inspect active checkout sagas.
 

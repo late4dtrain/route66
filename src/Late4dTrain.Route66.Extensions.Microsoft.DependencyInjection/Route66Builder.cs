@@ -51,6 +51,9 @@ public class Route66Builder
         set => _routes.Source = value;
     }
 
+    /// <summary>Require an explicitly configured application identity when finalising the shared routes.</summary>
+    public void RequireSource() => _routes.RequiresSource = true;
+
     // Names message types without a [MessageType] attribute as the prefix plus the class name in snake_case, e.g.
     // "com.late4dtrain" names DinnerIsReady "com.late4dtrain.dinner_is_ready". Without it, they're sent under their full
     // .NET name. Shared by every AddRoute66 call.

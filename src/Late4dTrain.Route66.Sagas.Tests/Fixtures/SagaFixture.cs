@@ -556,7 +556,10 @@ public class SagaFixture
         {
             if (_race == Race.Insert && Interlocked.Exchange(ref _raced, 1) == 0)
             {
-                await _store.InsertAsync(sagaName, sagaKey, new SagaRecord(record.State, null, AnotherMessageHandled(null)), cancellationToken);
+                var history = JsonNode.Parse(record.HandledMessageIds!)!;
+                history["InstanceId"] = Guid.NewGuid().ToString("N");
+                history["MessageIds"] = new JsonArray("another-message");
+                await _store.InsertAsync(sagaName, sagaKey, new SagaRecord(record.State, null, history.ToJsonString()), cancellationToken);
             }
 
             return await _store.InsertAsync(sagaName, sagaKey, record, cancellationToken);
@@ -570,19 +573,12 @@ public class SagaFixture
                 var competing = JsonNode.Parse(record.State)!;
                 competing["Status"] = "awaiting payment";
                 competing["Note"] = "changed by another message";
-                await _store.UpdateAsync(sagaName, sagaKey, new SagaRecord(competing.ToJsonString(), null, AnotherMessageHandled(current?.HandledMessageIds)), version, cancellationToken);
+                var history = JsonNode.Parse(current!.HandledMessageIds!)!;
+                history["MessageIds"]!.AsArray().Add("another-message");
+                await _store.UpdateAsync(sagaName, sagaKey, new SagaRecord(competing.ToJsonString(), null, history.ToJsonString()), version, cancellationToken);
             }
 
             return await _store.UpdateAsync(sagaName, sagaKey, record, version, cancellationToken);
-        }
-
-        // The competing write comes from a different message, so it records that message's ID, not the one being handled.
-        private static string AnotherMessageHandled(string? handledMessageIds)
-        {
-            var history = handledMessageIds is null ? new JsonArray() : JsonNode.Parse(handledMessageIds)!;
-            var ids = history as JsonArray ?? history["MessageIds"]!.AsArray();
-            ids.Add("another-message");
-            return history.ToJsonString();
         }
 
         public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)

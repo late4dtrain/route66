@@ -38,7 +38,8 @@ public class SagaGenericReplayTests
 
         public async Task GivenAPendingGenericEventAsync(string change, Guid id)
         {
-            var message = UnsentMessages.Event(new Notice<List<Guid>>([id]), new MessageMetadata(id.ToString(), "order", "start"));
+            var message = UnsentMessages.Event(new Notice<List<Guid>>([id]), new MessageMetadata(id.ToString(), "order", "start"),
+                new MessageMetadata("start", "order", null).Identity.StorageKey);
             var version = $"Version={typeof(Guid).Assembly.GetName().Version}";
             message.Type.ShouldContain(version);
             message.Type = message.Type.Replace(version, "Version=1.0.0.0");
@@ -49,7 +50,8 @@ public class SagaGenericReplayTests
                 "outer" => message.Type + ", Version=1.0.0.0",
                 _ => message.Type
             };
-            var pending = new SagaRecord(null, UnsentMessages.Append(null, [message]), null);
+            var history = new SagaHistory { InstanceId = "one" }.Remember("start", new SagaSettings(100, "urn:shop", ["order"]));
+            var pending = new SagaRecord(null, UnsentMessages.Append(null, [message]), history);
             await _store.InsertAsync("order", "one", pending);
             _pending = (await _store.FindAsync("order", "one"))!;
         }

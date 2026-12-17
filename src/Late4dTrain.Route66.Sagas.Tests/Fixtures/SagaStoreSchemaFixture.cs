@@ -42,7 +42,9 @@ public abstract class SagaStoreSchemaFixture
 
     public void AndASagaIsStored()
     {
-        _store!.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", """[{"Kind":"event"}]""", null)).GetAwaiter().GetResult();
+        const string pending = """[{"InputReceipt":"order","Kind":"event"}]""";
+        const string history = """{"InstanceId":"checkout","Owner":"urn:shop","MessageIds":["order"]}""";
+        _store!.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", pending, history)).GetAwaiter().GetResult();
     }
 
     public void ThenSagasCanBeStoredFoundAndLookedUpForUnsentMessages()
@@ -57,7 +59,9 @@ public abstract class SagaStoreSchemaFixture
 
     public void ThenTheSagaShouldStillBeThere()
     {
-        _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().ShouldNotBeNull();
+        var saved = _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().ShouldNotBeNull();
+        SagaHistory.Read(saved).BelongsTo("urn:shop").ShouldBeTrue();
+        PendingDeliveryFilter.MayMatch(saved.UnsentMessages, "order").ShouldBeTrue();
     }
 }
 

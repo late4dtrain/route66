@@ -78,6 +78,20 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
 
     protected bool Register<TPolicy>(bool useBrokerCache, bool deferCommandActivation, bool probePreviousOwnership)
         where TPolicy : class, IHandlerExecutionPolicy
+        => RegisterStore(() => _builder.AddExecutionPolicy<TPolicy>(_contracts, useBrokerCache,
+            deferCommandActivation, "Use" + _feature, probePreviousOwnership));
+
+    /// <summary>Register the store without an incoming execution policy.</summary>
+    protected bool RegisterStoreOnly()
+    {
+        if (_contracts.Count != 0)
+        {
+            throw new InvalidOperationException($"Cannot select handler contracts when registering only the {_feature} store.");
+        }
+        return RegisterStore(null);
+    }
+
+    private bool RegisterStore(Action? registerPolicy)
     {
         if (_registration is null)
         {
@@ -88,7 +102,7 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
             throw new InvalidOperationException($"Configure Use{_feature} once per service collection.");
         }
 
-        _builder.AddExecutionPolicy<TPolicy>(_contracts, useBrokerCache, deferCommandActivation, "Use" + _feature, probePreviousOwnership);
+        registerPolicy?.Invoke();
         _builder.Services.Add(_registration);
         _builder.RequireSingleton(_registration);
         return _store.Initialize;
