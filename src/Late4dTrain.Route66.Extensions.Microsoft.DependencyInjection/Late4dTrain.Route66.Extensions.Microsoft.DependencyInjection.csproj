@@ -23,10 +23,6 @@
     </ItemGroup>
 
     <ItemGroup>
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Outbox" />
     </ItemGroup>

@@ -101,7 +101,7 @@ public static class Route66ServiceCollectionExtensions
 
         routes = new Route66RouteRegistry();
         services.AddSingleton(routes);
-        services.AddSingleton(_ => routes.BuildEnvelopeFactory());
+        services.AddSingleton(provider => provider.GetRequiredService<Route66RouteRegistry.Snapshot>().BuildEnvelopeFactory());
         // One set of instruments per service provider, from its IMeterFactory when AddMetrics() registered one.
         services.TryAddSingleton(serviceProvider => new Route66Metrics(serviceProvider.GetService<IMeterFactory>()));
         services.AddSingleton(serviceProvider =>
@@ -109,12 +109,12 @@ public static class Route66ServiceCollectionExtensions
             var scopes = serviceProvider.GetRequiredService<IServiceScopeFactory>();
             var logger = serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<HandlerRunner>();
             var metrics = serviceProvider.GetRequiredService<Route66Metrics>();
-            var policyFor = routes.BuildPolicySelector();
+            var policyFor = serviceProvider.GetRequiredService<Route66RouteRegistry.Snapshot>().PolicyFor;
             return policyFor is null
                 ? new HandlerRunner(scopes, logger, metrics)
                 : new HandlerRunner(scopes, logger, metrics, policyFor, serviceProvider.GetService<TimeProvider>());
         });
-        services.AddSingleton(serviceProvider => routes.BuildRouter(serviceProvider));
+        services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<Route66RouteRegistry.Snapshot>().BuildRouter(serviceProvider));
         services.AddSingleton<IRoute66Router>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<IEventRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

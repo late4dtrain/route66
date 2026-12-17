@@ -108,9 +108,9 @@ public class Route66Builder
         _registrationChecks.Add(check);
     }
 
-    internal void RequireCommandHandler(Type commandType) => _requiredCommandHandlers.Add(commandType);
+    public void RequireCommandHandler(Type commandType) => _requiredCommandHandlers.Add(commandType);
 
-    internal void RequireQueryHandler(Type queryType, Type resultType) => _requiredQueryHandlers.Add((queryType, resultType));
+    public void RequireQueryHandler(Type queryType, Type resultType) => _requiredQueryHandlers.Add((queryType, resultType));
 
     // Runs step once this AddRoute66 call's configure callback has finished, before the registration checks: for setup that
     // has to see all of it, such as configured routes, whose message type names depend on the final MessageTypePrefix.
@@ -202,6 +202,7 @@ public class Route66Builder
         }
 
         HandlerReceipts.ConfigureSelection(Services);
+        Services.Replace(ServiceDescriptor.Singleton(new Route66RouteRegistry.Snapshot(_routes)));
     }
 
     private Dictionary<string, List<Type>> NameMessageTypes()
