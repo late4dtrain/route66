@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Data.Common;
 using System.Diagnostics;
 using Late4dTrain.Route66.Diagnostics;
@@ -10,12 +11,9 @@ namespace Late4dTrain.Route66.Inbox;
 // One scoped session per attempt. An exception returns to recoverability only after rollback.
 internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerReceiptProbe
 {
-    private static readonly AsyncLocal<HandlerInbox?> Current = new();
     private readonly InboxMaintenance _inbox;
     private readonly Route66Metrics _metrics;
     private IInboxTransaction? _active;
-    private HandlerInbox? _parent;
-    private string? _receipt;
 
     public HandlerInbox(InboxMaintenance inbox, Route66Metrics metrics)
     {
@@ -31,6 +29,7 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
 
     public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
     {
+        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, metadata.ReceiptId);
         if (_inbox.Store is not ICommittedReceiptLookup lookup)
         {
             return false;
@@ -43,7 +42,7 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
     public async Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        EnsureNotReservedByCaller(metadata.ReceiptId);
+        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, metadata.ReceiptId);
         if (_inbox.Store is ICommittedReceiptLookup)
         {
             if (!await WasCommittedAsync(metadata, token))
@@ -67,19 +66,6 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
         return true;
     }
 
-    private void EnsureNotReservedByCaller(string id)
-    {
-        // A nested Direct send that explicitly reuses its caller's identity would
-        // otherwise wait for the very transaction that is awaiting this send.
-        for (var parent = Current.Value; parent is not null; parent = parent._parent)
-        {
-            if (parent._receipt == id && parent._inbox.Owner == _inbox.Owner)
-            {
-                throw new InvalidOperationException("A nested delivery cannot reuse a message ID reserved by its caller.");
-            }
-        }
-    }
-
     private void RecordDuplicate(Type contract, MessageMetadata metadata)
     {
         InboxLog.Duplicate(_inbox.Logger, contract.FullName, metadata.MessageId);
@@ -95,7 +81,7 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
     {
         token.ThrowIfCancellationRequested();
         var id = metadata.ReceiptId;
-        EnsureNotReservedByCaller(id);
+        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, id);
         await _inbox.EnsureReadyAsync(token);
         var transaction = await _inbox.Store.BeginAsync(_inbox.Owner, id, token);
         if (transaction is null)
@@ -104,12 +90,10 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
             return;
         }
 
-        _parent = Current.Value;
-        _receipt = id;
-        Current.Value = this;
         try
         {
             token.ThrowIfCancellationRequested();
+            using var reservation = new DeliveryReservation(_inbox.Store, _inbox.Owner, id);
             _active = transaction;
             await handle();
             token.ThrowIfCancellationRequested();
@@ -118,9 +102,6 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
         }
         finally
         {
-            Current.Value = _parent;
-            _parent = null;
-            _receipt = null;
             _active = null;
             try
             {

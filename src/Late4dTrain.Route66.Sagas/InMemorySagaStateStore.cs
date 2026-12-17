@@ -18,11 +18,13 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
     // There is nothing to create in memory.
     public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         return Task.CompletedTask;
     }
 
     public Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_sagas)
         {
             return Task.FromResult(_sagas.TryGetValue((sagaName, sagaKey), out var saga)
@@ -33,6 +35,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
 
     public Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_sagas)
         {
             if (_sagas.ContainsKey((sagaName, sagaKey)))
@@ -48,6 +51,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
 
     public Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_sagas)
         {
             EnsureVersion(sagaName, sagaKey, version);
@@ -59,6 +63,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
 
     public Task DeleteAsync(string sagaName, string sagaKey, string version, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_sagas)
         {
             EnsureVersion(sagaName, sagaKey, version);
@@ -70,6 +75,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
 
     public Task<IReadOnlyList<SagaIdentity>> FindWithUnsentMessagesAsync(DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         return FindPendingAsync(null, changedBefore, maxCount);
     }
 

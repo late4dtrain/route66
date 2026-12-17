@@ -143,17 +143,17 @@ public class ReceivedMessageProcessor
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            token.ThrowIfCancellationRequested();
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: {exception.Message}", exception);
         }
 
+        token.ThrowIfCancellationRequested();
         if (!messageType.IsInstanceOfType(message))
         {
             var actualType = message?.GetType().FullName ?? "null";
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.");
         }
 
-        // A serializer can return a valid message even after cancellation.
-        token.ThrowIfCancellationRequested();
         return message;
     }
 

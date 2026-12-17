@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Data.Common;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
@@ -34,6 +35,7 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
     {
         token.ThrowIfCancellationRequested();
         var dispatcher = _getDispatcher();
+        DeliveryReservation.CheckAvailable(dispatcher.Store, dispatcher.Owner, metadata.ReceiptId);
         if (dispatcher.Store is ICommittedReceiptLookup lookup)
         {
             await dispatcher.EnsureReadyAsync(token);
@@ -78,6 +80,7 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
 
         token.ThrowIfCancellationRequested();
         var dispatcher = _getDispatcher();
+        DeliveryReservation.CheckAvailable(dispatcher.Store, dispatcher.Owner, metadata.ReceiptId);
         await dispatcher.EnsureReadyAsync(token);
         var id = metadata.ReceiptId;
         var transaction = await dispatcher.Store.BeginAsync(dispatcher.Owner, id, token);
@@ -88,10 +91,12 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
             return;
         }
 
-        var batch = new OutgoingBatch(dispatcher.Router, dispatcher.TypeNames, _settings.Json);
         string? payload;
         try
         {
+            token.ThrowIfCancellationRequested();
+            using var reservation = new DeliveryReservation(dispatcher.Store, dispatcher.Owner, id);
+            var batch = new OutgoingBatch(dispatcher.Router, dispatcher.TypeNames, _settings.Json);
             try
             {
                 _active = transaction;
@@ -106,6 +111,7 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
 
             token.ThrowIfCancellationRequested();
             payload = batch.Serialize();
+            token.ThrowIfCancellationRequested();
             await transaction.CommitAsync(payload, token);
         }
         finally

@@ -138,6 +138,7 @@ internal static class SagaRunner
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
             var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew);
             await step.HandleAsync(sagaContext, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
             if (sagaContext.HeldMessages.Count != 0 && dispatch is { } current)
@@ -156,6 +157,7 @@ internal static class SagaRunner
             string? savedVersion;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 savedVersion = await SaveAsync(store, definition.Name, sagaKey, stored, record, cancellationToken);
                 attempts.Completed = true;
             }

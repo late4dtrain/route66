@@ -94,6 +94,7 @@ public class HandlerRunner
                 {
                     Attempts = attempts
                 };
+                cancellationToken.ThrowIfCancellationRequested();
                 return handler.HandleAsync(context, cancellationToken);
             }
         });
@@ -142,6 +143,7 @@ public class HandlerRunner
                 foreach (var handler in handlers)
                 {
                     using var independent = handler is IManagesOwnOutbox ? OutboxScope.Enter(null) : null;
+                    cancellationToken.ThrowIfCancellationRequested();
                     await handler.HandleAsync(context, cancellationToken);
                 }
             }
