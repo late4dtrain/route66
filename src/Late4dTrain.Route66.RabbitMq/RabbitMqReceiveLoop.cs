@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +14,7 @@ namespace Late4dTrain.Route66.RabbitMq;
 // rejected when it can never be handled (dead-lettered if the queue has a dead-letter exchange), and returned to the
 // queue for redelivery when a handler throws. Quorum queues dead-letter or drop a message once it reaches the queue's
 // delivery limit. A query is answered to its reply_to, through the default exchange, before it is acknowledged.
-public class RabbitMqReceiveLoop : IAsyncDisposable
+public partial class RabbitMqReceiveLoop : IAsyncDisposable
 {
     private readonly RabbitMqConnection _connection;
     private readonly string _queueName;
@@ -24,10 +23,6 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
     private readonly RabbitMqConnection _answerConnection;
-    private readonly SemaphoreSlim _lifecycle = new(1, 1);
-    private volatile Deliveries? _deliveries;
-    private IChannel? _channel;
-    private string? _consumerTag;
 
     // answerConnection publishes the answers to queries; by default, connection, which receives.
     public RabbitMqReceiveLoop(
@@ -38,6 +33,19 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         ILogger logger,
         Route66Metrics? metrics = null,
         RabbitMqConnection? answerConnection = null)
+        : this(connection, queueName, maxConcurrentMessages, messages, logger, metrics, answerConnection, TimeProvider.System)
+    {
+    }
+
+    public RabbitMqReceiveLoop(
+        RabbitMqConnection connection,
+        string queueName,
+        ushort maxConcurrentMessages,
+        ReceivedMessageProcessor messages,
+        ILogger logger,
+        Route66Metrics? metrics,
+        RabbitMqConnection? answerConnection,
+        TimeProvider clock)
     {
         if (maxConcurrentMessages == 0)
         {
@@ -51,106 +59,8 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         _logger = logger;
         _metrics = metrics ?? Route66Metrics.Shared;
         _answerConnection = answerConnection ?? connection;
-    }
-
-    public async Task StartAsync(CancellationToken cancellationToken = default)
-    {
-        await _lifecycle.WaitAsync(cancellationToken);
-        try
-        {
-            if (_channel is not null)
-            {
-                return;
-            }
-
-            var channel = await _connection.CreateChannelAsync(
-                new CreateChannelOptions(false, false, consumerDispatchConcurrency: _maxConcurrentMessages),
-                cancellationToken);
-            var deliveries = new Deliveries();
-            try
-            {
-                await channel.BasicQosAsync(0, _maxConcurrentMessages, false, cancellationToken);
-                var consumer = new AsyncEventingBasicConsumer(channel);
-                consumer.ReceivedAsync += (_, delivery) => deliveries.Track(HandleAsync(channel, delivery, deliveries.Deadline));
-
-                _consumerTag = await channel.BasicConsumeAsync(_queueName, autoAck: false, consumer, cancellationToken);
-                _channel = channel;
-                _deliveries = deliveries;
-            }
-            catch
-            {
-                using (deliveries)
-                {
-                    await channel.DisposeAsync();
-                }
-                throw;
-            }
-
-            RabbitMqLog.ReceivingStarted(_logger, _queueName);
-        }
-        finally
-        {
-            _lifecycle.Release();
-        }
-    }
-
-    // Stops new deliveries, waits for the messages being handled to finish, then closes the channel.
-    public async Task StopAsync(CancellationToken cancellationToken = default)
-    {
-        // A second stop can supply a deadline while the first stop is already draining this consumer.
-        var current = _deliveries;
-        current?.RegisterDeadline(cancellationToken);
-        await _lifecycle.WaitAsync();
-        try
-        {
-            var channel = _channel;
-            var deliveries = _deliveries;
-            if (channel is null || deliveries is null || (current is not null && current != deliveries))
-            {
-                return;
-            }
-
-            if (current is null)
-            {
-                // StartAsync was still setting up the consumer when this stop began.
-                deliveries.RegisterDeadline(cancellationToken);
-            }
-
-            try
-            {
-                if (_consumerTag is not null && channel.IsOpen)
-                {
-                    await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
-                }
-
-                await deliveries.DrainAsync();
-                if (channel.IsOpen)
-                {
-                    await channel.CloseAsync(cancellationToken);
-                }
-            }
-            finally
-            {
-                _channel = null;
-                _consumerTag = null;
-                _deliveries = null;
-                using (deliveries)
-                {
-                    await channel.DisposeAsync();
-                }
-            }
-
-            RabbitMqLog.ReceivingStopped(_logger, _queueName);
-        }
-        finally
-        {
-            _lifecycle.Release();
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await StopAsync();
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _snapshot = new ReceiverSnapshot(_queueName, ReceiverState.Stopped, _clock.GetUtcNow(), ReceiverCause.None);
     }
 
     internal async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken deadline = default)
@@ -191,22 +101,37 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            telemetry.Failed(exception);
-            RabbitMqLog.MessageHandlingFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
-            // RabbitMQ 4.3+ counts basic.reject toward a quorum queue's delivery limit. basic.nack would retry forever.
-            await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: true);
+            TaskCompletionSource<bool>? settled = null;
+            if (exception is RequiredHandlerUnavailableException)
+            {
+                // Close intake before the broker can redeliver this message. Retire the channel
+                // off the callback only after this settlement attempt has finished.
+                settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _ = HaltAsync(ReceiverCause.InvalidHandler, CancellationToken.None, channel, settled.Task);
+            }
+            try
+            {
+                telemetry.Failed(exception);
+                RabbitMqLog.MessageHandlingFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
+                // RabbitMQ 4.3+ counts basic.reject toward a quorum queue's delivery limit. basic.nack would retry forever.
+                await telemetry.SettleAsync(_queueName, "requeue", () => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: true));
+            }
+            finally
+            {
+                settled?.TrySetResult(true);
+            }
             return;
         }
 
         if (result.IsHandled)
         {
-            await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false);
+            await telemetry.SettleAsync(_queueName, "ack", () => channel.BasicAckAsync(delivery.DeliveryTag, multiple: false));
             return;
         }
 
         telemetry.Rejected(result.RejectionReason!);
+        await telemetry.SettleAsync(_queueName, "reject", () => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false));
         RabbitMqLog.MessageRejected(_logger, delivery.BasicProperties.MessageId, _queueName, result.RejectionReason);
-        await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false);
     }
 
     // A query without a reply_to has nowhere to send its answer. A rejected message may be a query too: if it has a
@@ -246,7 +171,9 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
     // stop must never reach a restarted consumer.
     private sealed class Deliveries : IDisposable
     {
-        private readonly ConcurrentDictionary<Task, byte> _pending = new();
+        private readonly TaskCompletionSource<bool> _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _pending;
+        private bool _draining;
         private readonly CancellationTokenSource _deadline = new();
         private List<CancellationTokenRegistration>? _registrations = new();
 
@@ -265,19 +192,52 @@ public class RabbitMqReceiveLoop : IAsyncDisposable
             }
         }
 
-        public Task Track(Task handling)
+        // Account for a callback before invoking it. A synchronous handler may ask the
+        // receiver to pause before its first await. Late deliveries remain unacknowledged
+        // for the retiring channel to return to the broker.
+        public async Task TrackAsync(Func<Task> handle)
         {
-            _pending.TryAdd(handling, 0);
-            handling.ContinueWith(
-                handled => _pending.TryRemove(handled, out _),
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
+            lock (_drained)
+            {
+                if (_draining)
+                {
+                    return;
+                }
+                _pending++;
+            }
 
-            return handling;
+            try
+            {
+                await handle();
+            }
+            finally
+            {
+                lock (_drained)
+                {
+                    if (--_pending == 0 && _draining)
+                    {
+                        _drained.TrySetResult(true);
+                    }
+                }
+            }
         }
 
-        public Task DrainAsync() => Task.WhenAll(_pending.Keys);
+        public Task DrainAsync()
+        {
+            lock (_drained)
+            {
+                _draining = true;
+                return _pending == 0 ? Task.CompletedTask : _drained.Task;
+            }
+        }
+
+        public void StopAccepting()
+        {
+            lock (_drained)
+            {
+                _draining = true;
+            }
+        }
 
         public void Dispose()
         {

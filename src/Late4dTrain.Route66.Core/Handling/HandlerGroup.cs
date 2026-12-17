@@ -93,6 +93,43 @@ internal static class HandlerGroup
         }
     }
 
+    // A registration may have been lost after an earlier deployment committed this delivery.
+    // Only a positive probe may bypass the route fault. Never reserve fresh work with no handler.
+    public static async Task MissingHandlerAsync<T>(IServiceProvider services, DeliveryInfo delivery,
+        ExecutionPolicy? selection, CancellationToken token, Exception? error = null) where T : IEvent
+    {
+        token.ThrowIfCancellationRequested();
+        if (selection is not null && (selection.HasRecovery || selection.ProbePreviousOwnership))
+        {
+            ProbeResult ownership;
+            try
+            {
+                var policy = selection.Resolve(services);
+                ownership = await policy.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token);
+            }
+            catch (Exception probeError) when (probeError is not OperationCanceledException)
+            {
+                // A failed lookup cannot turn a known route fault into a permanent handler rejection.
+                token.ThrowIfCancellationRequested();
+                throw new RequiredHandlerUnavailableException(typeof(T),
+                    inner: error is null ? probeError : new AggregateException(error, probeError));
+            }
+
+            token.ThrowIfCancellationRequested();
+            if (ownership == ProbeResult.Committed)
+            {
+                if (selection.HasRecovery)
+                {
+                    await RecoverAsync<T>(services, delivery, token);
+                }
+                return;
+            }
+        }
+
+        token.ThrowIfCancellationRequested();
+        throw new RequiredHandlerUnavailableException(typeof(T), inner: error);
+    }
+
     private static async Task RecoverAsync<T>(IServiceProvider services, DeliveryInfo delivery, CancellationToken token)
         where T : IMessage
     {

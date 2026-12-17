@@ -9,6 +9,21 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 public abstract class SagaStateStoreContractTests<TFixture> where TFixture : SagaStateStoreContractFixture
 {
     [SkippableTheory]
+    [InlineAutoData("A", "a")]
+    [InlineAutoData("a", "a ")]
+    [InlineAutoData("é", "e\u0301")]
+    [InlineAutoData("/#?%", "%2F#?%")]
+    public void ExactIdentityDistinguishesSimilarNamesAndKeys(string first, string second, TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        this.Given(_ => fixture.GivenExactNamesAndKeys(first, second))
+            .When(_ => fixture.WhenLookingForOneExactName())
+            .Then(_ => fixture.ThenTheScanAndReceiptLookupFindBothExactKeys())
+            .And(_ => fixture.AndEachVersionCanOnlyUpdateAndDeleteItsOwnRecord())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
     [InlineAutoData(false, "*")]
     [InlineAutoData(true, "*")]
     [InlineAutoData(false, "")]

@@ -1,11 +1,32 @@
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Core.Tests.Fixtures;
+using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using Shouldly;
 using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Core.Tests;
 
 public class Route66ConfigurationTests
 {
+    [Theory]
+    [InlineData("RequireHandler", "Enabled", null)]
+    [InlineData("RequireHandler", null, null)]
+    [InlineData("RequireRoute", null, "")]
+    [InlineData("RequireRoute", "0", "true")]
+    [InlineData("UseExactKeys", null, "yes")]
+    public void MalformedSwitchesFailWithTheSettingPath(string name, string? child, string? value)
+    {
+        var path = "Route66:Test:" + name;
+        var data = new Dictionary<string, string?> { [path] = value };
+        if (child is not null)
+        {
+            data[$"{path}:{child}"] = "true";
+        }
+        var section = new ConfigurationBuilder().AddInMemoryCollection(data).Build().GetSection("Route66:Test");
+        Assert.Throws<InvalidOperationException>(() => section.GetOptionalFlag(name)).Message.ShouldContain(path);
+    }
+
     [Theory]
     [AutoData]
     public void AddRoute66_FromAppSettings_TakesTheSourcePrefixAndHandledMessageWindow(Route66ConfigurationFixture fixture)

@@ -55,7 +55,7 @@ public static class ServiceBusRoute66BuilderExtensions
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType and Topic;
     // - Query: entries of MessageType and Queue;
-    // - Receive: entries of MessageType, and Queue, or Topic and Subscription.
+    // - Receive: entries of MessageType, optional RequireHandler, and Queue, or Topic and Subscription.
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, IConfiguration section, Action<Route66AzureServiceBusOptions>? configureOptions = null)
     {
@@ -130,7 +130,7 @@ public static class ServiceBusRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Receive"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription");
+            route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription", "RequireHandler");
             var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
             if (!ReceivableMessages.IsReceivable(messageType))
             {
@@ -140,9 +140,10 @@ public static class ServiceBusRoute66BuilderExtensions
             var queue = route["Queue"];
             var topic = route["Topic"];
             var subscription = route["Subscription"];
+            var requireHandler = route.GetOptionalFlag("RequireHandler");
             if (!string.IsNullOrWhiteSpace(queue) && topic is null && subscription is null)
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null, requireHandler));
             }
             else if (QueryTypes.TryGetResultType(messageType, out _))
             {
@@ -150,7 +151,7 @@ public static class ServiceBusRoute66BuilderExtensions
             }
             else if (queue is null && !string.IsNullOrWhiteSpace(topic) && !string.IsNullOrWhiteSpace(subscription))
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription, requireHandler));
             }
             else
             {
@@ -330,6 +331,7 @@ public static class ServiceBusRoute66BuilderExtensions
             }
 
             var messageTypes = entity.Select(route => route.MessageType).Distinct().ToList();
+            var required = Route66HandlerRegistration.RequiredEvents(entity.Select(route => (route.MessageType, route.RequireHandler)));
             builder.Services.AddSingleton(serviceProvider => new ServiceBusReceiveLoop(
                 serviceProvider.GetRequiredService<ServiceBusClientCache>()
                     .CreateProcessor(options.ConnectionString, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages),
@@ -340,10 +342,12 @@ public static class ServiceBusRoute66BuilderExtensions
                     serviceProvider.GetService<IHandledMessageStore>(),
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
                     serviceProvider.GetRequiredService<Route66Metrics>(),
-                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>()),
+                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
+                    required),
                 serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance,
                 serviceProvider.GetRequiredService<Route66Metrics>(),
-                answerQueueName => serviceProvider.GetRequiredService<ServiceBusClientCache>().GetAnswerSender(options.ConnectionString, answerQueueName)));
+                answerQueueName => serviceProvider.GetRequiredService<ServiceBusClientCache>().GetAnswerSender(options.ConnectionString, answerQueueName),
+                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System));
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceBusReceiveHostedService>());

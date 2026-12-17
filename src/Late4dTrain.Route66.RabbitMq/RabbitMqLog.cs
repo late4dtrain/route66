@@ -43,11 +43,11 @@ internal static partial class RabbitMqLog
     public static partial void ReceivingStopped(ILogger logger, string queueName);
 
     [LoggerMessage(EventId = 4012, EventName = "MessageHandlingFailed", Level = LogLevel.Error,
-        Message = "Handling message {MessageId} from queue {QueueName} failed; it goes back to the queue.")]
+        Message = "Handling message {MessageId} from queue {QueueName} failed. Requesting requeue.")]
     public static partial void MessageHandlingFailed(ILogger logger, Exception exception, string? messageId, string queueName);
 
     [LoggerMessage(EventId = 4013, EventName = "MessageRejected", Level = LogLevel.Warning,
-        Message = "Rejecting message {MessageId} from queue {QueueName}: {Reason}")]
+        Message = "Rejected message {MessageId} from queue {QueueName} without requeue. Reason {Reason}.")]
     public static partial void MessageRejected(ILogger logger, string? messageId, string queueName, string? reason);
 
     [LoggerMessage(EventId = 4014, EventName = "AnswerNotSent", Level = LogLevel.Warning,
@@ -61,6 +61,14 @@ internal static partial class RabbitMqLog
     [LoggerMessage(EventId = 4016, EventName = "RejectionReplyFailed", Level = LogLevel.Warning,
         Message = "Could not send the failure reply for rejected message {MessageId} from {QueueName}. The rejection still stands.")]
     public static partial void RejectionReplyFailed(ILogger logger, Exception exception, string? messageId, string queueName);
+
+    [LoggerMessage(EventId = 4017, EventName = "ReceiverRecoveryFailed", Level = LogLevel.Warning,
+        Message = "Consumer recovery attempt {Attempt} failed for queue {QueueName}. Retrying.")]
+    public static partial void ReceiverRecoveryFailed(ILogger logger, Exception exception, string queueName, int attempt);
+
+    [LoggerMessage(EventId = 4018, EventName = "ReceiverFaulted", Level = LogLevel.Error,
+        Message = "Consumer supervision failed for queue {QueueName}. Inspect the receiver snapshot.")]
+    public static partial void ReceiverFaulted(ILogger logger, Exception exception, string queueName);
 
     [LoggerMessage(EventId = 4020, EventName = "QueueCreated", Level = LogLevel.Information,
         Message = "Created queue {QueueName}, dead-lettering to {DeadLetterQueueName}.")]

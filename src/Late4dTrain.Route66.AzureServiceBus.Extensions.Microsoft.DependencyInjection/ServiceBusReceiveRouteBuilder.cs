@@ -18,6 +18,19 @@ public class ServiceBusReceiveRouteBuilder
 
     public ServiceBusReceiveRouteBuilder WithHandler<THandler>() where THandler : class
     {
+        Registration().WithHandler<THandler>();
+        return this;
+    }
+
+    /// <summary>Fail startup if this event has no registered subscriber.</summary>
+    public ServiceBusReceiveRouteBuilder RequireHandler()
+    {
+        Registration().RequireHandler();
+        return this;
+    }
+
+    private Route66HandlerRegistration Registration()
+    {
         if (_sourceSelected)
         {
             throw new InvalidOperationException($"Receive<{_messageType.Name}>() has already selected its source.");
@@ -29,15 +42,14 @@ public class ServiceBusReceiveRouteBuilder
             _options.HandlerRegistrations.Add(_registration);
         }
 
-        _registration.WithHandler<THandler>();
-        return this;
+        return _registration;
     }
 
     public void From(string queueName)
     {
         _sourceSelected = true;
         _registration?.Complete();
-        _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, queueName, null));
+        _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, queueName, null, _registration?.RequiresHandler == true));
     }
 
     // Each subscription gets its own copy of every event published to the topic. Queries can't come this way: each
@@ -51,6 +63,6 @@ public class ServiceBusReceiveRouteBuilder
 
         _sourceSelected = true;
         _registration?.Complete();
-        _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, topicName, subscriptionName));
+        _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, topicName, subscriptionName, _registration?.RequiresHandler == true));
     }
 }

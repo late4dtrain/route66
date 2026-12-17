@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "rabbitmq": {
+    "virtualHost": "/",
+    "exchanges": { "dinner-events": "topic" },
+    "queues": ["board", "notifications"],
+    "bindings": [
+      { "exchange": "dinner-events", "queue": "board", "bindingKey": "dinner.ready" },
+      { "exchange": "dinner-events", "queue": "notifications", "bindingKey": "dinner.*" }
+    ]
+  },
+  "serviceBus": {
+    "namespace": "dinners-staging",
+    "queues": ["make-dinner"],
+    "topics": ["dinner-events"],
+    "subscriptions": [
+      { "topic": "dinner-events", "name": "board", "types": ["com.late4dtrain.dinner.ready.v1"] }
+    ]
+  }
+}

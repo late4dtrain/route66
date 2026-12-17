@@ -47,6 +47,14 @@ public class SagaRegistration<TSaga, TState>
         return this;
     }
 
+    /// <summary>Apply one key format to all steps, including those already mapped. Defaults to SagaKeyFormat.Legacy.</summary>
+    public SagaRegistration<TSaga, TState> UseKeyFormat(SagaKeyFormat format)
+    {
+        EnsureConfiguring();
+        _definition.KeyFormat = format ?? throw new ArgumentNullException(nameof(format));
+        return this;
+    }
+
     // TMessage can begin the saga when none is running for its key.
     public SagaRegistration<TSaga, TState> StartsWith<TMessage>(Func<TMessage, object> sagaKey) where TMessage : IMessage
     {

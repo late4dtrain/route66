@@ -53,9 +53,9 @@ public static class RabbitMqRoute66BuilderExtensions
     // The same, from any section: for a second broker, say. The section holds:
     // - ConnectionString (required), MaxConcurrentMessages, QueryTimeout and EnsureCreated;
     // - Send: entries of MessageType and Queue;
-    // - Publish: entries of MessageType, Exchange and RoutingKey (optional);
+    // - Publish: entries of MessageType, Exchange and optional RoutingKey and RequireRoute;
     // - Query: entries of MessageType and Queue;
-    // - Receive: entries of MessageType, Queue and BoundTo, a list of Exchange and BindingKey (optional, "#") for EnsureCreated.
+    // - Receive: entries of MessageType, Queue, RequireHandler and BoundTo, a list of Exchange and BindingKey (optional, "#") for EnsureCreated.
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, IConfiguration section, Action<Route66RabbitMqOptions>? configureOptions = null)
     {
@@ -106,9 +106,10 @@ public static class RabbitMqRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Publish"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Exchange", "RoutingKey");
+            route.EnsureOnlyKnownSettings("MessageType", "Exchange", "RoutingKey", "RequireRoute");
             var eventType = GetMessageType(builder, route, typeof(IEvent), "an event");
-            options.EventRoutes.Add(new RabbitMqEventRoute(eventType, route.GetRequiredSetting("Exchange"), route["RoutingKey"] ?? string.Empty));
+            options.EventRoutes.Add(new RabbitMqEventRoute(eventType, route.GetRequiredSetting("Exchange"),
+                route["RoutingKey"] ?? string.Empty, route.GetOptionalFlag("RequireRoute")));
         }
 
         foreach (var route in section.GetEntries("Query"))
@@ -125,14 +126,14 @@ public static class RabbitMqRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Receive"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Queue", "BoundTo");
+            route.EnsureOnlyKnownSettings("MessageType", "Queue", "BoundTo", "RequireHandler");
             var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
             if (!ReceivableMessages.IsReceivable(messageType))
             {
                 throw new InvalidOperationException($"{route.PathOf("MessageType")} names {messageType.FullName}, which isn't a command, an event or a query, so it can't be received.");
             }
 
-            var receiveRoute = new RabbitMqReceiveRoute(messageType, route.GetRequiredSetting("Queue"));
+            var receiveRoute = new RabbitMqReceiveRoute(messageType, route.GetRequiredSetting("Queue"), route.GetOptionalFlag("RequireHandler"));
             foreach (var binding in route.GetEntries("BoundTo"))
             {
                 binding.EnsureOnlyKnownSettings("Exchange", "BindingKey");
@@ -186,7 +187,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqEventTransport>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>()));
+                    serviceProvider.GetRequiredService<Route66Metrics>(),
+                    eventRoute.RequireRoute));
         }
 
         if (options.QueryRoutes.Count > 0 && options.QueryTimeout <= TimeSpan.Zero)
@@ -273,6 +275,7 @@ public static class RabbitMqRoute66BuilderExtensions
             }
 
             var messageTypes = queue.Select(route => route.MessageType).Distinct().ToList();
+            var required = Route66HandlerRegistration.RequiredEvents(queue.Select(route => (route.MessageType, route.RequireHandler)));
             builder.Services.AddSingleton(serviceProvider => new RabbitMqReceiveLoop(
                 serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),
                 queue.Key,
@@ -284,10 +287,12 @@ public static class RabbitMqRoute66BuilderExtensions
                     serviceProvider.GetService<IHandledMessageStore>(),
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
                     serviceProvider.GetRequiredService<Route66Metrics>(),
-                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>()),
+                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
+                    required),
                 serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance,
                 serviceProvider.GetRequiredService<Route66Metrics>(),
-                serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString)));
+                serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
+                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System));
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RabbitMqReceiveHostedService>());

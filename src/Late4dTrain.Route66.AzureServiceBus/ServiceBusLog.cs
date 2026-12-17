@@ -43,11 +43,11 @@ internal static partial class ServiceBusLog
     public static partial void ReceivingStopped(ILogger logger, string entityPath);
 
     [LoggerMessage(EventId = 3012, EventName = "MessageHandlingFailed", Level = LogLevel.Error,
-        Message = "Handling message {MessageId} from {EntityPath} failed; it will be delivered again.")]
+        Message = "Handling message {MessageId} from {EntityPath} failed. Requesting abandonment.")]
     public static partial void MessageHandlingFailed(ILogger logger, Exception exception, string messageId, string entityPath);
 
     [LoggerMessage(EventId = 3013, EventName = "MessageDeadLettered", Level = LogLevel.Warning,
-        Message = "Dead-lettering message {MessageId} from {EntityPath}: {Reason}")]
+        Message = "Dead-lettered message {MessageId} from {EntityPath}. Reason {Reason}.")]
     public static partial void MessageDeadLettered(ILogger logger, string messageId, string entityPath, string? reason);
 
     [LoggerMessage(EventId = 3014, EventName = "ReceivingFailed", Level = LogLevel.Error,

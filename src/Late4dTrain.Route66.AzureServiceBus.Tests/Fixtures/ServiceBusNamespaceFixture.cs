@@ -6,7 +6,9 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 
@@ -23,6 +25,55 @@ public class ServiceBusNamespaceFixture
     private readonly string _topicName = $"route66-tests-{Guid.NewGuid():N}";
     private readonly Handled _handled = new();
     private ServiceProvider? _serviceProvider;
+    private Exception? _settlementFailure;
+    private string? _settlementOutcome;
+
+    public void GivenAQueueWithAManualReceiver()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(_handled);
+        services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
+        services.AddRoute66(routes => routes.UseAzureServiceBus(_connectionString, bus =>
+        {
+            bus.Send<MakeDinner>().To(_queueName);
+            bus.Receive<MakeDinner>().From(_queueName);
+        }));
+        _serviceProvider = services.BuildServiceProvider();
+    }
+
+    public async Task WhenProcessingTheFirstDeliveryAfterItsLockExpires()
+    {
+        var admin = new ServiceBusAdministrationClient(_connectionString);
+        await admin.CreateQueueAsync(new CreateQueueOptions(_queueName) { LockDuration = TimeSpan.FromSeconds(5) });
+        try
+        {
+            await using var provider = _serviceProvider!;
+            await using var client = new ServiceBusClient(_connectionString);
+            await using var receiver = client.CreateReceiver(_queueName);
+            using var metrics = new MetricCollector<long>(provider.GetRequiredService<Route66Metrics>().Meter, "route66.settlements");
+            await provider.GetRequiredService<ICommandRouter>().SendAsync(new MakeDinner(Guid.NewGuid()));
+            var message = (await receiver.ReceiveMessageAsync(WaitLimit)).ShouldNotBeNull();
+            // Receiving the same message again proves the original lock expired, independent of clock skew.
+            var next = (await receiver.ReceiveMessageAsync(WaitLimit)).ShouldNotBeNull();
+            next.MessageId.ShouldBe(message.MessageId);
+            next.LockToken.ShouldNotBe(message.LockToken);
+            var loop = provider.GetRequiredService<ServiceBusReceiveLoop>();
+            _settlementFailure = await Record.ExceptionAsync(() => loop.HandleAsync(
+                new ProcessMessageEventArgs(message, receiver, CancellationToken.None)));
+            _settlementOutcome = (string?)metrics.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags["route66.settlement.outcome"];
+        }
+        finally
+        {
+            await admin.DeleteQueueAsync(_queueName);
+        }
+    }
+
+    public void ThenCompletionShouldHaveFailedWithLockLoss()
+    {
+        _settlementFailure.ShouldBeOfType<ServiceBusException>().Reason.ShouldBe(ServiceBusFailureReason.MessageLockLost);
+        _settlementOutcome.ShouldBe("failed");
+        _handled.Commands.ShouldHaveSingleItem();
+    }
 
     public void GivenAnApplicationThatCreatesItsQueueTopicAndSubscriptionAndReceivesOnlyDinnerIsReadyFromTheTopic()
     {

@@ -296,7 +296,7 @@ def latest_release(component: str) -> tuple[str, str]:
 
 # The paths of the component's projects that differ from the release, ignoring their READMEs.
 def changed_since(tag: str, projects: list[Project]) -> list[str]:
-    pathspecs = ["src/Directory.Build.props", "src/Directory.Build.targets"]
+    pathspecs = ["LICENSE", "src/Directory.Build.props", "src/Directory.Build.targets"]
     for project in projects:
         directory = project.path.parent.relative_to(REPOSITORY).as_posix()
         pathspecs += [directory, f":(exclude){directory}/README.md"]

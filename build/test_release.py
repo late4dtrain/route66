@@ -86,6 +86,7 @@ class ReleaseTests(unittest.TestCase):
             release.changed_since(f"{project.component}/v1.0.0", [project])
             args = self.git.call_args.args
             self.assertIn(":(glob)src/Shared/Relational/*.cs", args)
+            self.assertIn("LICENSE", args)
             self.assertIn("src/Directory.Build.props", args)
             self.assertIn("src/Directory.Build.targets", args)
             self.assertIn(f":(exclude)src/{project.name}/README.md", args)

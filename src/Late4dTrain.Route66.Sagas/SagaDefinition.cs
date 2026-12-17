@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 
 namespace Late4dTrain.Route66.Sagas;
 
@@ -18,6 +17,8 @@ internal class SagaDefinition<TSaga, TState>
 
     // The saga's name in the store. Defaults to the saga class's full name.
     public string Name { get; set; }
+
+    public SagaKeyFormat KeyFormat { get; set; } = SagaKeyFormat.Legacy;
 
     public bool HasStartingMessage { get; private set; }
 
@@ -41,17 +42,9 @@ internal class SagaDefinition<TSaga, TState>
         return _mappings[messageType];
     }
 
-    // Keys are stored as text: a Guid in its usual form, numbers and dates in the invariant culture.
-    private static string FormatKey(object key)
-    {
-        return key switch
-        {
-            null => throw new InvalidOperationException($"A message for {typeof(TSaga).FullName} gave no saga key."),
-            string text => text,
-            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-            _ => key.ToString() ?? string.Empty
-        };
-    }
+    // Read the final convention even when UseKeyFormat follows the mappings.
+    private string FormatKey(object key) => KeyFormat.Format(key ??
+        throw new InvalidOperationException($"A message for {typeof(TSaga).FullName} gave no saga key."));
 }
 
 internal class SagaMessageMapping

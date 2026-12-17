@@ -194,13 +194,45 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 | `EndsWith<TMessage>(message => key)` | Runs for a running saga, then completes it after the handler returns successfully |
 | `CancelsWith<TMessage>(message => key)` | Runs for a running saga, then cancels it after the handler returns successfully |
 | `Named(string)` | The saga's name in the store. Set it so that renaming the class doesn't orphan stored sagas. Defaults to the class's full name. |
+| `UseKeyFormat(SagaKeyFormat)` | Choose one key format for every lifecycle mapping, including mappings declared earlier. The default is `Legacy`. |
 
-- **Keys:** a key can be any value. A `Guid`, number or date is stored in the invariant culture, and anything else by its `ToString()`. Each message type maps to a saga once. A mapping that returns `null` throws when the message arrives, so map to something every message of that type has.
+- **Keys** must be present on every message. A mapping that returns `null` throws when the message arrives. Each message type maps to a saga once. See [Choosing a key format](#choosing-a-key-format) before using a timestamp as a key.
 - **Requirements:** a saga needs at least one `StartsWith`, and its class must implement exactly the lifecycle interface matching every mapping. It can have more than one `StartsWith`, for a process that any of several messages may begin, whichever arrives first.
 - **Conditional outcomes:** start and continue handlers can call `Finish()` or `Cancel()` after checking the message and state. An end or cancel role applies its outcome automatically after the handler succeeds.
 - **Unique definitions.** Register each `Add<TSaga, TState>()` pair once. Each saga must have a distinct final storage name across all `UseSagas` calls in the service collection. A second registration of the same pair fails even if you give it a different name.
 - **Messages and handlers:** a saga can handle commands and events, but not queries. It handles them as their ordinary handler, so a command a saga maps can't also have an `ICommandHandler`. An event can still have other handlers, including other sagas.
 - **Routes:** the saga runs for its messages however they arrive, through Direct or received from a broker. They still need routes.
+
+### Choosing a key format
+
+Prefer a stable business ID or GUID common to every step. The default `SagaKeyFormat.Legacy` preserves strings and formats `IFormattable` values with the invariant culture. Other values use `ToString()`. The default date format discards fractional seconds, so two timestamps in one second can identify the same workflow. An explicit invariant round-trip string selected by every mapping is also suitable when the application owns the key convention.
+
+For a time-based workflow, choose one of the precise formats in `Late4dTrain.Route66.Sagas`. For example, both messages below carry a UTC `DateTime` named `WindowStart`.
+
+```csharp
+sagas.Add<WindowSaga, WindowState>()
+    .Named("meter-readings")
+    .UseKeyFormat(SagaKeyFormat.UtcDateTime)
+    .StartsWith<WindowOpened>(m => m.WindowStart)
+    .EndsWith<WindowClosed>(m => m.WindowStart);
+```
+
+| Format | Input | Example stored value |
+|---|---|---|
+| `UtcDateTime` | A UTC `DateTime`. Local and unspecified values are rejected. | `utc1:2026-12-17T08:15:45.1000001Z` |
+| `DateTimeOffsetInstant` | A `DateTimeOffset` normalised to UTC. Different offsets for the same instant share a key. | `instant1:2026-12-17T08:15:45.1000001Z` |
+
+The selected format applies to **all** starts, continuations, completions and cancellations. A wrong key type raises `InvalidOperationException` before loading state. Use `SagaKeyFormat.UtcDateTime.Format(timestamp)` to compute the same key for an administrative lookup. Test that each producer and serializer preserves all seven fractional digits.
+
+### Migrating existing keys
+
+Changing formats changes persisted identity. Keep the current format until completion or migrate active and terminal records together. Avoid switching while old writers or resenders are running.
+
+1. Inventory all records, including terminal records awaiting delivery. Back up the source and rehearse restoring it. Record the saga name, stored key, current version, target key and expected counts. Compare names and keys exactly, including case and trailing spaces.
+2. Recover the original timestamp from business data. The legacy text alone cannot restore lost digits. Stop if a row has no authoritative mapping, represents several workflows, or collides with another target key. Never fabricate extra records from an ambiguous history.
+3. Pause receivers, resenders and direct writers across every replica. Recheck versions and counts. Copy to a separate, empty destination using the provider's offline tooling. Preserve state, pending messages, IDs, delivery history, ownership, instance identity and versions wherever supported. See the [SQL Server migration](../Late4dTrain.Route66.Sagas.SqlServer/README.md#offline-migration) for an executable copy script.
+4. Compare records and counts before switching. Check a duplicate of a pending terminal delivery against an isolated rehearsal copy. It should resend the original outgoing ID and skip the completed step. Keep the same `Source` and saga name on every replica. Start one replica before increasing traffic.
+5. Before any new writes, rollback can select the preserved source and old configuration. After traffic resumes, pause and reconcile new writes and sends before reversing the migration. Restoring an older snapshot can lose work or repeat business effects.
 
 ## How a step runs
 

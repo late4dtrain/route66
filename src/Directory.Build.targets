@@ -16,6 +16,10 @@
         <Error Text="$(MSBuildProjectName) belongs to the $(Route66Component) component, but Route66Versions ($(Route66Versions)) gives no version for it." />
     </Target>
 
+    <ItemGroup Condition="'$(Route66Component)' != ''">
+        <None Include="$(MSBuildThisFileDirectory)../LICENSE" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+
     <!-- Each package's README: its project's own, else its transport's (for a .Extensions.Microsoft.DependencyInjection package), else the repository's. -->
     <PropertyGroup Condition="'$(Route66Component)' != ''">
         <Route66BaseProject>$(MSBuildProjectName.Replace('.Extensions.Microsoft.DependencyInjection', ''))</Route66BaseProject>
