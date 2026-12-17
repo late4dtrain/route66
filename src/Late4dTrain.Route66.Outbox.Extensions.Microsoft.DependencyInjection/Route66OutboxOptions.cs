@@ -20,6 +20,7 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
     public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
     public int BatchSize { get; set; } = 100;
+    public CleanupOptions? Cleanup { get; set; }
 
     /// <summary>Also allow explicit producer transactions outside handlers.</summary>
     public bool EnableProducers { get; set; }

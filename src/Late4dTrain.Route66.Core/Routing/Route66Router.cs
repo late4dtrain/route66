@@ -13,7 +13,7 @@ public interface IOutgoingRouteCatalog
     IEnumerable<Type> EventTypes { get; }
 }
 
-public class Route66Router : IRoute66Router, IOutgoingRouteCatalog
+public partial class Route66Router : IRoute66Router, IOutgoingRouteCatalog
 {
     private readonly IReadOnlyDictionary<Type, ICommandTransport> _commandRoutes;
     private readonly IReadOnlyDictionary<Type, IEventTransport> _eventRoutes;

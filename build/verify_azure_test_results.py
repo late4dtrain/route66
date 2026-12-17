@@ -23,6 +23,7 @@ if not options.azurite:
     required["ServiceBusNamespaceTests"] = []
     scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusNamespaceTests"] = (
         "ExpiredLock_FailsCompletionAfterTheCallbackReturns",
+        "BatchedCommandsReachTheirQueueWithTheirOriginalIds",
     )
 if options.integration:
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqEndpointBrokerTests"] = (
@@ -80,6 +81,7 @@ if options.integration:
         "AnUnboundExchangeReturnsARequiredEvent",
         "ARequiredEventReachesEveryMatchingQueue",
         "ACommittedReturnedEventIsRetriedAfterItsBindingIsRestored",
+        "PooledBatchesStopAtMandatoryReturnsAndRecoverAfterBinding",
     )
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqReceiveBrokerTests"] = (
         "BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",

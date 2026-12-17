@@ -60,7 +60,10 @@ Pass a configured `RabbitMQ.Client.ConnectionFactory` to `UseRabbitMq` to custom
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().WithHandler<THandler>().From(queue)` | | Registers the specified handler as transient; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
-| `MaxConcurrentMessages` | `1` | Consumer workers and prefetch per queue, per instance. Use a value from 1 to 65,535. Registration rejects zero. |
+| `MaxConcurrentMessages` | `1` | Consumer workers per queue and instance, from 1 to 65,535. |
+| `PrefetchCount` | `MaxConcurrentMessages` | Maximum unacknowledged deliveries per consumer, from 1 to 65,535. |
+| `Capacity` | Disabled | Per-destination publisher admission and circuit breaker. See [Capacity and pooling](#capacity-and-pooling). |
+| `PublisherPool` | Size 0 | Optional exclusive publisher channels shared across the registration. |
 | `UseRabbitMq(…).EnsureCreated()` | Off | Declares the queues, exchanges and bindings this call's routes use at startup, if they don't exist; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings) |
 
 Use an [AMQP URI](https://www.rabbitmq.com/docs/uri-spec) with `amqp` or `amqps` (TLS). URL-encode special characters in the user name, password and virtual host. `%2F` identifies the default virtual host `/`.
@@ -186,7 +189,11 @@ Group all types received from a queue in one `UseRabbitMq` call. Route66 creates
 
 Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it when DI already supplies a handler, including a saga adapter. Events can chain several handlers. Unnamed events use the application-wide handler list across transports. A named receiver uses only its own handlers.
 
-A hosted service consumes each queue on a dedicated channel on the `Route66 (receiving)` connection. `MaxConcurrentMessages` sets dispatch concurrency and prefetch per queue per instance. Values above one allow out-of-order completion. Host startup fails if the broker cannot be reached. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
+A hosted service consumes each queue on a dedicated channel on the `Route66 (receiving)` connection. `MaxConcurrentMessages` sets dispatch concurrency per queue per instance. Values above one allow out-of-order completion. Host startup fails if the broker cannot be reached. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
+
+Set `PrefetchCount` independently to buffer deliveries while handlers run. Zero would allow unlimited unacknowledged deliveries and is rejected. Start near the worker count. Budget memory for each queue's prefetched bodies and allow enough time for the slowest buffered delivery to complete before the broker acknowledgement timeout. Each delivery retains its own handler scope and settlement.
+
+When a `BrokerOverloadedException` reaches the consumer, Route66 pauses intake before requeuing the delivery, drains current callbacks and retires the channel. After five seconds or the remaining circuit cooldown, whichever is longer, it attempts to resume. An explicit pause or stop cancels that attempt and waits for any current drain. Configure dead-letter handling for repeated failures, since rejections can count towards a quorum queue's delivery limit.
 
 A command or query needs exactly one handler by the end of `AddRoute66`. Events go to each handler in the selected group in registration order. A failure stops the remaining handlers for that attempt.
 
@@ -296,7 +303,7 @@ options.UseRabbitMq(connectionString, rabbitMq =>
     rabbitMq.Receive<GetDrinks>().WithHandler<GetDrinksHandler>().From("bar-queries"));
 ```
 
-- **Direct reply-to:** the asking application has one query channel per connection string, on its publishing connection. It consumes the pseudo-queue `amq.rabbitmq.reply-to` on it, without acknowledgements, and publishes every query on it with `reply_to` set to that name. The broker routes each answer straight back to the channel. There's no answer queue to declare, and nothing is left behind when the application stops.
+- **Direct reply-to** — Each publishing connection has a dedicated query channel. It consumes the pseudo-queue `amq.rabbitmq.reply-to` without acknowledgements and publishes each query on the same channel with `reply_to` set to that name. The broker routes each answer straight back to the channel. There's no answer queue to declare, and nothing is left behind when the application stops.
 - **Query channel** — Route66 opens it on first use and creates a replacement if the channel is closed at the next query. Publishes on the channel are serialised and use publisher confirms. Waiting calls can time out if their reply channel is lost.
 - **Timeouts** — Route66 sets the request's `expiration` to `QueryTimeout` rounded up to whole milliseconds. The caller waits up to `QueryTimeout` after the send. Cancelling the wait does not stop a handler that is already running.
 - **Answers** — Replies go through the default exchange as transient messages with mandatory delivery disabled. If an answer arrives after the caller stops waiting, Route66 ignores it.
@@ -383,6 +390,9 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 |---|---|
 | `ConnectionString` | The `connectionString` argument; required |
 | `MaxConcurrentMessages` | `MaxConcurrentMessages` |
+| `PrefetchCount` | `PrefetchCount` |
+| `Capacity` | A section containing the named properties of `BrokerCapacityOptions`. |
+| `PublisherPool` | A section with `Size`, `IdleTimeout`, `RentalTimeout` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
@@ -457,13 +467,45 @@ Destinations follow the OpenTelemetry conventions for RabbitMQ:
 
 The metrics use `messaging.system` set to `rabbitmq`. `route66.query.duration` measures each query's round trip. `route66.settlements` reports each local `ack`, `requeue` or `reject` outcome separately from processing. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
+## Capacity and pooling
+
+Set these options inside `UseRabbitMq`. The numbers below illustrate one registration and should be tuned against your broker, workload and replica count.
+
+```csharp
+broker.MaxConcurrentMessages = 4;
+broker.PrefetchCount = 8;
+broker.PublisherPool.Size = 4;
+broker.Capacity = new Late4dTrain.Route66.Capacity.BrokerCapacityOptions
+{
+    MaxInFlight = 4,
+    QueueLimit = 8,
+    AdmissionTimeout = TimeSpan.FromSeconds(2),
+    RatePerSecond = 100,
+    Burst = 20
+};
+```
+
+Commands and queries to the same queue share admission. Events use the exchange and routing key. Each destination has its own budget in each registration and process. Allocate the total process budget across destinations and multiply by replicas when sizing the broker. Admission precedes serialization. A batch uses one slot and one rate token per item. Query admission ends at publisher confirmation, before waiting for the answer. Set both rate and burst to zero to disable rate limiting.
+
+An exhausted queue, expired wait or open circuit throws `BrokerOverloadedException`. These admission rejections contribute to `route66.admission.rejected` and do not start a broker send span or increment `messaging.client.sent.messages`. Transient connection failures, timeouts, resource errors and negative acknowledgements count towards the circuit. Mandatory returns, caller cancellations and local validation errors are excluded. After `BreakDuration` plus jitter, one probe can attempt a publish. Route66 never automatically retries an ambiguous publish.
+
+The pool bounds ordinary publishing channels across destinations on one connection. Set `Size` from 1 to 65,535 and leave room below the broker's channel limit for queries, replies and administration. Size 0 keeps per-send channels. `RentalTimeout` (10 seconds) covers both waiting and channel setup. Expiry raises `BrokerOverloadedException` with reason `channel-timeout`. Use `Capacity` alongside the pool to bound queued work before serialization. `IdleTimeout` (one minute) is checked at checkout. `ShutdownTimeout` (30 seconds) bounds the drain before forced retirement. All durations accept 1 through 2,147,483,647 milliseconds.
+
+Each checkout grants exclusive use through confirmation. An interrupted or failed publish retires its channel. Shutdown and reconnection invalidate older rentals even if the SDK recovers the same objects. Consumers and direct reply-to use their own channels. Query answers bypass the pool so a saturated pool cannot block settlement. Track rentals with `route66.rabbitmq.channel.rental.duration` and the `route66.rabbitmq.channels.*` instruments for created, rented, discarded and in-use channels.
+
+### Explicit batches
+
+Resolve `Late4dTrain.Route66.Batching.IBatchRouter` for immediate, top-level `SendBatchAsync` or `PublishBatchAsync` calls on a single route. Route66 validates every item and counts encoded properties, body, routing and AMQP frame overhead against `BatchLimits`. Oversized headers must also fit the broker's negotiated frame size. A batch uses one exclusive channel, including when pooling is disabled. The broker confirms each publish separately in input order. Commands and events with `RequireRoute()` remain mandatory.
+
+Check each result before retrying. A nack or mandatory return marks the item `Failed`. Lost confirmation leaves it `Unknown`. A connection interruption between items stops the batch even if the SDK recovers its channel. Remaining items stay `Unattempted`. Cancellation after dispatch starts exposes the same indexed outcomes on `BatchCanceledException.Outcomes`. Keep original message IDs and use idempotent consumers for uncertain sends. Batches are non-atomic. Use existing transactional and outbox APIs inside handlers.
+
 ## Connections and lifetime
 
-- **Connections** — DI caches up to two connections per URI, `Route66` for publishing and `Route66 (receiving)` for consuming. Both open on demand.
+- **Connections** — By default DI caches up to two connections per URI, `Route66` for publishing and `Route66 (receiving)` for consuming. Supplying a factory, enabling pooling or setting capacity creates separate cache identities per registration. Both connections open on demand.
 - **When they open:** the publishing connection opens on the first send, so an application that only sends starts without a reachable broker. One that receives, or uses `EnsureCreated()`, opens its connection as the host starts, and the start fails if the broker can't be reached.
 - **Answers** to received queries go out on the *publishing* connection, so an application that only answers queries still holds both.
 - **Recovery** — URI registrations retain RabbitMQ.Client defaults. Factory registrations retain the application's explicit recovery settings. With automatic recovery disabled, the next channel request replaces a closed connection. An interrupted publish still fails and is never automatically repeated.
-- **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open. Queries are the exception: they share the connection's query channel, where their answers come back.
+- **Channels** — Each ordinary send opens a confirmed channel by default. [Capacity and pooling](#capacity-and-pooling) explains how to opt into reuse. Queries share the connection's dedicated query channel.
 - **Disposal** — The container owns connections, query channels and receive loops. Use `await using` for a manually built provider with receive routes because `RabbitMqReceiveLoop` implements `IAsyncDisposable`.
 - **Startup failures** — If setting prefetch or starting a consumer fails or is cancelled, Route66 disposes that channel. A later start or query opens a new channel.
 - **Shutdown** — The consumer stops accepting deliveries and drains tracked work before closing the channel. Cancelling the stop token interrupts pending retry delays and signals running handlers. Handlers that ignore cancellation can still delay shutdown. Channel disposal also runs if stopping fails.

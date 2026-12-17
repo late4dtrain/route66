@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Querying;
+using Late4dTrain.Route66.RabbitMq;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using RabbitMQ.Client;
@@ -14,7 +16,8 @@ public class Route66RabbitMqOptions
     public string ConnectionString { get; set; } = string.Empty;
     public QueryReplyPolicy? Replies { get; set; }
     internal ConnectionFactory? Factory { get; set; }
-    internal object ClientKey => Factory is null ? ConnectionString : this;
+    // Explicit capacity settings and pooled channels belong to this registration's snapshot.
+    internal object ClientKey => Factory is null && PublisherPool.Size == 0 && Capacity is null ? ConnectionString : this;
     internal (string Host, int Port, string VirtualHost)? FactoryEndpoint { get; private set; }
 
     internal static (string Host, int Port, string VirtualHost) EndpointOf(ConnectionFactory factory)
@@ -27,8 +30,11 @@ public class Route66RabbitMqOptions
     internal List<Route66HandlerRegistration> HandlerRegistrations { get; } = new();
     internal int UnboundRecoveryRoutes { get; set; }
 
-    // How many received messages each queue handles at once; also the number unacknowledged messages it prefetches.
+    // Prefetch follows concurrency unless the queue's unacknowledged delivery budget is explicit.
     public ushort MaxConcurrentMessages { get; set; } = 1;
+    public ushort? PrefetchCount { get; set; }
+    public RabbitMqPublisherPoolOptions PublisherPool { get; set; } = new();
+    public BrokerCapacityOptions? Capacity { get; set; }
 
     // How long QueryAsync waits for the answer to a query sent over this broker before it throws QueryTimeoutException.
     // The query expires from its queue at the same time.
@@ -40,6 +46,8 @@ public class Route66RabbitMqOptions
     {
         if (Factory is not null && !string.IsNullOrEmpty(ConnectionString))
             throw new InvalidOperationException("Choose either a RabbitMQ factory or a connection string.");
+        if (PrefetchCount == 0)
+            throw new InvalidOperationException("PrefetchCount must be at least 1. Zero would permit unlimited deliveries.");
         if (UnboundRecoveryRoutes > 0)
         {
             throw new InvalidOperationException("A DurableRetry route needs a source. Call From(...).");
@@ -53,6 +61,9 @@ public class Route66RabbitMqOptions
             Replies = Replies,
             Serializer = Serializer,
             MaxConcurrentMessages = MaxConcurrentMessages,
+            PrefetchCount = PrefetchCount,
+            PublisherPool = PublisherPool?.Snapshot() ?? throw new InvalidOperationException("PublisherPool must be specified."),
+            Capacity = Capacity?.Snapshot(),
             QueryTimeout = QueryTimeout
         };
         snapshot.CommandRoutes.AddRange(CommandRoutes);

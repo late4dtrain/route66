@@ -17,6 +17,7 @@ public partial class RabbitMqReceiveLoop
     private readonly TimeProvider _clock;
     private volatile ReceiverSnapshot _snapshot;
     private CancellationTokenSource? _recovery;
+    private CancellationTokenSource? _pressureResume;
     private Subscription? _current;
     private int _stops;
     private bool _disposed;
@@ -43,7 +44,9 @@ public partial class RabbitMqReceiveLoop
         _snapshot = new ReceiverSnapshot(_queueName, state, _clock.GetUtcNow(), cause);
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public Task StartAsync(CancellationToken cancellationToken = default) => StartAsync(cancellationToken, null);
+
+    private async Task StartAsync(CancellationToken cancellationToken, CancellationTokenSource? resume)
     {
         if (Snapshot.State == ReceiverState.Stopping)
         {
@@ -54,6 +57,12 @@ public partial class RabbitMqReceiveLoop
         {
             lock (_state)
             {
+                if (resume is not null && _pressureResume != resume) return;
+                if (resume is null)
+                {
+                    _pressureResume?.Cancel();
+                    _pressureResume = null;
+                }
                 if (_disposed)
                 {
                     throw new ObjectDisposedException(nameof(RabbitMqReceiveLoop));
@@ -110,7 +119,7 @@ public partial class RabbitMqReceiveLoop
         }
         try
         {
-            await channel.BasicQosAsync(0, _maxConcurrentMessages, false, token);
+            await channel.BasicQosAsync(0, _prefetchCount, false, token);
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += (_, delivery) => sub.Deliveries.TrackAsync(() => HandleAsync(channel, delivery, sub.Deliveries.Deadline));
             consumer.UnregisteredAsync += (_, args) => LostAsync(sub, ReceiverCause.ConsumerCancelled, args.ConsumerTags);
@@ -246,31 +255,56 @@ public partial class RabbitMqReceiveLoop
     public Task StopAsync(CancellationToken cancellationToken = default) =>
         HaltAsync(ReceiverCause.None, cancellationToken);
 
-    private async Task HaltAsync(ReceiverCause cause, CancellationToken token, IChannel? origin = null, Task? settlement = null)
+    private async Task HaltAsync(ReceiverCause cause, CancellationToken token, IChannel? origin = null, Task? settlement = null,
+        TimeSpan? retryAfter = null)
     {
         Subscription? current;
+        CancellationTokenSource? resume = null;
         Task enter;
+        bool joinDrain;
         lock (_state)
         {
-            if (origin is not null && origin != _current?.Channel ||
-                cause != ReceiverCause.None && Snapshot.State is ReceiverState.Paused or ReceiverState.Stopped or ReceiverState.Stopping)
+            // An explicit pause also takes ownership of an already paused receiver.
+            if (origin is null || cause == ReceiverCause.InvalidHandler && origin == _current?.Channel && _pressureResume is not null)
             {
-                return;
+                _pressureResume?.Cancel();
+                _pressureResume = null;
+                if (cause == ReceiverCause.InvalidHandler && Snapshot.State == ReceiverState.Paused)
+                    Transition(ReceiverState.Paused, cause);
             }
+            if (origin is not null && origin != _current?.Channel) return;
+            joinDrain = cause != ReceiverCause.None &&
+                Snapshot.State is ReceiverState.Paused or ReceiverState.Stopped or ReceiverState.Stopping;
+            // A second callback must never wait on its own retirement. An operator
+            // pause, however, must wait for a pending automatic drain to finish.
+            if (joinDrain && (origin is not null || _stops == 0))
+                return;
             current = _current;
-            current?.Deliveries.StopAccepting();
-            _stops++;
             enter = _lifecycle.WaitAsync();
-            Transition(cause == ReceiverCause.None ? ReceiverState.Stopping : ReceiverState.Paused, cause);
-            _recovery?.Cancel();
+            if (!joinDrain)
+            {
+                if (cause == ReceiverCause.Pressure && origin is not null)
+                    _pressureResume = resume = new CancellationTokenSource();
+                current?.Deliveries.StopAccepting();
+                _stops++;
+                Transition(cause == ReceiverCause.None ? ReceiverState.Stopping : ReceiverState.Paused, cause);
+                _recovery?.Cancel();
+            }
         }
         // A second stop can supply a deadline while the first is already draining.
         current?.Deliveries.RegisterDeadline(token);
         if (settlement is not null)
         {
-            await settlement;
+            // A custom SynchronizationContext could otherwise run this detached
+            // continuation on the callback's original context despite suppressed flow.
+            await settlement.ConfigureAwait(false);
         }
         await enter;
+        if (joinDrain)
+        {
+            _lifecycle.Release();
+            return;
+        }
         try
         {
             if (_current is { } sub)
@@ -304,6 +338,30 @@ public partial class RabbitMqReceiveLoop
                 }
             }
             _lifecycle.Release();
+        }
+
+        if (resume is not null)
+        {
+            // Give downstream capacity time to recover without sleeping under a delivery lock.
+            try
+            {
+                var minimum = TimeSpan.FromSeconds(5);
+                await _clock.Delay(retryAfter > minimum ? retryAfter.Value : minimum, resume.Token);
+                await StartAsync(resume.Token, resume);
+            }
+            catch (OperationCanceledException) when (resume.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                RabbitMqLog.ReceiverFaulted(_logger, exception, _queueName);
+            }
+            finally
+            {
+                lock (_state)
+                {
+                    if (_pressureResume == resume) _pressureResume = null;
+                }
+                resume.Dispose();
+            }
         }
     }
 

@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
 using Late4dTrain.Route66.AzureServiceBus;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Querying;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.DependencyInjection;
@@ -15,10 +17,31 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
 {
     private readonly IServiceProvider _provider;
     private readonly Dictionary<object, ServiceBusClient> _clients = new();
+    private readonly Dictionary<(Route66AzureServiceBusOptions Registration, string Entity), DestinationGate> _gates = new();
+    private volatile bool _disposed;
     private readonly Dictionary<(object Client, string QueueName), ServiceBusSender> _answerSenders = new();
     private readonly Dictionary<(object Client, string QueueName), ServiceBusAnswerReceiver> _answerReceivers = new();
 
     public ServiceBusClientCache(IServiceProvider provider) => _provider = provider;
+
+    // A plain connection string can share a client across registrations with different budgets.
+    // Within one registration all commands, queries and batches to an entity share admission.
+    public DestinationGate? GetGate(Route66AzureServiceBusOptions registration, string entity)
+    {
+        if (registration.Capacity is null) return null;
+        var key = (registration, entity.ToUpperInvariant());
+        lock (_gates)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ServiceBusClientCache));
+            if (!_gates.TryGetValue(key, out var gate))
+            {
+                gate = new DestinationGate(ServiceBusTelemetry.MessagingSystem, entity, registration.Capacity,
+                    _provider.GetRequiredService<Route66Metrics>(), _provider.GetService<TimeProvider>() ?? TimeProvider.System);
+                _gates.Add(key, gate);
+            }
+            return gate;
+        }
+    }
 
     public ServiceBusSender CreateSender(Route66AzureServiceBusOptions registration, string queueOrTopicName, string identifier)
     {
@@ -34,6 +57,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
         var processorOptions = new ServiceBusProcessorOptions
         {
             AutoCompleteMessages = false,
+            PrefetchCount = registration.PrefetchCount,
             MaxConcurrentCalls = maxConcurrentMessages
         };
 
@@ -52,6 +76,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
         {
             ReceiveMode = ServiceBusReceiveMode.PeekLock,
             AutoCompleteMessages = false,
+            PrefetchCount = registration.PrefetchCount,
             MaxConcurrentSessions = maxConcurrentMessages,
             MaxConcurrentCallsPerSession = 1,
             MaxAutoLockRenewalDuration = TimeSpan.FromMinutes(5)
@@ -67,6 +92,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
     {
         lock (_answerSenders)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(ServiceBusClientCache));
             if (!_answerSenders.TryGetValue((registration.ClientKey, queueName), out var sender))
             {
                 sender = CreateSender(registration, queueName, "answers");
@@ -82,6 +108,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
     {
         lock (_answerReceivers)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(ServiceBusClientCache));
             if (!_answerReceivers.TryGetValue((registration.ClientKey, queueName), out var answerReceiver))
             {
                 var sessionId = Guid.NewGuid().ToString("N");
@@ -106,6 +133,16 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
 
     public async ValueTask DisposeAsync()
     {
+        DestinationGate[] gates;
+        lock (_gates)
+        {
+            _disposed = true;
+            gates = new DestinationGate[_gates.Count];
+            _gates.Values.CopyTo(gates, 0);
+            _gates.Clear();
+        }
+        foreach (var gate in gates) gate.Dispose();
+
         ServiceBusAnswerReceiver[] answerReceivers;
         lock (_answerReceivers)
         {
@@ -142,6 +179,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
     {
         lock (_clients)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(ServiceBusClientCache));
             if (!_clients.TryGetValue(registration.ClientKey, out var client))
             {
                 var options = new ServiceBusClientOptions();

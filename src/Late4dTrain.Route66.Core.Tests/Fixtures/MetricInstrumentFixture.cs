@@ -4,6 +4,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Operations;
 using Late4dTrain.Route66.Outbox;
+using Late4dTrain.Route66.RabbitMq;
 using Late4dTrain.Route66.Recovery;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,7 +34,10 @@ public class MetricInstrumentFixture
         provider.GetRequiredService<OutboxDispatcher>();
         provider.GetRequiredService<RecoveryDispatcher>();
 
-        // The sagas' instruments are created on the same meter, by an internal type of the sagas package.
+        // Feature-owned instruments are created on the same meter by internal types in their packages.
+        typeof(RabbitMqConnection).Assembly.GetType("Late4dTrain.Route66.RabbitMq.RabbitMqPublisherMetrics", throwOnError: true)!
+            .GetMethod("For")!
+            .Invoke(null, new object[] { metrics });
         typeof(ISagaStateStore).Assembly.GetType("Late4dTrain.Route66.Sagas.SagaMetrics", throwOnError: true)!
             .GetMethod("For")!
             .Invoke(null, new object[] { metrics });
@@ -66,7 +70,7 @@ public class MetricInstrumentFixture
     // such row is an instrument.
     public void ThenTheReadmeShouldListExactlyTheseInstruments()
     {
-        var documented = Regex.Matches(_readme, @"^\| `([a-z0-9_.]+)` \| (Counter|Histogram|ObservableCounter|ObservableGauge) \| `([^`]+)` \|", RegexOptions.Multiline)
+        var documented = Regex.Matches(_readme, @"^\| `([a-z0-9_.]+)` \| (Counter|UpDownCounter|Histogram|ObservableCounter|ObservableGauge) \| `([^`]+)` \|", RegexOptions.Multiline)
             .Select(row => (Name: row.Groups[1].Value, Type: row.Groups[2].Value, Unit: (string?)row.Groups[3].Value))
             .ToList();
 

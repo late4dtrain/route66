@@ -148,6 +148,22 @@ class PackageBoundaries(unittest.TestCase):
                     with self.subTest(file=path.name):
                         self.assertNotRegex(path.read_text(encoding="utf-8-sig"), feature)
 
+    def test_capacity_preserves_optional_transport_and_driver_boundaries(self):
+        consumers = {name: (set(packages), drivers) for name, packages, drivers in smoke_packages.consumers(self.projects)}
+        for name, broker in (("RabbitMq", smoke_packages.RECOVERY_BROKER), ("ServiceBus", smoke_packages.SESSION_BROKER)):
+            self.assertEqual(({broker}, set()), consumers["Capacity." + name])
+        solution = ElementTree.parse(release.SOURCE / "Route66.slnx")
+        paths = {(release.SOURCE / item.attrib["Path"]).resolve() for item in solution.findall(".//Project")}
+        for name in ("Route66.Perf", "Route66.Perf.Tests"):
+            path = release.SOURCE.parent / "perf" / name / (name + ".csproj")
+            self.assertIn(path.resolve(), paths)
+            self.assertEqual("false", ElementTree.parse(path).findtext(".//IsPackable"))
+            self.assertNotIn(name, self.projects)
+        core = self.projects[release.PREFIX + "Core"].path.parent
+        for folder in ("Capacity", "Batching", "Abstractions"):
+            for path in (core / folder).rglob("*.cs"):
+                self.assertNotRegex(path.read_text(encoding="utf-8-sig"), r"RabbitMQ\.Client|Azure\.Messaging\.ServiceBus")
+
     def test_all_libraries_are_in_the_solution(self):
         paths = ElementTree.parse(release.SOURCE / "Route66.slnx").findall(".//Project")
         included = {(release.SOURCE / item.attrib["Path"]).resolve() for item in paths}

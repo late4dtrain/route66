@@ -15,6 +15,7 @@ public sealed class MessageSendTelemetry
     private readonly string _destinationName;
     private readonly Activity? _activity;
     private string? _errorType;
+    private int _messageCount = 1;
 
     private MessageSendTelemetry(Route66Metrics metrics, string messagingSystem, string operationName, string destinationName)
     {
@@ -70,6 +71,14 @@ public sealed class MessageSendTelemetry
         });
     }
 
+    /// <summary>Count all messages included in one attempted broker operation.</summary>
+    public void SetMessageCount(int count)
+    {
+        if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count));
+        _messageCount = count;
+        SetTag("messaging.batch.message_count", count);
+    }
+
     // Describes the message on the span once its envelope exists.
     public void SetMessage(MessageEnvelope envelope)
     {
@@ -119,7 +128,7 @@ public sealed class MessageSendTelemetry
             tags.Add(MessagingTags.ErrorType, _errorType);
         }
 
-        _metrics.SentMessages.Add(1, tags);
-        _metrics.OperationDuration.Record(Durations.SecondsSince(startedAt), tags);
+        _metrics.SentMessages.TryAdd(_messageCount, tags);
+        _metrics.OperationDuration.TryRecord(Durations.SecondsSince(startedAt), tags);
     }
 }

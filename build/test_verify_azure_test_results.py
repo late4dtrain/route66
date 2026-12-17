@@ -7,9 +7,11 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("verify_azure_test_results.py")
 LOCK_LOSS = "ServiceBusNamespaceTests/ExpiredLock_FailsCompletionAfterTheCallbackReturns"
-CLASSES = (LOCK_LOSS, "AzureTableSagaStateStoreTests", "AzureTableSagaStoreSchemaTests")
+BUS_BATCH = "ServiceBusNamespaceTests/BatchedCommandsReachTheirQueueWithTheirOriginalIds"
+CLASSES = (LOCK_LOSS, BUS_BATCH, "AzureTableSagaStateStoreTests", "AzureTableSagaStoreSchemaTests")
 RABBITMQ_SCENARIOS = (
     "RabbitMqBrokerTests/AnUnboundExchangeReturnsARequiredEvent",
+    "RabbitMqBrokerTests/PooledBatchesStopAtMandatoryReturnsAndRecoverAfterBinding",
     "RabbitMqBrokerTests/ARequiredEventReachesEveryMatchingQueue",
     "RabbitMqBrokerTests/ACommittedReturnedEventIsRetriedAfterItsBindingIsRestored",
     "RabbitMqReceiveBrokerTests/BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",
@@ -79,7 +81,7 @@ SERVICES = (
       for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
     *(f"{engine}SagaStateStoreTests/FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites"
       for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
-    *CLASSES[1:], *BROKER_SUITES, *MIXED, *RABBITMQ_SCENARIOS, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
+    *CLASSES[2:], *BROKER_SUITES, *MIXED, *RABBITMQ_SCENARIOS, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
     "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
     "MongoDbOutboxConcurrencyTests", *MONGO_PRODUCERS, *MONGO_OWNERSHIP,
     "PostgreSqlReceiptTests", "PostgreSqlNestedDeliveryTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests",
@@ -129,13 +131,13 @@ class VerifyAzureResultsTests(unittest.TestCase):
             return subprocess.run([sys.executable, str(SCRIPT), directory, *args], capture_output=True, text=True)
 
     def test_all_classes_pass(self):
-        self.assertEqual(0, self.check_results(["Passed"] * 3).returncode)
+        self.assertEqual(0, self.check_results(["Passed"] * len(CLASSES)).returncode)
 
     def test_missing_class_fails(self):
         self.assertNotEqual(0, self.check_results(["Passed"] * 2).returncode)
 
     def test_skipped_class_fails(self):
-        self.assertNotEqual(0, self.check_results(["Passed", "NotExecuted", "Passed"]).returncode)
+        self.assertNotEqual(0, self.check_results(["Passed", "NotExecuted", "Passed", "Passed"]).returncode)
 
     def test_integration_checks_azurite_and_only_enabled_sql_engines(self):
         args = ("--integration", "--azurite")
@@ -152,14 +154,14 @@ class VerifyAzureResultsTests(unittest.TestCase):
         failed = self.check_results(outcomes, SERVICES, "--integration")
         self.assertNotEqual(0, failed.returncode)
         self.assertIn("ServiceBusNamespaceTests", failed.stderr)
-        classes = (*SERVICES, CLASSES[0], *SERVICE_BUS_IMPORTS)
+        classes = (*SERVICES, LOCK_LOSS, BUS_BATCH, *SERVICE_BUS_IMPORTS)
         passed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--sql-server")
         self.assertEqual(0, passed.returncode, passed.stderr)
 
     def test_recovery_requires_each_live_provider_and_dead_letter_source(self):
         for dropped in (*SERVICE_BUS_IMPORTS, *RABBITMQ_IMPORTS, *RECOVERY_STORES):
             with self.subTest(dropped=dropped):
-                classes = [name for name in (*SERVICES, LOCK_LOSS, *SERVICE_BUS_IMPORTS) if name != dropped]
+                classes = [name for name in (*SERVICES, LOCK_LOSS, BUS_BATCH, *SERVICE_BUS_IMPORTS) if name != dropped]
                 failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--sql-server")
                 self.assertNotEqual(0, failed.returncode)
                 self.assertIn(dropped.partition("(")[0], failed.stderr)
@@ -183,9 +185,9 @@ class VerifyAzureResultsTests(unittest.TestCase):
         self.assertIn(RELATIONAL_PRODUCERS[-1] + "/POSTGRESQL", failed.stderr)
 
     def test_other_passing_broker_methods_cannot_mask_missing_delivery_safeguards(self):
-        for scenario in (LOCK_LOSS, *RABBITMQ_SCENARIOS):
+        for scenario in (LOCK_LOSS, BUS_BATCH, *RABBITMQ_SCENARIOS):
             with self.subTest(scenario=scenario):
-                classes = [name for name in (*SERVICES, LOCK_LOSS) if name != scenario]
+                classes = [name for name in (*SERVICES, LOCK_LOSS, BUS_BATCH, *SERVICE_BUS_IMPORTS) if name != scenario]
                 classes.append(scenario.partition("/")[0] + "/OtherTest")
                 failed = self.check_results(["Passed"] * len(classes), classes, "--integration")
                 self.assertNotEqual(0, failed.returncode)

@@ -122,6 +122,8 @@ The worker excludes documents carrying a quarantine revision from claims even if
 
 ## Provisioning and recovery
 
+Use [bounded worker cleanup](../../README.md#receipt-cleanup) to catch up expired Outbox receipts. Watch the oldest expired age alongside collection scans, replication lag and write latency. Reduce `Cleanup.PageSize` if a single delete delays claims or checkpoints. Retain the existing schema and verify the query plan against your owner and retention distribution before adding an index.
+
 The [backlog probe](../Late4dTrain.Route66.Outbox/README.md#monitoring-and-test-stores) uses a read-only aggregate and the MongoDB server clock. It shares the worker's scalar checks for dispatchable records. Provision the partial `route66_quarantine` index over `_id.owner` and `_id.id` for rows carrying `quarantineRevision` alongside the pending and completed indexes. The probe never creates indexes.
 
 Observations, worker scans and cleanup require scalar owner and receipt ID fields. Records with array-valued keys remain for manual inspection. A quarantine marker takes precedence over stale availability, lease or completion fields. It cannot count as active or expired work.

@@ -4,7 +4,9 @@
 
 The [RabbitMQ transport](../Late4dTrain.Route66.RabbitMq/README.md) tests cover [message properties and scheduling](RabbitMqTransportTests.cs), [queue declarations and bindings](RabbitMqEntityCreationTests.cs), [query registration](RabbitMqQueryRegistrationTests.cs) and [routing alongside Direct](MixedTransportRoutingTests.cs) without a running broker.
 
-[Channel lifecycle tests](RabbitMqChannelLifecycleTests.cs) use a fake client to check concurrency limits, settlement failures and protected redelivery after a lost acknowledgement. A controllable clock drives resubscription, SDK recovery, exhaustion, stale callbacks and pause and stop races.
+[Channel lifecycle tests](RabbitMqChannelLifecycleTests.cs) use a fake client to check concurrency limits, independent prefetch, settlement failures and protected redelivery after a lost acknowledgement. A controllable clock drives resubscription, SDK recovery, overload pauses and explicit stop races.
+
+[Publisher tests](RabbitMqChannelLifecycleTests.Publishing.cs) hold creation and confirmation open to check exclusive leases, bounded shutdown, invalidation on recovery and handling of late results. They also cover admission before serialization, batch byte limits, individual outcomes, send metrics and resource cleanup with a faulty metrics listener. The [live batch test](RabbitMqBrokerTests.cs) checks a mandatory return followed by successful delivery after the binding is restored.
 
 [Receive tests](RabbitMqReceiveTests.cs) exercise local retries within one broker delivery. The recorded channel must see exactly one acknowledgement after recovery or one rejection after exhaustion. The tests check the requeue flag for both exhaustion actions, permanent rejection and the default behaviour without a policy.
 

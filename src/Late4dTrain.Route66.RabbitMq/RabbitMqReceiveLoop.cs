@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,7 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
     private readonly RabbitMqConnection _connection;
     private readonly string _queueName;
     private readonly ushort _maxConcurrentMessages;
+    private readonly ushort _prefetchCount;
     private readonly ReceivedMessageProcessor _messages;
     private readonly BrokerEndpoint? _endpoint;
     private readonly IBrokerRecovery? _handoff;
@@ -40,9 +42,10 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
         ILogger logger,
         Route66Metrics? metrics,
         RabbitMqConnection? answerConnection,
-        TimeProvider clock)
+        TimeProvider clock,
+        ushort? prefetchCount = null)
         : this(connection, queueName, maxConcurrentMessages, endpoint?.Processor ?? throw new ArgumentNullException(nameof(endpoint)),
-            logger, metrics, answerConnection, clock)
+            logger, metrics, answerConnection, clock, prefetchCount)
     {
         _endpoint = endpoint;
         _handoff = recovery ?? throw new ArgumentNullException(nameof(recovery));
@@ -70,6 +73,20 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
         Route66Metrics? metrics,
         RabbitMqConnection? answerConnection,
         TimeProvider clock)
+        : this(connection, queueName, maxConcurrentMessages, messages, logger, metrics, answerConnection, clock, null)
+    {
+    }
+
+    public RabbitMqReceiveLoop(
+        RabbitMqConnection connection,
+        string queueName,
+        ushort maxConcurrentMessages,
+        ReceivedMessageProcessor messages,
+        ILogger logger,
+        Route66Metrics? metrics,
+        RabbitMqConnection? answerConnection,
+        TimeProvider clock,
+        ushort? prefetchCount)
     {
         if (maxConcurrentMessages == 0)
         {
@@ -79,6 +96,9 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
         _connection = connection;
         _queueName = queueName;
         _maxConcurrentMessages = maxConcurrentMessages;
+        _prefetchCount = prefetchCount == 0
+            ? throw new ArgumentOutOfRangeException(nameof(prefetchCount), "Zero permits unlimited unacknowledged deliveries.")
+            : prefetchCount ?? maxConcurrentMessages;
         _messages = messages;
         _logger = logger;
         _metrics = metrics ?? Route66Metrics.Shared;
@@ -146,12 +166,16 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
         catch (Exception exception)
         {
             TaskCompletionSource<bool>? settled = null;
-            if (exception is RequiredHandlerUnavailableException)
+            if (exception is RequiredHandlerUnavailableException or BrokerOverloadedException)
             {
                 // Close intake before the broker can redeliver this message. Retire the channel
                 // off the callback only after this settlement attempt has finished.
                 settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _ = HaltAsync(ReceiverCause.InvalidHandler, CancellationToken.None, channel, settled.Task);
+                var cause = exception is BrokerOverloadedException ? ReceiverCause.Pressure : ReceiverCause.InvalidHandler;
+                // The detached drain and replacement consumer must not retain the failed
+                // delivery's activity, handler scope or other ambient application state.
+                using var flow = ExecutionContext.IsFlowSuppressed() ? (AsyncFlowControl?)null : ExecutionContext.SuppressFlow();
+                _ = HaltAsync(cause, CancellationToken.None, channel, settled.Task, (exception as BrokerOverloadedException)?.RetryAfter);
             }
             try
             {
@@ -206,7 +230,8 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
             telemetry.SetMessage(answer);
 
             // Not mandatory: when the sender has stopped waiting, its reply_to is gone, and the answer is dropped.
-            await _answerConnection.PublishAsync(string.Empty, replyTo!, false, RabbitMqMessageFactory.CreateAnswerProperties(answer), answer.Data, cancellationToken);
+            await _answerConnection.PublishUnpooledAsync(string.Empty, replyTo!, false,
+                RabbitMqMessageFactory.CreateAnswerProperties(answer), answer.Data, cancellationToken);
             RabbitMqLog.AnswerSent(_logger, answer.CausationId!, _queueName, replyTo!);
         });
     }

@@ -1,5 +1,6 @@
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,80 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 
 public class RabbitMqOptionsSnapshotTests
 {
+    [Theory]
+    [InlineData("PublisherPool:Size", "-1")]
+    [InlineData("PublisherPool:Size", "65536")]
+    [InlineData("PublisherPool:IdleTimeout", "00:00:00")]
+    [InlineData("PublisherPool:RentalTimeout", "-00:00:01")]
+    [InlineData("PublisherPool:ShutdownTimeout", "00:00:00")]
+    [InlineData("PublisherPool:Misspelled", "2")]
+    [InlineData("PublisherPool", "enabled")]
+    [InlineData("Capacity:Misspelled", "2")]
+    [InlineData("PrefetchCount", "0")]
+    [InlineData("PrefetchCount", "")]
+    [InlineData("PrefetchCount:Invalid", "5")]
+    [InlineData("MaxConcurrentMessages:Invalid", "5")]
+    public void InvalidCapacitySettingsFailDuringRegistration(string setting, string value)
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionString"] = ConnectionString,
+            [setting] = value
+        }).Build();
+        Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddRoute66(routes => routes.UseRabbitMq(section)));
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task RegistrationIsolatesPublisherSettingsAndSharesTheGateForOneDestination(bool configured, string queue)
+    {
+        var settings = new Route66RabbitMqOptions { ConnectionString = ConnectionString };
+        if (configured)
+        {
+            var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionString"] = ConnectionString,
+                ["PrefetchCount"] = "11",
+                ["PublisherPool:Size"] = "2",
+                ["PublisherPool:IdleTimeout"] = "00:00:07",
+                ["PublisherPool:RentalTimeout"] = "00:00:08",
+                ["PublisherPool:ShutdownTimeout"] = "00:00:09",
+                ["Capacity:MaxInFlight"] = "3"
+            }).Build();
+            new ServiceCollection().AddRoute66(routes => routes.UseRabbitMq(section, options => settings = options));
+        }
+        else
+        {
+            settings.PrefetchCount = 11;
+            settings.PublisherPool.Size = 2;
+            settings.PublisherPool.IdleTimeout = TimeSpan.FromSeconds(7);
+            settings.PublisherPool.RentalTimeout = TimeSpan.FromSeconds(8);
+            settings.PublisherPool.ShutdownTimeout = TimeSpan.FromSeconds(9);
+            settings.Capacity = new BrokerCapacityOptions { MaxInFlight = 3 };
+        }
+        var snapshot = settings.Snapshot();
+        settings.PrefetchCount = 1;
+        settings.PublisherPool.Size = 1;
+        settings.Capacity!.MaxInFlight = 1;
+        snapshot.PrefetchCount.ShouldBe((ushort)11);
+        snapshot.PublisherPool.Size.ShouldBe(2);
+        snapshot.PublisherPool.IdleTimeout.ShouldBe(TimeSpan.FromSeconds(7));
+        snapshot.PublisherPool.RentalTimeout.ShouldBe(TimeSpan.FromSeconds(8));
+        snapshot.PublisherPool.ShutdownTimeout.ShouldBe(TimeSpan.FromSeconds(9));
+        snapshot.Capacity!.MaxInFlight.ShouldBe(3);
+        await using var cache = new RabbitMqConnectionCache();
+        cache.GetConnection(snapshot).ShouldNotBeSameAs(cache.GetConnection(settings.Snapshot()));
+        var gate = cache.GetGate(snapshot, string.Empty, queue).ShouldNotBeNull();
+        cache.GetGate(snapshot, string.Empty, queue).ShouldBeSameAs(gate);
+        cache.GetGate(snapshot, queue, string.Empty).ShouldNotBeSameAs(gate);
+        cache.GetGate(snapshot, string.Empty, queue + "-other").ShouldNotBeSameAs(gate);
+        await cache.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => gate.EnterAsync(default));
+        Assert.Throws<ObjectDisposedException>(() => cache.GetGate(snapshot, string.Empty, queue));
+        Assert.Throws<ObjectDisposedException>(() => cache.GetConnection(snapshot));
+    }
+
     [Theory]
     [InlineAutoData(false, "timeout")]
     [InlineAutoData(true, "timeout")]

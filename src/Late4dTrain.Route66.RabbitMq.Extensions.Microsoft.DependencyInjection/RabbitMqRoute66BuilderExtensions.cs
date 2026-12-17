@@ -58,7 +58,7 @@ public static class RabbitMqRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second broker, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages, QueryTimeout and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, PublisherPool, Capacity, QueryTimeout and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType, Exchange and optional RoutingKey and RequireRoute;
     // - Query: entries of MessageType and Queue;
@@ -66,15 +66,31 @@ public static class RabbitMqRoute66BuilderExtensions
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, IConfiguration section, Action<Route66RabbitMqOptions>? configureOptions = null)
     {
-        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
+        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "PublisherPool", "Capacity",
+            "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66RabbitMqOptions
         {
-            ConnectionString = section.GetRequiredSetting("ConnectionString")
+            ConnectionString = section.GetRequiredSetting("ConnectionString"),
+            Capacity = section.GetBrokerCapacity()
         };
 
-        if (section.GetValue<ushort?>("MaxConcurrentMessages") is { } maxConcurrentMessages)
+        if (section.GetChildren().FirstOrDefault(child => child.Key.Equals("PublisherPool", StringComparison.OrdinalIgnoreCase)) is { } pool)
         {
-            options.MaxConcurrentMessages = maxConcurrentMessages;
+            if (pool.Value is not null || !pool.GetChildren().Any())
+                throw new InvalidOperationException($"{pool.Path} must contain named settings.");
+            pool.EnsureOnlyKnownSettings("Size", "IdleTimeout", "RentalTimeout", "ShutdownTimeout");
+            foreach (var child in pool.GetChildren()) pool.GetOptionalSetting(child.Key);
+            pool.Bind(options.PublisherPool);
+        }
+
+        if (section.GetOptionalSetting("PrefetchCount") is not null)
+        {
+            options.PrefetchCount = section.GetValue<ushort>("PrefetchCount");
+        }
+
+        if (section.GetOptionalSetting("MaxConcurrentMessages") is not null)
+        {
+            options.MaxConcurrentMessages = section.GetValue<ushort>("MaxConcurrentMessages");
         }
 
         if (section.GetValue<TimeSpan?>("QueryTimeout") is { } queryTimeout)
@@ -182,7 +198,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqCommandTransport>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>()));
+                    serviceProvider.GetRequiredService<Route66Metrics>())
+                { Gate = serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetGate(options, string.Empty, commandRoute.QueueName) });
         }
 
         foreach (var eventRoute in options.EventRoutes)
@@ -196,7 +213,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqEventTransport>(),
                     serviceProvider.GetRequiredService<Route66Metrics>(),
-                    eventRoute.RequireRoute));
+                    eventRoute.RequireRoute)
+                { Gate = serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetGate(options, eventRoute.ExchangeName, eventRoute.RoutingKey) });
         }
 
         if (options.QueryRoutes.Count > 0 && options.QueryTimeout <= TimeSpan.Zero)
@@ -217,7 +235,8 @@ public static class RabbitMqRoute66BuilderExtensions
                     serializer,
                     options.QueryTimeout,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqQueryTransport>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>()));
+                    serviceProvider.GetRequiredService<Route66Metrics>())
+                { Gate = serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetGate(options, string.Empty, queryRoute.QueueName) });
         }
 
         AddReceiveLoops(builder, options);
@@ -388,9 +407,10 @@ public static class RabbitMqRoute66BuilderExtensions
                 var connection = clients.GetReceivingConnection(options);
                 var answers = clients.GetConnection(options);
                 return durable is null
-                    ? new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Processor(sp), logger, metrics, answers, clock)
+                    ? new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Processor(sp), logger, metrics, answers, clock,
+                        options.PrefetchCount)
                     : new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Endpoint(sp),
-                        sp.GetRequiredService<IBrokerRecovery>(), logger, metrics, answers, clock);
+                        sp.GetRequiredService<IBrokerRecovery>(), logger, metrics, answers, clock, options.PrefetchCount);
             });
         }
 

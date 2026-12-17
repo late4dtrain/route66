@@ -6,7 +6,9 @@ The [Service Bus transport](../Late4dTrain.Route66.AzureServiceBus/README.md) te
 
 The receive tests use a recording receiver to check that local retries keep the incoming message ID and settle one delivery exactly once. A successful retry completes it. Exhaustion dead-letters it with the handler failure by default, or abandons it under `TransportDefault`. Explicit permanent rejection bypasses retries.
 
-[Lifecycle tests](ServiceBusReceiverLifecycleTests.cs) simulate lock loss, cancelled settlement, overlap between pause and stop, a broken required handler factory and transient processor errors. They check separate processing and settlement results.
+[Lifecycle tests](ServiceBusReceiverLifecycleTests.cs) simulate lock loss, cancelled settlement, pressure cooldown and restart, overlap between pause and stop, a broken required handler factory and transient processor errors. They check separate processing and settlement results.
+
+[Capacity tests](ServiceBusCapacityTests.cs) check frozen prefetch and admission settings, circuit classification and permit release. [Batch tests](ServiceBusBatchTests.cs) use SDK batch doubles to check grouping, preflight, telemetry, cancellation and partial progress.
 
 [Durable settlement tests](ServiceBusRecoveryTests.cs) check delayed handoff, a repeated broker delivery, explicit rejection, oversized messages, configuration and uncertain settlements. [Dead-letter import tests](ServiceBusRecoveryNamespaceTests.cs) run against both a queue and a topic subscription. They interrupt a confirmed store response, import again and verify one quarantine, one resume and one delivery under the original message ID. These tests use an isolated in-memory recovery store.
 
@@ -22,7 +24,7 @@ dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'Category!=In
 
 ## Test a namespace
 
-[ServiceBusNamespaceTests](ServiceBusNamespaceTests.cs) verifies subscription filtering and successful and failed queries across applications. It uses a session-enabled answer queue. The lock-loss test creates a queue with a five-second lock and waits for redelivery before trying to complete the original delivery.
+[ServiceBusNamespaceTests](ServiceBusNamespaceTests.cs) verifies batch delivery under the original command IDs, subscription filtering and successful and failed queries across applications. It uses a session-enabled answer queue. The lock-loss test creates a queue with a five-second lock and waits for redelivery before trying to complete the original delivery.
 
 Set `ROUTE66_SERVICEBUS_CONNECTION_STRING` privately for a dedicated Standard namespace with Manage rights. The fixtures create and delete queues and topics named `route66-tests-<guid>` or `route66-orders-<guid>`. Check for leftovers if a run is interrupted.
 

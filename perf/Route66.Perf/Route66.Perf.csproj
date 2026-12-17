@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <Route66Source Condition="'$(Route66Source)' == ''">$(MSBuildThisFileDirectory)../../src</Route66Source>
+    <DefineConstants Condition="'$(Route66Baseline)' == 'true'">$(DefineConstants);BASELINE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Route66.Perf.Tests" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.12" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Inbox.SqlServer/Late4dTrain.Route66.Inbox.SqlServer.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Inbox.PostgreSql/Late4dTrain.Route66.Inbox.PostgreSql.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Inbox.MongoDb/Late4dTrain.Route66.Inbox.MongoDb.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Outbox.SqlServer/Late4dTrain.Route66.Outbox.SqlServer.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Outbox.PostgreSql/Late4dTrain.Route66.Outbox.PostgreSql.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Outbox.MongoDb/Late4dTrain.Route66.Outbox.MongoDb.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Sagas.SqlServer/Late4dTrain.Route66.Sagas.SqlServer.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Sagas.PostgreSql/Late4dTrain.Route66.Sagas.PostgreSql.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Sagas.MongoDb/Late4dTrain.Route66.Sagas.MongoDb.csproj" />
+    <ProjectReference Include="$(Route66Source)/Late4dTrain.Route66.Sagas.AzureTableStorage/Late4dTrain.Route66.Sagas.AzureTableStorage.csproj" />
+  </ItemGroup>
+</Project>

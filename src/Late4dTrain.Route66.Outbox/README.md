@@ -334,7 +334,8 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 | `MaxDeliveryAge` | Retry window starting at the first failure at this position. Defaults to one day and applies only with `MaxDeliveryAttempts`. |
 | `LeaseDuration` | Time before another dispatcher can recover an abandoned batch. |
 | `Retention` | Minimum time to retain a completed receipt for duplicate detection. After removal the same ID can run again. |
-| `BatchSize` | Positive maximum number of batches claimed and completed receipts purged per sweep. |
+| `BatchSize` | Maximum claims per sweep and maximum completed receipts purged by a manual or default sweep. |
+| `Cleanup` | Optional [worker catch-up limits](../../README.md#receipt-cleanup). A busy dispatcher starts at most one page. |
 | `SerializerOptions` | Code-only `JsonSerializerOptions` for snapshots. Register converters for types that need them, including polymorphic contracts. Verify round trips before deployment. |
 
 Durations must be at least one millisecond. The poll interval must also fit a .NET timer. For production provisioning, run `await provider.GetRequiredService<IOutboxStore>().InitializeAsync(token)` with schema permissions ahead of the application, then keep `EnsureCreated` off. The SQL providers use `dbo.route66_outbox` or `public.route66_outbox`. The [PostgreSQL definitions](../Late4dTrain.Route66.Outbox.PostgreSql/PostgreSqlOutboxStore.cs) and [SQL Server definitions](../Late4dTrain.Route66.Outbox.SqlServer/SqlServerOutboxStore.cs) include the primary key and indexes for pending, completed and quarantined work. Run against SQL Server 2016 or later or PostgreSQL with `SKIP LOCKED` support. Use a dedicated database user with the required read and write access. Protect the stored JSON like business data.

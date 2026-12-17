@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Threading.Channels;
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
@@ -20,7 +22,7 @@ using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests;
 
-public class RabbitMqChannelLifecycleTests : IDisposable
+public partial class RabbitMqChannelLifecycleTests : IDisposable
 {
     private readonly ServiceProvider _provider;
     private readonly ReceivedMessageProcessor _messages;
@@ -85,6 +87,48 @@ public class RabbitMqChannelLifecycleTests : IDisposable
             .And(_ => ThenTheNoticeShouldBeProcessedAndAcknowledged(channel, messageId, deliveryTag))
             .And(_ => ThenStoppingTheLoopShouldDisposeTheChannelOnce(loop, channel))
             .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData("resume")]
+    [InlineAutoData("pause")]
+    [InlineAutoData("stop")]
+    public async Task PressureDrainsBeforeResumingUnlessTheOperatorTakesControl(string action, string queue)
+    {
+        var clock = new SupervisionClock();
+        var first = new TestChannel();
+        var replacement = new TestChannel();
+        await using var connection = Connect(first, replacement);
+        await using var loop = new RabbitMqReceiveLoop(connection, queue, 2, _messages, NullLogger.Instance, null, null, clock, 7);
+        _recorder.OnNotice = _ => throw new BrokerOverloadedException("queue_full");
+        await loop.StartAsync();
+        first.Concurrency.ShouldBe((ushort)2);
+        first.Prefetch.ShouldBe((ushort)7);
+        first.BeforeRequeueReturns = () =>
+        {
+            loop.Snapshot.State.ShouldBe(ReceiverState.Paused);
+            loop.Snapshot.Cause.ShouldBe(ReceiverCause.Pressure);
+            first.Disposals.ShouldBe(0);
+            return Task.CompletedTask;
+        };
+
+        await DeliverAsync(first);
+        var resume = await clock.NextAsync();
+        first.Rejection!.Value.Requeue.ShouldBeTrue();
+        first.Disposals.ShouldBe(1);
+        if (action == "stop") await loop.StopAsync();
+        if (action == "pause") await loop.PauseAsync();
+        resume();
+        if (action == "resume")
+        {
+            await UntilAsync(() => loop.Snapshot.State == ReceiverState.Active);
+            replacement.Prefetch.ShouldBe((ushort)7);
+        }
+        else
+        {
+            loop.Snapshot.State.ShouldBe(action == "stop" ? ReceiverState.Stopped : ReceiverState.Paused);
+            replacement.Consumer.ShouldBeNull();
+        }
     }
 
     [Theory]
@@ -198,6 +242,107 @@ public class RabbitMqChannelLifecycleTests : IDisposable
         await loop.StartAsync();
         await DeliverAsync(restarted);
         _recorder.Attempts.ShouldBe(1);
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task PressureDrainReleasesTheDeliveryExecutionContext(string queue)
+    {
+        var marker = new AsyncLocal<string?>();
+        var observed = new TaskCompletionSource<(string? Marker, Activity? Activity)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var initial = new TestChannel
+        {
+            BeforeCancelReturns = () =>
+            {
+                observed.SetResult((marker.Value, Activity.Current));
+                return Task.CompletedTask;
+            }
+        };
+        await using var connection = Connect(initial);
+        await using var loop = new RabbitMqReceiveLoop(connection, queue, 1, _messages, NullLogger.Instance);
+        _recorder.OnNotice = _ => throw new BrokerOverloadedException("queue_full");
+        await loop.StartAsync();
+        marker.Value = queue;
+        using var activity = new Activity("delivery").Start();
+        await DeliverAsync(initial);
+        var drain = await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        drain.Marker.ShouldBeNull();
+        drain.Activity.ShouldBeNull();
+        marker.Value.ShouldBe(queue);
+        Activity.Current.ShouldBeSameAs(activity);
+    }
+
+    [Theory]
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
+    public async Task OperatorCanInterruptTheAutomaticRestartDuringChannelSetup(bool stop, string queue)
+    {
+        var entered = Signal();
+        var release = Signal();
+        var clock = new SupervisionClock();
+        var initial = new TestChannel();
+        var replacement = new TestChannel
+        {
+            BeforeQosReturns = token =>
+            {
+                entered.TrySetResult();
+                return release.Task.WaitAsync(token);
+            }
+        };
+        await using var connection = Connect(initial, replacement);
+        await using var loop = new RabbitMqReceiveLoop(connection, queue, 1, _messages, NullLogger.Instance, null, null, clock);
+        _recorder.OnNotice = _ => throw new BrokerOverloadedException("queue_full");
+        await loop.StartAsync();
+        await DeliverAsync(initial);
+        await clock.AdvanceNextAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await (stop ? loop.StopAsync() : loop.PauseAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+            replacement.Consumer.ShouldBeNull();
+            replacement.Disposals.ShouldBe(1);
+            loop.Snapshot.State.ShouldBe(stop ? ReceiverState.Stopped : ReceiverState.Paused);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task OperatorPauseWaitsForAutomaticPressureDrain(string queue)
+    {
+        var settlement = Signal();
+        var requeuing = Signal();
+        var initial = new TestChannel
+        {
+            BeforeRequeueReturns = () =>
+            {
+                requeuing.TrySetResult();
+                return settlement.Task;
+            }
+        };
+        await using var connection = Connect(initial);
+        await using var loop = new RabbitMqReceiveLoop(connection, queue, 1, _messages, NullLogger.Instance);
+        _recorder.OnNotice = _ => throw new BrokerOverloadedException("queue_full");
+        await loop.StartAsync();
+        var delivery = DeliverAsync(initial);
+        try
+        {
+            await requeuing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var pause = loop.PauseAsync();
+            pause.IsCompleted.ShouldBeFalse();
+            settlement.TrySetResult();
+            await Task.WhenAll(pause, delivery).WaitAsync(TimeSpan.FromSeconds(5));
+            initial.Disposals.ShouldBe(1);
+            loop.ActiveCallbacks.ShouldBe(0);
+            loop.Snapshot.State.ShouldBe(ReceiverState.Paused);
+        }
+        finally
+        {
+            settlement.TrySetResult();
+        }
     }
 
     [Theory]
@@ -685,6 +830,11 @@ public class RabbitMqChannelLifecycleTests : IDisposable
     {
         private readonly Channel<Action> _timers = Channel.CreateUnbounded<Action>();
         private long _ticks;
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+        public void Advance(TimeSpan duration) => _timestamp += duration.Ticks;
 
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Interlocked.Increment(ref _ticks));
         public Task<Action> NextAsync() => _timers.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
@@ -759,6 +909,7 @@ public class RabbitMqChannelLifecycleTests : IDisposable
         public int Publishes { get; private set; }
         public int SettlementAttempts { get; private set; }
         public string? CancelledTag { get; private set; }
+        public Func<CancellationToken, Task>? BeforeQosReturns { get; init; }
         public Func<Task>? BeforeRequeueReturns { get; set; }
         public Func<Task>? BeforeCancelReturns { get; set; }
 
@@ -790,7 +941,7 @@ public class RabbitMqChannelLifecycleTests : IDisposable
                     return Disposals == 0;
                 case nameof(IChannel.BasicQosAsync):
                     Prefetch = (ushort)args[1]!;
-                    return Task.CompletedTask;
+                    return BeforeQosReturns?.Invoke((CancellationToken)args[^1]!) ?? Task.CompletedTask;
                 case nameof(IChannel.BasicConsumeAsync):
                     Consumer = args.OfType<IAsyncBasicConsumer>().Single();
                     return Task.FromResult("tag");
