@@ -62,14 +62,13 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
                 options.For<PlaceOrder>();
                 if (_postgres)
                 {
-                    options.UsePostgreSql(() => new NpgsqlConnection(_connectionString));
+                    options.UsePostgreSqlStore(() => new NpgsqlConnection(_connectionString)).EnsureCreated();
                 }
                 else
                 {
-                    options.UseSqlServer(() => new SqlConnection(_connectionString));
+                    options.UseSqlServerStore(() => new SqlConnection(_connectionString)).EnsureCreated();
                 }
 
-                options.EnsureCreated = true;
                 options.RetryDelay = TimeSpan.FromMilliseconds(1);
             });
         });

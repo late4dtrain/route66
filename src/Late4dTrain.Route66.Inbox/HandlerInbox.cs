@@ -7,7 +7,7 @@ using Late4dTrain.Route66.Messaging;
 namespace Late4dTrain.Route66.Inbox;
 
 // One scoped session per attempt. An exception returns to recoverability only after rollback.
-internal sealed class HandlerInbox : IHandlerExecutionPolicy, IInboxSession
+internal sealed class HandlerInbox : IHandlerExecutionPolicy, IInboxSession, IInboxSessionAccessor
 {
     private readonly InboxMaintenance _inbox;
     private readonly Route66Metrics _metrics;
@@ -19,11 +19,11 @@ internal sealed class HandlerInbox : IHandlerExecutionPolicy, IInboxSession
         _metrics = metrics;
     }
 
-    public T Session<T>() where T : class => _active as T ?? throw new InvalidOperationException(
+    public T GetRequired<T>() where T : class => _active as T ?? throw new InvalidOperationException(
         $"No active {typeof(T).Name}. Use a matching inbox store and access the session inside an enrolled handler.");
 
-    public DbConnection Connection => Session<IInboxSession>().Connection;
-    public DbTransaction Transaction => Session<IInboxSession>().Transaction;
+    public DbConnection Connection => GetRequired<IInboxSession>().Connection;
+    public DbTransaction Transaction => GetRequired<IInboxSession>().Transaction;
 
     public async ValueTask<ProbeResult> ProbeAsync(DeliveryInfo delivery, ProbePurpose purpose, CancellationToken token)
     {

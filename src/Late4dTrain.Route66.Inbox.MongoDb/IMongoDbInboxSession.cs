@@ -11,8 +11,8 @@ public interface IMongoDbInboxSession
 
 internal sealed class MongoDbInboxSession : IMongoDbInboxSession
 {
-    private readonly HandlerInbox _handler;
-    public MongoDbInboxSession(HandlerInbox handler) => _handler = handler;
-    public IClientSessionHandle Session => _handler.Session<IMongoDbInboxSession>().Session;
-    public IMongoDatabase Database => _handler.Session<IMongoDbInboxSession>().Database;
+    private readonly IInboxSessionAccessor _accessor;
+    public MongoDbInboxSession(IInboxSessionAccessor accessor) => _accessor = accessor;
+    public IClientSessionHandle Session => _accessor.GetRequired<IMongoDbInboxSession>().Session;
+    public IMongoDatabase Database => _accessor.GetRequired<IMongoDbInboxSession>().Database;
 }

@@ -1,5 +1,7 @@
 # Transactional inbox for command and event handlers
 
+Install [the DI package](../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) for registration, hosted maintenance and the in-memory store.
+
 `Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The SQL Server and PostgreSQL stores in this package share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
 
 **Outgoing messages are immediate.** A notification sent before a handler fails can reach its recipient even though the database changes roll back. Choose the [transactional outbox](../Late4dTrain.Route66.Outbox/README.md) for handlers that need to save outgoing commands or events with their writes and dispatch them after commit.
@@ -33,8 +35,7 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), routes 
     routes.UseInbox(inbox =>
     {
         inbox.For<PlaceOrder>();
-        inbox.UsePostgreSql(() => new NpgsqlConnection(connection));
-        inbox.EnsureCreated = true;
+        inbox.UsePostgreSqlStore(() => new NpgsqlConnection(connection)).EnsureCreated();
     });
 });
 
@@ -75,7 +76,7 @@ public sealed class PlaceOrderHandler(IInboxSession inbox) : ICommandHandler<Pla
 }
 ```
 
-For **SQL Server**, reference `Microsoft.Data.SqlClient`, use `uniqueidentifier` for the order ID and replace the PostgreSQL factory with `inbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlConnection(connection))`. Remove the `Npgsql` import. Each factory call must return a fresh connection. Route66 opens it and owns its transaction and disposal.
+For **SQL Server**, reference `Microsoft.Data.SqlClient`, use `uniqueidentifier` for the order ID and replace the PostgreSQL factory with `inbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))`. Remove the `Npgsql` import. Each factory call must return a fresh connection. Route66 opens it and owns its transaction and disposal.
 
 For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md), configure a receive route for `PlaceOrder` and keep the host running. The receiver obtains the delivery identity from the envelope. `BeginSendingAs` above simulates a redelivery over Direct.
 
@@ -112,7 +113,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseInbox` i
 {
   "Route66": {
     "Inbox": {
-      "EnsureCreated": false,
+      "Store": { "EnsureCreated": false },
       "Retention": "7.00:00:00",
       "CleanupInterval": "00:01:00",
       "BatchSize": 1000
@@ -123,7 +124,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseInbox` i
 
 | Option | Behavior |
 |---|---|
-| `EnsureCreated` | Provision the inbox schema on first handling or cleanup. Provision business tables separately. |
+| `Store:EnsureCreated` | Provision the inbox schema on first handling or cleanup. Provision business tables separately. |
 | `Retention` | Minimum age of a completed receipt before removal, at least one millisecond. Choose a period longer than expected retries, broker redeliveries and manual replays. |
 | `CleanupInterval` | Delay after each cleanup pass. It must be at least one millisecond and fit a .NET timer. |
 | `BatchSize` | Positive maximum number of expired receipts removed per pass. Handler concurrency is configured separately. |

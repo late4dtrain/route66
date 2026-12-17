@@ -83,11 +83,11 @@ public class PostgreSqlSerializerTests
                 });
                 if (useOutbox)
                 {
-                    routes.UseOutbox(options => options.UsePostgreSql(pool.CreateConnection));
+                    routes.UseOutbox(options => options.UsePostgreSqlStore(pool.CreateConnection));
                 }
                 else
                 {
-                    routes.UseInbox(options => options.UsePostgreSql(pool.CreateConnection));
+                    routes.UseInbox(options => options.UsePostgreSqlStore(pool.CreateConnection));
                 }
             });
             return services.BuildServiceProvider(validateScopes: true);

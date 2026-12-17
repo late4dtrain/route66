@@ -561,8 +561,8 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
                 routes.UseInbox(options =>
                 {
                     options.For<PlaceOrder>();
-                    options.UseMongoDb(database, Receipts);
-                    options.EnsureCreated = true;
+                    options.UseMongoDbStore(database, o => o.CollectionName = Receipts).EnsureCreated();
+
                 });
                 if (retry)
                 {

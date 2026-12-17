@@ -353,8 +353,8 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
                 routes.UseOutbox(options =>
                 {
                     options.For<PlaceOrder>();
-                    options.UseMongoDb(database, Collection);
-                    options.EnsureCreated = true;
+                    options.UseMongoDbStore(database, o => o.CollectionName = Collection).EnsureCreated();
+
                     options.RetryDelay = TimeSpan.FromMilliseconds(1);
                 });
             });

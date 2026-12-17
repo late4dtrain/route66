@@ -1,6 +1,5 @@
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Outbox;
-using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,32 +14,25 @@ public static class OutboxRoute66BuilderExtensions
     public static void UseOutbox(this Route66Builder builder, Action<Route66OutboxOptions> configure)
     {
         var services = builder.Services;
-        if (services.Any(descriptor => descriptor.ServiceType == typeof(OutboxSettings)))
-        {
-            throw new InvalidOperationException("Configure UseOutbox once per service collection.");
-        }
-
-        var options = new Route66OutboxOptions(services);
+        var options = new Route66OutboxOptions(builder);
         var section = builder.Configuration?.GetSection("Outbox");
         if (section is not null)
         {
-            section.EnsureOnlyKnownSettings("EnsureCreated", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize");
+            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize");
             section.Bind(options);
         }
 
         configure(options);
-        var store = options.StoreRegistration ?? throw new InvalidOperationException("UseOutbox requires an outbox store.");
-        var settings = new OutboxSettings(options);
-        services.AddScoped(provider => new HandlerOutbox(settings, provider.GetRequiredService<OutboxDispatcher>));
-        builder.AddExecutionPolicy<HandlerOutbox>(options.Contracts, useBrokerCache: true, deferCommandActivation: false, name: nameof(UseOutbox));
+        services.AddScoped(provider => new HandlerOutbox(provider.GetRequiredService<OutboxSettings>(), provider.GetRequiredService<OutboxDispatcher>));
+        var settings = options.RegisterStore();
         services.AddSingleton(settings);
-        services.Add(store);
         services.AddSingleton(provider => new OutboxDispatcher(
             provider.GetRequiredService<IOutboxStore>(),
             provider.GetRequiredService<OutboxSettings>(),
             provider.GetRequiredService<Route66Router>(),
             provider.GetRequiredService<MessageEnvelopeFactory>(),
             provider.GetService<ILoggerFactory>()?.CreateLogger<OutboxDispatcher>() ?? (ILogger)NullLogger.Instance));
+        services.AddScoped<IOutboxSessionAccessor>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddScoped<IOutboxSession>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddSingleton<IHostedService>(provider => new OutboxWorker(
             provider.GetRequiredService<OutboxDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));

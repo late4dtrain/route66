@@ -6,7 +6,7 @@ using Late4dTrain.Route66.Messaging;
 namespace Late4dTrain.Route66.Outbox;
 
 // Scoped to one attempt. Injected session proxies resolve the active transaction only while the handler runs.
-internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession
+internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession, IOutboxSessionAccessor
 {
     private readonly OutboxSettings _settings;
     private readonly Func<OutboxDispatcher> _getDispatcher;
@@ -18,11 +18,11 @@ internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession
         _getDispatcher = getDispatcher;
     }
 
-    public T Session<T>() where T : class => _active as T ?? throw new InvalidOperationException(
+    public T GetRequired<T>() where T : class => _active as T ?? throw new InvalidOperationException(
         $"No active {typeof(T).Name}. Select a matching store and use the session inside an enrolled command or event handler.");
 
-    public DbConnection Connection => Session<IOutboxSession>().Connection;
-    public DbTransaction Transaction => Session<IOutboxSession>().Transaction;
+    public DbConnection Connection => GetRequired<IOutboxSession>().Connection;
+    public DbTransaction Transaction => GetRequired<IOutboxSession>().Transaction;
 
     public async ValueTask<ProbeResult> ProbeAsync(DeliveryInfo delivery, ProbePurpose purpose, CancellationToken token)
     {

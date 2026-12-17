@@ -9,8 +9,7 @@
 
     <ItemGroup>
         <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox.Tests" />
-        <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox.MongoDb" />
-        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
-        <ProjectReference Include="..\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection.csproj" />
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection" />
+        <ProjectReference Include="..\Late4dTrain.Route66.Core\Late4dTrain.Route66.Core.csproj" />
     </ItemGroup>
 </Project>

@@ -26,6 +26,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Outbox\Late4dTrain.Route66.Outbox.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Outbox.MongoDb\Late4dTrain.Route66.Outbox.MongoDb.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection.csproj" />

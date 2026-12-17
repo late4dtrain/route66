@@ -1,5 +1,7 @@
 # Transactional outbox for ordinary handlers
 
+Install [the DI package](../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) for registration, hosted maintenance and the in-memory store.
+
 `Late4dTrain.Route66.Outbox` lets a command or event handler save application data and outgoing commands and events in one local transaction. The receiver can finish a committed delivery when the broker is unavailable. A worker retries the saved messages after a restart. Dispatch is **at least once**.
 
 Use the SQL Server or PostgreSQL provider in this package with the corresponding ADO.NET driver from your application. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
@@ -36,8 +38,7 @@ builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), routes 
     routes.UseOutbox(outbox =>
     {
         outbox.For<PlaceOrder>();
-        outbox.UsePostgreSql(() => new NpgsqlConnection(connection));
-        outbox.EnsureCreated = true;
+        outbox.UsePostgreSqlStore(() => new NpgsqlConnection(connection)).EnsureCreated();
     });
 });
 
@@ -76,7 +77,7 @@ public sealed class NotifyKitchen : IEventHandler<OrderPlaced>
 }
 ```
 
-For **SQL Server**, install `Microsoft.Data.SqlClient`, change the factory to `outbox.UseSqlServer(() => new Microsoft.Data.SqlClient.SqlConnection(connection))` and use `uniqueidentifier` for the order ID. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
+For **SQL Server**, install `Microsoft.Data.SqlClient`, change the factory to `outbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))` and use `uniqueidentifier` for the order ID. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
 
 To send to a broker, replace the outgoing Direct event route with a [Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md) publish route. Leave the handler and its database code unchanged. The incoming message can also arrive from either broker.
 
@@ -117,7 +118,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 {
   "Route66": {
     "Outbox": {
-      "EnsureCreated": false,
+      "Store": { "EnsureCreated": false },
       "PollInterval": "00:00:10",
       "RetryDelay": "00:00:30",
       "LeaseDuration": "00:02:00",
@@ -130,7 +131,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 
 | Option | Meaning |
 |---|---|
-| `EnsureCreated` | Create the store on first use or sweep. Application tables are always your responsibility. |
+| `Store:EnsureCreated` | Create the store on first use or sweep. Application tables are always your responsibility. |
 | `PollInterval` | Time between worker sweeps. |
 | `RetryDelay` | Minimum delay before another attempt after a dispatch failure. Independent of the handler retry policy. |
 | `LeaseDuration` | Time before another dispatcher can recover an abandoned batch. |

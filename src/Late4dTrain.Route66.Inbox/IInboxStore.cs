@@ -32,3 +32,9 @@ public interface IInboxReceiptLookup
 {
     Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token);
 }
+
+/// <summary>For provider-specific proxies. Only available during an enrolled callback.</summary>
+public interface IInboxSessionAccessor
+{
+    T GetRequired<T>() where T : class;
+}

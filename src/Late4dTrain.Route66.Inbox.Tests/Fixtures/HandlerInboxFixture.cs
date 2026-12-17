@@ -545,13 +545,13 @@ public class HandlerInboxFixture
                     }
                     if (shared is null)
                     {
-                        options.UseInMemoryStore();
+                        options.UseInMemoryStore().EnsureCreated();
                     }
                     else
                     {
-                        options.UseStore(shared);
+                        options.UseStore(shared).EnsureCreated();
                     }
-                    options.EnsureCreated = true;
+
                     options.Retention = TimeSpan.FromHours(1);
                     options.BatchSize = 1;
                 });
