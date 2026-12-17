@@ -59,7 +59,32 @@ await context.PublishAsync(new OrderPlaced(context.Message.Id), token);
 
 Route66 commits after the ordinary handlers succeed. Failure or cancellation before commit rolls back the reservation and enlisted writes. Await every operation and leave transaction control and disposal to Route66. An independent saga transaction or inline Direct call may need a second connection even though broker payload deserialization runs outside the receipt transaction.
 
+## Publishing from an application transaction
+
+Set a stable `routes.Source` before `UseOutbox`. Set `outbox.EnableProducers = true` alongside the handler configuration above, or use `outbox.ProducerOnly = true` without handler filters to run only producers and the dispatch worker.
+
+For a Route66-owned transaction, call `IProducerOutbox.ExecuteAsync` and use `writer.GetRequired<IOutboxSession>()` for business writes inside its callback. If the application already owns an active `NpgsqlTransaction`, use the same open connection for the callback and the reservation.
+
+```csharp
+await using var transaction = await connection.BeginTransactionAsync(token);
+var staged = await producer.StageAsync(transaction, submissionId, fingerprint, async (writer, ct) =>
+{
+    await SaveOrderAsync(writer.GetRequired<IOutboxSession>(), order, ct);
+    await writer.PublishAsync(new OrderPlaced(order.Id), ct);
+    await writer.ScheduleSendAsync(new CheckPayment(order.Id), TimeSpan.FromHours(1), ct);
+}, token);
+await transaction.CommitAsync(token);
+```
+
+`StageAsync` uses the caller's transaction and returns `Staged`. It never opens a second connection or dispatches the batch. On any staging failure, including `ProducerConflictException`, roll back and dispose the transaction before looking up `producer.FindAsync(submissionId, fingerprint, token)`. Check the same operation after an uncertain commit. Keep both identifiers stable across retries. Only a running worker or a manual `OutboxDispatcher.DrainAsync` call delivers staged messages after commit.
+
+Provision the table before opening a borrowed transaction, even with `EnsureCreated()`. Use one explicit host, port and database for both connections. A connection factory must target a single database. Call `IOutboxStore.InitializeAsync` on the registered factory-based store before borrowing so it can verify the database without another pool checkout.
+
 ## Provisioning and recovery
+
+The initial table includes the operation ledger, parent identity, pending child count and due time. Repeating initialization checks that the required columns exist and creates any missing indexes. It leaves the table definition, pending messages and saved cursors intact. If the configured table lacks a required column, initialization fails.
+
+The pending index covers immediate batches and scheduled rows through `available_at_ms`. The original UTC due time rounds up to a millisecond and stays fixed on retries. Cancellation or successful dispatch removes a child and updates its parent in one transaction. Retention starts once the immediate batch and every child are terminal.
 
 - To provision the outbox before startup, generate the SQL with `PostgreSqlOutboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Outbox.PostgreSql` namespace. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IOutboxStore` with schema permissions. Provision business tables separately.
 - Identifiers are quoted and checked before any connection opens. Each identifier, including the table name plus the derived `_completed` suffix, must fit 63 UTF-8 bytes.

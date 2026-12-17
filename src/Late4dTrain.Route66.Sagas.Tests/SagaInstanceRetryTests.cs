@@ -19,9 +19,15 @@ public class SagaInstanceRetryTests
         await using var provider = Build();
         var router = provider.GetRequiredService<IEventRouter>();
         var store = provider.GetRequiredService<ISagaStateStore>();
+        var start = new MessageMetadata("open", "test", null);
+        using (MessageScope.BeginSendingAs(start))
+        {
+            await router.PublishAsync(new Open(1));
+        }
+        var original = (await store.FindAsync("test", "key")).ShouldNotBeNull();
         var pending = UnsentMessages.Append(null, [UnsentMessages.Event(new Reminder(replace),
-            new MessageMetadata("reminder", "test", "open"))]);
-        await store.InsertAsync("test", "key", new SagaRecord("""{"Generation":1}""", pending, """["open"]"""));
+            new MessageMetadata("reminder", "test", "open"), start.Identity.StorageKey)]);
+        await store.UpdateAsync("test", "key", new SagaRecord(original.State, pending, original.HandledMessageIds), original.Version);
 
         await router.PublishAsync(new Increment());
 
@@ -59,27 +65,36 @@ public class SagaInstanceRetryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AConcurrentUpdateToTheSameInstanceStillRetriesAfterHistoryEviction(bool legacy)
+    [InlineData(null)]
+    [InlineData("[\"already-seen\"]")]
+    [InlineData("{\"InstanceId\":\"instance\",\"MessageIds\":[\"already-seen\"]}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"MessageIds\":[\"already-seen\"]}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"instance\"}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"instance\",\"MessageIds\":null}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"instance\",\"MessageIds\":[]}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"instance\",\"MessageIds\":[null]}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\" \",\"MessageIds\":[\"already-seen\"]}")]
+    public async Task IncompleteIdentityCannotBeClaimedByANewDelivery(string? history)
+    {
+        await using var provider = Build();
+        var store = provider.GetRequiredService<ISagaStateStore>();
+        var version = await store.InsertAsync("test", "key", new SagaRecord("""{"Generation":1}""", null, history));
+        var router = provider.GetRequiredService<IEventRouter>();
+        await Assert.ThrowsAsync<JsonException>(() => router.PublishAsync(new Increment()));
+        (await store.FindAsync("test", "key")).ShouldNotBeNull().Version.ShouldBe(version);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AConcurrentUpdateToTheSameInstanceStillRetriesAfterHistoryEviction(int generation)
     {
         await using var provider = Build();
         var router = provider.GetRequiredService<IEventRouter>();
         var gate = provider.GetRequiredService<Gate>();
         var store = provider.GetRequiredService<ISagaStateStore>();
 
-        if (legacy)
-        {
-            await store.InsertAsync("test", "key", new SagaRecord("""{"Generation":1}""", null, """["already-seen"]"""));
-            using (MessageScope.BeginSendingAs(new MessageMetadata("already-seen", "test", null)))
-            {
-                await router.PublishAsync(new Increment());
-            }
-        }
-        else
-        {
-            await router.PublishAsync(new Open(1));
-        }
+        await router.PublishAsync(new Open(generation));
 
         var pending = router.PublishAsync(new Change(false));
         await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -87,7 +102,7 @@ public class SagaInstanceRetryTests
         gate.Release.SetResult();
         await pending;
 
-        gate.Runs.ShouldBe(new[] { 1, 1 });
+        gate.Runs.ShouldBe(new[] { generation, generation });
         var current = await store.FindAsync("test", "key");
         JsonSerializer.Deserialize<State>(current!.State!)!.Changes.ShouldBe(2);
         SagaHistory.Read(current).MessageIds.ShouldHaveSingleItem();
@@ -99,6 +114,7 @@ public class SagaInstanceRetryTests
         services.AddSingleton<Gate>();
         services.AddRoute66(routes =>
         {
+            routes.Source = new Uri("urn:shop");
             routes.UseDirect(direct =>
             {
                 direct.Publish<Open>();

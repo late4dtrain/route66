@@ -18,6 +18,7 @@ internal sealed class ReceiptDialect
     // Both features take the same application lock for a given resource. Also guard
     // against a row lock on databases with case-insensitive identifiers.
     public object ReservationDomain { get; }
+    public object? DatabaseLocation { get; }
 
     public ReceiptDialect(string schema, string table, string path = "Store", string? connectionString = null,
         string? reservationDomain = null)
@@ -25,8 +26,7 @@ internal sealed class ReceiptDialect
         Table = Quote(schema, $"{path}:Schema") + "." + Quote(table, $"{path}:TableName");
         CompletedIndex = Quote(table + "_completed", $"{path}:TableName");
         PendingIndex = Quote(table + "_pending", $"{path}:TableName");
-        // The default resource names are shared with previous deployments. Leave room for
-        // the two 64-character keys and two separators within the 255-character lock.
+        // Leave room for the two 64-character keys and two separators within the 255-character lock.
         var resource = schema + "." + table;
         if (resource.Length > 125)
         {
@@ -34,8 +34,10 @@ internal sealed class ReceiptDialect
         }
 
         Resource = resource.Replace("'", "''");
+        var location = Location(connectionString, path);
+        DatabaseLocation = location;
         ReservationDomain = DeliveryReservation.ForResource((typeof(SqlConnection), Resource.ToUpperInvariant()),
-            Location(connectionString, path), reservationDomain);
+            location is { } key ? (key.Server, key.Database.ToUpperInvariant()) : null, reservationDomain);
     }
 
     private static string Quote(string name, string setting)
@@ -59,7 +61,14 @@ internal sealed class ReceiptDialect
         return () => new SqlConnection(connectionString);
     }
 
-    private static object? Location(string? connectionString, string path)
+    // Keep the actual database case for staging, even though nested lock detection is conservative.
+    public static object? LocationOf(DbConnection connection) =>
+        connection is SqlConnection sql && Location(sql.ConnectionString, "transaction") is { } location &&
+        location.Database == sql.Database ? location : null;
+
+    public static bool Accepts(DbTransaction transaction) => transaction is SqlTransaction;
+
+    private static (string Server, string Database)? Location(string? connectionString, string path)
     {
         if (connectionString is null)
         {
@@ -85,7 +94,7 @@ internal sealed class ReceiptDialect
                 server = server.Substring(0, server.Length - 5);
             }
 
-            return (server, settings.InitialCatalog.ToUpperInvariant());
+            return (server, settings.InitialCatalog);
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or NotSupportedException)
         {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -76,14 +77,29 @@ public class OutboxRegistrationTests
     }
 
     [Theory]
-    [AutoData]
-    public async Task ACorruptBatchIsDeferredWithoutBlockingValidMessagesOrLoadingUnregisteredTypes(RecoveryFixture fixture)
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task ACorruptBatchIsDeferredWithoutBlockingValidMessagesOrLoadingUnregisteredTypes(
+        bool missingCreationTime, RecoveryFixture fixture)
     {
         await using (fixture)
         {
-            this.Given(_ => fixture.GivenACorruptBatchAndAFailedPublication())
+            this.Given(_ => fixture.GivenACorruptBatchAndAFailedPublication(missingCreationTime))
                 .When(_ => fixture.WhenDrainingAfterTheTransportRecovers())
                 .Then(_ => fixture.ThenOnlyTheCorruptBatchNeedsAnotherRetry())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task AScheduledRowWithMultipleMessagesIsDeferredBeforeEitherIsPublished(RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAScheduleWithTwoMessages())
+                .When(_ => fixture.WhenDrainingAfterTheTransportRecovers())
+                .Then(_ => fixture.ThenTheWholeScheduleRemainsPending())
                 .BDDfy();
         }
     }
@@ -214,17 +230,57 @@ public class OutboxRegistrationTests
             _replica.Calls.ShouldBe(0);
         }
 
-        public async Task GivenACorruptBatchAndAFailedPublication()
+        public async Task GivenACorruptBatchAndAFailedPublication(bool missingCreationTime)
         {
             _probe.Fail = true;
             _app = Build(_store, _probe);
             var dispatcher = _app.GetRequiredService<OutboxDispatcher>();
             await using (var bad = await _store.BeginAsync(dispatcher.Owner, "broken", default))
             {
-                await bad!.CommitAsync("not json", default);
+                var payload = missingCreationTime
+                    ? JsonSerializer.Serialize(new[]
+                    {
+                        new
+                        {
+                            Kind = "event",
+                            Contract = new MessageTypeNames().Get(typeof(Submitted)),
+                            Id = "missing-creation",
+                            CorrelationId = "conversation",
+                            Data = new Submitted()
+                        }
+                    })
+                    : "not json";
+                await bad!.CommitAsync(payload, null, [], default);
             }
 
             await _app.GetRequiredService<ICommandRouter>().SendAsync(new Submit());
+        }
+
+        public async Task GivenAScheduleWithTwoMessages()
+        {
+            _app = Build(_store, _probe);
+            var dispatcher = _app.GetRequiredService<OutboxDispatcher>();
+            var payload = JsonSerializer.Serialize(new[] { "first", "second" }.Select(id => new StoredMessage
+            {
+                Kind = "event",
+                Contract = dispatcher.TypeNames.Get(typeof(Submitted)),
+                Id = id,
+                CreatedAt = _clock.GetUtcNow(),
+                CorrelationId = "conversation",
+                Data = JsonSerializer.SerializeToElement(new Submitted())
+            }));
+            await using var transaction = await _store.BeginAsync(dispatcher.Owner, "parent", default);
+            await transaction!.CommitAsync(null, null, [new OutboxSchedule("child", payload, _clock.GetUtcNow())], default);
+        }
+
+        public async Task ThenTheWholeScheduleRemainsPending()
+        {
+            _drained.ShouldBe(1);
+            _probe.Sent.ShouldBeEmpty();
+            _clock.Advance();
+            var dispatcher = _app!.GetRequiredService<OutboxDispatcher>();
+            var child = await _store.ClaimAsync(dispatcher.Owner, "child", TimeSpan.FromMinutes(1), default);
+            child.ShouldNotBeNull().NextIndex.ShouldBe(0);
         }
 
         public async Task WhenDrainingAfterTheTransportRecovers()

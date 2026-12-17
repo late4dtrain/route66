@@ -24,10 +24,10 @@ internal class UnsentMessage
 {
     // Store the incoming identity with the actual saved step, even when a
     // decorator changes the payload used to select the saga key. Keep first
-    // for the text stores' candidate filter. Earlier batches omit this field.
+    // for the text stores' candidate filter.
     [JsonPropertyOrder(-1)]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? InputReceipt { get; set; }
+    [JsonRequired]
+    public string InputReceipt { get; set; } = string.Empty;
 
     public string Kind { get; set; } = string.Empty;
 
@@ -52,14 +52,14 @@ internal static class UnsentMessages
         router as IOutgoingRouteCatalog ?? throw new InvalidOperationException(
             "A saga replay router must expose its registered contracts through IOutgoingRouteCatalog.");
 
-    public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata) where TCommand : ICommand
+    public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata, string inputReceipt) where TCommand : ICommand
     {
-        return Create(CommandKind, command, metadata);
+        return Create(CommandKind, command, metadata, inputReceipt);
     }
 
-    public static UnsentMessage Event<TEvent>(TEvent @event, MessageMetadata metadata) where TEvent : IEvent
+    public static UnsentMessage Event<TEvent>(TEvent @event, MessageMetadata metadata, string inputReceipt) where TEvent : IEvent
     {
-        return Create(EventKind, @event, metadata);
+        return Create(EventKind, @event, metadata, inputReceipt);
     }
 
     private static string? Serialize(IReadOnlyList<UnsentMessage> messages)
@@ -87,34 +87,35 @@ internal static class UnsentMessages
     private static List<UnsentMessage> Read(string messages)
     {
         var batch = JsonSerializer.Deserialize<List<UnsentMessage>>(messages);
-        if (batch is null || batch.Any(message => message is null))
+        if (batch is null || batch.Count == 0)
         {
             throw new JsonException("Invalid saga outbox batch.");
+        }
+
+        foreach (var message in batch)
+        {
+            Validate(message);
         }
 
         return batch;
     }
 
-    internal static bool MatchesDelivery(string messages, string receiptId, MessageMetadata metadata, SagaHistory history)
+    // Check the whole batch before sending the first item. An incomplete tail
+    // must not cause the prefix to be published again on every retry.
+    private static void Validate(UnsentMessage? message)
     {
-        // A Direct callback can append its own sends behind a different delivery.
-        // Only the owner of the head can make progress without reordering the queue.
-        var batch = Read(messages);
-        return batch.Count != 0 && MatchesDelivery(batch[0], receiptId, metadata, history);
-    }
-
-    private static bool MatchesDelivery(UnsentMessage message, string receiptId, MessageMetadata metadata, SagaHistory history)
-    {
-        if (message.InputReceipt is not null)
+        if (message is null || string.IsNullOrWhiteSpace(message.InputReceipt)
+            || string.IsNullOrWhiteSpace(message.MessageId) || string.IsNullOrWhiteSpace(message.CorrelationId)
+            || message.Kind is not (CommandKind or EventKind) || string.IsNullOrWhiteSpace(message.Type)
+            || message.Message.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
-            return message.InputReceipt == receiptId;
+            throw new JsonException("Invalid saga outbox message.");
         }
-
-        // Legacy causation IDs lack the producer. With several retained inputs we
-        // cannot link a send to one of them safely. Leave it for the resender.
-        return message.CausationId == metadata.MessageId && history.MessageIds.Count == 1
-            && history.MessageIds[0] == metadata.Identity.HandledKey;
     }
+
+    // A nested Direct callback can append work behind a different delivery.
+    internal static bool MatchesDelivery(string messages, string receiptId) =>
+        Read(messages)[0].InputReceipt == receiptId;
 
     // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal
     // saga is deleted, any other keeps its state with nothing left to send. A conflict while clearing means another
@@ -126,7 +127,7 @@ internal static class UnsentMessages
         string sagaKey,
         StoredSagaState stored,
         CancellationToken cancellationToken,
-        MessageMetadata? recoveryInput = null)
+        string? recoveryReceipt = null)
     {
         using var independent = OutgoingCaptureScope.Suppress();
         var catalog = RoutesFor(router);
@@ -135,11 +136,9 @@ internal static class UnsentMessages
         {
             var batch = Read(stored.UnsentMessages);
             var sendCount = batch.Count;
-            if (recoveryInput is not null)
+            if (recoveryReceipt is not null)
             {
-                var history = SagaHistory.Read(stored);
-                sendCount = batch.TakeWhile(message =>
-                    MatchesDelivery(message, recoveryInput.Identity.StorageKey, recoveryInput, history)).Count();
+                sendCount = batch.TakeWhile(message => message.InputReceipt == recoveryReceipt).Count();
                 if (sendCount == 0)
                 {
                     return;
@@ -200,7 +199,7 @@ internal static class UnsentMessages
 
                 var record = new SagaRecord(stored.State, remaining, stored.HandledMessageIds);
                 var version = await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
-                if (remaining is null || recoveryInput is not null)
+                if (remaining is null || recoveryReceipt is not null)
                 {
                     return;
                 }
@@ -214,12 +213,13 @@ internal static class UnsentMessages
         }
     }
 
-    private static UnsentMessage Create<TMessage>(string kind, TMessage message, MessageMetadata metadata)
+    private static UnsentMessage Create<TMessage>(string kind, TMessage message, MessageMetadata metadata, string inputReceipt)
     {
         var messageType = typeof(TMessage);
 
-        return new UnsentMessage
+        var pending = new UnsentMessage
         {
+            InputReceipt = inputReceipt,
             Kind = kind,
             Type = StoredName(messageType),
             Message = JsonSerializer.SerializeToElement(message, messageType),
@@ -227,6 +227,8 @@ internal static class UnsentMessages
             CorrelationId = metadata.CorrelationId,
             CausationId = metadata.CausationId
         };
+        Validate(pending);
+        return pending;
     }
 
     private static string StoredName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";

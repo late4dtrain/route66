@@ -1,6 +1,6 @@
 # MongoDB transactional outbox
 
-`Late4dTrain.Route66.Outbox.MongoDb` adds MongoDB support to the [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md). Only the provider package requires the MongoDB driver. Registering a [MongoDB saga store](../Late4dTrain.Route66.Sagas.MongoDb/README.md) does not enable this provider.
+`Late4dTrain.Route66.Outbox.MongoDb` adds MongoDB support to the [transactional outbox](../Late4dTrain.Route66.Outbox/README.md) for producers and ordinary handlers. Only the provider package requires the MongoDB driver. Registering a [MongoDB saga store](../Late4dTrain.Route66.Sagas.MongoDb/README.md) does not enable this provider.
 
 Use a transaction-capable replica set or sharded cluster. A single-member replica set works for local development. A standalone server cannot commit the business write and outbox receipt together. The provider will surface the error and will never switch to separate writes.
 
@@ -67,11 +67,61 @@ public sealed class PlaceOrderHandler(IMongoDbOutboxSession outbox) : ICommandHa
 
 Use the **session overload** on each participating write or read. A write without `outbox.Session` is independent and can survive a failed handler. Resolve the scoped accessor through constructor injection and use its properties inside `HandleAsync`. Run session operations sequentially. Route66 owns commit, rollback and disposal.
 
+## Producing from an API or job
+
+Set a stable `routes.Source` before calling `UseOutbox`. In the registration above set `outbox.EnableProducers = true` for both handlers and producers, or replace `outbox.For<PlaceOrder>()` with `outbox.ProducerOnly = true` to leave all handler policies unchanged. Provision the business collection and outbox indexes before opening an application transaction. For caller-owned sessions, pass `client.GetDatabase("orders")` to `UseMongoDbStore` and start the session on that same client instance.
+
+Import `Late4dTrain.Route66.Outbox` and `Late4dTrain.Route66.Outbox.MongoDb`. Inject `IProducerOutbox producer`, supply an operation key for the logical request and a fingerprint of its immutable input, and use the session supplied to the callback. The following example accepts a business identifier named `orderId`.
+
+```csharp
+async Task SubmitAsync(IOutboxWriter writer, CancellationToken token)
+{
+    var mongo = writer.GetRequired<IMongoDbOutboxSession>();
+    var orders = mongo.Database.GetCollection<BsonDocument>("orders");
+    await orders.InsertOneAsync(mongo.Session, new BsonDocument("_id", orderId),
+        cancellationToken: token);
+    await writer.PublishAsync(new OrderPlaced(orderId), token);
+}
+
+var result = await producer.ExecuteAsync(operationKey, fingerprint, SubmitAsync, cancellationToken);
+```
+
+When the application controls the transaction, use `StageAsync` in place of `ExecuteAsync`. The returned `Staged` result is provisional. All business changes for the operation belong inside the reserved callback.
+
+```csharp
+using var session = await client.StartSessionAsync(cancellationToken: cancellationToken);
+session.StartTransaction(new TransactionOptions(
+    readConcern: ReadConcern.Snapshot, writeConcern: WriteConcern.WMajority));
+try
+{
+    var staged = await producer.StageAsync(session, operationKey, fingerprint,
+        SubmitAsync, cancellationToken);
+    await session.CommitTransactionAsync(cancellationToken);
+}
+catch
+{
+    if (session.IsInTransaction)
+    {
+        await session.AbortTransactionAsync(CancellationToken.None);
+    }
+    throw;
+}
+```
+
+The worker discovers committed messages by polling. Route66 never commits, retries or disposes a borrowed session. Roll back on every staging error, including a duplicate reservation. After leaving that transaction, check `await producer.FindAsync(operationKey, fingerprint, token)` to resolve a conflict or uncertain commit. A missing result alone cannot establish rollback. Keep the same key and fingerprint when retrying.
+
+## Durable schedules
+
+Use `writer.SchedulePublishAsync` or `writer.ScheduleSendAsync` in a producer callback, or inject `IOutboxScheduler` in an enrolled handler. Save the returned handle to request cancellation. A cancellation through the writer or scoped scheduler belongs to its transaction. A standalone `producer.CancelAsync(handle, token)` runs in its own transaction. Only an unleased child before its original due time is cancellable.
+
+Each scheduled message occupies a separate document. The store rounds the UTC due time upward to milliseconds and uses the server clock for claims. Deferral changes only availability. Immediate work can complete while future work is still pending. The parent receipt holds the operation result and the outstanding count, including any immediate batch. Child completion or cancellation removes the child and decrements the count in one transaction. Retention begins when the final item finishes, including when a handler schedules messages without sending immediately.
+
 ## Provisioning and recovery
 
 - `UseMongoDbStore(database)` defaults to `route66_outbox`. `EnsureCreated` creates the collection and pending and completed indexes on first use or sweep. To provision the store before startup, call `await new MongoDbOutboxStore(database, collectionName).InitializeAsync(token)` with the configured collection name. Provision your application collections separately.
-- The receipt key combines the application owner and delivery identity. The provider uses snapshot reads and majority writes for the transaction. A duplicate business key is still a handler error. On a lost commit response, the provider retries that commit on the same session before checking for the specific reservation.
+- The receipt key combines the application owner and delivery identity. For transactions it owns, the provider uses snapshot reads and majority writes. A duplicate business key is still a handler error. On a lost commit response, the provider retries that commit on the same session before checking for the specific reservation. Caller-owned transactions use the caller's read and write concerns.
 - A reservation conflict retries only the insert, before any handler runs. The retry window is 30 seconds and observes cancellation. A replica skips the handler only after a primary majority read confirms a committed receipt. A local read can justify waiting for replication. If cleanup removed the row, the store retries only a conflict on the receipt key. Unrelated unique-index failures propagate.
-- Each ordered batch is stored as JSON in one BSON document. Keep it within MongoDB document and transaction limits. Avoid long-running external work inside a transaction. Use stable application sources and consistent routes across replicas.
+- Each ordered batch is stored as JSON in one BSON document. Keep the batch, operation result and children within MongoDB document and transaction limits. Avoid long-running external work inside a transaction. Use stable application sources and consistent routes across replicas.
+- Repeating initialization preserves pending work and the indexes for claims and cleanup. Each committed parent requires a string reservation ID and a 32-bit integer outstanding count. Missing or array-valued accounting fields exclude a parent from claims and cleanup. A scheduled child needs both parent identifiers and a due date before a worker can claim it.
 - Dispatch uses server time and leases. A replacement worker resumes from the saved position. Consumers must tolerate duplicate delivery if sending succeeded before progress was saved. Cleanup checks both the receipt key and original reservation identifier, so a later commit under a reused key survives. Each pass removes at most 10,000 completed receipts.
 - See [dispatch settings and operations](../Late4dTrain.Route66.Outbox/README.md#recovery-and-duplicates), [concurrency tests](../Late4dTrain.Route66.Outbox.Tests/MongoDbOutboxConcurrencyTests.cs) and [test instructions](../Late4dTrain.Route66.Outbox.Tests/README.md).

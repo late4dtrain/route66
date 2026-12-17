@@ -4,7 +4,7 @@
 
 For in-memory or custom stores, [reference](../../README.md#installing) `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`. Each durable saga provider includes this registration layer as a dependency.
 
-For timestamp keys, call `.UseKeyFormat(SagaKeyFormat.UtcDateTime)` or `.UseKeyFormat(SagaKeyFormat.DateTimeOffsetInstant)` on the result of `Add<TSaga, TState>()`. Every lifecycle mapping uses that format, regardless of declaration order. Existing registrations retain the legacy convention. Review [key formats and migration](../Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) before changing a stored key.
+Timestamp keys preserve tick precision by default. Use UTC `DateTime` values or `DateTimeOffset` values normalised to UTC by Route66. To enforce the same timestamp type on every lifecycle mapping, call `.UseKeyFormat(SagaKeyFormat.UtcDateTime)` or `.UseKeyFormat(SagaKeyFormat.DateTimeOffsetInstant)` on the result of `Add<TSaga, TState>()`. See [choosing a key format](../Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format).
 
 ## Automatic completion and cancellation
 

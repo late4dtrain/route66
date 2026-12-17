@@ -1,4 +1,4 @@
-# Ordinary handler outbox tests
+# Producer and handler outbox tests
 
 The [MongoDB contention suite](MongoDbOutboxConcurrencyTests.cs) uses a replica set to verify delayed majority reads, cleanup racing a replacement and unrelated uniqueness errors. The [Inbox test project](../Late4dTrain.Route66.Inbox.Tests/README.md) runs shared provider contracts, including cursor fencing, payloads longer than 4,000 characters and the PostgreSQL single-connection serializer cases.
 
@@ -6,10 +6,14 @@ Run `dotnet test src/Late4dTrain.Route66.Outbox.Tests` from the repository root.
 
 | Tests | Coverage |
 |---|---|
+| [Producer operations](ProducerOutboxTests.cs) and [commit verification](ProducerCommitTests.cs) | Duplicate and competing operations, lost commit responses, mismatched results, duplicate outgoing IDs, rollback, cancellation, identity reuse and bounded metrics |
+| [Durable schedules](DurableScheduleTests.cs) | Handler-only schedules, owner isolation, lease expiry, late dispatch, retention and invalid routes |
+| [SQL producers](RelationalProducerTests.cs) and [EF Core retries](../Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests/README.md) | PostgreSQL and SQL Server transaction ownership, claims after rejected cancellation, repeat setup with pending work, and retries with a fresh context |
+| [MongoDB producers](MongoDbOutboxTests.Producers.cs) | Caller session validation, staged writes, ledger retention, deadlines, cancellation and rejection of incomplete receipts |
 | [Handler behavior](HandlerOutboxTests.cs) | Direct and brokered delivery, context and router calls, ordering, rollback, retries, cancellation, duplicate detection and saga coexistence |
 | [Decorated saga handlers](DecoratedSagaOutboxTests.cs) | Command and event decorators, ordinary commit and rollback, independent saga delivery and recovery of pending sends with their original IDs |
 | [In-memory contracts](InMemoryOutboxStoreTests.cs) | Concurrent reservation, rollback, lease expiry, stale workers, retention and owner isolation |
-| [Registration and worker](OutboxRegistrationTests.cs) | Settings, failed batches, cancellation after commit, startup recovery and application isolation |
+| [Registration and worker](OutboxRegistrationTests.cs) | Settings, malformed batches, snapshots missing `CreatedAt`, invalid scheduled batches, cancellation after commit, startup recovery and application isolation |
 | [Contract selection](OutboxSelectionTests.cs) | Unselected commands and events still run when the outbox store factory fails |
 | [Store ownership](OutboxStoreOwnershipTests.cs) | Caller-owned instances, provider-owned singletons and mutually exclusive store registrations |
 | [SQL Server and PostgreSQL](RelationalOutboxTests.cs) | Commit visibility through a separate connection, rollback of business data and messages, recovery by a second provider, lease ownership and cleanup |

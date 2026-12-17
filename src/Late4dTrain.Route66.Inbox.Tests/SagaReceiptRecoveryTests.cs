@@ -22,7 +22,7 @@ public class SagaReceiptRecoveryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task LegacyRecoveryChecksOneBoundedPageAndLeavesOverflowPending(bool filterBySagaName)
+    public async Task WithoutIndexedReceiptLookupRecoveryChecksOneBoundedPageAndLeavesOverflowPending(bool filterBySagaName)
     {
         CustomStore store = filterBySagaName ? new NameFilteredStore() : new CustomStore();
         await using var provider = Build(false, store: store);
@@ -93,11 +93,9 @@ public class SagaReceiptRecoveryTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task RecoveryAfterRestartChecksTheSavedDeliveryAndOwnerEvenOnOlderStores(bool custom, bool legacy)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryAfterRestartRequiresBothTheSavedReceiptAndOwner(bool custom)
     {
         ISagaStateStore store = custom ? new CustomStore() : new InMemorySagaStateStore();
         var receipts = new InMemoryInboxStore();
@@ -123,12 +121,9 @@ public class SagaReceiptRecoveryTests
         other[0]!["Message"]!["InputReceipt"] = receipt;
         await store.InsertAsync("A", "other", new SagaRecord(null, other.ToJsonString(), saved.HandledMessageIds));
         await store.InsertAsync("A", "damaged", new SagaRecord(null, "[null]", saved.HandledMessageIds));
-        if (legacy)
-        {
-            message.Remove("InputReceipt");
-            await store.UpdateAsync("A", "order", new SagaRecord(saved.State, batch.ToJsonString(), saved.HandledMessageIds),
-                saved.Version);
-        }
+        message.Remove("InputReceipt");
+        await store.InsertAsync("A", "no-receipt", new SagaRecord(null, batch.ToJsonString(), saved.HandledMessageIds));
+        await store.InsertAsync("A", "no-owner", new SagaRecord(null, saved.UnsentMessages, null));
 
         _recorder.FailSends = false;
         await using var restarted = Build(false, decorateFirst: true, store: store, receipts: receipts);
@@ -139,6 +134,8 @@ public class SagaReceiptRecoveryTests
         Assert.Null((await store.FindAsync("A", "order"))!.UnsentMessages);
         Assert.NotNull((await store.FindAsync("A", "foreign"))!.UnsentMessages);
         Assert.NotNull((await store.FindAsync("A", "other"))!.UnsentMessages);
+        Assert.NotNull((await store.FindAsync("A", "no-receipt"))!.UnsentMessages);
+        Assert.NotNull((await store.FindAsync("A", "no-owner"))!.UnsentMessages);
     }
 
     [Theory]

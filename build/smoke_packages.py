@@ -17,6 +17,11 @@ DRIVERS = {
     "AzureTableStorage": "Azure.Data.Tables",
 }
 FEATURES = ("Inbox", "Outbox", "Sagas")
+EF_ADAPTER = release.PREFIX + "Outbox.EntityFrameworkCore"
+EF_PROVIDERS = {
+    "SqlServer": ("Microsoft.EntityFrameworkCore.SqlServer", "UseSqlServer"),
+    "PostgreSql": ("Npgsql.EntityFrameworkCore.PostgreSQL", "UseNpgsql"),
+}
 DIRECT_DI = release.PREFIX + "Direct.Extensions.Microsoft.DependencyInjection"
 DIRECT_PACKAGES = {
     DIRECT_DI, release.PREFIX + "Direct", release.PREFIX + "Core",
@@ -72,9 +77,10 @@ public sealed class Handlers(List<int> amounts) : ICommandHandler<Add>, IEventHa
 
 def check_contents(feed, project, version):
     stem = project.name + "." + version
+    framework = "net10.0" if project.name == EF_ADAPTER else "netstandard2.1"
     with zipfile.ZipFile(feed / (stem + ".nupkg")) as package:
-        if not package.read("README.md").strip() or f"lib/netstandard2.1/{project.name}.dll" not in package.namelist():
-            raise release.ReleaseError(f"Missing README or .NET Standard assembly in {stem}.")
+        if not package.read("README.md").strip() or f"lib/{framework}/{project.name}.dll" not in package.namelist():
+            raise release.ReleaseError(f"Missing README or {framework} assembly in {stem}.")
         metadata = ET.fromstring(package.read(project.name + ".nuspec")).find("{*}metadata")
         if metadata.findtext("{*}readme") != "README.md" or not metadata.findtext("{*}tags"):
             raise release.ReleaseError(f"Missing package metadata in {stem}.")
@@ -83,8 +89,8 @@ def check_contents(feed, project, version):
         if "LICENSE" not in package.namelist() or package.read("LICENSE") != (release.REPOSITORY / "LICENSE").read_bytes():
             raise release.ReleaseError(f"Missing or incorrect LICENSE in {stem}.")
     with zipfile.ZipFile(feed / (stem + ".snupkg")) as symbols:
-        if f"lib/netstandard2.1/{project.name}.pdb" not in symbols.namelist():
-            raise release.ReleaseError(f"Missing symbols for {stem}.")
+        if f"lib/{framework}/{project.name}.pdb" not in symbols.namelist():
+            raise release.ReleaseError(f"Missing {framework} symbols for {stem}.")
 
 
 def consumers(projects):
@@ -97,10 +103,22 @@ def consumers(projects):
         memory.append(entry)
         yield feature, [entry], set()
     yield "Combined", memory, set()
+    yield "EF", [EF_ADAPTER], set()
+    for provider in EF_PROVIDERS:
+        yield "EF." + provider, [EF_ADAPTER, release.PREFIX + "Outbox." + provider], {DRIVERS[provider]}
     for project in projects.values():
         provider = project.name.split(".")[-1]
         if provider in DRIVERS:
             yield project.name.removeprefix(release.PREFIX), [project.name], {DRIVERS[provider]}
+
+
+def use_test_dependency(items, tests, name):
+    # Keep the smoke consumers on versions already restored by the test projects.
+    reference = ET.parse(release.SOURCE / tests / f"{tests}.csproj").find(
+        f'.//PackageReference[@Include="{name}"]')
+    if reference is None or not reference.get("Version"):
+        raise release.ReleaseError(f"Missing {name} version in {tests}.")
+    ET.SubElement(items, "PackageReference", Include=name, Version=reference.attrib["Version"])
 
 
 def write_consumer(directory, references, versions):
@@ -114,18 +132,54 @@ def write_consumer(directory, references, versions):
     if directory.name == "Direct":
         ET.SubElement(properties, "OutputType").text = "Exe"
         ET.SubElement(properties, "ImplicitUsings").text = "enable"
-        # Reuse the concrete DI container version already restored for the Direct tests.
-        tests = release.PREFIX + "Direct.Tests"
-        container = "Microsoft.Extensions.DependencyInjection"
-        reference = ET.parse(release.SOURCE / tests / f"{tests}.csproj").find(
-            f'.//PackageReference[@Include="{container}"]')
-        if reference is None or not reference.get("Version"):
-            raise release.ReleaseError(f"Missing {container} version in {tests}.")
-        ET.SubElement(items, "PackageReference", Include=container, Version=reference.attrib["Version"])
+        use_test_dependency(items, release.PREFIX + "Direct.Tests", "Microsoft.Extensions.DependencyInjection")
         (directory / "Program.cs").write_text(DIRECT_PROGRAM, encoding="utf-8")
+    elif EF_ADAPTER in references:
+        write_ef_consumer(directory, items)
     else:
         write_feature_consumer(directory)
     ET.ElementTree(project).write(directory / f"{directory.name}.csproj")
+
+
+def write_ef_consumer(directory, items):
+    code = """
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Outbox;
+using Late4dTrain.Route66.Outbox.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+
+public record OrderPlaced : IEvent;
+
+public static class Orders
+{
+    public static Task<ProducerResult> Stage(IProducerOutbox producer, DbContext db,
+        string key, string fingerprint, CancellationToken token) =>
+        producer.StageAsync(db, key, fingerprint, async (writer, ct) =>
+        {
+            await db.SaveChangesAsync(ct);
+            await writer.PublishAsync(new OrderPlaced(), ct);
+        }, token);
+"""
+    if directory.name != "EF":
+        provider = directory.name.split(".")[1]
+        package, configure = EF_PROVIDERS[provider]
+        use_test_dependency(items, EF_ADAPTER + ".Tests", package)
+        code = "using Late4dTrain.Route66.DependencyInjection;\n" + code
+        code += f"""
+    public static void Configure(Route66Builder routes, DbContextOptionsBuilder db, string connection)
+    {{
+        db.{configure}(connection);
+        routes.Source = new System.Uri("urn:route66:orders");
+        routes.UseOutbox(options =>
+        {{
+            options.ProducerOnly = true;
+            options.Use{provider}Store(connection);
+        }});
+    }}
+"""
+    (directory / "Consumer.cs").write_text(code + "}\n", encoding="utf-8")
 
 
 def write_feature_consumer(directory):
@@ -220,6 +274,11 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
     found = set(DRIVERS.values()) & actual
     if found != drivers:
         raise release.ReleaseError(f"{name} expected drivers {sorted(drivers)}, found {sorted(found)}.")
+    ef = {p for p in actual if p.startswith(("Microsoft.EntityFrameworkCore", "Npgsql.EntityFrameworkCore"))}
+    if EF_ADAPTER not in references and ef:
+        raise release.ReleaseError(f"{name} unexpectedly requires EF Core: {sorted(ef)}.")
+    if EF_ADAPTER in references and "Microsoft.EntityFrameworkCore.Relational" not in ef:
+        raise release.ReleaseError(f"Missing EF Core Relational in {name}.")
     if name == "Direct":
         # The project graph itself might have acquired an unwanted dependency.
         packages = {pkg for pkg in actual if pkg.startswith(release.PREFIX)}

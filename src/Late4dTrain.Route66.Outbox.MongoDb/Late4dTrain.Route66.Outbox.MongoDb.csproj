@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <Route66Component>outbox-mongodb</Route66Component>
-        <Description>MongoDB transaction and outbox support for Route66 message handlers.</Description>
+        <Description>MongoDB transactions, outbox publishing and durable schedules for Route66 handlers and producers.</Description>
         <PackageTags>route66;messaging;outbox;mongodb</PackageTags>
         <ImplicitUsings>enable</ImplicitUsings>
     </PropertyGroup>

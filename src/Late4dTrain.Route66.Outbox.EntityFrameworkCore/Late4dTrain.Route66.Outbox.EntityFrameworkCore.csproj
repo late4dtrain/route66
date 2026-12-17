@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>outbox-efcore</Route66Component>
+        <TargetFramework>net10.0</TargetFramework>
+        <Description>Stage Route66 producer outbox work in a caller-owned EF Core relational transaction.</Description>
+        <PackageTags>route66;messaging;outbox;efcore;transactions</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
+        <ProjectReference Include="../Late4dTrain.Route66.Outbox/Late4dTrain.Route66.Outbox.csproj" />
+    </ItemGroup>
+</Project>

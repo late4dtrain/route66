@@ -1,7 +1,10 @@
 using System.Diagnostics.Metrics;
 using System.Text.RegularExpressions;
+using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.Sagas;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
@@ -13,7 +16,12 @@ public class MetricInstrumentFixture
 
     public void GivenEveryInstrumentOnRoute66sMeter()
     {
-        var metrics = new Route66Metrics();
+        var services = new ServiceCollection();
+        services.AddRoute66(routes => routes.UseOutbox(options => options.UseInMemoryStore()));
+        using var provider = services.BuildServiceProvider();
+        var metrics = provider.GetRequiredService<Route66Metrics>();
+        using var meter = metrics.Meter;
+        provider.GetRequiredService<OutboxDispatcher>();
 
         // The sagas' instruments are created on the same meter, by an internal type of the sagas package.
         typeof(ISagaStateStore).Assembly.GetType("Late4dTrain.Route66.Sagas.SagaMetrics", throwOnError: true)!

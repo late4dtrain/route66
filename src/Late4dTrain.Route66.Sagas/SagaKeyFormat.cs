@@ -3,20 +3,12 @@ using System.Globalization;
 
 namespace Late4dTrain.Route66.Sagas;
 
-/// <summary>A single key convention for every lifecycle mapping of a saga. Changing it requires migrating existing keys.</summary>
+/// <summary>A single key convention for every lifecycle mapping of a saga.</summary>
 public sealed class SagaKeyFormat
 {
     private readonly Func<object, string> _format;
 
     private SagaKeyFormat(Func<object, string> format) => _format = format;
-
-    /// <summary>Original invariant text format. The default date formats omit fractions of a second.</summary>
-    public static SagaKeyFormat Legacy { get; } = new(value => value switch
-    {
-        string text => text,
-        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-        _ => value.ToString() ?? string.Empty
-    });
 
     /// <summary>Only UTC DateTime keys. Preserves all seven fractional digits without using the host time zone.</summary>
     public static SagaKeyFormat UtcDateTime { get; } = new(value =>
@@ -30,6 +22,16 @@ public sealed class SagaKeyFormat
             ? "instant1:" + instant.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)
             : throw new InvalidOperationException("The saga key must be a DateTimeOffset."));
 
-    /// <summary>Compute the exact text used by the store, including when preparing an offline key migration.</summary>
+    /// <summary>Use precise timestamp keys, preserve strings and format other business identifiers invariantly.</summary>
+    public static SagaKeyFormat Default { get; } = new(value => value switch
+    {
+        DateTime => UtcDateTime.Format(value),
+        DateTimeOffset => DateTimeOffsetInstant.Format(value),
+        string text => text,
+        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+        _ => value.ToString() ?? string.Empty
+    });
+
+    /// <summary>Compute the exact text used by the store for this key.</summary>
     public string Format(object value) => _format(value ?? throw new ArgumentNullException(nameof(value)));
 }

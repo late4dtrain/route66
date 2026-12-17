@@ -9,8 +9,8 @@ namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 public abstract class SagaStateStoreContractFixture
 {
     private const string SagaName = "Late4dTrain.Checkout";
-    private const string UnsentMessages = """[{"Kind":"event","MessageId":"m-1"}]""";
-    private const string HandledMessageIds = """["m-0","m-1"]""";
+    private const string UnsentMessages = $$"""[{"InputReceipt":"{{ReceiptId}}","Kind":"event","MessageId":"m-1"}]""";
+    private const string HandledMessageIds = """{"InstanceId":"checkout","Owner":"urn:shop","MessageIds":["m-0","m-1"]}""";
     private const string ReceiptId = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
     private const string TerminalKey = "checkout/#?%";
 
@@ -30,13 +30,11 @@ public abstract class SagaStateStoreContractFixture
 
     protected abstract ISagaStateStore CreateStore();
 
-    protected virtual ISagaStateStore CreateExactStore() => CreateStore();
-
     private readonly List<(string Name, string Key, string Version)> _pairs = new();
 
     public async Task GivenExactNamesAndKeys(string first, string second)
     {
-        _store = CreateExactStore();
+        _store = CreateStore();
         var name = _checkout.PadRight(200 - Math.Max(first.Length, second.Length), 'n');
         var key = _sagaKey.PadRight(250 - Math.Max(first.Length, second.Length), 'k');
         var pending = new SagaRecord("{}", UnsentMessages, HandledMessageIds);
@@ -98,8 +96,8 @@ public abstract class SagaStateStoreContractFixture
     public void GivenOneSagaWithUnsentMessagesAndOneWithout()
     {
         GivenAnEmptyStore();
-        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", UnsentMessages, null)).GetAwaiter().GetResult();
-        Store.InsertAsync(SagaName, _otherSagaKey, new SagaRecord("""{"Step":1}""", null, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":1}""", UnsentMessages, HandledMessageIds)).GetAwaiter().GetResult();
+        Store.InsertAsync(SagaName, _otherSagaKey, new SagaRecord("""{"Step":1}""", null, HandledMessageIds)).GetAwaiter().GetResult();
     }
 
     public void GivenOtherSagasHaveEnoughPendingMessagesToFillThePage()
@@ -113,12 +111,12 @@ public abstract class SagaStateStoreContractFixture
             Store.InsertAsync(foreignName, $"foreign-{i}", pending).GetAwaiter().GetResult();
         }
 
-        Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", null, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", null, HandledMessageIds)).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout, _sagaKey, pending).GetAwaiter().GetResult();
-        Store.InsertAsync(_refund, _otherSagaKey, new SagaRecord("{}", UnsentMessages, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_refund, _otherSagaKey, new SagaRecord("{}", UnsentMessages, HandledMessageIds)).GetAwaiter().GetResult();
     }
 
-    public void GivenPendingDeliveriesForSeveralReceiptsAndOlderBatches()
+    public void GivenPendingDeliveriesWithMatchingDifferentAndMissingReceipts()
     {
         GivenAnEmptyStore();
         // Exercise the same serialized layout used by the runner and the text-store filters.
@@ -127,17 +125,16 @@ public abstract class SagaStateStoreContractFixture
         var other = new UnsentMessage { InputReceipt = ReceiptId.ToLowerInvariant(), Kind = "command", MessageId = "m-2", Message = body };
         var terminal = new SagaRecord(null, PendingBatch.Append(null, [matching]), null);
         Store.InsertAsync(_checkout, TerminalKey, terminal).GetAwaiter().GetResult();
-        Store.InsertAsync(_checkout, _sagaKey, new SagaRecord("{}", PendingBatch.Append(null, [matching, other]), null)).GetAwaiter().GetResult();
-        Store.InsertAsync(_checkout, "different", new SagaRecord("{}", PendingBatch.Append(null, [other]), null)).GetAwaiter().GetResult();
-        Store.InsertAsync(_checkout, "sent", new SagaRecord("{}", null, $"[\"{ReceiptId}\"]")).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, _sagaKey, new SagaRecord("{}", PendingBatch.Append(null, [matching, other]), HandledMessageIds)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "different", new SagaRecord("{}", PendingBatch.Append(null, [other]), HandledMessageIds)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "sent", new SagaRecord("{}", null, HandledMessageIds)).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout.ToUpperInvariant(), "case", terminal).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout + " ", "space", terminal).GetAwaiter().GetResult();
 
         // A property on the application message is not a receipt on the envelope.
-        const string legacy = """[{"Kind":"event","Message":{"InputReceipt":"business value"}}]""";
-        Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", UnsentMessages, null)).GetAwaiter().GetResult();
-        Store.InsertAsync(_checkout, "legacy-body", new SagaRecord(null, legacy, null)).GetAwaiter().GetResult();
-        Store.InsertAsync(_checkout, "legacy-null", new SagaRecord(null, """[{"InputReceipt":null}]""", null)).GetAwaiter().GetResult();
+        var bodyOnly = JsonSerializer.Serialize(new[] { new { Kind = "event", Message = new { InputReceipt = ReceiptId } } });
+        Store.InsertAsync(_checkout, "body-only", new SagaRecord(null, bodyOnly, HandledMessageIds)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "null", new SagaRecord(null, """[{"InputReceipt":null}]""", HandledMessageIds)).GetAwaiter().GetResult();
     }
 
     public async Task GivenEquivalentReceiptEncodings()
@@ -147,8 +144,8 @@ public abstract class SagaStateStoreContractFixture
         var escaped = ReceiptId.Replace("ABC", @"A\u0042C", StringComparison.Ordinal);
         var pending = $$"""[{"InputReceipt":"{{escaped}}","Kind":"command"}]""";
         var reordered = $$"""[{"Kind":"event","InputReceipt":"{{ReceiptId}}"}]""";
-        await Store.InsertAsync(_checkout, "escaped", new SagaRecord(null, pending, null));
-        await Store.InsertAsync(_checkout, "reordered", new SagaRecord("{}", reordered, null));
+        await Store.InsertAsync(_checkout, "escaped", new SagaRecord(null, pending, HandledMessageIds));
+        await Store.InsertAsync(_checkout, "reordered", new SagaRecord("{}", reordered, HandledMessageIds));
     }
 
     public async Task GivenTheReceiptOnlyOccursInTheBodyOrTail()
@@ -157,8 +154,8 @@ public abstract class SagaStateStoreContractFixture
         var other = ReceiptId.ToLowerInvariant();
         var body = JsonSerializer.Serialize(new[] { new { InputReceipt = other, Message = new { InputReceipt = ReceiptId } } });
         var tail = $$"""[{"InputReceipt":"{{other}}"},{"InputReceipt":"{{ReceiptId}}"}]""";
-        await Store.InsertAsync(_checkout, "body", new SagaRecord("{}", body, null));
-        await Store.InsertAsync(_checkout, "tail", new SagaRecord(null, tail, null));
+        await Store.InsertAsync(_checkout, "body", new SagaRecord("{}", body, HandledMessageIds));
+        await Store.InsertAsync(_checkout, "tail", new SagaRecord(null, tail, HandledMessageIds));
     }
 
     public async Task AndAnUnpairedSurrogateInAnotherReceipt()
@@ -399,9 +396,9 @@ public abstract class SagaStateStoreContractFixture
         _withUnsentMessages.ShouldBeEmpty();
     }
 
-    public void ThenOnlyTheMatchingAndLegacyKeysShouldBeFound()
+    public void ThenOnlyTheMatchingKeysShouldBeFound()
     {
-        _pendingKeys.ShouldBe(new[] { TerminalKey, _sagaKey, _otherSagaKey, "legacy-body", "legacy-null" }, ignoreOrder: true);
+        _pendingKeys.ShouldBe(new[] { TerminalKey, _sagaKey }, ignoreOrder: true);
     }
 
     public void ThenBothEncodingsShouldBeFound() =>

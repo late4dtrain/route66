@@ -188,11 +188,12 @@ WHERE a.attrelid = to_regclass(@table) AND a.attname IN ('saga_name', 'saga_key'
     {
         cancellationToken.ThrowIfCancellationRequested();
         await using var connection = await OpenAsync(cancellationToken);
-        // Only the head can be replayed. Missing or null receipts are legacy candidates.
+        // Only the first pending envelope can own the requested delivery.
         // Extract the field once instead of formatting and searching the entire jsonb batch.
         await using var command = new NpgsqlCommand($@"SELECT saga_key FROM {_table}
 WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
-  AND COALESCE(unsent_messages -> 0 ->> 'InputReceipt', @receipt_id) COLLATE ""C"" = @receipt_id", connection);
+  AND jsonb_typeof(unsent_messages -> 0 -> 'InputReceipt') = 'string'
+  AND (unsent_messages -> 0 ->> 'InputReceipt') COLLATE ""C"" = @receipt_id", connection);
         command.Parameters.Add(new NpgsqlParameter("saga_name", NpgsqlDbType.Varchar) { Value = sagaName });
         command.Parameters.Add(new NpgsqlParameter("receipt_id", NpgsqlDbType.Text) { Value = receiptId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

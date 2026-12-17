@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -63,8 +64,7 @@ public class SagaOutboxOwnershipTests
             await store.InsertAsync(foreignName, i.ToString(), new SagaRecord(null, Pending(i.ToString()), history.Remember("start", settings)));
         }
 
-        // Old stores have no recorded source. Registration by saga name still scopes their recovery.
-        await store.InsertAsync("orders", "local", new SagaRecord(null, Pending("ours"), """["start"]"""));
+        await store.InsertAsync("orders", "local", LocalRecord());
         (await SweepAsync(provider)).ShouldBe(1);
         delivered.Attempts.ShouldBe(new[] { "ours" });
         (await store.FindAsync("orders", "local")).ShouldBeNull();
@@ -80,6 +80,28 @@ public class SagaOutboxOwnershipTests
             this.Given(_ => fixture.GivenALocalMessageBehindUnreadableRecords())
                 .When(_ => fixture.WhenTheHostSweeps())
                 .Then(_ => fixture.ThenOnlyTheLocalMessageIsDelivered())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [InlineAutoData("InputReceipt", true)]
+    [InlineAutoData("InputReceipt", false)]
+    [InlineAutoData("MessageId", true)]
+    [InlineAutoData("MessageId", false)]
+    [InlineAutoData("CorrelationId", true)]
+    [InlineAutoData("CorrelationId", false)]
+    [InlineAutoData("Type", true)]
+    [InlineAutoData("Kind", true)]
+    [InlineAutoData("Message", true)]
+    [InlineAutoData("Message", false)]
+    public async Task AnIncompleteEnvelopePreventsReplayDuringASweep(string field, bool omit, OwnershipFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAnOwnedMessageWithoutARequiredField(field, omit))
+                .When(_ => fixture.WhenTheHostSweeps())
+                .Then(_ => fixture.ThenTheIncompleteBatchIsPreservedWithoutSending())
                 .BDDfy();
         }
     }
@@ -114,13 +136,43 @@ public class SagaOutboxOwnershipTests
             }
 
             _unreadable = await _store.FindAsync("orders", "0");
-            await _store.InsertAsync("orders", "local", new SagaRecord(null, Pending("ours"), null));
+            await _store.InsertAsync("orders", "local", LocalRecord());
+        }
+
+        public async Task GivenAnOwnedMessageWithoutARequiredField(string field, bool omit)
+        {
+            _provider = Build(_store, "urn:orders", "orders", _delivered);
+            var record = LocalRecord();
+            var batch = JsonNode.Parse(record.UnsentMessages!)!.AsArray();
+            if (omit)
+            {
+                batch[0]!.AsObject().Remove(field).ShouldBeTrue();
+            }
+            else
+            {
+                batch[0]![field] = null;
+            }
+
+            // Even a valid prefix must stay unsent if the next envelope is incomplete.
+            if (field is "Kind" or "Type" or "Message")
+            {
+                batch.Insert(0, JsonNode.Parse(Pending("first"))![0]!.DeepClone());
+            }
+
+            await _store.InsertAsync("orders", "key", new SagaRecord(null, batch.ToJsonString(), record.HandledMessageIds));
+            _unreadable = await _store.FindAsync("orders", "key");
+        }
+
+        public async Task ThenTheIncompleteBatchIsPreservedWithoutSending()
+        {
+            _delivered.Attempts.ShouldBeEmpty();
+            (await _store.FindAsync("orders", "key")).ShouldBeEquivalentTo(_unreadable);
         }
 
         public async Task GivenAHostWithNoDefinitionsAndAPendingMessage()
         {
-            await _store.InsertAsync("orders", "key", new SagaRecord(null, Pending("unowned"), null));
-            _provider = Build(_store, "urn:empty", null);
+            await _store.InsertAsync("orders", "key", LocalRecord());
+            _provider = Build(_store, "urn:orders", null, _delivered);
         }
 
         public async Task WhenTheHostSweeps() => _sent = await SweepAsync(_provider);
@@ -135,6 +187,7 @@ public class SagaOutboxOwnershipTests
         public async Task ThenThePendingMessageIsUntouched()
         {
             _sent.ShouldBe(0);
+            _delivered.Attempts.ShouldBeEmpty();
             (await _store.FindAsync("orders", "key")).ShouldNotBeNull();
         }
 
@@ -144,8 +197,12 @@ public class SagaOutboxOwnershipTests
     private static Task<int> SweepAsync(ServiceProvider provider) =>
         provider.GetRequiredService<SagaUnsentMessageResender>().ResendAsync();
 
+    private static SagaRecord LocalRecord() => new(null, Pending("ours"),
+        new SagaHistory { InstanceId = "local" }.Remember("start", new SagaSettings(100, "urn:orders", ["orders"])));
+
     private static string Pending(string id) => UnsentMessages.Append(null,
-        [UnsentMessages.Event(new Notice(), new MessageMetadata(id, "conversation", "start"))])!;
+        [UnsentMessages.Event(new Notice(), new MessageMetadata(id, "conversation", "start"),
+            new MessageMetadata("start", "conversation", null).Identity.StorageKey)])!;
 
     private static ServiceProvider Build(ISagaStateStore store, string source, string? name, Sink? sink = null)
     {

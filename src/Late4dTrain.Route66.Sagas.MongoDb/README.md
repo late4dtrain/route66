@@ -56,11 +56,11 @@ If you choose different names, use them in the command too. An index named `unse
 
 ## Limits
 
-The entire BSON document, including the key, timestamps and all pending messages, must fit within 16 MiB. The fields `state`, `unsentMessages` and `handledMessageIds` each hold a JSON string or BSON null. To inspect individual state fields, parse the JSON string.
+The entire BSON document, including the key, timestamps and all pending messages, must fit within 16 MiB. The fields `state` and `unsentMessages` each hold a JSON string or BSON null. The engine always writes a JSON string for `handledMessageIds`. Duplicate recovery and the hosted resender both exclude BSON arrays in `unsentMessages` before reading any batch. To inspect individual state fields, parse the JSON string.
 
 ## Consistency
 
-Use the default simple collection collation. Language-specific collations can equate distinct identities. Run `await store.ValidateKeyComparisonAsync(token)` on a provisioned `MongoDbSagaStateStore` as a read-only deployment check with permission to list collections. It fails with `InvalidOperationException` if the collection is missing or has a non-simple collation. For [key migrations](../Late4dTrain.Route66.Sagas/README.md#migrating-existing-keys), copy documents into a fresh collection, keeping the original version and embedded field order in `_id`. Never overwrite the source in place.
+Use the default simple collection collation. Language-specific collations can equate distinct identities. Run `await store.ValidateKeyComparisonAsync(token)` on a provisioned `MongoDbSagaStateStore` as a read-only deployment check with permission to list collections. It fails with `InvalidOperationException` if the collection is missing or has a non-simple collation.
 
 The store reads state and pending delivery ownership from the primary. It preserves the configured read and write concerns, including majority acknowledgement. An unacknowledged write concern fails store construction because it cannot confirm a successful insert or a key conflict.
 
@@ -71,7 +71,7 @@ The store reads state and pending delivery ownership from the primary. It preser
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks pending documents for the exact saga name and a matching delivery identity. The text filter also keeps batches without `InputReceipt` and receipts containing JSON escapes. The runner reloads each candidate and checks ownership and the first pending message before replay.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks pending documents for the exact saga name and a matching delivery identity. The store narrows the search with a text filter, then streams the projected JSON in batches and checks the first envelope's `InputReceipt`. This handles escaped or reordered fields and excludes missing receipts and matches elsewhere in the batch. The runner reloads each candidate and checks ownership and the first pending message before replay.
 
 The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updatedAt` and `version` for failed deliveries so later documents get a turn.
 

@@ -153,7 +153,7 @@ public class SagaRecoverabilityTests
             var original = _probe.Original!.Metadata;
             original.IsBrokerDelivery.ShouldBeTrue();
             var saved = (await Store.FindAsync("workflow", "key"))!;
-            SagaHistory.Read(saved).MessageIds.ShouldContain(original.Identity.HandledKey);
+            SagaHistory.Read(saved).MessageIds.ShouldContain(original.Identity.StorageKey);
             var notice = JsonSerializer.Deserialize<UnsentMessage[]>(saved.UnsentMessages!)!.ShouldHaveSingleItem();
             notice.InputReceipt.ShouldBe(original.Identity.StorageKey);
             notice.CorrelationId.ShouldBe(_input.CorrelationId);

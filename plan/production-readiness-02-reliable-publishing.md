@@ -1,6 +1,6 @@
 # Phase 2 of 6 — Reliable publishing
 
-**Proposed for review · 17 December 2026 · Baseline `main` at `ced0e20`**
+**Implemented and verified locally · 17 December 2026 · Based on `main` at `132282b` after [PR #47](https://github.com/late4dtrain/route66/pull/47)**
 
 [Previous · Correctness](production-readiness-01-correctness.md) · [Next · Recoverability](production-readiness-03-recoverability.md)
 
@@ -18,7 +18,7 @@ Keep delivery **at least once**. A send can succeed before the worker records pr
 | --- | --- |
 | [HandlerOutbox](../src/Late4dTrain.Route66.Outbox/HandlerOutbox.cs) and [outgoing capture](../src/Late4dTrain.Route66.Core/Execution/OutgoingCaptureScope.cs) | The capture exists during an enrolled callback. Keep the order of receipt lookup, deserialization outside the transaction, atomic reservation, callback, commit, disposal and dispatch. |
 | [Route66Router](../src/Late4dTrain.Route66.Core/Routing/Route66Router.cs) and [OutgoingBatch](../src/Late4dTrain.Route66.Outbox/OutgoingBatch.cs) | Top-level publications go straight to the transport. Reuse route checks, capture and JSON snapshots for explicit producer operations. Existing router scheduling and withdrawal keep their immediate transport semantics. |
-| [Store contracts](../src/Late4dTrain.Route66.Outbox/IOutboxStore.cs) and [OutboxDispatcher](../src/Late4dTrain.Route66.Outbox/OutboxDispatcher.cs) | Current transactions own their commit. Keep these interfaces usable by third-party stores. Reuse owner isolation, leases, cursor checks, registered-route replay and manual draining. |
+| [Store contracts](../src/Late4dTrain.Route66.Outbox/IOutboxStore.cs) and [OutboxDispatcher](../src/Late4dTrain.Route66.Outbox/OutboxDispatcher.cs) | All providers implement one transaction contract. The transaction owner controls commit, rollback and disposal. Reuse owner isolation, leases, cursor checks, registered-route replay and manual draining. |
 | [Outbox registration](../src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/OutboxRoute66BuilderExtensions.cs) | Omitting contract filters selects all ordinary handlers. A producer-only service needs a way to register the store and worker without changing incoming policy selection. |
 
 Use phase 1's required-route checks where enabled. Require a stable application `Source`, equivalent routes and serializer settings across replicas, provisioned storage and a running worker or explicit drain loop. A publishing service can be built and tested independently of a live broker.
@@ -27,7 +27,7 @@ Use phase 1's required-route checks where enabled. Require a stable application 
 
 ### Transaction ownership and caller results
 
-The names below are proposed. Keep all producer semantics in Outbox and all driver-specific overloads in their providers.
+Outbox owns the producer API. The providers and EF Core adapter supply driver-specific overloads.
 
 | API | Who controls the transaction | Expected outcome |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ Require a stable operation key and request fingerprint supplied by the applicati
 
 Keep a provider-owned operation ledger with a unique owner/key pair, fingerprint, generation and links to its immediate batch and scheduled children. Reserve it atomically before user code. Record generated IDs once, preserve correlation and causation, and return the original handles on a verified duplicate. Use generation-specific child IDs so stale cancellation handles cannot affect a later operation after retention. Keep the ledger while any child is pending or quarantined. Start the deduplication retention window only when all children are terminal. Apply the same retention rule to handler receipts with scheduled children, including handlers that send nothing immediately. Document that business uniqueness constraints remain necessary beyond that window.
 
-In new snapshots, persist creation time separately from any supplied event occurrence time, due time and last attempt. Allow older snapshots with no timestamp to load. Keep unknown values distinguishable for [phase 4](production-readiness-04-event-architecture.md).
+Require `CreatedAt` in every outbox snapshot. Track optional event occurrence time, due time and last attempt separately. Defer malformed batches without publishing them. Keep an unknown occurrence time distinguishable for [Phase 4](production-readiness-04-event-architecture.md).
 
 ### Durable scheduling
 
@@ -55,23 +55,23 @@ Use the store clock to claim due work and round upward to the provider's time pr
 
 ### 1. Establish the public contract and registration
 
-- [ ] Add failing tests for producer-only registration, transaction ownership, duplicate results, cancellation, invalid routes and delayed work. Preserve existing [handler tests](../src/Late4dTrain.Route66.Outbox.Tests/HandlerOutboxTests.cs).
-- [ ] Add optional producer, staging and scheduling capabilities alongside `IOutboxStore`. Expose provider-neutral writer and result types. Reject an unsupported capability before invoking user code. Specify `ArgumentException` for blank operation keys and `InvalidOperationException` for an inactive transaction. Give conflicting requests and uncertain commits distinct public exception types.
-- [ ] Add opt-in producer and producer-only modes to [outbox options](../src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Route66OutboxOptions.cs). Factor a store-only registration path out of [HandlerStoreOptions](../src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/HandlerStoreOptions.cs). Keep one store, dispatcher and worker. Reject producer-only mode combined with handler filters. Preserve the default behaviour of existing registrations.
+- [x] Add failing tests for producer-only registration, transaction ownership, duplicate results, cancellation, invalid routes and delayed work. Preserve existing [handler tests](../src/Late4dTrain.Route66.Outbox.Tests/HandlerOutboxTests.cs).
+- [x] Use a single `IOutboxTransaction` for immediate payloads, operation records, schedules and cancellation. Keep producer lookup and caller-owned staging as separate store capabilities. Expose provider-neutral writer and result types. Reject an unsupported capability before invoking user code. Specify `ArgumentException` for blank operation keys and `InvalidOperationException` for an inactive transaction. Give conflicting requests and uncertain commits distinct public exception types.
+- [x] Add opt-in producer and producer-only modes to [outbox options](../src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Route66OutboxOptions.cs). Factor a store-only registration path out of [HandlerStoreOptions](../src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/HandlerStoreOptions.cs). Keep one store, dispatcher and worker. Reject producer-only mode combined with handler filters. Preserve the default behaviour of existing registrations.
 
 ### 2. Implement transactions and schedules
 
-- [ ] Reuse [DeliveryReservation](../src/Late4dTrain.Route66.Core/Execution/DeliveryReservation.cs) to detect self-waits. Reject a nested producer transaction inside an active handler or producer callback. Bind capture to the selected router, close the writer on exit, reject late calls and check cancellation before callbacks and commit. Keep queries outside capture.
-- [ ] Implement deterministic ledger, scheduling, cancellation and lease races in [InMemoryOutboxStore](../src/Late4dTrain.Route66.Outbox/InMemoryOutboxStore.cs) using its clock. Document the lack of durable storage and database enlistment.
-- [ ] Add migrations, due indexes and conditional state changes to [PostgreSQL](../src/Late4dTrain.Route66.Outbox.PostgreSql/PostgreSqlOutboxStore.cs) and [SQL Server](../src/Late4dTrain.Route66.Outbox.SqlServer/SqlServerOutboxStore.cs). Extract borrowed-transaction command helpers in [ReceiptDatabase](../src/Shared/Relational/ReceiptDatabase.cs). Validate the open connection, transaction and configured database before staging. Preserve provider-owned reservation locks and affected-row checks. Avoid a second connection during staging.
-- [ ] Extend [MongoDB](../src/Late4dTrain.Route66.Outbox.MongoDb/MongoDbOutboxStore.cs) with transactional ledger and child inserts. Require an active session on the configured client for borrowed work. Retain majority confirmation and exact reservation checks for owned commits. Never retry a borrowed commit. Create indexes outside user transactions.
-- [ ] Connect children to the existing dispatcher and [worker](../src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/OutboxWorker.cs). Guard completion, cancellation and ledger cleanup against concurrent claims and generation reuse. Make terminal accounting idempotent and recoverable after worker interruption. Record committed, duplicate, conflict and indeterminate counts and schedule lateness with bounded labels. Never attach request keys, fingerprints, payloads or database credentials to telemetry.
+- [x] Reuse [DeliveryReservation](../src/Late4dTrain.Route66.Core/Execution/DeliveryReservation.cs) to detect self-waits. Reject a nested producer transaction inside an active handler or producer callback. Bind capture to the selected router, close the writer on exit, reject late calls and check cancellation before callbacks and commit. Keep queries outside capture.
+- [x] Implement deterministic ledger, scheduling, cancellation and lease races in [InMemoryOutboxStore](../src/Late4dTrain.Route66.Outbox/InMemoryOutboxStore.cs) using its clock. Document the lack of durable storage and database enlistment.
+- [x] Implement the initial tables, due indexes and conditional state changes for [PostgreSQL](../src/Late4dTrain.Route66.Outbox.PostgreSql/PostgreSqlOutboxStore.cs) and [SQL Server](../src/Late4dTrain.Route66.Outbox.SqlServer/SqlServerOutboxStore.cs). Extract borrowed-transaction command helpers in [ReceiptDatabase](../src/Shared/Relational/ReceiptDatabase.cs). Validate the open connection, transaction and configured database before staging. Preserve provider-owned reservation locks and affected-row checks. Avoid a second connection during staging.
+- [x] Extend [MongoDB](../src/Late4dTrain.Route66.Outbox.MongoDb/MongoDbOutboxStore.cs) with transactional ledger and child inserts. Require an active session on the configured client for borrowed work. Retain majority confirmation and exact reservation checks for owned commits. Never retry a borrowed commit. Create indexes outside user transactions.
+- [x] Connect children to the existing dispatcher and [worker](../src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/OutboxWorker.cs). Guard completion, cancellation and ledger cleanup against concurrent claims and generation reuse. Make terminal accounting idempotent and recoverable after worker interruption. Record committed, duplicate, conflict and indeterminate counts and schedule lateness with bounded labels. Never attach request keys, fingerprints, payloads or database credentials to telemetry.
 
 ### 3. Integrate EF Core and package the feature
 
-- [ ] Add an optional `Late4dTrain.Route66.Outbox.EntityFrameworkCore` adapter with its own `outbox-efcore` release component. Propose `net10.0` for this new project and validate EF Core Relational compatibility by restoring and compiling a public consumer. Preserve every existing target in [Directory.Build.props](../src/Directory.Build.props). Reference the public Outbox staging API. Keep EF packages and database drivers out of Core and base Outbox.
-- [ ] Exercise retries of the entire database transaction with a fresh context and stable operation key. Include an explicit EF example, an API submission, a recurring job with a distinct key per occurrence and a handler scheduling example in the [outbox guide](../src/Late4dTrain.Route66.Outbox/README.md).
-- [ ] Update [the solution](../src/Route66.slnx), release metadata, [package diagram](../README.md#package-dependencies), [architecture tests](../build/test_architecture.py) and [package smoke tests](../build/smoke_packages.py). Check the adapter's assembly and symbols at its declared target while retaining existing target checks. Compile Direct-only, each provider, EF with each relational provider, and combined feature consumers. Keep production friend access within one component.
+- [x] Add an optional `Late4dTrain.Route66.Outbox.EntityFrameworkCore` adapter with its own `outbox-efcore` release component. Use `net10.0` for this new project and validate EF Core Relational compatibility by restoring and compiling a public consumer. Preserve every existing target in [Directory.Build.props](../src/Directory.Build.props). Reference the public Outbox staging API. Keep EF packages and database drivers out of Core and base Outbox.
+- [x] Exercise retries of the entire database transaction with a fresh context and stable operation key. Include an explicit EF example, an API submission, a recurring job with a distinct key per occurrence and a handler scheduling example in the [outbox guide](../src/Late4dTrain.Route66.Outbox/README.md).
+- [x] Update [the solution](../src/Route66.slnx), release metadata, [package diagram](../README.md#package-dependencies), [architecture tests](../build/test_architecture.py) and [package smoke tests](../build/smoke_packages.py). Check the adapter's assembly and symbols at its declared target while retaining existing target checks. Compile Direct-only, each provider, EF with each relational provider, and combined feature consumers. Keep production friend access within one component.
 
 ## Acceptance criteria
 
@@ -82,7 +82,7 @@ Use the store clock to claim due work and round upward to the provider's time pr
 | Worker stops before send or after confirmation but before checkpoint | A second replica recovers the original IDs. A duplicate delivery causes one business effect with durable consumer deduplication enabled. |
 | One future event, one immediate command and competing cancellation | Immediate command progresses independently. No early event. A committed winning cancellation prevents delivery. A rolled-back cancellation leaves the schedule eligible. |
 | Expired lease, stale worker, retention shorter than schedule delay | Stale updates fail, the pending operation remains protected and another owner cannot claim or cancel it. |
-| Existing consumers and stores | Default router schedules retain their behaviour. Legacy stored batches drain. Producer-only registration adds no handler policy. Core-only and Direct consumers acquire no EF or storage dependencies. |
+| Consumers and stores | Repeat setup preserves pending batches and schedules. Incomplete records cannot trigger delivery. Router schedules retain their behaviour. Producer-only registration adds no handler policy. Core-only and Direct consumers acquire no EF or storage dependencies. |
 
 ## Verification
 
@@ -99,10 +99,28 @@ python -B build/smoke_packages.py
 
 Mark external cases with `[Trait("Category", "Integration")]`. Use [isolated provider fixtures](../src/Late4dTrain.Route66.Outbox.Tests/README.md) for both SQL engines and a transactional MongoDB deployment. Exercise actual restarts and broker confirmation gaps. Run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results` and verify every enabled suite executed in fresh results. Record skips, failures and environment limits.
 
+## Local verification record
+
+Implementation and checks completed on 17 December 2026 against the [Phase 1 merge](https://github.com/late4dtrain/route66/pull/47). See the [producer guide](../src/Late4dTrain.Route66.Outbox/README.md#producers-in-apis-and-jobs) for registration, transaction ownership, scheduling and provisioning examples.
+
+| Area | Evidence |
+| --- | --- |
+| Build and regression | Release build with zero warnings and errors. All 1,013 non-integration tests passed. Formatting reported zero changes. |
+| Full Release run | All 1,303 tests passed across eight assemblies, including 290 integration tests. No tests failed or skipped. The TRX verifier passed all 64 required checks for RabbitMQ 4.4, SQL Server 2022, PostgreSQL 17, MongoDB 7 replica set, Azurite and the local Service Bus simulator. No live Azure resources were used. |
+| Ownership and recovery | [Producer tests](../src/Late4dTrain.Route66.Outbox.Tests/ProducerOutboxTests.cs) and [commit interruption tests](../src/Late4dTrain.Route66.Outbox.Tests/ProducerCommitTests.cs) cover reservations, duplicate IDs, cancellation, rollback and verification after disposal. The interrupted response is injected deterministically. Verification requires matching generation, fingerprint, message IDs and schedule handles. Unreadable snapshots and duplicate IDs fail before commit. |
+| Persistent stores | [Relational tests](../src/Late4dTrain.Route66.Outbox.Tests/RelationalProducerTests.cs) verified initial setup and repeat setup on both engines, concurrent operations, borrowed transactions, rollback and child accounting. Both providers allowed a worker to claim a due message while a caller held open a transaction that failed to cancel it. [MongoDB tests](../src/Late4dTrain.Route66.Outbox.Tests/MongoDbOutboxTests.Producers.cs) verified session ownership, rollback, generation isolation and protection of incomplete receipts. [EF Core tests](../src/Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests/EntityFrameworkProducerTests.cs) retried a complete transaction with a fresh context on both SQL engines. |
+| Saga persistence | [SQL Server identity tests](../src/Late4dTrain.Route66.Sagas.Tests/SqlServerSagaIdentityTests.cs) verified repeat setup, index safety and recovery after restart. The [store contracts](../src/Late4dTrain.Route66.Sagas.Tests/SagaStateStoreContractTests.cs) verified exact keys and receipt matching across all providers. [Recovery tests](../src/Late4dTrain.Route66.Sagas.Tests/SagaRecoveryPrefixTests.cs) verified that a Direct message ID equal to a broker cache key still advances its own step. [MongoDB lookup tests](../src/Late4dTrain.Route66.Sagas.Tests/MongoDbSagaStoreIndexTests.cs) verified that malformed BSON does not block a valid pending batch. |
+| Delivery and timing | [RabbitMQ replay](../src/Late4dTrain.Route66.RabbitMq.Tests/RabbitMqProducerBrokerTests.cs) used a real broker with a deliberately lost checkpoint, a replacement provider and shared in-memory state. Two copies carried the same ID and the consumer handled the order once. [Scheduling tests](../src/Late4dTrain.Route66.Outbox.Tests/DurableScheduleTests.cs) verified deadlines, retained receipts, owner isolation, stale leases and lateness. |
+| Packaging | 41 Python tests passed. Smoke verification checked 26 MIT-licensed packages, 18 component versions and 18 consumer builds. The new EF Core 10 adapter targets .NET 10. Existing library targets remain .NET Standard 2.1. |
+
+Earlier Windows runs reproduced a pooled PostgreSQL connection read failure across test cases. Each relational outbox scenario now owns a separate pool shared by its replicas. Four consecutive focused runs and the full suite passed after isolation. Application pooling settings are unchanged.
+
+**Provisioning.** [Create the initial storage](../src/Late4dTrain.Route66.Outbox/README.md#provision-an-outbox) before using a caller-owned transaction. All replicas use the same schema. Earlier development layouts require separate storage.
+
 ## Rollout, rollback and risks
 
-1. Apply additive schema and index changes first. Test upgrades with pre-existing batches. Deploy compatible readers and workers across replicas before enabling new writers. Check stable sources, contract names and store ownership.
+1. Provision and validate tables and indexes. Repeat setup with pending batches and schedules. Verify that all replicas agree on sources, contract names and store ownership.
 2. Enable one producer at a time. Reconcile business rows with committed operations, oldest overdue schedule and outstanding batches. Test the manual drain path in hosts without background workers.
-3. For rollback, disable new staging, keep compatible workers servicing committed records and preserve the ledger. Drain or explicitly reconcile future schedules before removing support. Never restore a previous schema over outstanding work.
+3. To stop staging, keep workers servicing committed records and preserve the ledger. Drain, cancel or reconcile future schedules before retiring the workers.
 
 Long-running callbacks retain database locks. Bound transaction size and document provider payload limits. Decide the supported EF major versions from the consumer build matrix. [Phase 3](production-readiness-03-recoverability.md) will own durable consumer retries, quarantine and saga deadlines. Preserve origin, due time, lease and cursor information for that work. A saga deadline must commit with saga state independently of this outbox.

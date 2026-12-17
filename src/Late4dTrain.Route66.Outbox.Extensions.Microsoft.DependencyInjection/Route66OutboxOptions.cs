@@ -14,12 +14,19 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
     public int BatchSize { get; set; } = 100;
 
+    /// <summary>Also allow explicit producer transactions outside handlers.</summary>
+    public bool EnableProducers { get; set; }
+
+    /// <summary>Enable producers and the worker without enrolling any incoming handlers.</summary>
+    public bool ProducerOnly { get; set; }
+
     /// <summary>JSON options for the stored message snapshots. Independent of the transport wire format.</summary>
     public JsonSerializerOptions SerializerOptions { get; set; } = new();
 
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryOutboxStore(provider.GetService<TimeProvider>()));
 
     internal OutboxSettings RegisterStore() => new(
-        Register<HandlerOutbox>(useBrokerCache: true, deferCommandActivation: false, probePreviousOwnership: true),
+        ProducerOnly ? RegisterStoreOnly() :
+            Register<HandlerOutbox>(useBrokerCache: true, deferCommandActivation: false, probePreviousOwnership: true),
         PollInterval, RetryDelay, LeaseDuration, Retention, BatchSize, SerializerOptions);
 }

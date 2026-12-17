@@ -1,24 +1,37 @@
 using Late4dTrain.Route66.Execution;
 using System.Data.Common;
 using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Outbox;
 
 // Scoped to one attempt. Injected session proxies resolve the active transaction only while the handler runs.
-internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession, IOutboxSessionAccessor
+internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession, IOutboxSessionAccessor, IOutboxScheduler
 {
-    private readonly OutboxSettings _settings;
     private readonly Func<OutboxDispatcher> _getDispatcher;
-    private IOutboxTransaction? _active;
+    private OutgoingBatch? _batch;
 
-    public HandlerOutbox(OutboxSettings settings, Func<OutboxDispatcher> getDispatcher)
+    public HandlerOutbox(Func<OutboxDispatcher> getDispatcher)
     {
-        _settings = settings;
         _getDispatcher = getDispatcher;
     }
 
-    public T GetRequired<T>() where T : class => _active as T ?? throw new InvalidOperationException(
+    private IOutboxScheduler Scheduler => _batch ?? throw new InvalidOperationException("Scheduling requires an active enrolled handler.");
+
+    public Task<OutboxScheduleHandle> ScheduleSendAsync<T>(T message, DateTimeOffset deliverAt, CancellationToken cancellationToken)
+        where T : ICommand => Scheduler.ScheduleSendAsync(message, deliverAt, cancellationToken);
+
+    public Task<OutboxScheduleHandle> ScheduleSendAsync<T>(T message, TimeSpan delay, CancellationToken cancellationToken)
+        where T : ICommand => Scheduler.ScheduleSendAsync(message, delay, cancellationToken);
+
+    public Task<OutboxScheduleHandle> SchedulePublishAsync<T>(T message, DateTimeOffset deliverAt, CancellationToken cancellationToken,
+        DateTimeOffset? occurredAt) where T : IEvent => Scheduler.SchedulePublishAsync(message, deliverAt, cancellationToken, occurredAt);
+
+    public Task<OutboxScheduleHandle> SchedulePublishAsync<T>(T message, TimeSpan delay, CancellationToken cancellationToken,
+        DateTimeOffset? occurredAt) where T : IEvent => Scheduler.SchedulePublishAsync(message, delay, cancellationToken, occurredAt);
+
+    public Task<bool> CancelAsync(OutboxScheduleHandle handle, CancellationToken cancellationToken) => Scheduler.CancelAsync(handle, cancellationToken);
+
+    public T GetRequired<T>() where T : class => _batch?.GetRequired<T>() ?? throw new InvalidOperationException(
         $"No active {typeof(T).Name}. Select a matching store and use the session inside an enrolled command or event handler.");
 
     public DbConnection Connection => GetRequired<IOutboxSession>().Connection;
@@ -85,23 +98,23 @@ internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession, I
         {
             token.ThrowIfCancellationRequested();
             using var reservation = new DeliveryReservation(DeliveryReservation.DomainFor(dispatcher.Store), dispatcher.Owner, id);
-            var batch = new OutgoingBatch(dispatcher.TypeNames, _settings.Json);
+            var batch = new OutgoingBatch(dispatcher, transaction);
             try
             {
-                _active = transaction;
-                using var capture = OutgoingCaptureScope.Enter(dispatcher.Router, batch);
+                _batch = batch;
+                batch.Open();
                 await attempt.InvokeAsync(token);
             }
             finally
             {
-                _active = null;
+                _batch = null;
                 batch.Close();
             }
 
             token.ThrowIfCancellationRequested();
             payload = batch.Serialize();
             token.ThrowIfCancellationRequested();
-            await transaction.CommitAsync(payload, token);
+            await transaction.CommitAsync(payload, null, batch.Schedules, token);
         }
         finally
         {

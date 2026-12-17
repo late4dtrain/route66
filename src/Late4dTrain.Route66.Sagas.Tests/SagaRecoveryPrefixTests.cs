@@ -52,9 +52,35 @@ public class SagaRecoveryPrefixTests
     }
 
     [Theory]
+    [AutoData]
+    public async Task ANoticeWithoutACorrelationIdCannotBeCommitted(RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenADirectSaga())
+                .When(_ => fixture.WhenTheStartHasNoCorrelationId())
+                .Then(_ => fixture.ThenTheSagaAndNoticeWereNotSaved())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task ADirectMessageIdMatchingABrokerCacheKeyIsADifferentDelivery(RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAHandledBrokerStart())
+                .When(_ => fixture.WhenDirectReusesTheBrokerCacheKeyTwice())
+                .Then(_ => fixture.ThenEachInputRanExactlyOnce())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task LegacyCausationSharedByDirectAndBrokerInputsIsLeftToTheResender(bool directFirst)
+    public async Task OnlyTheReceiptDistinguishesDirectAndBrokerInputsWithTheSameId(bool directFirst)
     {
         var recorder = new Recorder();
         await using var services = Build(recorder);
@@ -85,17 +111,11 @@ public class SagaRecoveryPrefixTests
         Assert.Equal(2, SagaHistory.Read(saved).MessageIds.Count);
         var notice = Assert.Single(Read(saved));
         Assert.Equal(direct.MessageId, notice.CausationId);
-        notice.InputReceipt = null;
-        var legacy = new SagaRecord(saved.State, UnsentMessages.Append(null, [notice]), saved.HandledMessageIds);
-        var version = await store.UpdateAsync("workflow", "one", legacy, saved.Version);
-
-        await RecoverAsync<Start>(services, direct);
-        Assert.Equal(version, (await store.FindAsync("workflow", "one"))!.Version);
+        await RecoverAsync<Start>(services, recorder.Starts[0]);
+        Assert.Equal(saved.Version, (await store.FindAsync("workflow", "one"))!.Version);
         Assert.Equal(notice.MessageId, Assert.Single(recorder.Attempts));
 
-        var resender = new SagaUnsentMessageResender(store, router, TimeProvider.System, NullLogger.Instance,
-            TimeSpan.FromMinutes(-1), services.GetRequiredService<SagaSettings>());
-        await resender.ResendAsync();
+        await RecoverAsync<Start>(services, recorder.Starts[1]);
         Assert.Equal(new[] { notice.MessageId, notice.MessageId }, recorder.Attempts);
         Assert.Null((await store.FindAsync("workflow", "one"))!.UnsentMessages);
     }
@@ -111,6 +131,47 @@ public class SagaRecoveryPrefixTests
         private UnsentMessage[] _batch = null!;
         private UnsentMessage[] _tail = null!;
         private StoredSagaState _corrupt = null!;
+        private Exception? _failure;
+
+        public void GivenADirectSaga() => _services = Build(_recorder);
+
+        public async Task WhenTheStartHasNoCorrelationId()
+        {
+            using var identity = MessageScope.BeginSendingAs(new MessageMetadata("start", " ", null));
+            _failure = await Record.ExceptionAsync(() => _services.GetRequiredService<ICommandRouter>().SendAsync(new Start(Emit: true)));
+        }
+
+        public async Task ThenTheSagaAndNoticeWereNotSaved()
+        {
+            _failure.ShouldBeOfType<JsonException>();
+            (await Store.FindAsync("workflow", "one")).ShouldBeNull();
+            _recorder.Attempts.ShouldBeEmpty();
+        }
+
+        public async Task GivenAHandledBrokerStart()
+        {
+            _services = Build(_recorder);
+            var receiver = new ReceivedMessageProcessor(new Dictionary<string, Type> { ["start"] = typeof(Start) },
+                new SystemTextJsonMessageSerializer(), _services.GetRequiredService<HandlerRunner>());
+            var envelope = new MessageEnvelope("broker-id", "urn:producer", "start", DateTimeOffset.UtcNow,
+                "application/json", "conversation", null, JsonSerializer.SerializeToUtf8Bytes(new Start(Emit: false)));
+            (await receiver.ProcessAsync(envelope)).IsHandled.ShouldBeTrue();
+        }
+
+        public async Task WhenDirectReusesTheBrokerCacheKeyTwice()
+        {
+            var broker = _recorder.Starts.ShouldHaveSingleItem();
+            var direct = new MessageMetadata(broker.Identity.HandledKey, broker.CorrelationId, null);
+            var router = _services.GetRequiredService<ICommandRouter>();
+            for (var i = 0; i < 2; i++)
+            {
+                using var identity = MessageScope.BeginSendingAs(direct);
+                await router.SendAsync(new Start(Emit: false));
+            }
+        }
+
+        public void ThenEachInputRanExactlyOnce() =>
+            _recorder.Starts.Select(start => start.IsBrokerDelivery).ShouldBe(new[] { true, false });
 
         public async Task GivenAnEscapedReceiptAndACorruptCopy(string? escape, bool inTail)
         {
@@ -139,7 +200,7 @@ public class SagaRecoveryPrefixTests
         {
             var notice = Read(_original).ShouldHaveSingleItem();
             _recorder.Attempts.ShouldBe(new[] { notice.MessageId, notice.MessageId });
-            _recorder.Starts.ShouldBe(1);
+            _recorder.Starts.Count.ShouldBe(1);
             (await Store.FindAsync("workflow", "one"))!.UnsentMessages.ShouldBeNull();
         }
 
@@ -248,7 +309,7 @@ public class SagaRecoveryPrefixTests
     {
         public async Task HandleAsync(ISagaContext<State, Start> context, CancellationToken token)
         {
-            recorder.Starts++;
+            recorder.Starts.Add(DeliveryInfo.Current!.Metadata);
             if (context.Message.Reenter)
             {
                 await context.SendAsync(new Continue(false), token);
@@ -274,7 +335,7 @@ public class SagaRecoveryPrefixTests
 
     public sealed class Recorder : IEventHandler<Notice>
     {
-        public int Starts { get; set; }
+        public List<MessageMetadata> Starts { get; } = new();
         public List<MessageMetadata> Continuations { get; } = new();
         public List<string> Attempts { get; } = new();
         public bool FinishOnRetry { get; set; }

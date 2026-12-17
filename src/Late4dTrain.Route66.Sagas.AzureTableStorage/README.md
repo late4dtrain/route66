@@ -1,7 +1,5 @@
 # Route66 Azure Table Storage saga store
 
-For [key migrations](../Late4dTrain.Route66.Sagas/README.md#migrating-existing-keys), use a separate destination table and the provider's escaping for partition and row keys. Preserve state, pending messages, history and the pending flag. Azure Tables assigns new ETags and modification times. Stop old writers and invalidate all cached versions before cutover. Use the newly returned ETag for subsequent conditional writes and allow for the new resend cutoff.
-
 `Late4dTrain.Route66.Sagas.AzureTableStorage` stores one [saga](../Late4dTrain.Route66.Sagas/README.md) per entity. A single write saves the JSON state, pending commands and events, and [duplicate detection keys](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery). The saga name selects the partition and the correlation key selects the row.
 
 **We don’t recommend Azure Table Storage for large sagas.** The [32,768 UTF-16 code unit limit](#limits) applies separately to the JSON for state, the entire pending message list and delivery history. Exceeding any one limit causes the write to fail. Even below the limit, [duplicate recovery](#operating-it) reads every pending batch in the saga’s partition and can slow down as the total pending data grows. For large sagas, consider [SQL Server, PostgreSQL or MongoDB](../Late4dTrain.Route66.Sagas/README.md#stores).
@@ -49,7 +47,7 @@ Automatic setup needs permission to create tables. To provision the table separa
 | `PartitionKey`, `RowKey` | Saga name and key, each escaped with `Uri.EscapeDataString` |
 | `State` | Serialized saga state, omitted once the saga completes or is cancelled |
 | `UnsentMessages` | Pending commands and events with the input delivery identity, omitted when empty |
-| `HandledMessageIds` | Saga instance ID, owning source and recent delivery keys, omitted when absent |
+| `HandledMessageIds` | Saga instance ID, owning source and recent delivery keys. Required for every engine record |
 | `HasUnsentMessages` | Boolean written on every save so the resender can filter on it |
 | `Timestamp`, `ETag` | Service-managed last modification time and version |
 
@@ -63,7 +61,7 @@ Every update replaces the entity. Additional properties added by hand disappear 
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) selects the row key and pending JSON for every pending entity in the matching saga partition, across all pages. Table Storage cannot filter inside this JSON. The client checks the first envelope's `InputReceipt` before reloading a candidate. A match in the body or a later message cannot move the queue forward. Escaped fields and batches with a missing or null receipt remain eligible for verification. Lookup cost grows with the total pending payload in the partition. The 100-record resender limit does not apply here.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) selects the row key and pending JSON for every pending entity in the matching saga partition, across all pages. Table Storage cannot filter inside this JSON. The client checks the first envelope's `InputReceipt` before reloading a candidate. A match in the body or a later message cannot move the queue forward. The check decodes escaped fields and skips batches with a missing or null receipt. Lookup cost grows with the total pending payload in the partition. The 100-record resender limit does not apply here.
 
 The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) uses the application's clock for the cutoff and the service's `Timestamp` for each entity. On a full sweep, it tries to rewrite failed entries with the same pending messages and a matching ETag. This refreshes the timestamp so later keys can be reached during the same pass.
 

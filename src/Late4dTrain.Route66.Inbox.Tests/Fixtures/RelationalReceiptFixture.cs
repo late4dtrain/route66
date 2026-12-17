@@ -48,7 +48,7 @@ internal sealed class RelationalReceiptFixture(Func<DbConnection> connect, strin
             }
             else
             {
-                await attempt.ShouldNotBeNull().ShouldBeAssignableTo<IOutboxTransaction>().CommitAsync(_largeBatch, Token);
+                await attempt.ShouldNotBeNull().ShouldBeAssignableTo<IOutboxTransaction>().CommitAsync(_largeBatch, null, [], Token);
             }
         }
 

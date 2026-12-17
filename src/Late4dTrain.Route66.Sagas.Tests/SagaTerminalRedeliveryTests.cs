@@ -69,36 +69,34 @@ public class SagaTerminalRedeliveryTests
     }
 
     [Fact]
-    public async Task ARekeyedTerminalRecordSurvivesRestartAndRedeliveryWithItsOriginalIdentities()
+    public async Task ATerminalRecordSurvivesRestartAndRedeliveryWithItsOriginalIdentities()
     {
-        var source = new InMemorySagaStateStore();
-        var destination = new InMemorySagaStateStore();
+        var store = new InMemorySagaStateStore();
         var recorder = new Recorder();
-        var pending = await StartAndFailAsync(source, recorder);
-        await destination.InsertAsync("checkout", SagaKeyFormat.UtcDateTime.Format(SagaKeyFormatTests.First), pending);
-        await RedeliverAfterMigrationAsync(destination, recorder);
+        await StartAndFailAsync(store, recorder);
+        await RedeliverAfterRestartAsync(store, recorder);
     }
 
     internal static async Task<StoredSagaState> StartAndFailAsync(ISagaStateStore store, Recorder recorder)
     {
-        await using var provider = Build(recorder, store, SagaKeyFormat.Legacy);
+        await using var provider = Build(recorder, store, useTimestamp: true);
         await DeliverTimedStartAsync(provider);
-        var pending = (await store.FindAsync("checkout", SagaKeyFormat.Legacy.Format(SagaKeyFormatTests.First))).ShouldNotBeNull();
+        var pending = (await store.FindAsync("checkout", SagaKeyFormat.Default.Format(SagaKeyFormatTests.First))).ShouldNotBeNull();
         pending.State.ShouldBeNull();
         pending.UnsentMessages.ShouldNotBeNull().ShouldContain(recorder.Attempts.ShouldHaveSingleItem());
         pending.HandledMessageIds.ShouldNotBeNull();
         return pending;
     }
 
-    internal static async Task RedeliverAfterMigrationAsync(ISagaStateStore store, Recorder recorder)
+    internal static async Task RedeliverAfterRestartAsync(ISagaStateStore store, Recorder recorder)
     {
-        await using var provider = Build(recorder, store, SagaKeyFormat.UtcDateTime);
+        await using var provider = Build(recorder, store, useTimestamp: true);
         var originalId = recorder.Attempts.ShouldHaveSingleItem();
         await DeliverTimedStartAsync(provider);
         recorder.Starts.ShouldBe(new[] { "start-1" });
         recorder.Attempts.ShouldBe(new[] { originalId, originalId });
         recorder.Delivered.ShouldBe(new[] { new Closed(false) });
-        (await store.FindAsync("checkout", SagaKeyFormat.UtcDateTime.Format(SagaKeyFormatTests.First))).ShouldBeNull();
+        (await store.FindAsync("checkout", SagaKeyFormat.Default.Format(SagaKeyFormatTests.First))).ShouldBeNull();
     }
 
     private static async Task DeliverTimedStartAsync(IServiceProvider provider)
@@ -107,7 +105,7 @@ public class SagaTerminalRedeliveryTests
         await provider.GetRequiredService<ICommandRouter>().SendAsync(new Start("order-1", false, SagaKeyFormatTests.First));
     }
 
-    private static ServiceProvider Build(Recorder recorder, ISagaStateStore? store = null, SagaKeyFormat? format = null)
+    private static ServiceProvider Build(Recorder recorder, ISagaStateStore? store = null, bool useTimestamp = false)
     {
         var services = new ServiceCollection();
         services.AddSingleton(recorder);
@@ -122,15 +120,8 @@ public class SagaTerminalRedeliveryTests
             routes.UseSagas(sagas =>
             {
                 sagas.UseStore(store ?? new InMemorySagaStateStore());
-                var saga = sagas.Add<Checkout, State>().Named("checkout");
-                if (format is null)
-                {
-                    saga.StartsWith<Start>(message => message.OrderId);
-                }
-                else
-                {
-                    saga.UseKeyFormat(format).StartsWith<Start>(message => message.Timestamp!.Value);
-                }
+                sagas.Add<Checkout, State>().Named("checkout")
+                    .StartsWith<Start>(message => useTimestamp ? message.Timestamp!.Value : message.OrderId);
             });
         });
         return services.BuildServiceProvider();

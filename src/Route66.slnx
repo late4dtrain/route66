@@ -43,6 +43,8 @@
     <Project Path="Late4dTrain.Route66.Inbox/Late4dTrain.Route66.Inbox.csproj" />
   </Folder>
   <Folder Name="/Outbox/">
+    <Project Path="Late4dTrain.Route66.Outbox.EntityFrameworkCore/Late4dTrain.Route66.Outbox.EntityFrameworkCore.csproj" />
+    <Project Path="Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests/Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox.PostgreSql/Late4dTrain.Route66.Outbox.PostgreSql.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox.SqlServer/Late4dTrain.Route66.Outbox.SqlServer.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />

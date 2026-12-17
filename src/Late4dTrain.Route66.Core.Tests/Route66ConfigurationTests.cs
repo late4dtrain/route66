@@ -14,7 +14,7 @@ public class Route66ConfigurationTests
     [InlineData("RequireHandler", null, null)]
     [InlineData("RequireRoute", null, "")]
     [InlineData("RequireRoute", "0", "true")]
-    [InlineData("UseExactKeys", null, "yes")]
+    [InlineData("ProducerOnly", null, "yes")]
     public void MalformedSwitchesFailWithTheSettingPath(string name, string? child, string? value)
     {
         var path = "Route66:Test:" + name;

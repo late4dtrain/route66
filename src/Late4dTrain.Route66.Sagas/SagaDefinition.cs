@@ -18,7 +18,7 @@ internal class SagaDefinition<TSaga, TState>
     // The saga's name in the store. Defaults to the saga class's full name.
     public string Name { get; set; }
 
-    public SagaKeyFormat KeyFormat { get; set; } = SagaKeyFormat.Legacy;
+    public SagaKeyFormat KeyFormat { get; set; } = SagaKeyFormat.Default;
 
     public bool HasStartingMessage { get; private set; }
 
