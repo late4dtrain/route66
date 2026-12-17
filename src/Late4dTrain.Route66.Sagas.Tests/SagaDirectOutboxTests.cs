@@ -41,13 +41,13 @@ public class SagaDirectOutboxTests
 
     [Theory]
     [AutoData]
-    public async Task AFailureAfterReentryKeepsTheEntireBatchAndDoesNotRepeatTheSavedStepOnRetry(DirectFixture fixture)
+    public async Task AFailureAfterReentryKeepsOnlyTheUnsentSuffixAndDoesNotRepeatTheSavedStepOnRetry(DirectFixture fixture)
     {
         await using (fixture)
         {
             this.Given(_ => fixture.GivenAFailureOn("started"))
                 .When(_ => fixture.WhenTheSagaStarts())
-                .Then(_ => fixture.ThenTheCompleteBatchCanBeRetriedWithoutRepeatingTheStep())
+                .Then(_ => fixture.ThenTheRemainingNoticesCanBeRetriedWithoutRepeatingTheStep())
                 .BDDfy();
         }
     }
@@ -103,11 +103,11 @@ public class SagaDirectOutboxTests
             (await Store.FindAsync("test", "two"))!.UnsentMessages.ShouldBeNull();
         }
 
-        public async Task ThenTheCompleteBatchCanBeRetriedWithoutRepeatingTheStep()
+        public async Task ThenTheRemainingNoticesCanBeRetriedWithoutRepeatingTheStep()
         {
             var pending = await Store.FindAsync("test", "one");
             var messages = pending!.UnsentMessages.ShouldNotBeNull();
-            messages.ShouldContain(nameof(Continue), Case.Sensitive);
+            messages.ShouldNotContain(nameof(Continue), Case.Sensitive);
             messages.ShouldContain("started", Case.Sensitive);
             messages.ShouldContain("continued", Case.Sensitive);
             await ResendAsync(Store, Router, _services.GetRequiredService<SagaSettings>());

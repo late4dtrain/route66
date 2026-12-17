@@ -74,6 +74,11 @@ public class SagaInstanceRetryTests
     [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"instance\",\"MessageIds\":[]}")]
     [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"instance\",\"MessageIds\":[null]}")]
     [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\" \",\"MessageIds\":[\"already-seen\"]}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"id\",\"MessageIds\":[\"start\"],\"Deadlines\":[{}]}")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"id\",\"MessageIds\":[\"start\"],\"Markers\":[null]}")]
+    [InlineData("""{"Owner":"urn:shop","InstanceId":"id","MessageIds":["start"],"Markers":[{"InstanceId":"old","Receipts":["prior"]}]}""")]
+    [InlineData("""{"Owner":"urn:shop","InstanceId":"id","MessageIds":["start"],"Deadlines":[{"InstanceId":"id","Name":"unpaid","Generation":"one","MessageId":"notice","CorrelationId":"order","CausationId":"start","Contract":"notice","Message":{}}]}""")]
+    [InlineData("{\"Owner\":\"urn:shop\",\"InstanceId\":\"id\",\"MessageIds\":[\"start\"],\"Resumes\":[{}]}")]
     public async Task IncompleteIdentityCannotBeClaimedByANewDelivery(string? history)
     {
         await using var provider = Build();

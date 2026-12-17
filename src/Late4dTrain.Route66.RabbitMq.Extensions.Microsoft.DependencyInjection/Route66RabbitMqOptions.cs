@@ -17,6 +17,7 @@ public class Route66RabbitMqOptions
     internal List<RabbitMqQueryRoute> QueryRoutes { get; } = new();
     internal List<RabbitMqReceiveRoute> ReceiveRoutes { get; } = new();
     internal List<Route66HandlerRegistration> HandlerRegistrations { get; } = new();
+    internal int UnboundRecoveryRoutes { get; set; }
 
     // How many received messages each queue handles at once; also the number unacknowledged messages it prefetches.
     public ushort MaxConcurrentMessages { get; set; } = 1;
@@ -29,6 +30,11 @@ public class Route66RabbitMqOptions
     // of options and route builders retained by the application.
     internal Route66RabbitMqOptions Snapshot()
     {
+        if (UnboundRecoveryRoutes > 0)
+        {
+            throw new InvalidOperationException("A DurableRetry route needs a source. Call From(...).");
+        }
+
         var snapshot = new Route66RabbitMqOptions
         {
             ConnectionString = ConnectionString,
@@ -41,7 +47,8 @@ public class Route66RabbitMqOptions
         snapshot.QueryRoutes.AddRange(QueryRoutes);
         foreach (var route in ReceiveRoutes)
         {
-            var copy = new RabbitMqReceiveRoute(route.MessageType, route.QueueName, route.RequireHandler);
+            var copy = new RabbitMqReceiveRoute(route.MessageType, route.QueueName, route.RequireHandler,
+                route.RecoveryEndpoint, route.DeadLetterQueue);
             copy.Bindings.AddRange(route.Bindings);
             snapshot.ReceiveRoutes.Add(copy);
         }

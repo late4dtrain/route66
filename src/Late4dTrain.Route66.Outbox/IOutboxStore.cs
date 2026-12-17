@@ -23,6 +23,10 @@ public interface IOutboxTransaction : IAsyncDisposable
 public sealed class OutboxBatch
 {
     public OutboxBatch(string owner, string id, string leaseId, string payload, int nextIndex, DateTimeOffset? dueAt)
+        : this(owner, id, leaseId, payload, nextIndex, dueAt, null) { }
+
+    public OutboxBatch(string owner, string id, string leaseId, string payload, int nextIndex, DateTimeOffset? dueAt,
+        string? recoveryData)
     {
         Owner = owner;
         Id = id;
@@ -30,6 +34,7 @@ public sealed class OutboxBatch
         Payload = payload;
         NextIndex = nextIndex;
         DueAt = dueAt;
+        RecoveryData = recoveryData;
     }
 
     public string Owner { get; }
@@ -38,6 +43,7 @@ public sealed class OutboxBatch
     public string Payload { get; }
     public int NextIndex { get; }
     public DateTimeOffset? DueAt { get; }
+    public string? RecoveryData { get; }
 }
 
 /// <summary>Outbox persistence shared by the receiving application's replicas. Payloads are opaque.</summary>

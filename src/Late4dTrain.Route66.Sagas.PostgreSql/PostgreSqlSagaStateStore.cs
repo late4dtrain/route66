@@ -14,7 +14,7 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
 // Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
-public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
 {
     private const int SagaNameLength = 200;
     private const int SagaKeyLength = 250;
@@ -38,6 +38,7 @@ public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         var table = options.QualifiedTableName;
         var index = $"\"{(options.TableName + "_unsent").Replace("\"", "\"\"")}\"";
 
+        var dueIndex = $"\"{(options.TableName + "_due").Replace("\"", "\"\"")}\"";
         return $@"CREATE SCHEMA IF NOT EXISTS {options.QualifiedSchemaName};
 CREATE TABLE IF NOT EXISTS {table} (
     saga_name varchar({SagaNameLength}) NOT NULL,
@@ -45,12 +46,14 @@ CREATE TABLE IF NOT EXISTS {table} (
     state jsonb NULL,
     unsent_messages jsonb NULL,
     handled_message_ids jsonb NULL,
+    maintenance_ticks bigint NULL,
     version bigint NOT NULL,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
     PRIMARY KEY (saga_name, saga_key)
 );
-CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages IS NOT NULL;";
+CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages IS NOT NULL;
+CREATE INDEX IF NOT EXISTS {dueIndex} ON {table} (saga_name, maintenance_ticks) WHERE maintenance_ticks IS NOT NULL;";
     }
 
     // Runs GetCreateTableScript: creates the schema, the table and its index if they don't exist. Needs permission to
@@ -85,7 +88,7 @@ WHERE a.attrelid = to_regclass(@table) AND a.attname IN ('saga_name', 'saga_key'
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await using var command = Command(connection, $"SELECT state::text, unsent_messages::text, handled_message_ids::text, version FROM {_table} WHERE saga_name = @saga_name AND saga_key = @saga_key", sagaName, sagaKey);
+        await using var command = Command(connection, $"SELECT state::text, unsent_messages::text, handled_message_ids::text, version, maintenance_ticks FROM {_table} WHERE saga_name = @saga_name AND saga_key = @saga_key", sagaName, sagaKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         return await reader.ReadAsync(cancellationToken)
@@ -93,7 +96,7 @@ WHERE a.attrelid = to_regclass(@table) AND a.attname IN ('saga_name', 'saga_key'
                 reader.IsDBNull(0) ? null : reader.GetString(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
-                VersionText(reader.GetInt64(3)))
+                VersionText(reader.GetInt64(3)), reader.IsDBNull(4) ? null : new DateTimeOffset(reader.GetInt64(4), TimeSpan.Zero))
             : null;
     }
 
@@ -105,7 +108,7 @@ WHERE a.attrelid = to_regclass(@table) AND a.attname IN ('saga_name', 'saga_key'
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"INSERT INTO {_table} (saga_name, saga_key, state, unsent_messages, handled_message_ids, version, created_at, updated_at) VALUES (@saga_name, @saga_key, @state, @unsent_messages, @handled_message_ids, @version, now(), now())",
+            $"INSERT INTO {_table} (saga_name, saga_key, state, unsent_messages, handled_message_ids, maintenance_ticks, version, created_at, updated_at) VALUES (@saga_name, @saga_key, @state, @unsent_messages, @handled_message_ids, @maintenance_ticks, @version, now(), now())",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -152,7 +155,7 @@ WHERE a.attrelid = to_regclass(@table) AND a.attname IN ('saga_name', 'saga_key'
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"UPDATE {_table} SET state = @state, unsent_messages = @unsent_messages, handled_message_ids = @handled_message_ids, version = version + 1, updated_at = now() WHERE saga_name = @saga_name AND saga_key = @saga_key AND version = @version",
+            $"UPDATE {_table} SET state = @state, unsent_messages = @unsent_messages, handled_message_ids = @handled_message_ids, maintenance_ticks = @maintenance_ticks, version = version + 1, updated_at = now() WHERE saga_name = @saga_name AND saga_key = @saga_key AND version = @version",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -206,6 +209,38 @@ WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
         return keys;
     }
 
+    async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(
+        string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (maxCount <= 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        await using var connection = await OpenAsync(cancellationToken);
+        var predicate = dueBy is null ? "unsent_messages IS NOT NULL" : "maintenance_ticks <= @due";
+        await using var command = new NpgsqlCommand($@"SELECT saga_key FROM {_table}
+WHERE saga_name COLLATE ""C"" = @name AND {predicate}
+  AND (@after IS NULL OR saga_key COLLATE ""C"" > @after)
+ORDER BY saga_key COLLATE ""C"" LIMIT @count", connection);
+        command.Parameters.AddWithValue("name", sagaName);
+        command.Parameters.AddWithValue("after", NpgsqlDbType.Text, (object?)afterKey ?? DBNull.Value);
+        command.Parameters.AddWithValue("count", maxCount);
+        if (dueBy.HasValue)
+        {
+            command.Parameters.AddWithValue("due", dueBy.Value.UtcDateTime.Ticks);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var keys = new List<string>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            keys.Add(reader.GetString(0));
+        }
+        return keys;
+    }
+
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
         IReadOnlyCollection<string>? sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
     {
@@ -253,6 +288,7 @@ WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
     {
         command.Parameters.Add(new NpgsqlParameter("state", NpgsqlDbType.Jsonb) { Value = (object?)record.State ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter("unsent_messages", NpgsqlDbType.Jsonb) { Value = (object?)record.UnsentMessages ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("maintenance_ticks", NpgsqlDbType.Bigint) { Value = (object?)record.MaintenanceAt?.UtcDateTime.Ticks ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter("handled_message_ids", NpgsqlDbType.Jsonb) { Value = (object?)record.HandledMessageIds ?? DBNull.Value });
     }
 

@@ -17,6 +17,7 @@ public class Route66AzureServiceBusOptions
     internal List<ServiceBusQueryRoute> QueryRoutes { get; } = new();
     internal List<ServiceBusReceiveRoute> ReceiveRoutes { get; } = new();
     internal List<Route66HandlerRegistration> HandlerRegistrations { get; } = new();
+    internal int UnboundRecoveryRoutes { get; set; }
 
     // How many received messages each queue or subscription handles at once.
     public int MaxConcurrentMessages { get; set; } = 1;
@@ -33,6 +34,11 @@ public class Route66AzureServiceBusOptions
     // of options and route builders retained by the application.
     internal Route66AzureServiceBusOptions Snapshot()
     {
+        if (UnboundRecoveryRoutes > 0)
+        {
+            throw new InvalidOperationException("A DurableRetry route needs a source. Call From(...).");
+        }
+
         var snapshot = new Route66AzureServiceBusOptions
         {
             ConnectionString = ConnectionString,

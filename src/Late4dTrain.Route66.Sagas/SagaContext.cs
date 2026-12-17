@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -10,19 +11,26 @@ using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Sagas;
 
-internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
+internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, ISagaDeadlineWriter
     where TState : class
 {
     private readonly IMessageContext<TMessage> _context;
     private readonly IRoute66Router _router;
     private readonly string _inputReceipt;
+    private readonly SagaHistory _history;
+    private readonly Func<Type, SagaMessageMapping?> _resolve;
+    private readonly bool _supportsMaintenance;
+    private bool _closed;
 
     public SagaContext(IMessageContext<TMessage> context, IRoute66Router router, string sagaKey, TState state, bool isNew,
-        string inputReceipt)
+        string inputReceipt, SagaHistory history, Func<Type, SagaMessageMapping?> resolve, bool supportsMaintenance)
     {
         _context = context;
         _router = router;
         _inputReceipt = inputReceipt;
+        _history = history;
+        _resolve = resolve;
+        _supportsMaintenance = supportsMaintenance;
         SagaKey = sagaKey;
         State = state;
         IsNew = isNew;
@@ -43,6 +51,51 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
 
     // Stored with the saga's state, then sent; see ISagaContext.
     public List<UnsentMessage> HeldMessages { get; } = new();
+
+    internal void Close() => _closed = true;
+
+    void ISagaDeadlineWriter.SetDeadline<T>(string name, DateTimeOffset dueAt, T message)
+    {
+        EnsureDeadlineWriter();
+        var mapping = _resolve(typeof(T));
+        if (message is null || mapping?.Role != SagaLifecycleRole.Continue || mapping.KeyOf(message) != SagaKey)
+        {
+            throw new InvalidOperationException("A deadline must target a registered continuation on the same saga key.");
+        }
+        var snapshot = JsonSerializer.SerializeToElement(message);
+        if (snapshot.Deserialize<T>() is not { } replay || mapping.KeyOf(replay) != SagaKey)
+        {
+            throw new InvalidOperationException("The stored deadline cannot recover the same saga key.");
+        }
+        var deadlines = _history.Deadlines ??= new();
+        deadlines.RemoveAll(existing => existing.Name == name);
+        deadlines.Add(new SagaDeadline
+        {
+            Name = name,
+            InstanceId = _history.InstanceId,
+            Generation = Guid.NewGuid().ToString("N"),
+            DueAt = dueAt.ToUniversalTime(),
+            MessageId = Guid.NewGuid().ToString("N"),
+            CorrelationId = CorrelationId,
+            CausationId = MessageId,
+            Contract = UnsentMessages.StoredName(typeof(T)),
+            Message = snapshot
+        });
+    }
+
+    bool ISagaDeadlineWriter.CancelDeadline(string name)
+    {
+        EnsureDeadlineWriter();
+        return _history.Deadlines?.RemoveAll(existing => existing.Name == name) > 0;
+    }
+
+    private void EnsureDeadlineWriter()
+    {
+        if (_closed || !_supportsMaintenance)
+        {
+            throw new InvalidOperationException("Deadline changes require an active saga step and an ISagaMaintenanceQuery store.");
+        }
+    }
 
     public void Finish()
     {

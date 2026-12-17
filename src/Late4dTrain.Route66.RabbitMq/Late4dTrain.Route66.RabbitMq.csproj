@@ -19,6 +19,7 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="Late4dTrain.Route66.RabbitMq.Tests" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection" />
     </ItemGroup>
 
 </Project>

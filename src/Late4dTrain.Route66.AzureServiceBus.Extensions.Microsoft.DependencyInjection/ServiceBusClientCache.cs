@@ -117,7 +117,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
         }
     }
 
-    private ServiceBusClient GetClient(string connectionString)
+    internal ServiceBusClient GetClient(string connectionString)
     {
         lock (_clients)
         {

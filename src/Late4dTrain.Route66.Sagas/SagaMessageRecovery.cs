@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -51,26 +49,27 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
                 continue;
             }
 
+            SagaHistory history;
             try
             {
-                var history = SagaHistory.Read(stored);
+                history = SagaHistory.Read(stored);
                 if (!history.BelongsTo(_settings.Source)
                     || !UnsentMessages.MatchesDelivery(stored.UnsentMessages, receipt))
                 {
                     continue;
                 }
             }
-            catch (Exception error) when (error is JsonException or ArgumentException { InnerException: EncoderFallbackException })
+            catch (Exception error) when (SagaHistory.IsUnreadable(error))
             {
                 // An unreadable candidate has no provable link to this delivery.
                 // Leave it to the hosted resender to report and handle.
                 continue;
             }
 
-            if (!OutboxDelivery.TryJoin(_store, name, key))
+            if (OutboxDelivery.TryJoin(_store, name, key, stored, history) is null)
             {
                 using var independent = OutgoingCaptureScope.Suppress();
-                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, stored, token, receipt);
+                await UnsentMessages.SendAndClearAsync(_store, _router, name, key, stored, token, receipt, _settings);
             }
         }
     }

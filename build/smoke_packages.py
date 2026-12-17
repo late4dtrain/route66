@@ -16,7 +16,9 @@ DRIVERS = {
     "MongoDb": "MongoDB.Driver",
     "AzureTableStorage": "Azure.Data.Tables",
 }
-FEATURES = ("Inbox", "Outbox", "Sagas")
+FEATURES = ("Inbox", "Outbox", "Sagas", "Recovery")
+RECOVERY = release.PREFIX + "Recovery"
+RECOVERY_BROKER = release.PREFIX + "RabbitMq.Extensions.Microsoft.DependencyInjection"
 EF_ADAPTER = release.PREFIX + "Outbox.EntityFrameworkCore"
 EF_PROVIDERS = {
     "SqlServer": ("Microsoft.EntityFrameworkCore.SqlServer", "UseSqlServer"),
@@ -103,6 +105,10 @@ def consumers(projects):
         memory.append(entry)
         yield feature, [entry], set()
     yield "Combined", memory, set()
+    yield "Recovery.Runtime", [RECOVERY], set()
+    yield "Recovery.RabbitMq", [RECOVERY_BROKER, *(
+        release.PREFIX + feature + ".PostgreSql" for feature in FEATURES
+    )], {DRIVERS["PostgreSql"]}
     yield "EF", [EF_ADAPTER], set()
     for provider in EF_PROVIDERS:
         yield "EF." + provider, [EF_ADAPTER, release.PREFIX + "Outbox." + provider], {DRIVERS[provider]}
@@ -136,6 +142,8 @@ def write_consumer(directory, references, versions):
         (directory / "Program.cs").write_text(DIRECT_PROGRAM, encoding="utf-8")
     elif EF_ADAPTER in references:
         write_ef_consumer(directory, items)
+    elif directory.name == "Recovery" or directory.name.startswith("Recovery."):
+        write_recovery_consumer(directory)
     else:
         write_feature_consumer(directory)
     ET.ElementTree(project).write(directory / f"{directory.name}.csproj")
@@ -182,6 +190,101 @@ public static class Orders
     (directory / "Consumer.cs").write_text(code + "}\n", encoding="utf-8")
 
 
+def write_recovery_consumer(directory):
+    code = """
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Recovery;
+"""
+    if directory.name != "Recovery.Runtime":
+        code += "using Late4dTrain.Route66.DependencyInjection;\n"
+    if directory.name == "Recovery.RabbitMq":
+        code += """
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Outbox;
+using Late4dTrain.Route66.Sagas;
+
+public record Placed(Guid Id) : IEvent;
+public record Paid(Guid Id) : IEvent;
+public sealed class Projection : IEventHandler<Placed>, IEventHandler<Paid>
+{
+    public Task HandleAsync(IMessageContext<Placed> context, CancellationToken token) => Task.CompletedTask;
+    public Task HandleAsync(IMessageContext<Paid> context, CancellationToken token) => Task.CompletedTask;
+}
+public sealed class State { }
+public sealed class Workflow : IStartSagaHandler<State, Placed>, IContinueSagaHandler<State, Paid>
+{
+    public Task HandleAsync(ISagaContext<State, Placed> context, CancellationToken token) => Task.CompletedTask;
+    public Task HandleAsync(ISagaContext<State, Paid> context, CancellationToken token) => Task.CompletedTask;
+}
+"""
+    code += """
+public static class Consumer
+{
+    public static Task<int> Drain(RecoveryDispatcher worker, CancellationToken token) => worker.DrainAsync(token);
+    public static Task<RecoveryAudit> Resume(RecoveryDispatcher worker, RecoverySummary item,
+        string operationId, CancellationToken token) =>
+        worker.ResumeAsync(item.Key, item.Revision, operationId, "Destination repaired", token);
+"""
+    if directory.name == "Recovery.Runtime":
+        code += """
+    public static IRecoveryStore TestStore() => new InMemoryRecoveryStore();
+"""
+    elif directory.name == "Recovery.RabbitMq":
+        code += """
+    public static void Configure(Route66Builder routes, string broker, string database)
+    {
+        routes.Source = new Uri("urn:orders");
+        routes.UseRecovery(options => options.UsePostgreSqlStore(database));
+        routes.UseRabbitMq(broker, rabbit =>
+        {
+            rabbit.Receive<Placed>().WithHandler<Projection>().RequireHandler()
+                .DurableRetry("orders", "orders.dead").From("orders");
+            rabbit.Receive<Paid>().WithHandler<Projection>().RequireHandler()
+                .DurableRetry("orders", "orders.dead").From("orders");
+        });
+        routes.UseInbox(options => { options.For<Placed>(); options.UsePostgreSqlStore(database); });
+        routes.UseOutbox(options =>
+        {
+            options.For<Paid>();
+            options.MaxDeliveryAttempts = 3;
+            options.UsePostgreSqlStore(database);
+        });
+        routes.UseSagas(options =>
+        {
+            options.UsePostgreSqlStore(database);
+            options.Add<Workflow, State>().StartsWith<Placed>(m => m.Id).ContinuesWith<Paid>(m => m.Id)
+                .WhenMissing(SagaMissingState.Defer).RetainCompletion(TimeSpan.FromDays(1));
+        });
+    }
+
+    public static Task<bool> ResumeOutgoing(OutboxRecovery recovery, OutboxFailure item,
+        Guid operationId, CancellationToken token) =>
+        recovery.ResumeAsync(item.Id, item.Revision, operationId, "Destination repaired", token);
+"""
+    else:
+        provider = directory.name.partition(".")[2]
+        if provider == "MongoDb":
+            argument = ", MongoDB.Driver.IMongoDatabase database"
+        else:
+            argument = ", string database" if provider else ""
+        select = f"Use{provider}Store(database)" if provider else "UseInMemoryStoreForTests()"
+        code += f"""
+    public static void Configure(Route66Builder routes{argument})
+    {{
+        routes.Source = new Uri("urn:orders");
+        routes.UseRecovery(options =>
+        {{
+            options.Policy.MaxAttempts = 2;
+            options.{select};
+        }});
+    }}
+"""
+    (directory / "Consumer.cs").write_text(code + "}\n", encoding="utf-8")
+
+
 def write_feature_consumer(directory):
     code = """
 using Late4dTrain.Route66.DependencyInjection;
@@ -195,6 +298,8 @@ public static class Consumer
 """
     if directory.name == "Combined":
         code += """
+        routes.Source = new System.Uri("urn:combined");
+        routes.UseRecovery(options => options.UseInMemoryStoreForTests());
         routes.UseInbox(options => { options.For<Accept>(); options.UseInMemoryStore(); });
         routes.UseOutbox(options => { options.For<Dispatch>(); options.UseInMemoryStore(); });
         routes.UseSagas(options => options.UseInMemoryStore());
@@ -279,6 +384,12 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
         raise release.ReleaseError(f"{name} unexpectedly requires EF Core: {sorted(ef)}.")
     if EF_ADAPTER in references and "Microsoft.EntityFrameworkCore.Relational" not in ef:
         raise release.ReleaseError(f"Missing EF Core Relational in {name}.")
+    brokers = actual & {"RabbitMQ.Client", "Azure.Messaging.ServiceBus"}
+    expected_brokers = {"RabbitMQ.Client"} if RECOVERY_BROKER in references else set()
+    if brokers != expected_brokers:
+        raise release.ReleaseError(f"{name} expected broker clients {sorted(expected_brokers)}, found {sorted(brokers)}.")
+    if name == "Recovery.Runtime" and actual & BROKERS_AND_HOSTING:
+        raise release.ReleaseError("The standalone recovery runtime must not require a host or broker client.")
     if name == "Direct":
         # The project graph itself might have acquired an unwanted dependency.
         packages = {pkg for pkg in actual if pkg.startswith(release.PREFIX)}

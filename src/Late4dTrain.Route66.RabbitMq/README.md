@@ -210,6 +210,38 @@ When a message is permanently rejected, Route66 logs any failure to create or se
 
 Deliveries rejected without requeue and messages that reach the quorum queue's delivery limit go to the queue's dead-letter exchange if configured. Otherwise RabbitMQ drops them.
 
+### Durable retry and dead-letter import
+
+To release a broker slot during a long outage, install a [recovery provider](../Late4dTrain.Route66.Recovery/README.md) and enable `DurableRetry` on the original receiver. This example assumes a registered `OrderPlaced` handler, private broker and database settings and a provisioned PostgreSQL recovery table.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.Source = new Uri("urn:orders:reader");
+    routes.UseRecovery(options => options.UsePostgreSqlStore(database));
+    routes.UseRabbitMq(broker, mq => mq.Receive<OrderPlaced>()
+        .RequireHandler()
+        .DurableRetry("orders.board", deadLetterQueue: "board.dead-letter")
+        .From("board"));
+});
+```
+
+Use one stable logical ID for every command and event on the same queue. Give replicas the same application source, ID and transport binding. Give independent consumers distinct IDs. A different queue cannot silently inherit earlier work. Keep queries off `DurableRetry`, including queries on a shared queue.
+
+When local attempts end in a retryable failure, Route66 saves the original envelope for this endpoint. The receiver acknowledges the delivery once the store confirms the handoff. When the store cannot confirm it, the receive loop requeues the delivery. A redelivery of an already stored message leaves the retry budget unchanged. The worker invokes this queue’s incoming processor directly, so other queues bound to the exchange receive no extra copy. Explicit rejection and invalid messages still use normal broker dead-letter handling.
+
+Give `deadLetterQueue` the name of a dedicated queue. When creating a new source queue, `EnsureCreated()` uses that name for both the dead-letter queue and routing key. For an existing topology, verify the original queue’s dead-letter exchange and routing key yourself. Keep the dead-letter queue separate from every live receiver, restrict publishing to trusted sources and preserve RabbitMQ’s `x-first-death-queue` and `x-last-death-queue` headers. The importer requires the first queue to match and checks the last queue when present. A failed check requeues the delivery and stops the call. Investigate a routing mismatch before repeating it.
+
+Run import explicitly from an authorised operation. Choose a limit of 1 to 100 per call.
+
+```csharp
+var importer = provider.GetServices<RabbitMqDeadLetterImporter>()
+    .Single(x => x.EndpointId == "orders.board");
+var imported = await importer.ImportAsync(25, token);
+```
+
+Import stops on the first empty read. The importer acknowledges each delivery only after a confirmed store write and requeues on handoff failure. Unreadable messages without a native ID rely on a digest of the body and source for deduplication, so identical anonymous deliveries can share one inspection record. An uncertain settlement can cause another import. Reimporting the same delivery preserves the stored record. Inspect the quarantine and reconcile business effects before resuming in [Recovery](../Late4dTrain.Route66.Recovery/README.md). Records without a readable identity cannot run.
+
 ## Queries
 
 ```csharp
@@ -251,12 +283,12 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 
 | Route | Declares |
 |---|---|
-| `Send<T>().To(queue)`, `Query<T>().To(queue)`, `Receive<T>().From(queue)` | The queue, and, when it creates the queue, its dead-letter queue `<queue>.dead-letter` first |
+| `Send<T>().To(queue)`, `Query<T>().To(queue)`, `Receive<T>().From(queue)` | The queue and, when creating it, its dedicated dead-letter queue first |
 | `Publish<T>().To(exchange, routingKey)` | The exchange |
 | `Receive<T>().From(queue).BoundTo(exchange, bindingKey)` | The exchange, and a binding from it to the queue with the binding key |
 | `Receive<TEvent>().From(queue)` without `BoundTo`, for an event this call also publishes | A binding from the event's exchange to the queue, with the publishing route's routing key |
 
-- **Queues** — `EnsureCreated()` creates durable quorum queues with a dedicated `<queue>.dead-letter` queue for each. It sets the default exchange as the dead-letter exchange and uses the dead-letter queue name as the routing key. Broker policy determines delivery limits.
+- **Queues** — `EnsureCreated()` creates durable quorum queues. The dedicated queue defaults to `<queue>.dead-letter`. A [configured import queue](#durable-retry-and-dead-letter-import) overrides that name for all declarations of the same queue on that broker and virtual host in the application. It sets the default exchange as the dead-letter exchange and uses the dead-letter queue name as the routing key. Broker policy determines delivery limits.
 - **Exchanges:** durable topic exchanges. They route on the whole routing key, or on binding patterns such as `table.*`. The default binding key, `#`, matches every routing key.
 - **Bindings** — Explicit `BoundTo` calls override the inferred binding for that receive route. `BoundTo` can be repeated and applies to any received message kind. With no binding and no matching publish route in the same call, a newly created event queue logs warning 4030. Existing queues and queues that already have another binding do not trigger that warning.
 - **Existing queues** — Provisioning leaves their arguments untouched. Verify the dead-letter settings on any pre-provisioned queue.
@@ -309,7 +341,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Exchange, RoutingKey)` with optional `RoutingKey`. Set `"RequireRoute": true` on an individual entry to enable mandatory publishing. |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry. `BindingKey` defaults to `#`. For events set `RequireHandler` to `true` to check for a subscriber at startup. |
+| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry. `BindingKey` defaults to `#`. For events set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `DeadLetterQueue`](#durable-retry-and-dead-letter-import) for durable retry. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -387,7 +419,7 @@ The metrics use `messaging.system` set to `rabbitmq`. `route66.query.duration` m
 
 ## Not supported yet
 
-- Broker-managed delayed redelivery that persists across application restarts
+- Broker-managed delayed redelivery. Use [durable retry](#durable-retry-and-dead-letter-import) to store delayed attempts in the application’s database.
 - Changing or deleting existing queues, exchanges or bindings
 - `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval, when set up through `UseRabbitMq`. `RabbitMqConnection` itself takes a fully configured `ConnectionFactory`, so a transport built by hand can use any of them.
 - Per-message settings, such as priority, beyond a query's `expiration` and `reply_to`

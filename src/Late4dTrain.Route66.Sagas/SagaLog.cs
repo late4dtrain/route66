@@ -45,4 +45,8 @@ internal static partial class SagaLog
     [LoggerMessage(EventId = 5011, EventName = "ResendingFailed", Level = LogLevel.Warning,
         Message = "Sending the unsent messages of the {SagaName} saga with key {SagaKey} failed; trying again later.")]
     public static partial void ResendingFailed(ILogger logger, Exception exception, string sagaName, string sagaKey);
+
+    [LoggerMessage(EventId = 5013, EventName = "MaintenanceFailed", Level = LogLevel.Warning,
+        Message = "Deadline or completion marker maintenance failed for the {SagaName} saga with key {SagaKey}.")]
+    public static partial void MaintenanceFailed(ILogger logger, Exception exception, string sagaName, string sagaKey);
 }

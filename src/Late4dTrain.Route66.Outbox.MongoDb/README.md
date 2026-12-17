@@ -114,7 +114,11 @@ The worker discovers committed messages by polling. Route66 never commits, retri
 
 Use `writer.SchedulePublishAsync` or `writer.ScheduleSendAsync` in a producer callback, or inject `IOutboxScheduler` in an enrolled handler. Save the returned handle to request cancellation. A cancellation through the writer or scoped scheduler belongs to its transaction. A standalone `producer.CancelAsync(handle, token)` runs in its own transaction. Only an unleased child before its original due time is cancellable.
 
-Each scheduled message occupies a separate document. The store rounds the UTC due time upward to milliseconds and uses the server clock for claims. Deferral changes only availability. Immediate work can complete while future work is still pending. The parent receipt holds the operation result and the outstanding count, including any immediate batch. Child completion or cancellation removes the child and decrements the count in one transaction. Retention begins when the final item finishes, including when a handler schedules messages without sending immediately.
+Each scheduled message occupies a separate document. The store rounds the UTC due time upward to milliseconds and uses the server clock for claims. Deferral changes only availability. Immediate work can complete while future work is still pending. The parent receipt holds the operation result and the outstanding count, including any immediate batch. Child completion or cancellation clears the payload and decrements the count in one transaction. Parent retention begins when the final item finishes, including when a handler schedules messages without sending immediately.
+
+With [quarantine enabled](../Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume), an atomic update records `recoveryData` and the `quarantineRevision` and removes `availableAt`. The original receipt and outstanding count remain in force. A conditional resume restores eligibility. A failed child that eventually succeeds leaves a payload-free audit document until retention.
+
+The worker excludes documents carrying a quarantine revision from claims even if an availability timestamp remains. Documents whose `recoveryData` is an array or another invalid BSON type are excluded from claims. Quarantine listings identify them as `invalid_record` and block resume. Investigate those documents directly in the collection before restoring them from a trusted source.
 
 ## Provisioning and recovery
 

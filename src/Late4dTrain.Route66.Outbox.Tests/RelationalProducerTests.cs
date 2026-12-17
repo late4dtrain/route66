@@ -32,12 +32,31 @@ public class OutboxSchemaScriptTests
         create.ShouldContain("parent_id");
         create.ShouldContain("pending_children");
         create.ShouldContain("due_at_ms");
+        create.ShouldContain("recovery_data");
+        create.ShouldContain("quarantine_revision");
     }
 }
 
 [Trait("Category", "Integration")]
 public class RelationalProducerTests
 {
+    [SkippableTheory]
+    [InlineAutoData(RelationalOutboxFixture.PostgreSql)]
+    [InlineAutoData(RelationalOutboxFixture.SqlServer)]
+    public async Task QuarantineAndResumePreserveTheFailedCursorAndScheduledChild(string variable, Guid id)
+    {
+        await using var scenario = new Scenario(variable, id);
+        await using var recovery = new OutboxRecoveryFixture(scenario.Open);
+        this.Given(_ => recovery.GivenAFailedBatchAndAnOverdueSchedule())
+            .When(_ => recovery.WhenTheSecondWorkerSweeps())
+            .Then(_ => recovery.ThenBothFailuresAreFencedAndProtectedFromCleanup())
+            .And(_ => recovery.AndResumingTheChildDoesNotReleaseTheQuarantinedParent())
+            .And(_ => recovery.AndOnlyTheFailedMessageAndItsTailRunAgain())
+            .And(_ => recovery.AndStaleFailuresCannotRewriteANewerLeaseOrCheckpoint())
+            .And(_ => recovery.AndCorruptRecoveryDataCannotHideOrReleaseOtherQuarantines())
+            .BDDfy();
+    }
+
     [SkippableTheory]
     [InlineAutoData(RelationalOutboxFixture.PostgreSql)]
     [InlineAutoData(RelationalOutboxFixture.SqlServer)]
@@ -160,6 +179,10 @@ public class RelationalProducerTests
             _owner = _provider.GetRequiredService<OutboxDispatcher>().Owner;
             _producer = _provider.GetRequiredService<IProducerOutbox>();
         }
+
+        public IOutboxStore Open() => _postgres
+            ? new PostgreSqlOutboxStore(new PostgreSqlOutboxStoreOptions { ConnectionString = _connection, TableName = _table })
+            : new SqlServerOutboxStore(new SqlServerOutboxStoreOptions { ConnectionString = _connection, TableName = _table });
 
         private ServiceProvider Build()
         {

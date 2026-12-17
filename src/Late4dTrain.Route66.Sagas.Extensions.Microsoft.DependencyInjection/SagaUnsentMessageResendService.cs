@@ -11,12 +11,15 @@ namespace Late4dTrain.Route66.DependencyInjection;
 internal class SagaUnsentMessageResendService : BackgroundService
 {
     private readonly SagaUnsentMessageResender _resender;
+    private readonly SagaRecoveryOperations _operations;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
 
-    public SagaUnsentMessageResendService(SagaUnsentMessageResender resender, TimeProvider timeProvider, ILogger logger)
+    public SagaUnsentMessageResendService(SagaUnsentMessageResender resender, SagaRecoveryOperations operations,
+        TimeProvider timeProvider, ILogger logger)
     {
         _resender = resender;
+        _operations = operations;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -29,6 +32,7 @@ internal class SagaUnsentMessageResendService : BackgroundService
             {
                 await _timeProvider.Delay(_resender.ResendAfter, stoppingToken);
                 await _resender.ResendAsync(stoppingToken);
+                await _operations.MaintainAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

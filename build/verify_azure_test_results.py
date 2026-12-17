@@ -25,6 +25,24 @@ if not options.azurite:
         "ExpiredLock_FailsCompletionAfterTheCallbackReturns",
     )
 if options.integration:
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqRecoveryBrokerTests"] = (
+        "DeadLettersAreImportedOnlyAfterDurableHandoff",
+        "TransientEventIsAcknowledgedThenRetriedByAFreshWorkerWithoutRepublishing",
+    )
+    scenarios["Late4dTrain.Route66.Recovery.Tests.MongoRecoveryShapeTests"] = (
+        "ArrayFieldsCannotBlockScansOrAllowClaimsOrPurges",
+    )
+    if not options.azurite:
+        scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusRecoveryNamespaceTests"] = (
+            "DeadLettersAreImportedOnlyAfterDurableHandoff",
+        )
+    for provider in ("AzureTable", "MongoDb", "PostgreSql"):
+        scenarios[f"Late4dTrain.Route66.Sagas.Tests.{provider}SagaStateStoreTests"] = (
+            "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
+        )
+    scenarios["Late4dTrain.Route66.Sagas.Tests.AzureTableSagaStateStoreTests"] += (
+        "ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity",
+    )
     # These classes also contain component tests. Only their integration methods count.
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqTelemetryTests"] = (
         "SendingAndReceiving_ThroughTheBroker_IsOneTrace",
@@ -39,6 +57,8 @@ if options.integration:
         "ProducerReservations_RequireAnActiveTransactionOnTheConfiguredClient",
         "ScheduledHandlerWork_FencesExpiredLeasesAndCannotBeCancelledAfterDeferral",
         "IncompleteReceiptsCannotBeClaimedOrPurged",
+        "InvalidRecoveryFieldsDoNotBlockHealthyClaimsOrQuarantinePages",
+        "QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
     )
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqProducerBrokerTests"] = (
         "ConfirmationBeforeCheckpoint_ReplaysTheSameIdAndProtectsTheConsumer",
@@ -60,6 +80,9 @@ if options.integration:
                  "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
         required[name] = []
 if options.sql_server:
+    scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaStateStoreTests"] = (
+        "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
+    )
     scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaIdentityTests"] = (
         "ExactKeysSeparateNamesAndKeysAfterRepeatedCreation",
         "AChangedIndexCannotTurnAConflictIntoAnApparentlySuccessfulInsert",
@@ -80,6 +103,7 @@ scenarios["Late4dTrain.Route66.Outbox.Tests.RelationalProducerTests"] = (
     "OwnedOperationsReserveOnceAndRetainSchedulesUntilCancellation",
     "RepeatedInitializationPreservesPendingBatchesAndSchedules",
     "RejectedCancellationLeavesDueWorkClaimableBeforeTheCallerCommits",
+    "QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
     "ScheduledChildrenFenceStaleLeasesAndProtectTheirParent",
 )
 scenarios["Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests.EntityFrameworkProducerTests"] = (
@@ -87,14 +111,25 @@ scenarios["Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests.EntityFrameworkP
 )
 engines = [engine for engine, enabled in (("POSTGRESQL", options.integration), ("SQLSERVER", options.sql_server)) if enabled]
 suffixes = ["/" + engine for engine in engines]
+scenarios["Late4dTrain.Route66.Recovery.Tests.RecoveryStoreTests"] = (
+    "HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish",
+)
+variants = {suite: [("ROUTE66_" + engine, "/" + engine) for engine in engines] for suite in relational}
+variants["RecoveryStoreTests"] = [("ROUTE66_" + engine, "/" + engine)
+                                  for engine in engines + (["MONGODB"] if options.integration else [])]
+variants["ServiceBusRecoveryNamespaceTests"] = [("subscription: False", "/queue"), ("subscription: True", "/subscription")]
+variants["RabbitMqRecoveryBrokerTests/DeadLettersAreImportedOnlyAfterDurableHandoff"] = [
+    ("provision: False", "/existing"), ("provision: True", "/provisioned")
+]
 for suite in relational:
     for suffix in suffixes:
         required[suite + suffix] = []
 for suite, methods in scenarios.items():
     name = suite.split(".")[-1]
     for method in methods:
-        for suffix in suffixes if name in relational else [""]:
-            required[name + "/" + method + suffix] = []
+        scenario = name + "/" + method
+        for _, suffix in variants.get(scenario, variants.get(name, [("", "")])):
+            required[scenario + suffix] = []
 
 for path in options.directory.glob("*.trx"):
     root = ET.parse(path).getroot()
@@ -110,8 +145,9 @@ for path in options.directory.glob("*.trx"):
     for result in root.findall(".//{*}UnitTestResult"):
         name, scenario = definitions.get(result.get("testId"), ("", None))
         suffix = ""
-        if name in relational:
-            suffix = next(("/" + engine for engine in engines if "ROUTE66_" + engine in result.get("testName", "")), "")
+        cases = variants.get(scenario, variants.get(name, []))
+        if cases:
+            suffix = next((value for marker, value in cases if marker in result.get("testName", "")), "")
         for key in (name, scenario):
             if key and key + suffix in required:
                 required[key + suffix].append(result.get("outcome", ""))

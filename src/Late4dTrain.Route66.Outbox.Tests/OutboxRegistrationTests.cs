@@ -42,6 +42,8 @@ public class OutboxRegistrationTests
     [InlineData("RetryDelay", "-00:00:01")]
     [InlineData("Retention", "00:00:00")]
     [InlineData("BatchSize", "0")]
+    [InlineData("MaxDeliveryAttempts", "0")]
+    [InlineData("MaxDeliveryAge", "00:00:00")]
     public void InvalidSettingsFailAtRegistration(string key, string value)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -51,6 +53,38 @@ public class OutboxRegistrationTests
         var error = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection()
             .AddRoute66(config, routes => routes.UseOutbox(o => o.UseInMemoryStore())));
         Assert.Equal(key, error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuarantineBudgetsRequireAnExplicitSourceAndSupportConfiguration(bool configured)
+    {
+        var services = new ServiceCollection();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Outbox:MaxDeliveryAttempts"] = "3",
+            ["Outbox:MaxDeliveryAge"] = "02:00:00"
+        }).Build();
+        void Register() => services.AddRoute66(config, routes =>
+        {
+            if (configured)
+            {
+                routes.Source = new Uri("urn:orders");
+            }
+            routes.UseOutbox(options => options.UseInMemoryStore());
+        });
+        if (!configured)
+        {
+            Assert.Throws<InvalidOperationException>(Register);
+            return;
+        }
+        Register();
+        await using var provider = services.BuildServiceProvider();
+        var settings = provider.GetRequiredService<OutboxSettings>();
+        settings.MaxDeliveryAttempts.ShouldBe(3);
+        settings.MaxDeliveryAge.ShouldBe(TimeSpan.FromHours(2));
+        provider.GetRequiredService<OutboxRecovery>().ShouldNotBeNull();
     }
 
     [Theory]

@@ -43,12 +43,16 @@ For an application-provided `IMongoDatabase` use `sagas.UseMongoDbStore(database
 
 ## The collection
 
-MongoDB can create a collection on first write. The resender also needs a partial index for efficient lookups. Automatic setup requires permission to create collections and indexes. To provision the index separately with the default database and collection, run this command in `mongosh`.
+MongoDB can create a collection on first write. Automatic setup creates partial indexes for pending sends and [deadlines and completion markers](../Late4dTrain.Route66.Sagas/README.md#durable-deadlines-and-completion-markers). To provision them separately with the default database and collection, run these commands in `mongosh`.
 
 ```js
 db.getSiblingDB("route66").route66_sagas.createIndex(
     { updatedAt: 1 },
     { name: "unsent", partialFilterExpression: { unsentMessages: { $type: "string" } } }
+)
+db.getSiblingDB("route66").route66_sagas.createIndex(
+    { "_id.sagaName": 1, maintenanceTicks: 1 },
+    { name: "due", partialFilterExpression: { maintenanceTicks: { $type: "long" } } }
 )
 ```
 

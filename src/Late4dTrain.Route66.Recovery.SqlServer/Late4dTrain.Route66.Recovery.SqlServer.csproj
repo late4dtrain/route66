@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>recovery-sqlserver</Route66Component>
+        <Description>Durable broker recovery on SQL Server.</Description>
+        <PackageTags>route66;messaging;recovery;sqlserver</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.3" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery/Late4dTrain.Route66.Recovery.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />
+        <Compile Include="../Shared/Relational/Recovery/*.cs" Link="Relational/%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>

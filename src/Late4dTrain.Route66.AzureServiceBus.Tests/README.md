@@ -8,29 +8,31 @@ The receive tests use a recording receiver to check that local retries keep the 
 
 [Lifecycle tests](ServiceBusReceiverLifecycleTests.cs) simulate lock loss, cancelled settlement, overlap between pause and stop, a broken required handler factory and transient processor errors. They check separate processing and settlement results.
 
+[Durable settlement tests](ServiceBusRecoveryTests.cs) check delayed handoff, a repeated broker delivery, explicit rejection, oversized messages, configuration and uncertain settlements. [Dead-letter import tests](ServiceBusRecoveryNamespaceTests.cs) run against both a queue and a topic subscription. They interrupt a confirmed store response, import again and verify one quarantine, one resume and one delivery under the original message ID. These tests use an isolated in-memory recovery store.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, exclude the namespace tests to run without Azure credentials, even if a connection string is already set.
 
 ```sh
-dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'FullyQualifiedName!~ServiceBusNamespaceTests'
+dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'Category!=Integration'
 ```
 
 ## Test a namespace
 
 [ServiceBusNamespaceTests](ServiceBusNamespaceTests.cs) verifies subscription filtering and successful and failed queries across applications. It uses a session-enabled answer queue. The lock-loss test creates a queue with a five-second lock and waits for redelivery before trying to complete the original delivery.
 
-Set `ROUTE66_SERVICEBUS_CONNECTION_STRING` privately for a dedicated Standard namespace with Manage rights. The fixtures create and delete queues and topics named `route66-tests-<guid>`. Check for leftovers if a run is interrupted.
+Set `ROUTE66_SERVICEBUS_CONNECTION_STRING` privately for a dedicated Standard namespace with Manage rights. The fixtures create and delete queues and topics named `route66-tests-<guid>` or `route66-orders-<guid>`. Check for leftovers if a run is interrupted.
 
 ```sh
-dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter FullyQualifiedName~ServiceBusNamespaceTests
+dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'Category=Integration'
 ```
 
 Omit the filter for the full project. The [namespace theory](Fixtures/ServiceBusNamespaceTheoryAttribute.cs) skips live tests when the variable is missing or blank.
 
 ## Test against a local simulator
 
-The namespace fixtures use one setting for both the messaging client and the administration client. A compatible simulator needs to create and delete entities, filter subscriptions and support sessions on the answer queue. A simulator that only accepts preconfigured queues cannot run the entire suite.
+The namespace fixtures use one setting for both the messaging client and the administration client. A compatible simulator needs to create and delete entities, filter subscriptions, support sessions on the answer queue and support native dead-letter subqueues for queues and subscriptions. A simulator that only accepts preconfigured queues cannot run the entire suite.
 
 For a local simulator exposing AMQP over TLS on port 5671 and HTTPS administration on 443, use its namespace-level .NET client profile for `localhost` and ensure the test process trusts the local development certificate. Supply the value through `ROUTE66_SERVICEBUS_CONNECTION_STRING` and run the namespace filter above. A dashboard health check alone does not verify messaging. Check that all namespace scenarios ran and passed, including redelivery on lock expiry.
 

@@ -8,6 +8,8 @@ The [RabbitMQ transport](../Late4dTrain.Route66.RabbitMq/README.md) tests cover 
 
 [Receive tests](RabbitMqReceiveTests.cs) exercise local retries within one broker delivery. The recorded channel must see exactly one acknowledgement after recovery or one rejection after exhaustion. The tests check the requeue flag for both exhaustion actions, permanent rejection and the default behaviour without a policy.
 
+[Durable settlement tests](RabbitMqRecoveryTests.cs) check delayed handoff, a repeated broker delivery, explicit rejection, oversized messages, configuration and uncertain settlements. [Broker recovery tests](RabbitMqRecoveryBrokerTests.cs) close the original receiver after a transient failure and check that a fresh dispatcher retries the projection when due. A second queue bound to the exchange verifies that the event was published only once. Dead-letter imports run against both a preconfigured queue and a custom queue provisioned by `EnsureCreated()`. Each scenario interrupts a confirmed store response, imports again and verifies one quarantine, one resume and one delivery under the original message ID. These tests use an isolated in-memory recovery store.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, exclude both the broker test classes and the live trace in [RabbitMqTelemetryTests](RabbitMqTelemetryTests.cs). This works even if a broker is configured.

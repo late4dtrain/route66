@@ -10,6 +10,24 @@ namespace Late4dTrain.Route66.Core.Tests;
 public class Route66ConfigurationTests
 {
     [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, " ")]
+    [InlineData("Name", "orders")]
+    public void OptionalSettingsRejectEmptyOrStructuredValues(string? child, string? value)
+    {
+        const string path = "Route66:Test:Endpoint";
+        var data = new Dictionary<string, string?> { [path] = value, ["Route66:Test:Queue"] = "orders" };
+        if (child is not null)
+        {
+            data[$"{path}:{child}"] = "nested";
+        }
+        var section = new ConfigurationBuilder().AddInMemoryCollection(data).Build().GetSection("Route66:Test");
+        section.GetOptionalSetting("Missing").ShouldBeNull();
+        section.GetOptionalSetting("queue").ShouldBe("orders");
+        Assert.Throws<InvalidOperationException>(() => section.GetOptionalSetting("Endpoint")).Message.ShouldContain(path);
+    }
+
+    [Theory]
     [InlineData("RequireHandler", "Enabled", null)]
     [InlineData("RequireHandler", null, null)]
     [InlineData("RequireRoute", null, "")]

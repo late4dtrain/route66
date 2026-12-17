@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>recovery-mongodb</Route66Component>
+        <Description>Durable broker recovery on MongoDB.</Description>
+        <PackageTags>route66;messaging;recovery;mongodb</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="MongoDB.Driver" Version="3.13.0" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery/Late4dTrain.Route66.Recovery.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />
+    </ItemGroup>
+</Project>

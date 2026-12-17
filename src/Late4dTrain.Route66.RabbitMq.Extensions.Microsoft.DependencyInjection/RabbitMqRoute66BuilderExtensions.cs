@@ -126,14 +126,15 @@ public static class RabbitMqRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Receive"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Queue", "BoundTo", "RequireHandler");
+            route.EnsureOnlyKnownSettings("MessageType", "Queue", "BoundTo", "RequireHandler", "RecoveryEndpoint", "DeadLetterQueue");
             var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
             if (!ReceivableMessages.IsReceivable(messageType))
             {
                 throw new InvalidOperationException($"{route.PathOf("MessageType")} names {messageType.FullName}, which isn't a command, an event or a query, so it can't be received.");
             }
 
-            var receiveRoute = new RabbitMqReceiveRoute(messageType, route.GetRequiredSetting("Queue"), route.GetOptionalFlag("RequireHandler"));
+            var receiveRoute = new RabbitMqReceiveRoute(messageType, route.GetRequiredSetting("Queue"), route.GetOptionalFlag("RequireHandler"),
+                route.GetOptionalSetting("RecoveryEndpoint"), route.GetOptionalSetting("DeadLetterQueue"));
             foreach (var binding in route.GetEntries("BoundTo"))
             {
                 binding.EnsureOnlyKnownSettings("Exchange", "BindingKey");
@@ -220,6 +221,28 @@ public static class RabbitMqRoute66BuilderExtensions
     {
     }
 
+    private sealed class ImportRoute
+    {
+        public ImportRoute((string Host, int Port, string VirtualHost) broker, string queue, string deadLetters)
+        {
+            Broker = broker;
+            Queue = queue;
+            DeadLetters = deadLetters;
+        }
+
+        public (string Host, int Port, string VirtualHost) Broker { get; }
+        public string Queue { get; }
+        public string DeadLetters { get; }
+    }
+
+    // A sender can declare the queue before its receiver, including across separate UseRabbitMq calls.
+    internal static IReadOnlyDictionary<string, string> GetDeadLetterQueues(IServiceProvider services, string connectionString)
+    {
+        var endpoint = GetReceiveEndpoint(connectionString);
+        return services.GetServices<ImportRoute>().Where(route => route.Broker == endpoint)
+            .ToDictionary(route => route.Queue, route => route.DeadLetters);
+    }
+
     private static (string Host, int Port, string VirtualHost)? GetReceiveEndpoint(string connectionString)
     {
         try
@@ -276,23 +299,76 @@ public static class RabbitMqRoute66BuilderExtensions
 
             var messageTypes = queue.Select(route => route.MessageType).Distinct().ToList();
             var required = Route66HandlerRegistration.RequiredEvents(queue.Select(route => (route.MessageType, route.RequireHandler)));
-            builder.Services.AddSingleton(serviceProvider => new RabbitMqReceiveLoop(
-                serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),
-                queue.Key,
-                maxConcurrentMessages,
-                new ReceivedMessageProcessor(
-                    serviceProvider.GetMessageTypesByName(messageTypes),
-                    serializer,
-                    serviceProvider.GetRequiredService<HandlerRunner>(),
-                    serviceProvider.GetService<IHandledMessageStore>(),
-                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>(),
-                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
-                    required),
-                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance,
-                serviceProvider.GetRequiredService<Route66Metrics>(),
-                serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
-                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System));
+            ReceivedMessageProcessor Processor(IServiceProvider sp) => new(
+                sp.GetMessageTypesByName(messageTypes),
+                serializer,
+                sp.GetRequiredService<HandlerRunner>(),
+                sp.GetService<IHandledMessageStore>(),
+                sp.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
+                sp.GetRequiredService<Route66Metrics>(),
+                sp.GetRequiredService<MessageEnvelopeFactory>(),
+                required);
+
+            var durable = queue.FirstOrDefault(route => route.RecoveryEndpoint is not null);
+            BrokerEndpoint Endpoint(IServiceProvider sp) => sp.GetServices<BrokerEndpoint>()
+                .Single(item => item.Id == durable!.RecoveryEndpoint);
+            if (queue.Any(route => route.DeadLetterQueue is not null && route.RecoveryEndpoint is null))
+            {
+                throw new InvalidOperationException("Dead-letter import requires a RecoveryEndpoint.");
+            }
+            if (durable is not null)
+            {
+                foreach (var route in queue)
+                {
+                    if (QueryTypes.TryGetResultType(route.MessageType, out _))
+                    {
+                        if (route.RecoveryEndpoint is not null)
+                        {
+                            throw new InvalidOperationException("DurableRetry applies only to commands and events.");
+                        }
+                        continue;
+                    }
+                    if (route.RecoveryEndpoint != durable.RecoveryEndpoint || route.DeadLetterQueue != durable.DeadLetterQueue)
+                    {
+                        throw new InvalidOperationException("Use the same recovery settings for every command and event on this receiver.");
+                    }
+                }
+
+                if (endpoint is not { } broker || string.IsNullOrWhiteSpace(queue.Key))
+                {
+                    throw new InvalidOperationException("DurableRetry requires a valid broker and a named queue.");
+                }
+                var binding = DeliveryIdentity.ConsumerKey(FormattableString.Invariant(
+                    $"rabbitmq:v1:{broker.Host.Length}:{broker.Host}:{broker.Port}:{broker.VirtualHost.Length}:{broker.VirtualHost}:{queue.Key}"));
+                builder.RequireSource();
+                builder.Services.AddSingleton(sp => new BrokerEndpoint(durable.RecoveryEndpoint!, binding, Processor(sp)));
+                if (durable.DeadLetterQueue is { } deadLetters)
+                {
+                    // An import source cannot also be a consumer or feed another endpoint, even across AddRoute66 calls.
+                    if (string.IsNullOrWhiteSpace(deadLetters) || !registered.Add((broker, deadLetters)))
+                    {
+                        throw new InvalidOperationException("Specify a dedicated dead-letter queue distinct from every receive queue.");
+                    }
+                    builder.Services.AddSingleton(new ImportRoute(broker, queue.Key, deadLetters));
+                    builder.Services.AddSingleton(sp => new RabbitMqDeadLetterImporter(
+                        sp.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),
+                        queue.Key, deadLetters, Endpoint(sp), sp.GetRequiredService<IBrokerRecovery>(), sp.GetRequiredService<Route66Metrics>()));
+                }
+            }
+
+            builder.Services.AddSingleton(sp =>
+            {
+                var clients = sp.GetRequiredService<RabbitMqConnectionCache>();
+                var logger = sp.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance;
+                var metrics = sp.GetRequiredService<Route66Metrics>();
+                var clock = sp.GetService<TimeProvider>() ?? TimeProvider.System;
+                var connection = clients.GetReceivingConnection(options.ConnectionString);
+                var answers = clients.GetConnection(options.ConnectionString);
+                return durable is null
+                    ? new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Processor(sp), logger, metrics, answers, clock)
+                    : new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Endpoint(sp),
+                        sp.GetRequiredService<IBrokerRecovery>(), logger, metrics, answers, clock);
+            });
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RabbitMqReceiveHostedService>());

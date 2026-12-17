@@ -15,19 +15,21 @@ internal sealed class OutboxTransactions
     private readonly string _commitBatch;
     private readonly string _schedule;
     private readonly string _finishChild;
+    private readonly string _finishRecoveredChild;
     private readonly string _lockChild;
     private readonly string _cancel;
     private readonly string _account;
     private volatile object? _location;
 
     public OutboxTransactions(ReceiptDatabase database, ReceiptDialect names, string reserve, string find,
-        string finishChild, string lockChild, string cancel)
+        string finishChild, string finishRecoveredChild, string lockChild, string cancel)
     {
         _database = database;
         _location = names.DatabaseLocation;
         _reserve = reserve;
         _find = find;
         _finishChild = finishChild;
+        _finishRecoveredChild = finishRecoveredChild;
         _lockChild = lockChild;
         _cancel = cancel;
         var table = names.Table;
@@ -40,7 +42,7 @@ internal sealed class OutboxTransactions
 VALUES (@owner, @id, @parent, @payload, @due, @due);";
         // The parent row serializes concurrent terminal transitions, including the last immediate send.
         _account = $@"UPDATE {table} SET pending_children = pending_children - 1,
-    completed_at_ms = CASE WHEN pending_children = 1 AND available_at_ms IS NULL THEN {ReceiptDialect.Now} END
+    completed_at_ms = CASE WHEN pending_children = 1 AND payload IS NULL THEN {ReceiptDialect.Now} END
 WHERE owner_id = @owner AND receipt_id = @id AND pending_children > 0;";
     }
 
@@ -77,16 +79,17 @@ WHERE owner_id = @owner AND receipt_id = @id AND pending_children > 0;";
         return await command.ExecuteScalarAsync(token) as string;
     }
 
-    public async Task<bool> FinishChildAsync(string owner, string id, string? lease, CancellationToken token)
+    public async Task<bool> FinishChildAsync(string owner, string id, string? lease, CancellationToken token, bool keepAudit = false)
     {
         await using var connection = await _database.OpenAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
-        var changed = await FinishChildAsync(transaction, owner, id, lease, token);
+        var changed = await FinishChildAsync(transaction, owner, id, lease, token, keepAudit);
         await transaction.CommitAsync(token);
         return changed;
     }
 
-    private async Task<bool> FinishChildAsync(DbTransaction transaction, string owner, string id, string? lease, CancellationToken token)
+    private async Task<bool> FinishChildAsync(DbTransaction transaction, string owner, string id, string? lease,
+        CancellationToken token, bool keepAudit = false)
     {
         if (lease is null)
         {
@@ -100,9 +103,10 @@ WHERE owner_id = @owner AND receipt_id = @id AND pending_children > 0;";
             }
         }
 
-        // Deleting a child and counting it down must commit together. A stale worker or a second
-        // cancellation gets no parent ID and cannot decrement the count twice.
-        await using var remove = ReceiptDatabase.Command(transaction, lease is null ? _cancel : _finishChild, owner, id, lease);
+        // A recovered child leaves a payload-free audit until retention. The accounting
+        // still happens once and only once, in the same transaction as releasing its lease.
+        var sql = lease is null ? _cancel : keepAudit ? _finishRecoveredChild : _finishChild;
+        await using var remove = ReceiptDatabase.Command(transaction, sql, owner, id, lease);
         if (await remove.ExecuteScalarAsync(token) is not string parent)
         {
             return false;

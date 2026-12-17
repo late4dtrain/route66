@@ -54,6 +54,7 @@ CREATE TABLE [dbo].[Route66Sagas] (
     [State] NVARCHAR(MAX) NULL,
     [UnsentMessages] NVARCHAR(MAX) NULL,
     [HandledMessageIds] NVARCHAR(MAX) NULL,
+    [MaintenanceTicks] BIGINT NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
@@ -61,7 +62,11 @@ CREATE TABLE [dbo].[Route66Sagas] (
 );
 CREATE INDEX [IX_Route66Sagas_Unsent] ON [dbo].[Route66Sagas] ([UpdatedAt])
 WHERE [UnsentMessages] IS NOT NULL;
+CREATE INDEX [IX_Route66Sagas_Due] ON [dbo].[Route66Sagas] ([SagaNameBytes], [MaintenanceTicks])
+WHERE [MaintenanceTicks] IS NOT NULL;
 ```
+
+The filtered due index supports [deadline and completion marker sweeps](../Late4dTrain.Route66.Sagas/README.md#durable-deadlines-and-completion-markers). The nullable UTC tick value is saved in the same conditional write as the engine metadata. A lease claim advances the row version.
 
 ## Exact keys
 

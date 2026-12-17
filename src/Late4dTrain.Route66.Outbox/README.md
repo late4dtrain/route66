@@ -238,6 +238,51 @@ Route66 serializes each captured message and checks that the registered contract
 
 Use equivalent routes, type names and serializer settings on every replica. The outbox stores the mapped contract name and operation and only resolves registered outgoing routes. Keep those names stable with `[MessageType]`. Pending work follows the current route. Drain before removing or changing routes or changing `Source`. A broken route or unreadable payload remains pending and is deferred, letting other batches proceed.
 
+### Quarantine and resume
+
+By default the worker retries every failed message after `RetryDelay` until delivery succeeds. Set a stable `Source` and a retry budget on every replica to stop repeated failures at a specific position. These settings apply to ordinary handlers, producers and scheduled messages.
+
+```csharp
+routes.Source = new Uri("urn:shop:orders-api");
+routes.UseOutbox(options =>
+{
+    options.UsePostgreSqlStore(connection);
+    options.RetryDelay = TimeSpan.FromMinutes(5);
+    options.MaxDeliveryAttempts = 6;
+    options.MaxDeliveryAge = TimeSpan.FromHours(2);
+});
+```
+
+Suppose the batch contains A, B and C. A succeeds, then B fails. The saved cursor stays at B, and C waits. In this configuration the first failure counts as one attempt. After six failures at B, or if its retry window has expired when the worker next claims it, the store quarantines the batch. A crash after transport confirmation and before the checkpoint can still repeat a send. A failed progress write cannot replace a newer worker's cursor.
+
+Quarantine keeps the payload, receipt, producer operation, original due time and outstanding child count. Neither a sweep, a targeted duplicate nor expiry cleanup can drain or delete the quarantined batch. Other batches, including independently scheduled children, can continue. Once a position advances, the next message gets its own budget. A failed recovery write leaves the lease to expire so another worker can retry.
+
+Before retrying, the dispatcher compares the saved digest and due time with the claimed batch and checks that the cursor has not moved backwards. A mismatch produces `snapshot_conflict` and quarantines the batch without sending or overwriting the original evidence. Reconcile the store against its trusted snapshot and downstream receipts before resuming. If the conflict persists, the worker quarantines the batch again.
+
+If the recovery metadata is unreadable or disagrees with the stored receipt ID or quarantine revision, the summary shows `invalid_record` and `CanResume == false`. Use its storage ID to continue paging and investigate the affected record directly. Resume remains blocked until the metadata is reconciled with a trusted source.
+
+#### Operator procedure
+
+1. Restrict `OutboxRecovery` to authorised operators. Use `ListAsync` to page quarantines for the configured application. Pass the last ID as `afterId` for the next page. The page size is 1–500. `PreviewAsync` returns the last failure and resume history while the record is retained. The preview omits the payload, exception and credentials. A historical failure with `Quarantined == false` may already have completed.
+2. Inspect the receipt ID, zero-based cursor, message ID, due time, digest, failure reason and attempts. For `route`, restore the original wire name and route. For `invalid_snapshot`, verify the envelope and reader. For `send`, check the serializer, destination and consumers. For `checkpoint`, reconcile the downstream effect by message ID before resuming. For `budget_expired`, verify that service has recovered. Keep the stored payload intact.
+3. Record a new operation ID and a brief, non-sensitive reason in your incident record. Reuse that ID, revision and reason if the resume response is lost. Never use a new revision without reviewing the new failure.
+
+```csharp
+var recovery = provider.GetRequiredService<OutboxRecovery>();
+var page = await recovery.ListAsync(afterId: null, pageSize: 50, cancellationToken: token);
+var failure = await recovery.PreviewAsync(receiptId, token);
+if (failure is { CanResume: true })
+{
+    var accepted = await recovery.ResumeAsync(failure.Id, failure.Revision, operationId,
+        "Queue binding restored and projection reconciled", token);
+    // If refused, refresh the preview before deciding whether to try again.
+}
+```
+
+Only one request can release the inspected revision. The same accepted operation returns true again while retained, even if the batch has since failed again. A competing operation, stale revision, different reason or foreign receipt returns false. The worker sends B and then C under their original IDs. In a process without a hosted worker, call `OutboxDispatcher.DrainAsync` from the normal polling loop. A resume resets the current position's budget and records the operator reason, previous attempts, revision and timestamps. The completed receipt or scheduled child's payload-free audit expires after `Retention`. Export it before then if required.
+
+Custom providers implement [`IOutboxRecoveryStore`](IOutboxRecoveryStore.cs) to enable this option. Return the storage key and quarantine revision alongside the opaque data in each `OutboxRecoveryRow` for lookup and paging. Keep the opaque recovery data on each claim and check the current cursor and unexpired lease in the same write that records a failure. Exclude quarantines from every claim, cancellation and purge. Persist the new audit and restore eligibility in one conditional update. Enabling a budget on a store without this capability fails when the dispatcher resolves. The in-memory provider demonstrates the protocol but loses all data on process exit.
+
 ## Settings and provisioning
 
 Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` in code. The callback chooses the store, filters and any overrides. A section alone does not enable the outbox.
@@ -264,6 +309,8 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 | `Store:EnsureCreated` | Create the store on first owned use or sweep. Provision before borrowing a transaction. Application tables are always your responsibility. |
 | `PollInterval` | Time between worker sweeps. |
 | `RetryDelay` | Minimum delay before another attempt after a dispatch failure. Independent of the handler retry policy. |
+| `MaxDeliveryAttempts` | Positive failure limit per position, including the initial send. Omit for unlimited fixed-delay retries. Requires explicit `Source`. |
+| `MaxDeliveryAge` | Retry window starting at the first failure at this position. Defaults to one day and applies only with `MaxDeliveryAttempts`. |
 | `LeaseDuration` | Time before another dispatcher can recover an abandoned batch. |
 | `Retention` | Minimum time to retain a completed receipt for duplicate detection. After removal the same ID can run again. |
 | `BatchSize` | Positive maximum number of batches claimed and completed receipts purged per sweep. |

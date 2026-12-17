@@ -32,6 +32,9 @@ public class Route66SagaOptions
     /// <summary>Settings for the selected provider, under Sagas:Store. No provider is activated by configuration alone.</summary>
     public IConfigurationSection? StoreConfiguration { get; }
 
+    /// <summary>Opt in to durable deferral and quarantine of failed saga sends.</summary>
+    public SagaSendRetryPolicy? SendRetryPolicy { get; set; }
+
     internal List<Action> RegistrationChecks { get; } = new();
     internal ServiceDescriptor? StoreRegistration { get; private set; }
     internal TimeSpan? ConfiguredInterval { get; set; }

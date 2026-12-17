@@ -8,6 +8,7 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.Sagas;
@@ -45,7 +46,9 @@ internal static class SagaRunner
         ILogger logger,
         SagaMetrics metrics,
         IMessageContext<TMessage> context,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SagaDeadline? deadline = null,
+        string? expectedKey = null)
         where TSaga : class
         where TState : class, new()
         where TMessage : IMessage
@@ -64,6 +67,10 @@ internal static class SagaRunner
 
         var mapping = definition.MappingFor(typeof(TMessage));
         var sagaKey = mapping.KeyOf(context.Message!);
+        if (deadline is not null && sagaKey != expectedKey)
+        {
+            throw new InvalidOperationException("The registered deadline mapping now selects a different saga key.");
+        }
         var step = (ISagaHandler<TState, TMessage>)saga;
         var input = dispatch?.Metadata ?? delivery?.Metadata ??
             new MessageMetadata(context.MessageId, context.CorrelationId, context.CausationId);
@@ -75,6 +82,13 @@ internal static class SagaRunner
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
             var history = stored is null ? new SagaHistory { Owner = settings.Source } : SagaHistory.Read(stored);
+            var now = settings.Clock.GetUtcNow();
+            if (deadline is not null && (stored?.State is null || history.InstanceId != deadline.InstanceId ||
+                history.Deadlines?.RemoveAll(entry => deadline.Owns(entry, now)) != 1))
+            {
+                settings.Metrics.Recovery("lease_lost");
+                return;
+            }
             if (attempts.InstanceId is not null && attempts.InstanceId != history.InstanceId)
             {
                 // A successful version check on a retry would otherwise apply the old step to a new run.
@@ -96,18 +110,32 @@ internal static class SagaRunner
                 attempts.InstanceId = history.InstanceId;
             }
 
-            // A terminal record and its delivery history disappear once its last send succeeds.
-            // Remember the result of this lookup before draining the outbox.
-            var alreadyHandled = history.MessageIds.Contains(inputReceipt);
+            // Remember delivery before draining a terminal saga's last message.
+            if (stored?.UnsentMessages is null)
+            {
+                history.Prune(now);
+            }
+            // Inline continuations can evict the parent from bounded history while its
+            // messages are still pending. Each pending receipt also proves a saved step.
+            var alreadyHandled = ((stored?.State is not null || stored?.UnsentMessages is not null) &&
+                (history.MessageIds.Contains(inputReceipt) || history.StartReceipt == inputReceipt)) ||
+                history.Protects(inputReceipt) ||
+                (stored?.UnsentMessages is { } pending && UnsentMessages.Read(pending).Exists(message => message.InputReceipt == inputReceipt));
 
             // Direct handlers can call back into this saga while its outbox is being sent. The outer sender
             // still owns that batch. Save the nested step's messages behind it instead of sending it again.
-            if (stored?.UnsentMessages is not null && !OutboxDelivery.TryJoin(store, definition.Name, sagaKey))
+            var joined = OutboxDelivery.TryJoin(store, definition.Name, sagaKey, stored, history);
+            if (stored?.UnsentMessages is not null && joined is null)
             {
                 // An earlier step's messages go out before this step runs, so the saga's messages keep their order.
-                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, stored, cancellationToken);
+                await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, stored, cancellationToken,
+                    alreadyHandled ? inputReceipt : null, settings);
                 if (!alreadyHandled)
                 {
+                    if (attempt >= MaxAttempts)
+                    {
+                        throw new SagaConflictException(definition.Name, sagaKey);
+                    }
                     continue;
                 }
             }
@@ -124,6 +152,18 @@ internal static class SagaRunner
             var isNew = stored?.State is null;
             if (isNew && mapping.Role != SagaLifecycleRole.Start)
             {
+                if (definition.MissingState == SagaMissingState.Reject)
+                {
+                    throw new DeadLetterMessageException("The required saga instance has not started.");
+                }
+                if (definition.MissingState == SagaMissingState.Defer)
+                {
+                    if (!DeferDeliveryException.IsSupported || !input.IsBrokerDelivery)
+                    {
+                        throw new InvalidOperationException("Deferring a missing saga requires an incoming retry endpoint.");
+                    }
+                    throw new DeferDeliveryException("saga_missing");
+                }
                 SagaLog.NoSagaRunning(logger, typeof(TMessage).FullName, context.MessageId, definition.Name, sagaKey);
                 metrics.Skipped(definition.Name, SagaMetrics.NotRunning);
                 attempts.Completed = true;
@@ -132,26 +172,56 @@ internal static class SagaRunner
 
             if (isNew)
             {
+                if (history.Markers?.Exists(marker => !marker.AllowKeyReuse) == true)
+                {
+                    throw new InvalidOperationException("The previous saga still owns this key.");
+                }
+                history.MessageIds.Clear();
+                history.StartReceipt = definition.CompletionRetention.HasValue ? inputReceipt : null;
                 history.InstanceId = Guid.NewGuid().ToString("N");
             }
 
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
-            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew, inputReceipt);
+            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew, inputReceipt, history,
+                type => definition.IsMapped(type) ? definition.MappingFor(type) : null, store is ISagaMaintenanceQuery);
             cancellationToken.ThrowIfCancellationRequested();
-            await step.HandleAsync(sagaContext, cancellationToken);
+            try
+            {
+                await step.HandleAsync(sagaContext, cancellationToken);
+            }
+            finally
+            {
+                sagaContext.Close();
+            }
             cancellationToken.ThrowIfCancellationRequested();
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
-            var record = new SagaRecord(
-                sagaContext.IsTerminal ? null : JsonSerializer.Serialize(sagaContext.State),
-                UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages),
-                history.Remember(inputReceipt, settings));
+            history.Track(inputReceipt, settings);
+            if (sagaContext.IsTerminal)
+            {
+                history.Complete(settings.Clock.GetUtcNow(), definition.CompletionRetention, definition.AllowKeyReuse);
+            }
+            var record = history.Record(sagaContext.IsTerminal ? null : JsonSerializer.Serialize(sagaContext.State),
+                UnsentMessages.Append(stored?.UnsentMessages, sagaContext.HeldMessages));
             string? savedVersion;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (deadline?.LeaseUntil <= settings.Clock.GetUtcNow())
+                {
+                    settings.Metrics.Recovery("lease_lost");
+                    return;
+                }
                 savedVersion = await SaveAsync(store, definition.Name, sagaKey, stored, record, cancellationToken);
+                if (savedVersion is not null)
+                {
+                    joined?.Transfer(savedVersion, history.InstanceId);
+                }
                 attempts.Completed = true;
+                if (deadline is not null)
+                {
+                    settings.Metrics.Recovery("deadline_executed");
+                }
             }
             catch (SagaConflictException) when (attempt < MaxAttempts)
             {
@@ -178,8 +248,8 @@ internal static class SagaRunner
             {
                 try
                 {
-                    var saved = new StoredSagaState(record.State, record.UnsentMessages, record.HandledMessageIds, savedVersion);
-                    await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, saved, cancellationToken);
+                    var saved = new StoredSagaState(record.State, record.UnsentMessages, record.HandledMessageIds, savedVersion, record.MaintenanceAt);
+                    await UnsentMessages.SendAndClearAsync(store, router, definition.Name, sagaKey, saved, cancellationToken, settings: settings);
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -200,7 +270,7 @@ internal static class SagaRunner
         SagaRecord record,
         CancellationToken cancellationToken)
     {
-        if (record.State is null && record.UnsentMessages is null)
+        if (record.State is null && record.UnsentMessages is null && record.MaintenanceAt is null)
         {
             if (stored is not null)
             {

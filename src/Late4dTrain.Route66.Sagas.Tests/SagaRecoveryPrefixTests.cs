@@ -38,11 +38,24 @@ public class SagaRecoveryPrefixTests
 
     [Theory]
     [AutoData]
+    public async Task ARedeliveryWithAnEvictedHistoryEntryRecoversOnlyItsOwnPendingPrefix(RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAFailedParentAndANestedContinuation(1))
+                .When(_ => fixture.WhenTheOriginalCommandArrivesAgain())
+                .Then(_ => fixture.ThenOnlyThePendingParentNoticeWasRetried())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
     public async Task DuplicateRecoveryCannotJumpTheQueueOrClearANestedTerminalTail(RecoveryFixture fixture)
     {
         await using (fixture)
         {
-            this.Given(_ => fixture.GivenAFailedParentAndANestedContinuation())
+            this.Given(_ => fixture.GivenAFailedParentAndANestedContinuation(100))
                 .When(_ => fixture.WhenTheContinuationRetriesAheadOfTheParent())
                 .Then(_ => fixture.ThenTheOriginalBatchIsUntouched())
                 .And(_ => fixture.AndTheParentRetryPreservesTheTerminalTail())
@@ -207,22 +220,38 @@ public class SagaRecoveryPrefixTests
         public async Task AndTheCorruptRecordIsUntouched() =>
             (await Store.FindAsync("workflow", "corrupt")).ShouldBeEquivalentTo(_corrupt);
 
-        public async Task GivenAFailedParentAndANestedContinuation()
+        public async Task GivenAFailedParentAndANestedContinuation(int historySize)
         {
-            _recorder.FinishOnRetry = true;
-            _services = Build(_recorder);
-            using (MessageScope.BeginSendingAs(_start))
-            {
-                await _services.GetRequiredService<ICommandRouter>().SendAsync(new Start(Emit: true, Reenter: true));
-            }
+            _services = Build(_recorder, historySize);
+            await SendOriginalAsync();
 
-            // The first Direct continuation appended its notice before the parent's notice failed.
+            // The Direct continuation was checkpointed before the parent's notice failed.
             _first = _recorder.Continuations.ShouldHaveSingleItem();
             _original = (await Store.FindAsync("workflow", "one"))!;
             _batch = Read(_original);
-            _batch.Length.ShouldBe(3);
-            _batch[0].MessageId.ShouldBe(_first.MessageId);
-            _recorder.Attempts.ShouldBe(new[] { _batch[1].MessageId });
+            _batch.Length.ShouldBe(2);
+            _batch[0].MessageId.ShouldNotBe(_first.MessageId);
+            _recorder.Attempts.ShouldBe(new[] { _batch[0].MessageId });
+        }
+
+        private async Task SendOriginalAsync()
+        {
+            using var identity = MessageScope.BeginSendingAs(_start);
+            await _services.GetRequiredService<ICommandRouter>().SendAsync(new Start(Emit: true, Reenter: true));
+        }
+
+        public Task WhenTheOriginalCommandArrivesAgain()
+        {
+            SagaHistory.Read(_original).MessageIds.ShouldNotContain(_start.Identity.StorageKey);
+            return SendOriginalAsync();
+        }
+
+        public async Task ThenOnlyThePendingParentNoticeWasRetried()
+        {
+            _recorder.Starts.ShouldHaveSingleItem();
+            _recorder.Continuations.ShouldHaveSingleItem();
+            _recorder.Attempts.ShouldBe(new[] { _batch[0].MessageId, _batch[0].MessageId });
+            Read((await Store.FindAsync("workflow", "one"))!).ShouldHaveSingleItem().MessageId.ShouldBe(_batch[1].MessageId);
         }
 
         public Task WhenTheContinuationRetriesAheadOfTheParent() => RecoverAsync<Continue>(_services, _first);
@@ -235,17 +264,18 @@ public class SagaRecoveryPrefixTests
 
         public async Task AndTheParentRetryPreservesTheTerminalTail()
         {
-            // Retrying the parent sends its two items. The second item re-enters the
+            // Retrying the parent's remaining notice re-enters the
             // saga and finishes it, appending a new notice behind the existing tail.
+            _recorder.FinishOnRetry = true;
             await RecoverAsync<Start>(_services, _start);
             var terminal = (await Store.FindAsync("workflow", "one"))!;
             terminal.State.ShouldBeNull();
             _tail = Read(terminal);
             _recorder.Continuations.Count.ShouldBe(2);
             _tail.Length.ShouldBe(2);
-            _tail[0].MessageId.ShouldBe(_batch[2].MessageId);
+            _tail[0].MessageId.ShouldBe(_batch[1].MessageId);
             _tail[1].CausationId.ShouldBe(_recorder.Continuations[1].MessageId);
-            _recorder.Attempts.ShouldBe(new[] { _batch[1].MessageId, _batch[1].MessageId });
+            _recorder.Attempts.ShouldBe(new[] { _batch[0].MessageId, _batch[0].MessageId });
         }
 
         public async Task AndEachContinuationRecoversOnlyItsOwnNotice()
@@ -257,7 +287,7 @@ public class SagaRecoveryPrefixTests
             await RecoverAsync<Continue>(_services, _recorder.Continuations[1]);
 
             (await Store.FindAsync("workflow", "one")).ShouldBeNull();
-            _recorder.Attempts.ShouldBe(new[] { _batch[1].MessageId, _batch[1].MessageId, _tail[0].MessageId, _tail[1].MessageId });
+            _recorder.Attempts.ShouldBe(new[] { _batch[0].MessageId, _batch[0].MessageId, _tail[0].MessageId, _tail[1].MessageId });
         }
 
         public ValueTask DisposeAsync() => _services?.DisposeAsync() ?? default;
@@ -276,7 +306,7 @@ public class SagaRecoveryPrefixTests
         return recovery.RecoverAsync(new DeliveryInfo(typeof(T), operation, input), CancellationToken.None);
     }
 
-    private static ServiceProvider Build(Recorder recorder)
+    private static ServiceProvider Build(Recorder recorder, int historySize = 100)
     {
         var services = new ServiceCollection();
         services.AddSingleton(recorder);
@@ -291,6 +321,7 @@ public class SagaRecoveryPrefixTests
             });
             routes.UseSagas(sagas =>
             {
+                sagas.HandledMessageIdsToKeep = historySize;
                 sagas.UseInMemoryStore();
                 sagas.Add<Workflow, State>().Named("workflow")
                     .StartsWith<Start>(_ => "one")

@@ -30,6 +30,65 @@ public abstract class SagaStateStoreContractFixture
 
     protected abstract ISagaStateStore CreateStore();
 
+    private static readonly DateTimeOffset Cutoff = DateTimeOffset.UnixEpoch.AddDays(15).AddTicks(1);
+    private ISagaMaintenanceQuery Maintenance => (ISagaMaintenanceQuery)Store;
+
+    public async Task GivenDeadlineRecordsAndAnUnrelatedOwner()
+    {
+        GivenAnEmptyStore();
+        var due = new SagaRecord("{}", null, HandledMessageIds, Cutoff);
+        await Store.InsertAsync(_checkout, TerminalKey, due);
+        await Store.InsertAsync(_checkout, "checkout/%", due);
+        await Store.InsertAsync(_checkout.ToUpperInvariant(), "foreign", due);
+        await Store.InsertAsync(_checkout, "later", new SagaRecord("{}", null, HandledMessageIds, Cutoff.AddTicks(1)));
+        await Store.InsertAsync(_checkout, "sending", new SagaRecord(null, UnsentMessages, HandledMessageIds));
+    }
+
+    public async Task WhenPagingDueRecords()
+    {
+        var first = (await Maintenance.FindMaintenanceKeysAsync(_checkout, Cutoff, null, 1)).ShouldHaveSingleItem();
+        var next = (await Maintenance.FindMaintenanceKeysAsync(_checkout, Cutoff, first, 1)).ShouldHaveSingleItem();
+        _pendingKeys = new[] { first, next };
+        (await Maintenance.FindMaintenanceKeysAsync(_checkout, Cutoff, next, 1)).ShouldBeEmpty();
+    }
+
+    public async Task ThenOnlyDueRecordsAreFoundOnce()
+    {
+        _pendingKeys.ShouldBe(new[] { TerminalKey, "checkout/%" }, ignoreOrder: true);
+        (await Maintenance.FindMaintenanceKeysAsync(_checkout, null, null, 5)).ShouldBe(new[] { "sending" });
+    }
+
+    public async Task AndAConditionalUpdateRemovesTheDeadline()
+    {
+        var saved = (await Store.FindAsync(_checkout, TerminalKey)).ShouldNotBeNull();
+        saved.MaintenanceAt.ShouldBe(Cutoff);
+        await Store.UpdateAsync(_checkout, TerminalKey, new SagaRecord(saved.State, null, saved.HandledMessageIds), saved.Version);
+        await Assert.ThrowsAsync<SagaConflictException>(() => Store.UpdateAsync(_checkout, TerminalKey, saved, saved.Version));
+        (await Store.FindAsync(_checkout, TerminalKey)).ShouldNotBeNull().MaintenanceAt.ShouldBeNull();
+        (await Maintenance.FindMaintenanceKeysAsync(_checkout, Cutoff, null, 5)).ShouldBe(new[] { "checkout/%" });
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            Maintenance.FindMaintenanceKeysAsync(_checkout, Cutoff, null, 10, cancelled.Token));
+    }
+
+    public async Task WhenTheDeadlineDoesNotFitTheHistoryProperty()
+    {
+        GivenAnEmptyStore();
+        _loaded = new StoredSagaState("{}", null, HandledMessageIds,
+            await Store.InsertAsync(_checkout, TerminalKey, new SagaRecord("{}", null, HandledMessageIds)));
+        var tooLong = JsonSerializer.Serialize(new { Due = new string('x', 32 * 1024) });
+        _action = () => Store.UpdateAsync(_checkout, TerminalKey, new SagaRecord("{}", null, tooLong, Cutoff), _loaded.Version);
+    }
+
+    public async Task ThenTheOversizedHistoryDoesNotReplaceTheRecord()
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(_action!);
+        error.Message.ShouldContain("handled message IDs", Case.Sensitive);
+        (await Store.FindAsync(_checkout, TerminalKey)).ShouldBeEquivalentTo(_loaded);
+        (await Maintenance.FindMaintenanceKeysAsync(_checkout, Cutoff, null, 1)).ShouldBeEmpty();
+    }
+
     private readonly List<(string Name, string Key, string Version)> _pairs = new();
 
     public async Task GivenExactNamesAndKeys(string first, string second)

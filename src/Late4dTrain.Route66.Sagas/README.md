@@ -134,10 +134,10 @@ If the payment service emits separate final events, use the [automatic checkout 
 ### What a terminal call commits
 
 - `Finish()` and `Cancel()` record a decision for the current attempt. The handler keeps executing until it returns or throws. Repeating the same decision is harmless. Opposite decisions, including a conflict with an automatic role, throw `InvalidOperationException` before saving.
-- After a successful handler return, the runner clears live state for either outcome. With no outgoing messages it deletes the existing record, or skips insertion for a new saga. Otherwise it saves a record with `State == null` and the final messages. The record disappears after delivery. `FindAsync` can therefore return a record for a closed saga while delivery is pending.
+- After a successful handler return, the runner clears live state for either outcome. With no outgoing messages or retention requirements it deletes the existing record, or skips insertion for a new saga. Otherwise `FindAsync` returns a record with `State == null` until pending sends, [completion markers](#durable-deadlines-and-completion-markers) and resume records have cleared.
 - `IsFinished` means successful completion. `IsCancelled` means business cancellation. Both start as `false` on each attempt. Automatic roles set their outcome after the handler returns. Neither flag is an audit history. Publish a domain event or keep an application record if the outcome must remain visible.
 - Cancelling a `CancellationToken` requests that an operation stop. The runner checks cancellation before persisting the step, even if the handler returns normally. Propagate cancellation to operations inside the handler too. A thrown handler exception discards the attempt's changes and buffered messages. Cancellation after a save cannot roll it back.
-- `Cancel()` does not reverse earlier work or withdraw scheduled messages. If a refund needs acknowledgement, save a `RefundPending` stage, send a refund command and return. Cancel only once a later message confirms the refund. See [Consistency](#consistency) for immediate operations and retries.
+- `Cancel()` clears the instance's durable deadlines. It cannot reverse earlier work or withdraw transport schedules. If a refund needs acknowledgement, save a `RefundPending` stage, send a refund command and return. Cancel only once a later message confirms the refund. See [Consistency](#consistency) for immediate operations and retries.
 
 ## Steps
 
@@ -147,6 +147,7 @@ A saga implements the lifecycle interface that matches each mapped message: `ISt
 |---|---|
 | `State` | The saga's state, loaded before the step and saved after it. Change it in place. |
 | `SagaKey` | The key this saga instance is found by |
+| `SetDeadline(name, dueAt, message)`, `CancelDeadline(name)` | Extension methods that change a [durable deadline](#durable-deadlines-and-completion-markers) only if this step commits |
 | `IsNew` | `true` when this message started the saga |
 | `Finish()` | Request successful completion. The save clears live state and retains any undelivered messages. |
 | `Cancel()` | Conditionally cancels a start or continue step; this does not undo earlier work |
@@ -230,10 +231,10 @@ An invalid timestamp or a key of the wrong type for an explicit format raises `I
 
 1. **Find the saga and check its history.** The runner looks up the saga by name and key and remembers whether it already handled this delivery. Broker delivery keys include the producer’s source.
 2. **Send pending messages.** The runner retries pending deliveries before running a new step. If a Direct handler calls back into the same saga during delivery, the outer sender retains the batch. The runner skips an already handled message even if sending the final event just deleted the record.
-3. **Missing state.** A `StartsWith` message can begin a saga. The runner logs and ignores continuation, end and cancel messages for missing keys.
+3. **Missing state.** A `StartsWith` message can begin a saga. The runner logs and ignores continuation, end and cancel messages for missing keys by default.
 4. The step runs.
-5. **Save.** The store writes state, pending messages and recent delivery keys together. `EndsWith`, `CancelsWith`, `Finish()` and `Cancel()` all clear live state. A saga that starts and ends in a single step with no pending messages needs no record.
-6. **Sending:** the stored messages go out, then they are cleared from the saga, and a terminal saga is deleted.
+5. **Save.** The store writes state, pending messages and recent delivery keys together. `EndsWith`, `CancelsWith`, `Finish()` and `Cancel()` all clear live state. A saga that starts and ends in a single step with no pending messages or retained marker needs no record.
+6. **Send and checkpoint.** Each success removes only the confirmed head. Terminal records are deleted after pending sends, completion markers and audit records clear.
 
 ## Consistency
 
@@ -251,7 +252,7 @@ The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Ou
 
 **Sending after the save.** A delivery failure normally logs a warning and leaves the messages in the store. The next dispatch for that key tries to send them before running another step. The resender can also recover them. If cancellation interrupts delivery after the save, the exception can reach the caller and the saved changes remain in place.
 
-**Direct calls back into the same saga.** A Direct command or event can reach the same saga key while its saved batch is going out. That step runs inline and saves its changes with any new messages appended to the batch. Route66 finishes the original batch before sending the new messages. A failed send leaves the outstanding batch available for retry with the original message IDs.
+**Direct calls back into the same saga.** A Direct command or event can reach the same saga key while its saved batch is going out. That step runs inline and saves its changes with any new messages appended to the batch. Route66 finishes the original batch before sending the new messages. A failed send leaves the failed message and its unsent tail available for retry with their original IDs.
 
 **The resender.** A hosted service started by `UseSagas` looks for sagas whose messages have been unsent for longer than `UnsentMessageResendInterval`, and sends them. That covers a failed send and an application that stopped between saving and sending. Run the application on the .NET Generic Host or ASP.NET Core for it to run.
 
@@ -271,9 +272,59 @@ The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Ou
 
 These safeguards span one local dispatch. A new broker delivery relies on the persisted history still available for its key. Saga conflict retries and outbox resends keep their own rules. External effects, including scheduling and queries, can repeat.
 
+### Quarantine and resume
+
+Every successful send advances one saved message under the observed record version. If B in an A, B, C batch fails, the checkpoint for A survives a restart. B retries with its original ID, then C can run. A crash between confirmation and the checkpoint can still repeat A. A Direct callback can append messages or finish the saga. The sender reloads and checks ownership, instance, input receipt and head ID before removing that single message.
+
+Use the code-only `SendRetryPolicy` in `UseSagas` for a bounded send budget.
+
+```csharp
+sagas.SendRetryPolicy = new SagaSendRetryPolicy(
+    maxAttempts: 5, retryDelay: TimeSpan.FromMinutes(5), maxAge: TimeSpan.FromHours(1));
+```
+
+Without this policy a failed send remains available for the next dispatch or hosted sweep. With the policy, each failed head records its first failure, attempts and next retry. The original attempt counts toward the limit. When the next retry would be outside the age budget or the attempt limit is reached, the head enters quarantine. An overdue retry whose age budget elapsed also enters quarantine. A new step for that key receives `SagaSendBlockedException` while delivery waits or is quarantined. A duplicate can retry only an eligible matching prefix. Other keys continue to make progress.
+
+Resolve `SagaRecoveryOperations` from the owning application. Authenticate and authorise the operator before exposing these methods. Use `ListAsync("checkout", afterKey, pageSize, token)` with pages of 1 to 100 items. Pass `AfterKey` to the next call until it is null. A shared store may require additional reads to skip other owners. Each continuation key belongs to the selected owner. The summaries omit bodies and state.
+
+```csharp
+var head = await operations.PreviewAsync("checkout", orderKey, token);
+if (head is { Quarantined: true })
+{
+    // First reconcile downstream effects and repair the route or dependency.
+    var result = await operations.ResumeAsync(
+        "checkout", orderKey, head.Revision, operationId, "Projection available", token);
+    await operations.DrainAsync(token);
+}
+```
+
+Use one stable operation ID per decision and keep the same revision and reason for retries. The conditional update resets the attempt budget and preserves all original IDs. A concurrent change raises `SagaConflictException`. Inspect the current head before deciding whether to retry. A repeated request returns the prior result, including the previous attempt count. `AuditAsync` reads those records. Keep reasons free of secrets. Resume records become eligible for cleanup seven days after resume. Cleanup waits until pending sends clear. A manual drain can also advance other ready work for this owner, including deadlines.
+
+### Durable deadlines and completion markers
+
+Configure workflow behaviour per registration. This example assumes the checkout implements the corresponding saga lifecycle interfaces.
+
+```csharp
+sagas.Add<Checkout, CheckoutState>()
+    .Named("checkout")
+    .WhenMissing(SagaMissingState.Defer)
+    .RetainCompletion(TimeSpan.FromDays(7), allowKeyReuse: true)
+    .StartsWith<OrderPlaced>(m => m.OrderId)
+    .ContinuesWith<PaymentReceived>(m => m.OrderId)
+    .ContinuesWith<PaymentExpired>(m => m.OrderId);
+```
+
+The default `Skip` logs and ignores a non-start message with no live state. `Reject` throws `DeadLetterMessageException`. `Defer` requires a broker endpoint configured for durable retries and uses its retry budget. A Direct delivery or a broker delivery without a retry destination raises `InvalidOperationException` if deferral is needed. Deferral happens before an ordinary receipt commits. On a shared event, other callbacks can run again. Make any effects outside the transaction idempotent.
+
+A completion marker retains an instance ID, the original start receipt and recent delivery keys. Pending terminal sends take priority over expiry. By default the key stays reserved until expiry. With `allowKeyReuse: true` a distinct start can open a new instance while the marker still suppresses a previous delivery. Use a business run ID in the key when different runs may receive indistinguishable messages.
+
+Inside a step, use `context.SetDeadline("payment", dueAt, new PaymentExpired(orderId))`. The continuation must already be registered on the same saga and select the same key. Reusing the name replaces its generation. Use `context.CancelDeadline("payment")` to remove it. All deadline changes commit with the state and buffered sends. Finishing or cancelling clears the instance's deadlines.
+
+The existing hosted worker checks up to 100 due records per saga name per sweep. It waits for pending messages to drain first. It claims one deadline per record for two minutes and invokes the registered continuation in a fresh scope, without publishing to other subscribers. A failure or crash permits retry after lease expiry using the same delivery ID. The instance, generation, lease and version must still match at save. A cancellation or replacement can prevent a stale save even after the callback has started. Keep external effects idempotent and use the same clock basis on all replicas.
+
 ### Timeouts and stale reminders
 
-Scheduling, withdrawing scheduled messages and queries happen immediately. A retried handler may schedule the same reminder twice. Give a deadline its own identity and save that identity in state. A replacement deadline should use a new identity. The [Direct dinner saga](../../demo/direct/Route66.Demo.Direct/Sagas/DinnerSaga.cs) also saves the scheduler's ID to withdraw a reminder.
+Transport scheduling, withdrawals and queries happen immediately. A retried handler may schedule the same reminder twice. Give a deadline its own identity and save that identity in state. A replacement deadline should use a new identity. The [Direct dinner saga](../../demo/direct/Route66.Demo.Direct/Sagas/DinnerSaga.cs) also saves the scheduler's ID to withdraw a reminder.
 
 For example, extend a checkout with a nullable `Guid? ActiveDeadlineId` in its state. On a new order, set it to a fresh GUID and use `context.ScheduleSendAsync(new PaymentDeadlinePassed(orderId, deadlineId), TimeSpan.FromMinutes(30), token)`. Add `direct.ScheduleSend<PaymentDeadlinePassed>()`, implement `IContinueSagaHandler<CheckoutState, PaymentDeadlinePassed>` and map `.ContinuesWith<PaymentDeadlinePassed>(m => m.OrderId)`. Clear or replace the active deadline when payment is extended.
 
@@ -312,8 +363,8 @@ Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same wr
 Duplicate detection has several limits.
 
 - **Ordinary receipts and broker cache entries** provide [separate protection](../../README.md#messages-delivered-more-than-once). A matching committed receipt or cache hit prevents another lifecycle step.
-- **After a saga ends or is cancelled**, its record retains the history until pending messages are sent. Deletion removes that history. Without a matching receipt or cache entry, a later duplicate start can create a new saga. Where that matters, keep a completed marker in application state instead of ending or cancelling the saga.
-- **An older message** can run again once it falls outside the saga's retained history and any separate duplicate protection.
+- **After a saga ends or is cancelled**, its record retains the history until pending messages are sent. Deletion removes that history. Without a matching receipt or cache entry, a later duplicate start can create a new saga. Use [completion markers](#durable-deadlines-and-completion-markers) to extend protection after the final send.
+- **An older message** can run again once it falls outside the saga's retained history and any separate duplicate protection. While any of its outgoing messages remain pending, their stored input receipt still protects the step against redelivery.
 - **Different IDs:** two separate sends of an equal message are two messages, and both run.
 
 ### Shared events and ordinary receipts
@@ -434,6 +485,8 @@ Providers can use `SagaVersion.NewCounter()` for an initial 64-bit counter. Trea
 
 A store may reformat JSON if the values read back the same. Deleting an already removed record is a conflict. A record with null state and pending messages must remain discoverable by `FindWithUnsentMessagesAsync`. Refresh the modification time on every successful write, even if the contents are unchanged, so the resender can defer failed deliveries.
 
+For deadlines, completion markers and recovery inspection, implement [`ISagaMaintenanceQuery`](ISagaMaintenanceQuery.cs). Store `SagaRecord.MaintenanceAt` as UTC with tick precision in the same conditional write, and return it from `FindAsync`. Page by exact name and an exclusive key in a stable provider order. A null cutoff lists records with pending messages. A non-null cutoff selects records whose maintenance timestamp has arrived. A terminal record with a non-null maintenance time must survive until its cleanup write.
+
 The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
 
 For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and include every key whose first pending message has the requested `InputReceipt`. Include terminal records and apply no resender age cutoff. `PendingDeliveryFilter.MayMatch` compares the first envelope’s receipt, including escaped values. Malformed Unicode in one receipt cannot interrupt recovery of other batches. Route66 reloads each candidate and checks ownership and delivery identity before sending.
@@ -485,7 +538,10 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 
 **Saga keys are logged, so don't use personal data, such as an email address, as a key.** Saga state and message contents are never logged. See [Logging](../../README.md#logging) for the event IDs (5000–5999).
 
-**Metrics:**
+`SagaRecoveryOperations` logs deadline and marker maintenance failures as warning 5013. The worker continues with other eligible keys.
+
+**Metrics**
+- `route66.saga.recovery` counts deferrals, quarantines, resumes, completed deadlines and lost leases by outcome. `route66.saga.retry_age` records elapsed seconds since the first failed send at retry.
 - **Conflicts:** `route66.saga.conflicts` counts steps run again because another message changed the saga first.
 - **Skipped messages:** `route66.saga.skipped_messages` counts messages skipped as already handled, or because no saga was running for them.
 - Both counters carry `route66.saga.name`. Skipped deliveries also have `route66.saga.skip_reason` set to `already_handled`, `not_running` or `instance_changed`. Saga keys are omitted to limit cardinality.
