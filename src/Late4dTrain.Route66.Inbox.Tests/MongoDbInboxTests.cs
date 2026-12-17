@@ -15,6 +15,7 @@ using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
 
+[Trait("Category", "Integration")]
 public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClassFixture<MongoDbInboxTests.ClientFixture>
 {
     private const string Variable = "ROUTE66_INBOX_MONGODB_CONNECTION_STRING";
@@ -210,7 +211,7 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         private MongoDbInboxStore _replica = null!;
         private int _conflicts;
         private int _purged;
-        private MongoWriteException _failure = null!;
+        private Exception? _failure;
         private readonly List<int> _pageSizes = new();
 
         internal void UseDatabase(IMongoDatabase database) => _orders = new Orders(database);
@@ -232,7 +233,7 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
 
         public async Task WhenTheDeliveryFailsAndIsRetried()
         {
-            await Should.ThrowAsync<IOException>(() => DeliverAsync(_provider));
+            (await Record.ExceptionAsync(() => DeliverAsync(_provider))).ShouldBeOfType<IOException>();
             await ThenTheWriteAndReceiptAreRolledBack();
             _orders.Notifications.ShouldHaveSingleItem().ShouldBe(42);
 
@@ -320,12 +321,12 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
 
         public async Task WhenAnotherMessageReusesTheOrderKey()
         {
-            _failure = await Should.ThrowAsync<MongoWriteException>(() => DeliverAsync(_provider, id: "order-2"));
+            _failure = await Record.ExceptionAsync(() => DeliverAsync(_provider, id: "order-2"));
         }
 
         public async Task ThenTheErrorIsReportedAndTheMessageCanBeCorrected()
         {
-            _failure.WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
+            _failure.ShouldBeOfType<MongoWriteException>().WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
             (await _orders.ReceiptCountAsync()).ShouldBe(1);
             (await _orders.ReadAsync()).ShouldHaveSingleItem();
             await DeliverAsync(_provider, id: "order-2", orderId: 43);
@@ -392,12 +393,12 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         public async Task WhenTheReplicaReservesADifferentMessageForTheOwner()
         {
             _stopping.CancelAfter(TimeSpan.FromSeconds(10));
-            _failure = await Should.ThrowAsync<MongoWriteException>(() => _replica.BeginAsync("owner", "other", _stopping.Token));
+            _failure = await Record.ExceptionAsync(() => _replica.BeginAsync("owner", "other", _stopping.Token));
         }
 
         public async Task ThenTheConflictIsReportedWithoutRetrying()
         {
-            _failure.WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
+            _failure.ShouldBeOfType<MongoWriteException>().WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
             _conflicts.ShouldBe(1);
             (await _orders.ReceiptCountAsync()).ShouldBe(1);
         }

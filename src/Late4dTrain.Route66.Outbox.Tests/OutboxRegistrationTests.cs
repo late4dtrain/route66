@@ -163,7 +163,10 @@ public class OutboxRegistrationTests
             settings.EnsureCreated.ShouldBeTrue();
             await using var scope = provider.CreateAsyncScope();
             var session = scope.ServiceProvider.GetRequiredService<IOutboxSession>();
-            Should.Throw<InvalidOperationException>(() => _ = session.Transaction);
+            Record.Exception(() => session.Connection).ShouldBeOfType<InvalidOperationException>()
+                .Message.ShouldStartWith("No active IOutboxSession.", Case.Sensitive);
+            Record.Exception(() => session.Transaction).ShouldBeOfType<InvalidOperationException>()
+                .Message.ShouldStartWith("No active IOutboxSession.", Case.Sensitive);
         }
     }
 

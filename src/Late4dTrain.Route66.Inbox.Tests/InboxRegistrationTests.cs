@@ -34,7 +34,7 @@ public class InboxRegistrationTests
     public void AnInstanceAndAFactoryCannotBothSupplyTheStore(bool instanceFirst)
     {
         var services = new ServiceCollection();
-        Should.Throw<InvalidOperationException>(() => services.AddRoute66(routes => routes.UseInbox(options =>
+        var error = Record.Exception(() => services.AddRoute66(routes => routes.UseInbox(options =>
         {
             if (instanceFirst)
             {
@@ -47,6 +47,7 @@ public class InboxRegistrationTests
                 options.UseStore(new TestStore());
             }
         })));
+        error.ShouldBeOfType<InvalidOperationException>();
     }
 
     [Theory]
@@ -144,9 +145,10 @@ public class InboxRegistrationTests
             Outbox();
         }
 
-        var error = Should.Throw<InvalidOperationException>(inboxFirst ? Outbox : Inbox);
-        error.Message.ShouldContain("UseInbox", Case.Sensitive);
-        error.Message.ShouldContain("UseOutbox", Case.Sensitive);
+        var error = Record.Exception(inboxFirst ? Outbox : Inbox);
+        var message = error.ShouldBeOfType<InvalidOperationException>().Message;
+        message.ShouldContain("UseInbox", Case.Sensitive);
+        message.ShouldContain("UseOutbox", Case.Sensitive);
     }
 
     [Theory]
@@ -278,18 +280,20 @@ public class InboxRegistrationTests
 
         public void WhenRegisteringWithoutAStoreOrWithTwoStores()
         {
-            Should.Throw<InvalidOperationException>(() => _services.AddRoute66(r => r.UseInbox(_ => { })));
-            Should.Throw<InvalidOperationException>(() => _services.AddRoute66(r => r.UseInbox(o =>
+            Record.Exception(() => _services.AddRoute66(r => r.UseInbox(_ => { })))
+                .ShouldBeOfType<InvalidOperationException>();
+            Record.Exception(() => _services.AddRoute66(r => r.UseInbox(o =>
             {
                 o.UseInMemoryStore();
                 o.UseInMemoryStore();
-            })));
+            }))).ShouldBeOfType<InvalidOperationException>();
         }
 
         public void ThenExactlyOneRegistrationWithOneStoreIsAccepted()
         {
             _services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore()));
-            Should.Throw<InvalidOperationException>(() => _services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore())));
+            Record.Exception(() => _services.AddRoute66(r => r.UseInbox(o => o.UseInMemoryStore())))
+                .ShouldBeOfType<InvalidOperationException>();
         }
 
         public void GivenACallerProvidedStore() =>
@@ -366,7 +370,10 @@ public class InboxRegistrationTests
             provider.GetService<OutboxDispatcher>().ShouldBeNull();
             await using var scope = provider.CreateAsyncScope();
             var session = scope.ServiceProvider.GetRequiredService<IInboxSession>();
-            Should.Throw<InvalidOperationException>(() => { _ = session.Connection; });
+            Record.Exception(() => session.Connection).ShouldBeOfType<InvalidOperationException>()
+                .Message.ShouldStartWith("No active IInboxSession.", Case.Sensitive);
+            Record.Exception(() => session.Transaction).ShouldBeOfType<InvalidOperationException>()
+                .Message.ShouldStartWith("No active IInboxSession.", Case.Sensitive);
         }
 
         public void ThenCodeOverridesTheConfiguredBatchSize(int configured, int effective)
@@ -447,7 +454,7 @@ public class InboxRegistrationTests
             await using var provider = _services.BuildServiceProvider();
             var router = provider.GetRequiredService<ICommandRouter>();
             using var incoming = MessageScope.BeginSendingAs(new MessageMetadata(messageId, "id", null));
-            await Should.ThrowAsync<IOException>(() => router.SendAsync(new Accept()));
+            (await Record.ExceptionAsync(() => router.SendAsync(new Accept()))).ShouldBeOfType<IOException>();
             _activations.ShouldBe(0);
 
             _store.Unavailable = false;

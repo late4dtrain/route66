@@ -1,9 +1,9 @@
 namespace Late4dTrain.Route66.Receiving;
 
 /// <summary>
-/// Optional read-only lookup for inbox and outbox stores. When only a saga
-/// remains registered, a receipt written by an earlier subscriber group can
-/// still protect a replacement saga from a duplicate lifecycle operation.
+/// Optional read-only check for committed inbox or outbox receipts before
+/// deserializing mixed deliveries. Also protects a replacement saga after
+/// the last ordinary subscriber or decorator has been removed.
 /// </summary>
 public interface ICommittedReceiptLookup
 {

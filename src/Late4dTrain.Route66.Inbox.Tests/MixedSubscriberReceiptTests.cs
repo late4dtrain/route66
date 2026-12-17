@@ -7,6 +7,7 @@ using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Sagas;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
@@ -33,14 +34,17 @@ public class MixedSubscriberReceiptTests
     }
 
     [Theory]
-    [InlineAutoData(false, false)]
-    [InlineAutoData(false, true)]
-    [InlineAutoData(true, false)]
-    [InlineAutoData(true, true)]
-    public async Task UnreadableRedelivery_RecoversOnlyTheSavedSagaSend(bool useOutbox, bool command, string messageId)
+    [InlineAutoData(false, false, false)]
+    [InlineAutoData(false, true, false)]
+    [InlineAutoData(true, false, false)]
+    [InlineAutoData(true, true, false)]
+    [InlineAutoData(false, false, true)]
+    [InlineAutoData(true, false, true)]
+    public async Task UnreadableRedelivery_RecoversOnlyTheSavedSagaSend(bool useOutbox, bool command, bool hideLookup, string messageId)
     {
         var recorder = new Recorder();
-        await using var provider = command ? BuildDecoratedCommandReceiver(recorder, useOutbox) : Build(recorder, useOutbox);
+        await using var provider = command ? BuildDecoratedCommandReceiver(recorder, useOutbox)
+            : Build(recorder, useOutbox, hideLookup: hideLookup);
         var scenario = new BrokerReceiptScenario(provider, recorder, command);
 
         this.Given(_ => scenario.GivenACommittedDeliveryWithAPendingSend(messageId))
@@ -88,6 +92,29 @@ public class MixedSubscriberReceiptTests
             .BDDfy();
     }
 
+    [Theory]
+    [InlineAutoData(false, false, false)]
+    [InlineAutoData(false, false, true)]
+    [InlineAutoData(false, true, false)]
+    [InlineAutoData(false, true, true)]
+    [InlineAutoData(true, false, false)]
+    [InlineAutoData(true, false, true)]
+    [InlineAutoData(true, true, false)]
+    [InlineAutoData(true, true, true)]
+    public async Task AReplicaCommittingDuringDeserialization_WinsTheReservation(
+        bool useOutbox, bool command, bool unreadable, string messageId)
+    {
+        var recorder = new Recorder();
+        await using var provider = command ? BuildDecoratedCommandReceiver(recorder, useOutbox) : Build(recorder, useOutbox);
+        var scenario = new BrokerReceiptScenario(provider, recorder, command);
+
+        this.Given(_ => scenario.GivenANewDelivery(messageId))
+            .When(_ => scenario.WhenAnotherReceiverCommitsDuringTheRead(unreadable))
+            .Then(_ => scenario.ThenTheLosingReceiverShouldOnlyRecoverThePendingSend())
+            .And(_ => scenario.ThenTheSavedSendShouldKeepItsIdentity())
+            .BDDfy();
+    }
+
     private sealed class BrokerReceiptScenario(IServiceProvider provider, Recorder recorder, bool command)
     {
         private readonly ISagaStateStore _store = provider.GetRequiredService<ISagaStateStore>();
@@ -100,6 +127,7 @@ public class MixedSubscriberReceiptTests
         private ReceiveResult _retry = null!;
         private Exception? _cancellation;
         private int _callsBeforeRetry;
+        private int _reads;
         private string _sendId = null!;
 
         public void GivenANewDelivery(string id)
@@ -113,7 +141,13 @@ public class MixedSubscriberReceiptTests
         public async Task GivenACommittedDeliveryWithAPendingSend(string id)
         {
             GivenANewDelivery(id);
-            (await ReceiveAsync(new SystemTextJsonMessageSerializer())).IsHandled.ShouldBeTrue();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await CommitWithPendingSendAsync(timeout.Token);
+        }
+
+        private async Task CommitWithPendingSendAsync(CancellationToken token)
+        {
+            (await ReceiveAsync(new SystemTextJsonMessageSerializer(), token)).IsHandled.ShouldBeTrue();
             recorder.Steps.ShouldBe(_firstSteps);
             _sendId = recorder.CommandIds.ShouldHaveSingleItem();
             (await FindSagaAsync()).UnsentMessages.ShouldNotBeNull().ShouldContain(_sendId, Case.Sensitive);
@@ -124,7 +158,36 @@ public class MixedSubscriberReceiptTests
         public async Task WhenTheDeliveryIsCancelledDuringDeserialization()
         {
             using var stopping = new CancellationTokenSource();
-            _cancellation = await Record.ExceptionAsync(() => ReceiveAsync(new DeliverySerializer(stopping.Cancel), stopping.Token));
+            _cancellation = await Record.ExceptionAsync(() => ReceiveAsync(new DeliverySerializer(stopping.CancelAsync), stopping.Token));
+        }
+
+        public async Task WhenAnotherReceiverCommitsDuringTheRead(bool unreadable)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var serializer = new DeliverySerializer(async () =>
+            {
+                reading.TrySetResult();
+                await resume.Task.WaitAsync(timeout.Token);
+                if (unreadable)
+                {
+                    throw new InvalidOperationException("Unsupported version");
+                }
+            });
+
+            var first = ReceiveAsync(serializer, timeout.Token);
+            try
+            {
+                await reading.Task.WaitAsync(timeout.Token);
+                await CommitWithPendingSendAsync(timeout.Token);
+            }
+            finally
+            {
+                resume.TrySetResult();
+                _result = await first;
+            }
+            _reads = serializer.Reads;
         }
 
         public void ThenCancellationShouldPreventCallbacks()
@@ -141,8 +204,19 @@ public class MixedSubscriberReceiptTests
 
         public async Task ThenRecoveryShouldSkipDeserializationAndCallbacks()
         {
-            _result.IsHandled.ShouldBeTrue();
             _unsupported.Reads.ShouldBe(0);
+            await AssertOnlyRecoveryRanAsync();
+        }
+
+        public async Task ThenTheLosingReceiverShouldOnlyRecoverThePendingSend()
+        {
+            _reads.ShouldBe(1);
+            await AssertOnlyRecoveryRanAsync();
+        }
+
+        private async Task AssertOnlyRecoveryRanAsync()
+        {
+            _result.IsHandled.ShouldBeTrue();
             recorder.Steps.ShouldBe(_firstSteps.Append("reserve"));
             var saga = await FindSagaAsync();
             saga.UnsentMessages.ShouldBeNull();
@@ -180,7 +254,7 @@ public class MixedSubscriberReceiptTests
             (await _store.FindAsync(command ? "command" : "checkout", "one")).ShouldNotBeNull();
     }
 
-    private sealed class DeliverySerializer(Action onRead) : IMessageSerializer
+    private sealed class DeliverySerializer(Func<Task> onRead) : IMessageSerializer
     {
         public int Reads { get; private set; }
         public string ContentType => "application/json";
@@ -191,7 +265,7 @@ public class MixedSubscriberReceiptTests
         {
             Reads++;
             var message = await new SystemTextJsonMessageSerializer().DeserializeAsync(data, messageType, cancellationToken);
-            onRead();
+            await onRead();
             return message;
         }
     }
@@ -462,7 +536,7 @@ public class MixedSubscriberReceiptTests
         }
     }
 
-    private static ServiceProvider Build(Recorder recorder, bool useOutbox, bool decorate = false)
+    private static ServiceProvider Build(Recorder recorder, bool useOutbox, bool decorate = false, bool hideLookup = false)
     {
         var services = new ServiceCollection();
         services.AddSingleton(recorder);
@@ -480,7 +554,7 @@ public class MixedSubscriberReceiptTests
                 sagas.UseInMemoryStore();
                 sagas.Add<Checkout, State>().Named("checkout").StartsWith<Submitted>(message => message.OrderId);
             });
-            UseReceiptsFor<Submitted>(routes, useOutbox);
+            UseReceiptsFor<Submitted>(routes, useOutbox, hideLookup);
         });
         if (decorate)
         {
@@ -495,14 +569,21 @@ public class MixedSubscriberReceiptTests
         return services.BuildServiceProvider(validateScopes: true);
     }
 
-    private static void UseReceiptsFor<T>(Route66Builder routes, bool useOutbox) where T : IMessage
+    private static void UseReceiptsFor<T>(Route66Builder routes, bool useOutbox, bool hideLookup = false) where T : IMessage
     {
         if (useOutbox)
         {
             routes.UseOutbox(options =>
             {
                 options.For<T>();
-                options.UseInMemoryStore();
+                if (hideLookup)
+                {
+                    options.UseStore(new OutboxWithoutLookup());
+                }
+                else
+                {
+                    options.UseInMemoryStore();
+                }
             });
         }
         else
@@ -510,9 +591,43 @@ public class MixedSubscriberReceiptTests
             routes.UseInbox(options =>
             {
                 options.For<T>();
-                options.UseInMemoryStore();
+                if (hideLookup)
+                {
+                    options.UseStore(new InboxWithoutLookup());
+                }
+                else
+                {
+                    options.UseInMemoryStore();
+                }
             });
         }
+    }
+
+    // These decorators deliberately expose only the original store contracts.
+    private sealed class InboxWithoutLookup : IInboxStore
+    {
+        private readonly InMemoryInboxStore _store = new();
+        public Task InitializeAsync(CancellationToken token) => _store.InitializeAsync(token);
+        public Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
+            _store.BeginAsync(owner, id, token);
+        public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
+            _store.PurgeAsync(owner, retention, maxCount, token);
+    }
+
+    private sealed class OutboxWithoutLookup : IOutboxStore
+    {
+        private readonly InMemoryOutboxStore _store = new();
+        public Task InitializeAsync(CancellationToken token) => _store.InitializeAsync(token);
+        public Task<IOutboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
+            _store.BeginAsync(owner, id, token);
+        public Task<OutboxBatch?> ClaimAsync(string owner, string? id, TimeSpan leaseDuration, CancellationToken token) =>
+            _store.ClaimAsync(owner, id, leaseDuration, token);
+        public Task<bool> AdvanceAsync(OutboxBatch batch, int nextIndex, bool completed, CancellationToken token) =>
+            _store.AdvanceAsync(batch, nextIndex, completed, token);
+        public Task DeferAsync(OutboxBatch batch, TimeSpan delay, CancellationToken token) =>
+            _store.DeferAsync(batch, delay, token);
+        public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
+            _store.PurgeAsync(owner, retention, maxCount, token);
     }
 
     public sealed record Submitted(string OrderId, bool Terminal) : IEvent;

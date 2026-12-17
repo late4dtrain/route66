@@ -1365,6 +1365,14 @@ dotnet test src/Route66.slnx --no-build
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
+The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests and pushes to `main`. You can also start it manually from Actions. It runs all seven test projects without external databases, brokers or Azure credentials. To run the same tests locally, even when you have integration settings configured, use
+
+```sh
+dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
+```
+
+Mark tests that require an external service with `[Trait("Category", "Integration")]` on the test class or method. The full integration workflow runs both categories. Keep in-memory cases in the component suite.
+
 For a focused run, each test project has its own guide.
 
 | Project | What it checks |

@@ -124,9 +124,9 @@ public class ReceivedMessageRecoverabilityTests
         await using var app = new Receiver(attempt => new IOException($"Failure {attempt}"),
             RetryExhaustionAction.TransportDefault);
 
-        var failure = await Should.ThrowAsync<IOException>(() => app.ReceiveAsync(type));
+        var failure = await Record.ExceptionAsync(() => app.ReceiveAsync(type));
 
-        failure.Message.ShouldBe("Failure 3");
+        failure.ShouldBeOfType<IOException>().Message.ShouldBe("Failure 3");
         app.Operations.ShouldBe(new[] { "lookup", "read", "handle", "handle", "handle" });
         app.AssertAttempts(3);
     }

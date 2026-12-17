@@ -8,7 +8,7 @@ using Late4dTrain.Route66.Receiving;
 namespace Late4dTrain.Route66.Inbox;
 
 // One scoped session per attempt. An exception returns to recoverability only after rollback.
-internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerReceiptLookup
+internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerReceiptProbe
 {
     private static readonly AsyncLocal<HandlerInbox?> Current = new();
     private readonly InboxMaintenance _inbox;
@@ -40,10 +40,35 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
         return await lookup.IsCommittedAsync(_inbox.Owner, metadata.ReceiptId, token);
     }
 
-    public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
+    public async Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var id = metadata.ReceiptId;
+        EnsureNotReservedByCaller(metadata.ReceiptId);
+        if (_inbox.Store is ICommittedReceiptLookup)
+        {
+            if (!await WasCommittedAsync(metadata, token))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            // Older stores signal duplicates only through BeginAsync. Release a
+            // fresh reservation before the serializer can request a connection.
+            await _inbox.EnsureReadyAsync(token);
+            await using var reservation = await _inbox.Store.BeginAsync(_inbox.Owner, metadata.ReceiptId, token);
+            if (reservation is not null)
+            {
+                return false;
+            }
+        }
+
+        RecordDuplicate(contract, metadata);
+        return true;
+    }
+
+    private void EnsureNotReservedByCaller(string id)
+    {
         // A nested Direct send that explicitly reuses its caller's identity would
         // otherwise wait for the very transaction that is awaiting this send.
         for (var parent = Current.Value; parent is not null; parent = parent._parent)
@@ -53,18 +78,29 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
                 throw new InvalidOperationException("A nested delivery cannot reuse a message ID reserved by its caller.");
             }
         }
+    }
 
+    private void RecordDuplicate(Type contract, MessageMetadata metadata)
+    {
+        InboxLog.Duplicate(_inbox.Logger, contract.FullName, metadata.MessageId);
+        _metrics.SkippedMessages.Add(1, new TagList
+        {
+            { "route66.message.type", contract.FullName },
+            { "route66.skip_reason", "inbox_duplicate" }
+        });
+        Activity.Current?.SetTag("route66.skip_reason", "inbox_duplicate");
+    }
+
+    public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var id = metadata.ReceiptId;
+        EnsureNotReservedByCaller(id);
         await _inbox.EnsureReadyAsync(token);
         var transaction = await _inbox.Store.BeginAsync(_inbox.Owner, id, token);
         if (transaction is null)
         {
-            InboxLog.Duplicate(_inbox.Logger, contract.FullName, metadata.MessageId);
-            _metrics.SkippedMessages.Add(1, new TagList
-            {
-                { "route66.message.type", contract.FullName },
-                { "route66.skip_reason", "inbox_duplicate" }
-            });
-            Activity.Current?.SetTag("route66.skip_reason", "inbox_duplicate");
+            RecordDuplicate(contract, metadata);
             return;
         }
 

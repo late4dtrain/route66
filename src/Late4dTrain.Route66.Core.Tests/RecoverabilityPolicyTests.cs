@@ -74,8 +74,8 @@ public class RecoverabilityPolicyTests
             [$"Recoverability:{setting}"] = value
         }).Build();
 
-        var error = Should.Throw<ArgumentOutOfRangeException>(() => new ServiceCollection().AddRoute66(config));
-        error.ParamName.ShouldBe(setting);
+        var error = Record.Exception(() => new ServiceCollection().AddRoute66(config));
+        error.ShouldBeOfType<ArgumentOutOfRangeException>().ParamName.ShouldBe(setting);
     }
 
     [Theory]
@@ -146,13 +146,14 @@ public class RecoverabilityPolicyTests
         services.AddRoute66(routes => routes.UseRecoverability(options => options.InitialDelay = TimeSpan.Zero));
         await using var provider = services.BuildServiceProvider();
 
+        var error = await Record.ExceptionAsync(() => Dispatch(provider));
         if (reject)
         {
-            await Should.ThrowAsync<DeadLetterMessageException>(() => Dispatch(provider));
+            error.ShouldBeOfType<DeadLetterMessageException>();
         }
         else
         {
-            await Should.ThrowAsync<IOException>(() => Dispatch(provider));
+            error.ShouldBeOfType<IOException>();
         }
 
         calls.Calls.ShouldBe(1);

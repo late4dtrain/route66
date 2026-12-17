@@ -285,7 +285,7 @@ public class HandlerOutboxTests
             var router = _services.GetRequiredService<IEventRouter>();
             using var identity = MessageScope.BeginSendingAs(new MessageMetadata("review-1", "conversation", null));
 
-            await Should.ThrowAsync<IOException>(() => router.PublishAsync(new Review()));
+            (await Record.ExceptionAsync(() => router.PublishAsync(new Review()))).ShouldBeOfType<IOException>();
             _recorder.Deliveries.ShouldBeEmpty();
             await router.PublishAsync(new Review());
             await router.PublishAsync(new Review());

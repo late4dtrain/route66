@@ -9,7 +9,7 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests
 To exercise the in-memory and registration behavior without contacting a database, even if database settings are present, run the filtered suite.
 
 ```sh
-dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName!~RelationalInboxTests&FullyQualifiedName!~MongoDbInboxTests"
+dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "Category!=Integration"
 ```
 
 ## Coverage
@@ -24,6 +24,7 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName!~Re
 | [Dual-role messages](DualRoleInboxTests.cs) | Publishing an unsubscribed event creates no command receipt even when the contract also implements `ICommand` |
 | [Registration and worker](InboxRegistrationTests.cs) | Configuration, store ownership and disposal, disjoint inbox and outbox contracts, subscriber enumeration including empty and explicitly supplied collections, cleanup limits and shutdown |
 | [SQL Server and PostgreSQL](RelationalInboxTests.cs) | Enlisted writes observed from a second connection, rollback after failure or cancellation, successful retry, duplicate suppression across providers, competing reservations, owner isolation and retention |
+| [PostgreSQL serializer](PostgreSqlSerializerTests.cs) | A serializer and an inbox or outbox share a single-connection pool. A committed duplicate skips the serializer and both subscribers. |
 | [MongoDB](MongoDbInboxTests.cs) | Session-based writes, rollback, retries, restarts, competing reservations, majority confirmation, cleanup racing an `_id` conflict and unrelated unique-index errors |
 
 The handler tests process broker envelopes in memory. They need no live message broker. A key assertion across providers is that **an immediate send can remain visible after rollback**. Only the receipt and writes using the active session share the [inbox transaction](../Late4dTrain.Route66.Inbox/README.md#transaction-boundary-and-retries).

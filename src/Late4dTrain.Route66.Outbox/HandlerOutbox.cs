@@ -6,7 +6,7 @@ using Late4dTrain.Route66.Receiving;
 namespace Late4dTrain.Route66.Outbox;
 
 // Scoped to one attempt. Injected session proxies resolve the active transaction only while the handler runs.
-internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerReceiptLookup
+internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerReceiptProbe
 {
     private readonly OutboxSettings _settings;
     private readonly Func<OutboxDispatcher> _getDispatcher;
@@ -24,18 +24,43 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
     public DbConnection Connection => Session<IOutboxSession>().Connection;
     public DbTransaction Transaction => Session<IOutboxSession>().Transaction;
 
-    public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
+    public Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token) =>
+        CheckReceiptAsync(metadata, ordinary: false, token);
+
+    public Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token) =>
+        CheckReceiptAsync(metadata, ordinary: true, token);
+
+    private async Task<bool> CheckReceiptAsync(MessageMetadata metadata, bool ordinary, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var dispatcher = _getDispatcher();
-        if (dispatcher.Store is not ICommittedReceiptLookup lookup)
+        if (dispatcher.Store is ICommittedReceiptLookup lookup)
+        {
+            await dispatcher.EnsureReadyAsync(token);
+            if (!await lookup.IsCommittedAsync(dispatcher.Owner, metadata.ReceiptId, token))
+            {
+                return false;
+            }
+        }
+        else if (ordinary)
+        {
+            // A custom store may only support the atomic reservation. Roll it
+            // back before reading the body, and never reserve for saga-only groups.
+            await dispatcher.EnsureReadyAsync(token);
+            await using var reservation = await dispatcher.Store.BeginAsync(dispatcher.Owner, metadata.ReceiptId, token);
+            if (reservation is not null)
+            {
+                return false;
+            }
+        }
+        else
         {
             return false;
         }
 
-        await dispatcher.EnsureReadyAsync(token);
-        if (!await lookup.IsCommittedAsync(dispatcher.Owner, metadata.ReceiptId, token))
+        if (ordinary)
         {
-            return false;
+            OutboxLog.Duplicate(dispatcher.Logger, metadata.MessageId);
         }
 
         await dispatcher.TryDispatchAsync(metadata.ReceiptId, token);

@@ -14,6 +14,7 @@ using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Outbox.Tests;
 
+[Trait("Category", "Integration")]
 public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : IClassFixture<MongoDbOutboxTests.ClientFixture>
 {
     private const string Variable = "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING";
@@ -101,7 +102,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
 
         public async Task WhenTheHandlerFailsAndTheOrderIsRedelivered()
         {
-            await Should.ThrowAsync<IOException>(() => DeliverAsync(_provider));
+            (await Record.ExceptionAsync(() => DeliverAsync(_provider))).ShouldBeOfType<IOException>();
 
             (await _orders.CountAsync()).ShouldBe(0);
             _orders.Reservations.ShouldBeEmpty();

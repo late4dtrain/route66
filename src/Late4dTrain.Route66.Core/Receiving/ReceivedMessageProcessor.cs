@@ -152,7 +152,7 @@ public class ReceivedMessageProcessor
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.");
         }
 
-        // A serializer can finish after cancellation, even inside an active receipt reservation.
+        // A serializer can return a valid message even after cancellation.
         token.ThrowIfCancellationRequested();
         return message;
     }
