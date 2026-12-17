@@ -92,6 +92,8 @@ To send to a broker, replace the outgoing Direct event route with a [Service Bus
 5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes.
 6. Route66 commits the receipt and ordered batch with the application writes, releases the transaction and attempts delivery. A post-commit delivery failure leaves pending work. It does not undo the order or retry the original handler. A Direct recipient therefore runs after the parent commit and may run later during recovery.
 
+**Background work.** Route66 closes the batch when the handler group returns. A child task that inherited the capture and tries to send or publish through the same router after that point gets `InvalidOperationException`. A separate worker using the original message context can [continue the conversation](../../README.md#correlation-and-causation), but its send is outside the original transaction and can succeed even if the handler rolled back.
+
 ### Events shared with sagas
 
 When a redelivery finds a committed receipt, the dispatcher checks for any ordinary batch due for dispatch. Route66 skips subscriber callbacks and saga lifecycle steps. It checks for pending saga sends from the original delivery in saga registration order, including when decorators wrap the adapters. Recovery uses the saved delivery identity and leaves a replacement saga at the same key untouched.

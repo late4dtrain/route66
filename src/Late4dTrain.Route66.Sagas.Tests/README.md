@@ -4,6 +4,8 @@
 
 [SagaTests](SagaTests.cs) exercises the [saga runtime](../Late4dTrain.Route66.Sagas/README.md) with an in-memory store. It covers `context.Finish()`, `context.Cancel()`, automatic end and cancel handlers, retries after conflicting saves and duplicate delivery. It also checks that two broker producers can reuse a message ID. The cancellation scenarios check that a failed send leaves the last event available for retry with no live saga state.
 
+[Outgoing message tests](SagaOutgoingMessageTests.cs) check that a cancelled call or missing route fails before the saga saves or delivers messages. A custom router without `IOutgoingRouteCatalog` can run state-only steps. The tests verify that a rejected send or publish leaves the saved record unchanged and another state-only step can still commit.
+
 [Direct outbox tests](SagaDirectOutboxTests.cs) cover handlers that call back into a saga while its messages are being delivered. [Resender tests](SagaUnsentMessageResenderTests.cs) check that repeated failures cannot block later messages, concurrent changes survive and cancellation stops a sweep.
 
 [Terminal redelivery](SagaTerminalRedeliveryTests.cs) checks duplicate starts while the final event is pending. [Instance retries](SagaInstanceRetryTests.cs) exercise key reuse during a conflict and histories stored as arrays of delivery keys. [Outbox ownership](SagaOutboxOwnershipTests.cs) exercises recovery by another replica and isolation between applications sharing a store.
