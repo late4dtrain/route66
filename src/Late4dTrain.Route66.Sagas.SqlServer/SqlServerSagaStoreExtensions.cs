@@ -9,8 +9,11 @@ public static class SqlServerSagaStoreExtensions
     /// <summary>Read the selected store's settings from Sagas:Store and apply code overrides.</summary>
     public static SagaStoreBuilder UseSqlServerStore(this Route66SagaOptions options, Action<SqlServerSagaStoreOptions>? configure = null)
     {
-        var settings = new SqlServerSagaStoreOptions();
-        options.BindStoreSettings(settings, "ConnectionString", "Schema", "TableName", "EnsureCreated");
+        var settings = new SqlServerSagaStoreOptions
+        {
+            UseExactKeys = options.StoreConfiguration?.GetOptionalFlag("UseExactKeys") ?? false
+        };
+        options.BindStoreSettings(settings, "ConnectionString", "Schema", "TableName", "EnsureCreated", "UseExactKeys");
         return Register(options, settings, configure);
     }
 

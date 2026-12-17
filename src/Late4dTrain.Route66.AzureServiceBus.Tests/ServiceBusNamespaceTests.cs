@@ -9,6 +9,16 @@ public class ServiceBusNamespaceTests
 {
     [ServiceBusNamespaceTheory]
     [AutoData]
+    public void ExpiredLock_FailsCompletionAfterTheCallbackReturns(ServiceBusNamespaceFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAQueueWithAManualReceiver())
+            .When(_ => fixture.WhenProcessingTheFirstDeliveryAfterItsLockExpires())
+            .Then(_ => fixture.ThenCompletionShouldHaveFailedWithLockLoss())
+            .BDDfy();
+    }
+
+    [ServiceBusNamespaceTheory]
+    [AutoData]
     public void EnsureCreated_CreatesEntitiesThatCarryTheApplicationsMessages_AndFiltersTheSubscriptionByType(ServiceBusNamespaceFixture fixture)
     {
         this.Given(_ => fixture.GivenAnApplicationThatCreatesItsQueueTopicAndSubscriptionAndReceivesOnlyDinnerIsReadyFromTheTopic())

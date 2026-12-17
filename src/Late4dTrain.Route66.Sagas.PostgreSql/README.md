@@ -64,11 +64,13 @@ WHERE unsent_messages IS NOT NULL;
 
 Schema names allow up to 63 UTF-8 bytes. Table names allow up to 56 to leave space for the generated `_unsent` index suffix.
 
-- The table allows 200 characters for a saga name and 250 for a key. PostgreSQL enforces these limits on insert.
+- The provider allows 200 characters for a saga name and 250 for a key on insert. A supplementary Unicode character counts once. Excess spaces count too. [PostgreSQL can silently truncate them](https://www.postgresql.org/docs/current/datatype-character.html), so the provider throws `InvalidOperationException` before opening a connection for an oversized insert. This guard also applies to custom tables with wider columns.
 - `jsonb` can change whitespace and object key order when the store reads data back. Compare parsed values in tests. A JSON string containing `\u0000` cannot be stored in these columns.
 - Keep the state and outgoing messages small enough to load on each step. Every update replaces all three JSON values.
 
 ## Consistency
+
+Use deterministic `varchar` or `text` collations for both identity columns. A nondeterministic collation can equate distinct keys. On PostgreSQL 12 and later, run `await store.ValidateKeyComparisonAsync(token)` on a provisioned `PostgreSqlSagaStateStore` as a read-only deployment check. It checks the column types, minimum lengths and collations and throws `InvalidOperationException` on incompatibility. Keep the standard composite primary key. For [key migrations](../Late4dTrain.Route66.Sagas/README.md#migrating-existing-keys), retain version counters and compare JSON values after `jsonb` normalisation.
 
 - Each insert starts the `bigint` version counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key.
 - Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`.

@@ -8,6 +8,46 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqBrokerTests
 {
     [RabbitMqBrokerTheory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public async Task AnUnboundExchangeReturnsARequiredEvent(bool configured, bool scheduled, Guid id)
+    {
+        await using var fixture = new RabbitMqRequiredRouteFixture();
+        this.Given(_ => fixture.GivenAnExchange(configured, false))
+            .When(_ => fixture.WhenPublishing(id, scheduled))
+            .Then(_ => fixture.ThenTheBrokerReturnedTheEvent())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [InlineAutoData(1, false)]
+    [InlineAutoData(2, false)]
+    [InlineAutoData(1, true)]
+    public async Task ARequiredEventReachesEveryMatchingQueue(int queues, bool alternate, Guid id)
+    {
+        await using var fixture = new RabbitMqRequiredRouteFixture();
+        this.Given(_ => fixture.GivenAnExchange(false, alternate))
+            .And(_ => fixture.GivenBoundQueues(queues))
+            .When(_ => fixture.WhenPublishing(id, false))
+            .Then(_ => fixture.ThenEveryQueueReceivedOneCopy(id))
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
+    public async Task ACommittedReturnedEventIsRetriedAfterItsBindingIsRestored(Guid id)
+    {
+        await using var fixture = new RabbitMqRequiredRouteFixture();
+        this.Given(_ => fixture.GivenAnExchange(true, false))
+            .When(_ => fixture.WhenAHandlerCommitsAnUnroutableEvent(id))
+            .And(_ => fixture.WhenTheBindingIsRestoredAndTheOutboxDrained())
+            .Then(_ => fixture.ThenEveryQueueReceivedOneCopy(id))
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
     [AutoData]
     public void SendAsync_WhenTheQueueExists_DeliversTheCommandToIt(RabbitMqBrokerFixture fixture)
     {

@@ -115,10 +115,12 @@ public class SagaProviderOptionsTests
         public void GivenConfiguredStoreSettings()
         {
             _configuration = Settings("EnsureCreated", "true");
+            _configuration["Sagas:Store:UseExactKeys"] = "true";
             _services.AddRoute66(_configuration, routes => routes.UseSagas(sagas =>
                 sagas.UseSqlServerStore(settings =>
                 {
                     settings.EnsureCreated.ShouldBeTrue();
+                    settings.UseExactKeys.ShouldBeTrue();
                     settings.EnsureCreated = false;
                     _settings = settings;
                 })));

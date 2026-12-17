@@ -25,7 +25,15 @@ internal sealed class BrokerDelivery
     public CancellationToken Token { get; }
     public MessageMetadata Metadata { get; }
     public bool ShouldRemember => _hit == false;
+    public bool IsUnhandled { get; private set; }
+    public bool RequiresHandler => _processor.RequiresHandler(Contract);
     public Task<object> ReadAsync() => _body ??= _processor.DeserializeAsync(_envelope, Contract, Token);
+
+    public Task ReadUnhandledAsync()
+    {
+        IsUnhandled = true;
+        return ReadAsync();
+    }
 
     public async ValueTask<bool> CheckCacheAsync()
     {

@@ -78,6 +78,10 @@ def check_contents(feed, project, version):
         metadata = ET.fromstring(package.read(project.name + ".nuspec")).find("{*}metadata")
         if metadata.findtext("{*}readme") != "README.md" or not metadata.findtext("{*}tags"):
             raise release.ReleaseError(f"Missing package metadata in {stem}.")
+        if metadata.findtext("{*}license[@type='expression']") != "MIT":
+            raise release.ReleaseError(f"Expected the MIT licence expression in {stem}.")
+        if "LICENSE" not in package.namelist() or package.read("LICENSE") != (release.REPOSITORY / "LICENSE").read_bytes():
+            raise release.ReleaseError(f"Missing or incorrect LICENSE in {stem}.")
     with zipfile.ZipFile(feed / (stem + ".snupkg")) as symbols:
         if f"lib/netstandard2.1/{project.name}.pdb" not in symbols.namelist():
             raise release.ReleaseError(f"Missing symbols for {stem}.")

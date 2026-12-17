@@ -33,6 +33,7 @@ For [configuration binding](../../README.md#store-registration-and-configuration
 | `ConnectionString` | Required | Connects `Microsoft.Data.SqlClient` to an existing database |
 | `Schema` | `dbo` | Schema containing the table |
 | `TableName` | `Route66Sagas` | Table name and basis for the constraint and index names |
+| `UseExactKeys` | `false` | Select the version 2 binary primary key layout |
 | `EnsureCreated` | `false` | Creates missing schema objects when the host starts |
 
 You can also supply `Func<SqlConnection>` or `Func<IServiceProvider, SqlConnection>`, for example `sagas.UseSqlServerStore(() => new SqlConnection(connectionString))`. Return a fresh connection for each call. The store opens it if needed and disposes it even after a failed open. Resolve only singleton dependencies in a DI-aware factory. Choose a factory or a connection string. Both forms take store settings from code.
@@ -60,6 +61,49 @@ CREATE TABLE [dbo].[Route66Sagas] (
 CREATE INDEX [IX_Route66Sagas_Unsent] ON [dbo].[Route66Sagas] ([UpdatedAt])
 WHERE [UnsentMessages] IS NOT NULL;
 ```
+
+## Exact keys
+
+The legacy table inherits the database collation. A case-insensitive collation can select the same workflow for `AbC` and `abc`. Trailing spaces can also compare equal. To distinguish exact names and keys on a new table, use the version 2 layout.
+
+```csharp
+sagas.UseSqlServerStore(connectionString, sql =>
+{
+    sql.TableName = "Route66ExactSagas";
+    sql.UseExactKeys = true;
+});
+```
+
+Provision the table using `GetCreateTableScript` with the same settings. Version 2 stores the original UTF-16 bytes in `SagaNameBytes VARBINARY(400)` and `SagaKeyBytes VARBINARY(500)`. These two columns form the primary key. The readable `SagaName` and `SagaKey` columns are computed. Lookups compare both binary columns directly. The pending index and optimistic version rules remain unchanged.
+
+Run `await store.ValidateSchemaAsync(token)` on a configured `SqlServerSagaStateStore` for a read-only identity check. The store also checks its layout before first use. A missing or incompatible layout fails with SQL error 51066. The exact layout requires `ANSI_PADDING ON` on both binary columns and `IGNORE_DUP_KEY OFF` on the primary key. These settings prevent [trimming trailing zero bytes](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-padding-transact-sql) and [ignoring conflicting inserts](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-index-transact-sql). `EnsureCreated()` creates a missing table and checks an existing one. It never converts a legacy table. A connection factory must consistently target the same database.
+
+On a representative copy, inspect the execution plan for a point lookup using `WHERE SagaNameBytes = CONVERT(VARBINARY(400), @name) AND SagaKeyBytes = CONVERT(VARBINARY(500), @key)`. Bind the parameters as `NVARCHAR(200)` and `NVARCHAR(250)` after checking lengths. Check for a primary-key seek with both values and no conversion of the indexed columns.
+
+## Offline migration
+
+Use a maintenance window and a separate version 2 table in the same database. Follow the [saga migration safeguards](../Late4dTrain.Route66.Sagas/README.md#migrating-existing-keys). The script copies every row and leaves the original table unchanged. Use a dedicated connection with permission to read the source, insert and read the destination, and add a table-level extended property. Use the same session for the mapping table, preview and copy.
+
+```csharp
+using Late4dTrain.Route66.Sagas.SqlServer;
+
+var source = new SqlServerSagaStoreOptions();
+var destination = new SqlServerSagaStoreOptions
+{
+    TableName = "Route66ExactSagas",
+    UseExactKeys = true
+};
+var provision = SqlServerSagaStateStore.GetCreateTableScript(destination);
+var createMap = SqlServerSagaMigration.CreateMappingTable;
+var preview = SqlServerSagaMigration.GetScript(source, destination);
+var copy = SqlServerSagaMigration.GetScript(source, destination, apply: true);
+```
+
+1. Back up and rehearse the migration. Pause all writers, receivers and resenders. Execute `provision` and then `createMap` as standalone batches. The temporary table `#Route66SagaKeys` lasts for this SQL session. If an API executes temporary table creation in a nested procedure, create the table from a top-level batch instead.
+2. Supply exactly one row per source record in `#Route66SagaKeys(SagaName, OldKey, ExpectedVersion, NewKey)` using bound parameters or bulk copy. For an identity-only schema change with **no** key-format changes, use `INSERT INTO #Route66SagaKeys SELECT SagaName, SagaKey, [Version], SagaKey FROM dbo.Route66Sagas`. For temporal keys obtain the authoritative business timestamp and use the selected [key formatter](../Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format). An old timestamp string cannot establish the original instant.
+3. Execute `preview` to inspect active, terminal, destination and mapping counts. Missing or stale mappings, duplicate source mappings and target collisions must all be zero. The number of mappings must equal active plus terminal rows. Use an empty destination for the first run. Overlength identities fail with error 51067.
+4. Execute `copy` outside any transaction. The batch locks both tables, checks the mapping again, copies the original versions, timestamps and every payload, then checks the count and the exact binary content. Wait for the entire batch to finish. The inventory result alone does not prove commit. Incomplete mappings fail with error 51069. A nonmatching destination fails with 51070. A successful copy marks the target with the `Route66SagaCopyCompleted` extended property. A repeat only verifies that the completed copy still matches, even after terminal records drain.
+5. Compare counts and recovery behaviour before resuming. Set `UseExactKeys` and the new table name on every replica together. Never connect older clients to the new layout. Keep the source isolated for rollback before any new writes. After new writes, reconcile changes before switching back.
 
 ## Limits
 

@@ -9,6 +9,30 @@ public class RabbitMqReceiveBrokerTests
 {
     [RabbitMqBrokerTheory]
     [AutoData]
+    public void BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue(RabbitMqReceiveBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue())
+            .When(_ => fixture.WhenTheBrokerCancelsTheConsumerByRemovingItsQueue())
+            .Then(_ => fixture.ThenOneConsumerShouldReturnAndProcessAProbe())
+            .And(_ => fixture.ThenItsHandlerShouldRunInANewConversation())
+            .And(_ => fixture.ThenTheQueueShouldBeEmptyOnceReceivingStops())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
+    public void ChannelShutdown_ReattachesOneConsumerToTheExistingQueue(RabbitMqReceiveBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue())
+            .When(_ => fixture.WhenTheReceivingConnectionCloses())
+            .Then(_ => fixture.ThenOneConsumerShouldReturnAndProcessAProbe())
+            .And(_ => fixture.ThenItsHandlerShouldRunInANewConversation())
+            .And(_ => fixture.ThenTheQueueShouldBeEmptyOnceReceivingStops())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
+    [AutoData]
     public void ReceivedCommand_IsHandledInItsOwnConversationAndAcknowledged(RabbitMqReceiveBrokerFixture fixture)
     {
         this.Given(_ => fixture.GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue())

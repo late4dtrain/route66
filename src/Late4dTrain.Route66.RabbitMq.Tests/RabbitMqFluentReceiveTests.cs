@@ -9,6 +9,34 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqFluentReceiveTests
 {
     [Theory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public void RequiredEventsCheckTheFinalProviderBeforeStarting(bool configured, bool manual,
+        RabbitMqFluentReceiveFixture fixture, string queue)
+    {
+        this.Given(_ => fixture.GivenARequiredEvent(queue, configured))
+            .When(_ => fixture.WhenStartingWithoutAnUnkeyedHandler(manual))
+            .Then(_ => fixture.ThenStartupShouldFailBeforeOpeningTheFirstConsumer())
+            .And(_ => fixture.AndALateFactoryCanPassPreflightWithoutBeingCalled())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData("incomplete")]
+    [InlineAutoData("command")]
+    [InlineAutoData("query")]
+    [InlineAutoData("conflict")]
+    public void RejectsInvalidRequirements(string invalid, RabbitMqFluentReceiveFixture fixture, string queue)
+    {
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenDeclaringInvalidRequirement(invalid))
+            .Then(_ => fixture.ThenTheRequirementShouldBeRejected())
+            .BDDfy();
+    }
+
+    [Theory]
     [InlineAutoData(false)]
     [InlineAutoData(true)]
     public void Receive_SelectingASourceAfterTheCallbackCannotRegisterAHandler(bool configured, RabbitMqFluentReceiveFixture fixture, string queue)

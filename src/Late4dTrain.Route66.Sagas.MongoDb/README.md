@@ -60,6 +60,8 @@ The entire BSON document, including the key, timestamps and all pending messages
 
 ## Consistency
 
+Use the default simple collection collation. Language-specific collations can equate distinct identities. Run `await store.ValidateKeyComparisonAsync(token)` on a provisioned `MongoDbSagaStateStore` as a read-only deployment check with permission to list collections. It fails with `InvalidOperationException` if the collection is missing or has a non-simple collation. For [key migrations](../Late4dTrain.Route66.Sagas/README.md#migrating-existing-keys), copy documents into a fresh collection, keeping the original version and embedded field order in `_id`. Never overwrite the source in place.
+
 The store reads state and pending delivery ownership from the primary. It preserves the configured read and write concerns, including majority acknowledgement. An unacknowledged write concern fails store construction because it cannot confirm a successful insert or a key conflict.
 
 - Each insert starts the `version` counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key.

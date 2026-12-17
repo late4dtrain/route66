@@ -16,6 +16,8 @@ public abstract class SagaStoreSchemaFixture
     // A store pointed at a schema, table, database or collection nothing has created yet.
     protected abstract ISagaStateStore CreateStoreWhereNothingExistsYet();
 
+    protected virtual Task ValidateKeysAsync(ISagaStateStore store) => Task.CompletedTask;
+
     protected virtual string? Unavailable => null;
 
     public void SkipUnlessTheStoreIsAvailable()
@@ -45,6 +47,7 @@ public abstract class SagaStoreSchemaFixture
 
     public void ThenSagasCanBeStoredFoundAndLookedUpForUnsentMessages()
     {
+        ValidateKeysAsync(_store!).GetAwaiter().GetResult();
         AndASagaIsStored();
 
         _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().ShouldNotBeNull();
@@ -66,6 +69,8 @@ public class InMemorySagaStoreSchemaFixture : SagaStoreSchemaFixture
 // A fresh schema as well as a fresh table, to show EnsureCreated creates the schema too.
 public class SqlServerSagaStoreSchemaFixture : SagaStoreSchemaFixture
 {
+    protected override Task ValidateKeysAsync(ISagaStateStore store) => ((SqlServerSagaStateStore)store).ValidateSchemaAsync();
+
     protected override string? Unavailable => DurableStores.Unavailable(DurableStores.SqlServerVariable, "SQL Server");
 
     protected override ISagaStateStore CreateStoreWhereNothingExistsYet() => new SqlServerSagaStateStore(new SqlServerSagaStoreOptions
@@ -78,6 +83,8 @@ public class SqlServerSagaStoreSchemaFixture : SagaStoreSchemaFixture
 
 public class PostgreSqlSagaStoreSchemaFixture : SagaStoreSchemaFixture
 {
+    protected override Task ValidateKeysAsync(ISagaStateStore store) => ((PostgreSqlSagaStateStore)store).ValidateKeyComparisonAsync();
+
     protected override string? Unavailable => DurableStores.Unavailable(DurableStores.PostgreSqlVariable, "PostgreSQL");
 
     protected override ISagaStateStore CreateStoreWhereNothingExistsYet() => new PostgreSqlSagaStateStore(new PostgreSqlSagaStoreOptions
@@ -90,6 +97,8 @@ public class PostgreSqlSagaStoreSchemaFixture : SagaStoreSchemaFixture
 
 public class MongoDbSagaStoreSchemaFixture : SagaStoreSchemaFixture
 {
+    protected override Task ValidateKeysAsync(ISagaStateStore store) => ((MongoDbSagaStateStore)store).ValidateKeyComparisonAsync();
+
     protected override string? Unavailable => DurableStores.Unavailable(DurableStores.MongoDbVariable, "MongoDB");
 
     protected override ISagaStateStore CreateStoreWhereNothingExistsYet() => new MongoDbSagaStateStore(new MongoDbSagaStoreOptions

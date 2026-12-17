@@ -73,6 +73,24 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         await _sagas.Indexes.CreateOneAsync(unsentIndex, cancellationToken: cancellationToken);
     }
 
+    /// <summary>Read-only deployment check for a collection whose default collation preserves exact string identities.</summary>
+    public async Task ValidateKeyComparisonAsync(CancellationToken cancellationToken = default)
+    {
+        var options = new ListCollectionsOptions { Filter = Builders<BsonDocument>.Filter.Eq("name", _collectionName) };
+        using var collections = await _database.ListCollectionsAsync(options, cancellationToken);
+        var collection = await collections.FirstOrDefaultAsync(cancellationToken);
+        if (collection is null)
+        {
+            throw new InvalidOperationException("The MongoDB saga collection must exist before checking its collation.");
+        }
+
+        if (collection["options"].AsBsonDocument.TryGetValue("collation", out var collation)
+            && collation["locale"].AsString != "simple")
+        {
+            throw new InvalidOperationException("Exact saga keys require a MongoDB collection with simple collation.");
+        }
+    }
+
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
         var saga = await _sagas.Find(ById(sagaName, sagaKey)).FirstOrDefaultAsync(cancellationToken);

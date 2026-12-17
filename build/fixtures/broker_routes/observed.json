@@ -1,0 +1,26 @@
+{
+  "/api/exchanges/%2F/dinner-events": { "name": "dinner-events", "vhost": "/", "type": "topic", "internal": false },
+  "/api/queues/%2F/board": { "name": "board", "vhost": "/" },
+  "/api/queues/%2F/notifications": { "name": "notifications", "vhost": "/" },
+  "/api/bindings/%2F/e/dinner-events/q/board": [
+    { "vhost": "/", "source": "dinner-events", "destination": "board", "destination_type": "queue", "routing_key": "dinner.ready" }
+  ],
+  "/api/bindings/%2F/e/dinner-events/q/notifications": [
+    { "vhost": "/", "source": "dinner-events", "destination": "notifications", "destination_type": "queue", "routing_key": "dinner.*" }
+  ],
+  "/namespaces/dinners-staging/queues/make-dinner": { "name": "make-dinner", "properties": { "status": "Active" } },
+  "/namespaces/dinners-staging/topics/dinner-events": { "name": "dinner-events", "properties": { "status": "Active" } },
+  "/namespaces/dinners-staging/topics/dinner-events/subscriptions/board": { "name": "board", "properties": { "status": "Active" } },
+  "/namespaces/dinners-staging/topics/dinner-events/subscriptions/board/rules": {
+    "value": [
+      {
+        "name": "dinner-ready",
+        "properties": {
+          "action": {},
+          "filterType": "CorrelationFilter",
+          "correlationFilter": { "properties": { "cloudEvents_type": "com.late4dtrain.dinner.ready.v1" } }
+        }
+      }
+    ]
+  }
+}

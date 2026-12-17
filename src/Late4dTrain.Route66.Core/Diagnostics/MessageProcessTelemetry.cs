@@ -16,14 +16,16 @@ public sealed class MessageProcessTelemetry : IDisposable
     public const string RejectedErrorType = "route66.rejected";
 
     private readonly Route66Metrics _metrics;
+    private readonly string _system;
     private readonly TagList _tags;
     private readonly Activity? _activity;
     private readonly long _startedAt;
     private string? _errorType;
 
-    private MessageProcessTelemetry(Route66Metrics metrics, TagList tags, Activity? activity)
+    private MessageProcessTelemetry(Route66Metrics metrics, string system, TagList tags, Activity? activity)
     {
         _metrics = metrics;
+        _system = system;
         _tags = tags;
         _activity = activity;
         _startedAt = Stopwatch.GetTimestamp();
@@ -52,7 +54,7 @@ public sealed class MessageProcessTelemetry : IDisposable
 
         metrics.ConsumedMessages.Add(1, tags);
 
-        return new MessageProcessTelemetry(metrics, tags, StartActivity(destinationName, tags, envelope));
+        return new MessageProcessTelemetry(metrics, messagingSystem, tags, StartActivity(destinationName, tags, envelope));
     }
 
     // For the broker's own attributes, such as messaging.servicebus.message.delivery_count.
@@ -76,6 +78,52 @@ public sealed class MessageProcessTelemetry : IDisposable
             _activity.SetTag(MessagingTags.ErrorType, _errorType);
             _activity.SetStatus(ActivityStatusCode.Error, exception.Message);
             _activity.AddException(exception);
+        }
+    }
+
+    /// <summary>
+    /// Observe one local settlement call. Use the configured queue or subscription for endpoint.
+    /// A failed call may have reached the broker, so never attempt a second settlement here.
+    /// </summary>
+    public async ValueTask SettleAsync(string endpoint, string operation, Func<ValueTask> settle)
+    {
+        var result = _errorType switch
+        {
+            null => "handled",
+            RejectedErrorType => "rejected",
+            _ => "failed"
+        };
+        var outcome = "succeeded";
+        try
+        {
+            await settle();
+        }
+        catch (Exception exception)
+        {
+            outcome = exception is OperationCanceledException ? "cancelled" : "failed";
+            if (_errorType is not null)
+            {
+                _activity?.SetTag("route66.processing.error.type", _errorType);
+            }
+
+            Failed(exception);
+            throw;
+        }
+        finally
+        {
+            _activity?.SetTag("route66.processing.result", result);
+            _activity?.SetTag("route66.settlement.operation", operation);
+            _activity?.SetTag("route66.settlement.outcome", outcome);
+            // The process destination can include a producer-supplied routing key. The new counter
+            // only needs bounded endpoint identities and a small set of results.
+            _metrics.Settlements.Add(1, new TagList
+            {
+                { MessagingTags.System, _system },
+                { "route66.endpoint", endpoint },
+                { "route66.processing.result", result },
+                { "route66.settlement.operation", operation },
+                { "route66.settlement.outcome", outcome }
+            });
         }
     }
 

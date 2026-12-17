@@ -30,6 +30,51 @@ public abstract class SagaStateStoreContractFixture
 
     protected abstract ISagaStateStore CreateStore();
 
+    protected virtual ISagaStateStore CreateExactStore() => CreateStore();
+
+    private readonly List<(string Name, string Key, string Version)> _pairs = new();
+
+    public async Task GivenExactNamesAndKeys(string first, string second)
+    {
+        _store = CreateExactStore();
+        var name = _checkout.PadRight(200 - Math.Max(first.Length, second.Length), 'n');
+        var key = _sagaKey.PadRight(250 - Math.Max(first.Length, second.Length), 'k');
+        var pending = new SagaRecord("{}", UnsentMessages, HandledMessageIds);
+        foreach (var pair in new[] { (name + first, key + first), (name + first, key + second), (name + second, key + first) })
+        {
+            var version = await Store.InsertAsync(pair.Item1, pair.Item2, pending);
+            _pairs.Add((pair.Item1, pair.Item2, version));
+        }
+    }
+
+    public async Task WhenLookingForOneExactName()
+    {
+        var name = _pairs[0].Name;
+        _pendingKeys = await ((ISagaPendingDeliveryQuery)Store).FindPendingKeysAsync(name, ReceiptId, CancellationToken.None);
+        _withUnsentMessages = await ((ISagaOutboxQuery)Store).FindWithUnsentMessagesAsync(
+            new[] { name }, DateTimeOffset.UtcNow.AddMinutes(1), 3);
+    }
+
+    public void ThenTheScanAndReceiptLookupFindBothExactKeys()
+    {
+        var expected = new[] { _pairs[0].Key, _pairs[1].Key };
+        _pendingKeys.ShouldBe(expected, ignoreOrder: true);
+        _withUnsentMessages.Select(s => s.SagaKey).ShouldBe(expected, ignoreOrder: true);
+        _withUnsentMessages.All(s => s.SagaName == _pairs[0].Name).ShouldBeTrue();
+    }
+
+    public async Task AndEachVersionCanOnlyUpdateAndDeleteItsOwnRecord()
+    {
+        foreach (var (name, key, version) in _pairs)
+        {
+            (await Store.FindAsync(name, key)).ShouldNotBeNull().Version.ShouldBe(version);
+            var changed = await Store.UpdateAsync(name, key, new SagaRecord("{}", null, null), version);
+            await Assert.ThrowsAsync<SagaConflictException>(() => Store.DeleteAsync(name, key, version));
+            await Store.DeleteAsync(name, key, changed);
+            (await Store.FindAsync(name, key)).ShouldBeNull();
+        }
+    }
+
     // Null when the store can be tested here; otherwise why not, e.g. which environment variable to set.
     protected virtual string? Unavailable => null;
 

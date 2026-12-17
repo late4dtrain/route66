@@ -16,6 +16,9 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
 public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
 {
+    private const int SagaNameLength = 200;
+    private const int SagaKeyLength = 250;
+
     private readonly PostgreSqlSagaStoreOptions _options;
     private readonly Func<NpgsqlConnection> _connectionFactory;
     private readonly string _table;
@@ -37,8 +40,8 @@ public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
 
         return $@"CREATE SCHEMA IF NOT EXISTS {options.QualifiedSchemaName};
 CREATE TABLE IF NOT EXISTS {table} (
-    saga_name varchar(200) NOT NULL,
-    saga_key varchar(250) NOT NULL,
+    saga_name varchar({SagaNameLength}) NOT NULL,
+    saga_key varchar({SagaKeyLength}) NOT NULL,
     state jsonb NULL,
     unsent_messages jsonb NULL,
     handled_message_ids jsonb NULL,
@@ -59,6 +62,26 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>Read-only deployment check for deterministic, case-sensitive key columns on PostgreSQL 12 and later.</summary>
+    public async Task ValidateKeyComparisonAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        // PostgreSQL stores a varchar limit as its character count plus the four-byte header.
+        const string sql = @"SELECT count(*) = 2 FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
+WHERE a.attrelid = to_regclass(@table) AND a.attname IN ('saga_name', 'saga_key')
+  AND a.atttypid IN ('varchar'::regtype, 'text'::regtype) AND c.collisdeterministic
+  AND (a.atttypmod = -1 OR a.atttypmod - 4 >= CASE a.attname WHEN 'saga_name' THEN @names ELSE @keys END)";
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(new NpgsqlParameter("table", NpgsqlDbType.Text) { Value = _table });
+        command.Parameters.AddWithValue("names", SagaNameLength);
+        command.Parameters.AddWithValue("keys", SagaKeyLength);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            throw new InvalidOperationException($"Exact saga keys require deterministic text columns with room for {SagaNameLength} characters in saga_name and {SagaKeyLength} in saga_key.");
+        }
+    }
+
     public async Task<StoredSagaState?> FindAsync(string sagaName, string sagaKey, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -76,6 +99,9 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
 
     public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
     {
+        // varchar(n) silently truncates excess spaces. Never persist a different identity from the one supplied.
+        EnsureFits(sagaName, SagaNameLength, "name");
+        EnsureFits(sagaKey, SagaKeyLength, "key");
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
@@ -96,6 +122,28 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
         }
 
         return VersionText(initialVersion);
+    }
+
+    private static void EnsureFits(string value, int limit, string field)
+    {
+        if (value.Length <= limit)
+        {
+            return;
+        }
+
+        // A supplementary Unicode character occupies two UTF-16 code units but one PostgreSQL character.
+        var characters = 0;
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (++characters > limit)
+            {
+                throw new InvalidOperationException($"A PostgreSQL saga {field} can contain at most {limit} characters.");
+            }
+            if (char.IsSurrogatePair(value, i))
+            {
+                i++;
+            }
+        }
     }
 
     public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)

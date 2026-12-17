@@ -16,14 +16,29 @@ required = {
     "AzureTableSagaStateStoreTests": [],
     "AzureTableSagaStoreSchemaTests": [],
 }
+# A passing class alone cannot establish that its delivery safeguards were exercised.
+# Keep the class-wide outcome check as well, including every parameterised case.
+scenarios = {}
 if not options.azurite:
     required["ServiceBusNamespaceTests"] = []
+    scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusNamespaceTests"] = (
+        "ExpiredLock_FailsCompletionAfterTheCallbackReturns",
+    )
 # These classes also contain component tests. Only their integration methods count.
 mixed = {
     "RabbitMqTelemetryTests": "SendingAndReceiving_ThroughTheBroker_IsOneTrace",
     "MongoDbSagaStoreIndexTests": "TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
 }
 if options.integration:
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqBrokerTests"] = (
+        "AnUnboundExchangeReturnsARequiredEvent",
+        "ARequiredEventReachesEveryMatchingQueue",
+        "ACommittedReturnedEventIsRetriedAfterItsBindingIsRestored",
+    )
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqReceiveBrokerTests"] = (
+        "BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",
+        "ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
+    )
     for name in ("RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
                  "RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests",
                  "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
@@ -34,10 +49,20 @@ if options.integration:
     for suite, method in mixed.items():
         required[suite + "/" + method] = []
 if options.sql_server:
+    scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaMigrationTests"] = (
+        "ExactKeysRequireTheCorrectSchemaAndProtectBothNamesAndKeys",
+        "AChangedIndexCannotTurnAConflictIntoAnApparentlySuccessfulInsert",
+        "CopyChecksTheWholeMappingPreservesVersionsAndRecoversADuplicate",
+    )
     required["SqlServerSagaWriteTests"] = []
+    required["SqlServerSagaMigrationTests"] = []
     required["SqlServerReceiptTests"] = []
     required["SqlServerSagaStateStoreTests"] = []
     required["SqlServerSagaStoreSchemaTests"] = []
+
+for suite, methods in scenarios.items():
+    for method in methods:
+        required[suite.split(".")[-1] + "/" + method] = []
 
 # Both engines use the same test methods with the variable name as the theory argument.
 # Use only the name's prefix since xUnit truncates long argument values in display names.
@@ -54,12 +79,17 @@ for path in options.directory.glob("*.trx"):
     for test in root.findall(".//{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            name = method.get("className", "").split(",", 1)[0].split(".")[-1]
+            suite = method.get("className", "").split(",", 1)[0]
+            name = suite.split(".")[-1]
+            case = method.get("name", "").partition("(")[0]
+            scenario = name + "/" + case if case in scenarios.get(suite, ()) else None
             if name in mixed:
-                name += "/" + method.get("name", "").partition("(")[0]
-            definitions[test.get("id")] = name
+                name += "/" + case
+            definitions[test.get("id")] = name, scenario
     for result in root.findall(".//{*}UnitTestResult"):
-        name = definitions.get(result.get("testId"), "")
+        name, scenario = definitions.get(result.get("testId"), ("", None))
+        if scenario:
+            required[scenario].append(result.get("outcome", ""))
         if name in relational:
             for engine in ("POSTGRESQL", "SQLSERVER"):
                 if "ROUTE66_" + engine in result.get("testName", ""):
@@ -71,4 +101,4 @@ failed = [name for name, outcomes in required.items() if not outcomes or any(out
 if failed:
     print("Integration tests missing or not passed: " + ", ".join(failed), file=sys.stderr)
     sys.exit(1)
-print(f"All {len(required)} required integration test suites executed and passed.")
+print(f"All {len(required)} required integration checks passed.")

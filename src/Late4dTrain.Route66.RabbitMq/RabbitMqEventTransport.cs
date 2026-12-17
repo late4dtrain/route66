@@ -16,6 +16,7 @@ public class RabbitMqEventTransport : IEventTransport
     private readonly RabbitMqConnection _connection;
     private readonly string _exchangeName;
     private readonly string _routingKey;
+    private readonly bool _requireRoute;
     private readonly MessageEnvelopeFactory _envelopeFactory;
     private readonly IMessageSerializer _serializer;
     private readonly ILogger _logger;
@@ -29,17 +30,31 @@ public class RabbitMqEventTransport : IEventTransport
         IMessageSerializer serializer,
         ILogger? logger = null,
         Route66Metrics? metrics = null)
+        : this(connection, exchangeName, routingKey, envelopeFactory, serializer, logger, metrics, requireRoute: false)
+    {
+    }
+
+    public RabbitMqEventTransport(
+        RabbitMqConnection connection,
+        string exchangeName,
+        string routingKey,
+        MessageEnvelopeFactory envelopeFactory,
+        IMessageSerializer serializer,
+        ILogger? logger,
+        Route66Metrics? metrics,
+        bool requireRoute)
     {
         _connection = connection;
         _exchangeName = exchangeName;
         _routingKey = routingKey;
+        _requireRoute = requireRoute;
         _envelopeFactory = envelopeFactory;
         _serializer = serializer;
         _logger = logger ?? NullLogger.Instance;
         _metrics = metrics ?? Route66Metrics.Shared;
     }
 
-    // Events are not mandatory: an event with no bound queue has zero subscribers, which is allowed.
+    // Zero subscribers are allowed unless this event route opts into mandatory publishing.
     public Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
         return PublishAsync(message, null, cancellationToken);
@@ -70,7 +85,7 @@ public class RabbitMqEventTransport : IEventTransport
             telemetry.SetMessage(envelope);
             var properties = RabbitMqMessageFactory.CreateProperties(envelope, deliverAt);
 
-            await _connection.PublishAsync(_exchangeName, _routingKey, false, properties, envelope.Data, cancellationToken);
+            await _connection.PublishAsync(_exchangeName, _routingKey, _requireRoute, properties, envelope.Data, cancellationToken);
             if (deliverAt is null)
             {
                 RabbitMqLog.EventPublished(_logger, typeof(TEvent).FullName, envelope.Id, _exchangeName, _routingKey);

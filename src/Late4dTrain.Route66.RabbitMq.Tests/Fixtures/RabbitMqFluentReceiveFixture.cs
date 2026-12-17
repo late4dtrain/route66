@@ -1,5 +1,6 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -16,6 +17,95 @@ public sealed class RabbitMqFluentReceiveFixture
     private Exception? _error;
 
     public void GivenAnOrderQueue(string queue) => _queue = queue;
+
+    public void GivenARequiredEvent(string queue, bool configured)
+    {
+        _queue = queue;
+        _services.AddKeyedSingleton<IEventHandler<OrderPlaced>, OrderPlacedHandler>("other");
+        _services.AddRoute66(routes =>
+        {
+            routes.AddMessageTypesFrom(typeof(OrderPlaced).Assembly);
+            if (configured)
+            {
+                var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionString"] = ConnectionString,
+                    ["Receive:0:MessageType"] = typeof(OrderPlaced).FullName,
+                    ["Receive:0:Queue"] = queue,
+                    ["Receive:0:RequireHandler"] = "true"
+                }).Build();
+                routes.UseRabbitMq(section, options => options.Receive<OrderPlaced>().From("optional"));
+            }
+            else
+            {
+                routes.UseRabbitMq(ConnectionString, options =>
+                {
+                    options.Receive<OrderPlaced>().From("optional");
+                    options.Receive<OrderPlaced>().RequireHandler().From(_queue);
+                });
+            }
+        });
+    }
+
+    public async Task WhenStartingWithoutAnUnkeyedHandler(bool manual)
+    {
+        await using var provider = _services.BuildServiceProvider();
+        var loops = provider.GetServices<RabbitMqReceiveLoop>().ToArray();
+        loops.Length.ShouldBe(2);
+        loops[0].ValidateHandlers();
+        _error = await Record.ExceptionAsync(() => manual
+            ? loops[1].StartAsync()
+            : provider.GetRequiredService<IHostedService>().StartAsync(default));
+        loops[0].Snapshot.State.ShouldBe(ReceiverState.Stopped);
+    }
+
+    public void ThenStartupShouldFailBeforeOpeningTheFirstConsumer()
+    {
+        var error = _error.ShouldBeOfType<RequiredHandlerUnavailableException>();
+        error.Contract.ShouldBe(typeof(OrderPlaced));
+        error.Message.ShouldContain(_queue, Case.Insensitive);
+        error.Message.ShouldNotContain(ConnectionString);
+    }
+
+    public async Task AndALateFactoryCanPassPreflightWithoutBeingCalled()
+    {
+        var activations = 0;
+        _services.AddScoped<IEventHandler<OrderPlaced>>(_ =>
+        {
+            activations++;
+            return new OrderPlacedHandler();
+        });
+        await using var provider = _services.BuildServiceProvider();
+        foreach (var loop in provider.GetServices<RabbitMqReceiveLoop>())
+        {
+            loop.ValidateHandlers();
+        }
+        activations.ShouldBe(0);
+    }
+
+    public void WhenDeclaringInvalidRequirement(string invalid) =>
+        _error = Record.Exception(() => _services.AddRoute66(routes => routes.UseRabbitMq(ConnectionString, options =>
+        {
+            switch (invalid)
+            {
+                case "incomplete":
+                    options.Receive<OrderPlaced>().RequireHandler();
+                    break;
+                case "command":
+                    options.Receive<PlaceOrder>().RequireHandler();
+                    break;
+                case "query":
+                    options.Receive<FindOrder>().RequireHandler();
+                    break;
+                case "conflict":
+                    options.Receive<OrderPlaced>().RequireHandler().From(_queue);
+                    options.Receive<OrderPlaced>().From(_queue);
+                    break;
+            }
+        })));
+
+    public void ThenTheRequirementShouldBeRejected() =>
+        _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("RequireHandler");
 
     public void WhenUsingARetainedBuilder(bool configured, bool complete) =>
         _error = Record.Exception(() => _services.AddRoute66(routes =>

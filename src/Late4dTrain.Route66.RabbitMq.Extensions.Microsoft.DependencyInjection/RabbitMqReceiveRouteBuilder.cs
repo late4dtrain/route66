@@ -17,6 +17,19 @@ public class RabbitMqReceiveRouteBuilder
 
     public RabbitMqReceiveRouteBuilder WithHandler<THandler>() where THandler : class
     {
+        Registration().WithHandler<THandler>();
+        return this;
+    }
+
+    /// <summary>Fail startup if this event has no registered subscriber.</summary>
+    public RabbitMqReceiveRouteBuilder RequireHandler()
+    {
+        Registration().RequireHandler();
+        return this;
+    }
+
+    private Route66HandlerRegistration Registration()
+    {
         if (_sourceSelected)
         {
             throw new InvalidOperationException($"Receive<{_messageType.Name}>() has already selected its source.");
@@ -28,8 +41,7 @@ public class RabbitMqReceiveRouteBuilder
             _options.HandlerRegistrations.Add(_registration);
         }
 
-        _registration.WithHandler<THandler>();
-        return this;
+        return _registration;
     }
 
     // For events, the queue that this application has bound to the exchange they are published to.
@@ -37,7 +49,7 @@ public class RabbitMqReceiveRouteBuilder
     {
         _sourceSelected = true;
         _registration?.Complete();
-        var route = new RabbitMqReceiveRoute(_messageType, queueName);
+        var route = new RabbitMqReceiveRoute(_messageType, queueName, _registration?.RequiresHandler == true);
         _options.ReceiveRoutes.Add(route);
 
         return new RabbitMqReceiveQueueBuilder(route);

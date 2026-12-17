@@ -26,6 +26,7 @@ public class ReceivedMessageProcessor
     private static readonly ConcurrentDictionary<Type, Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>>> AnswerersByType = new();
 
     private readonly IReadOnlyDictionary<string, Type> _messageTypes;
+    private readonly HashSet<Type> _requiredEventTypes;
     private readonly IMessageSerializer _serializer;
     private readonly HandlerRunner _handlerRunner;
     private readonly IHandledMessageStore? _handledMessages;
@@ -43,8 +44,38 @@ public class ReceivedMessageProcessor
         ILogger<ReceivedMessageProcessor>? logger = null,
         Route66Metrics? metrics = null,
         MessageEnvelopeFactory? answerFactory = null)
+        : this(messageTypes, serializer, handlerRunner, handledMessages, logger, metrics, answerFactory, Array.Empty<Type>())
     {
-        _messageTypes = messageTypes;
+    }
+
+    /// <summary>Require handlers for the selected event contracts on this receiver only.</summary>
+    /// <remarks>Strict receivers snapshot the wire names using the supplied Dictionary's comparer
+    /// or ordinal matching for other maps.</remarks>
+    public ReceivedMessageProcessor(
+        IReadOnlyDictionary<string, Type> messageTypes,
+        IMessageSerializer serializer,
+        HandlerRunner handlerRunner,
+        IHandledMessageStore? handledMessages,
+        ILogger<ReceivedMessageProcessor>? logger,
+        Route66Metrics? metrics,
+        MessageEnvelopeFactory? answerFactory,
+        IEnumerable<Type> requiredEventTypes)
+    {
+        _requiredEventTypes = new HashSet<Type>(requiredEventTypes);
+        // Keep the mapping and the strict policy together. A later edit to a shared map must
+        // never turn a required event into an optional one after validation.
+        _messageTypes = _requiredEventTypes.Count == 0
+            ? messageTypes
+            : new Dictionary<string, Type>(messageTypes, (messageTypes as Dictionary<string, Type>)?.Comparer ?? StringComparer.Ordinal);
+        foreach (var contract in _requiredEventTypes)
+        {
+            ReceivableMessages.EnsureEvent(contract);
+            if (!_messageTypes.Values.Contains(contract))
+            {
+                throw new ArgumentException($"Required event {contract.FullName} is not received here.", nameof(requiredEventTypes));
+            }
+        }
+
         _serializer = serializer;
         _handlerRunner = handlerRunner;
         _handledMessages = handledMessages;
@@ -53,6 +84,17 @@ public class ReceivedMessageProcessor
         _answerFactory = answerFactory ?? new MessageEnvelopeFactory(new Uri(
             Uri.EscapeDataString(Assembly.GetEntryAssembly()?.GetName().Name ?? AppDomain.CurrentDomain.FriendlyName), UriKind.Relative));
     }
+
+    /// <summary>Check availability on the final provider without activating any handler.</summary>
+    public void ValidateHandlers(string endpoint)
+    {
+        if (_requiredEventTypes.Count != 0)
+        {
+            _handlerRunner.ValidateHandlers(_requiredEventTypes, endpoint);
+        }
+    }
+
+    internal bool RequiresHandler(Type contract) => _requiredEventTypes.Contains(contract);
 
     // Local handler retries finish before settlement. Permanent failures reject the delivery.
     // Ordinary command/event errors escape for broker redelivery and queries receive failure replies.
@@ -95,6 +137,10 @@ public class ReceivedMessageProcessor
             return ReceiveResult.Rejected(exception.Message);
         }
 
+        if (delivery.IsUnhandled)
+        {
+            _metrics.UnhandledEvents.Add(1, new KeyValuePair<string, object?>(MessagingTags.Route66MessageType, messageType.FullName));
+        }
         if (delivery.ShouldRemember)
         {
             await RememberAsync(delivery.Metadata, messageType, cancellationToken);

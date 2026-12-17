@@ -14,6 +14,7 @@
     <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Late4dTrain.Route66.')) And !$(MSBuildProjectName.Contains('.Tests'))">
         <Authors>Late4dTrain</Authors>
         <Company>Late4dTrain</Company>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageProjectUrl>https://github.com/late4dtrain/route66</PackageProjectUrl>
         <RepositoryUrl>https://github.com/late4dtrain/route66.git</RepositoryUrl>
         <RepositoryType>git</RepositoryType>

@@ -37,6 +37,16 @@ public class SqlServerSagaStateStoreFixture : SagaStateStoreContractFixture
     protected override string? Unavailable => DurableStores.Unavailable(DurableStores.SqlServerVariable, "SQL Server");
 
     protected override ISagaStateStore CreateStore() => Store.Value;
+
+    private static readonly Lazy<SqlServerSagaStateStore> Exact = new(() =>
+        DurableStores.Created(new SqlServerSagaStateStore(new SqlServerSagaStoreOptions
+        {
+            ConnectionString = DurableStores.ConnectionString(DurableStores.SqlServerVariable)!,
+            TableName = DurableStores.FreshName("ExactSagas"),
+            UseExactKeys = true
+        })));
+
+    protected override ISagaStateStore CreateExactStore() => Exact.Value;
 }
 
 public class PostgreSqlSagaStateStoreFixture : SagaStateStoreContractFixture
