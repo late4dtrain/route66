@@ -120,9 +120,9 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
-| `Publish` | `Publish<T>().To(Topic)` |
+| `Publish` | `Publish<T>().To(Topic)` with optional `UseSessions` for [event sessions](#event-sessions) |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. For events set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `ImportDeadLetters`](#durable-retry-and-dead-letter-import) for durable retry. |
+| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. For events set `Endpoint` to [isolate a subscriber](#named-event-subscribers) and `UseSessions` to `true` to receive by stream. Set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `ImportDeadLetters`](#durable-retry-and-dead-letter-import) for durable retry. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -140,7 +140,10 @@ Messages follow the CloudEvents [AMQP binding](https://github.com/cloudevents/sp
 | `ApplicationProperties["cloudEvents_id"]` | The message ID |
 | `ApplicationProperties["cloudEvents_source"]` | `Source` |
 | `ApplicationProperties["cloudEvents_type"]` | The message type name |
-| `ApplicationProperties["cloudEvents_time"]` | When it was sent, as a UTC `DateTime` (an AMQP timestamp) |
+| `ApplicationProperties["cloudEvents_time"]` | Supplied occurrence time as a UTC AMQP timestamp, omitted if unknown |
+| `cloudEvents_subject`, `cloudEvents_dataschema` | Optional event subject and schema identifier |
+| `cloudEvents_streamkey`, `cloudEvents_sequence` | Optional stream identity and positive sequence as strings |
+| `cloudEvents_<extension>` | Bounded text metadata exposed to handlers only when approved on their contract |
 | `ApplicationProperties["cloudEvents_correlationid"]` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `ApplicationProperties["cloudEvents_causationid"]` | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
 | `ApplicationProperties["cloudEvents_traceparent"]` | The W3C trace context of the span that sent the message. Only present when something was traced. |
@@ -198,11 +201,11 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
         .From("dinner-is-ready", "notifications"));
 ```
 
-Use the same message names on both sides. The quick start uses `MessageTypePrefix = "com.late4dtrain"`. Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it for a handler already in DI or supplied by a saga mapping. Events can chain several handlers. All handlers registered for a message are shared across transports and run in one scope per attempt.
+Use the same message names on both sides. The quick start uses `MessageTypePrefix = "com.late4dtrain"`. Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it for a handler already in DI or supplied by a saga mapping. Events can chain several handlers. Unnamed events use the application-wide handler list across transports. A named receiver uses only its own handlers.
 
 A hosted service starts a `ServiceBusProcessor` in peek-lock mode for each queue or subscription. `MaxConcurrentMessages` sets its `MaxConcurrentCalls`. Values above one allow concurrent handling and out-of-order completion. Application replicas compete for messages on the same queue or subscription. Without a host, resolve the `ServiceBusReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
 
-A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A failure stops the remaining handlers for that attempt.
+A command or query needs exactly one handler by the end of `AddRoute66`. Events go to each handler in the selected group in registration order. A failure stops the remaining handlers for that attempt.
 
 For a subscription that requires a subscriber, use `serviceBus.Receive<DinnerIsReady>().RequireHandler().From("dinner-is-ready", "order-board")` or set `"RequireHandler": true` on the receive entry. Supply the handler through DI, a saga mapping or `WithHandler`. A missing registration fails preflight before this transport starts consuming. If DI fails to provide the handler at delivery time, the receiver pauses and abandons the fresh delivery. Repair the registration before restarting. See [required event handlers](../../README.md#require-an-event-handler-on-a-broker-receiver).
 
@@ -227,6 +230,61 @@ The following table describes the default behavior without a policy and the fall
 Route66 accepts AMQP Data bodies. It dead-letters Value and Sequence deliveries and logs and ignores such replies. When a message is permanently rejected, a failure to create or send its reply is logged and the message is still dead-lettered. The caller may time out.
 
 A lost lock can prevent settlement and cause redelivery. Check processor errors (event 3014) and make handlers safe to run more than once.
+
+### Named event subscribers
+
+To isolate two consumers in one host, bind each name to a different subscription. Use a stable application source and the same names on every replica. The board in this example has a recovery store.
+
+```csharp
+routes.Source = new Uri("urn:restaurant");
+routes.EventContract<DinnerIsReady>("order-board", contract =>
+{
+    contract.Alias("dinner.ready.v1");
+    contract.Subject("table");
+    contract.StrictIdentity = true;
+});
+routes.UseAzureServiceBus(broker, bus =>
+{
+    bus.Receive<DinnerIsReady>().Endpoint("order-board")
+        .WithHandler<BoardHandler>().RequireHandler().DurableRetry("order-board")
+        .From("dinner-events", "board");
+    bus.Receive<DinnerIsReady>().Endpoint("notifications")
+        .WithHandler<NotificationHandler>().RequireHandler()
+        .From("dinner-events", "notifications");
+});
+```
+
+Choose `Endpoint` before `From`. It scopes `WithHandler` even when the handler comes first. A factory such as `WithHandler(sp => new BoardHandler(sp.GetRequiredService<BoardStore>()))` receives the current attempt's scope. Configuration can set `Endpoint` on each receive entry with matching keyed event handlers in DI. For named or session subscriptions supply `Topic` and `Subscription` separately or call `From(topicName, subscriptionName)`. All events on a physical receiver must agree on its case-sensitive endpoint name. Commands, queries and unnamed routes cannot share a named receiver.
+
+The logical name also scopes cache and receipt keys. Set `RecoveryEndpoint` to that same name when enabling durable retry. A failure can then retry one subscriber without rerunning the others. Producer IDs stay unchanged. Drain outstanding unnamed work and reconcile receipts before enabling isolation. A shared receipt cannot determine which new subscriber succeeded.
+
+### Event sessions
+
+Enable sessions on both the topic publisher and the receiving event subscription or queue. In configuration set `UseSessions` to `true` on the corresponding publish and receive entries. Keep the same session setting across every receive entry on that entity. If a session subscription accepts a local publisher's event on the same topic and namespace, that publisher must enable sessions. Registration checks matching event types. Startup checks the final wire names, including aliases declared in later `AddRoute66` calls.
+
+```csharp
+routes.UseAzureServiceBus(broker, bus =>
+{
+    bus.MaxConcurrentMessages = 4;
+    bus.Publish<DinnerIsReady>().UseSessions().To("dinner-events");
+    bus.Receive<DinnerIsReady>().Endpoint("order-board").UseSessions()
+        .WithHandler<BoardHandler>().RequireHandler().DurableRetry("order-board")
+        .From("dinner-events", "board");
+});
+
+// Supply metadata where the application publishes an existing event.
+using (MessageScope.BeginEvent(new EventMetadata(occurredAt, subject: "table",
+    streamKey: dinnerId.ToString("N"), sequence: version)))
+{
+    await router.PublishAsync(ready, cancellationToken);
+}
+```
+
+Import `Late4dTrain.Route66.Messaging` for the metadata types. Supply a stable stream key and a positive sequence. Immediate and scheduled sends use the stream key as `SessionId`. A mismatched or missing key on receipt causes rejection. The SDK runs one callback per session and up to `MaxConcurrentMessages` sessions at once using peek-lock and manual settlement. The processor renews the session lock for up to five minutes. Cancellation or lock loss can leave work eligible for redelivery. Startup validates required handlers before opening the receiver. Query answers retain their own dedicated queue, session ID and receive mode.
+
+Provision session-enabled entities before deployment. `EnsureCreated()` creates missing queues and subscriptions and fails if an existing entity's session setting differs from the receiver's. New subscriptions get one correlation rule per accepted wire name and allowed subject. On subscriptions managed by Route66, provisioning adds missing rules and leaves existing ones intact. A previous broader type rule may still deliver other subjects, which the endpoint filters locally.
+
+Session order ends at broker settlement. A handoff can let later events arrive before deferred work finishes. Check `EventOrder.Check(current, incoming)` under the projection's lock in its enlisted transaction. A false result skips a stale version. A gap requests delayed delivery using the configured retry budget. Repair a quarantined gap before resuming. Use a separate sequence per filtered stream so intentional exclusions cannot create permanent gaps.
 
 ### Durable retry and dead-letter import
 
@@ -310,7 +368,7 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 - **Startup** — Under the default sequential Generic Host startup, provisioning runs before the receive loops. Failure stops startup. Without a host, call `await serviceProvider.EnsureServiceBusEntitiesCreatedAsync()` for calls that opted in with `EnsureCreated()`.
 - **Permissions:** the connection string needs the Manage claim.
 - **Settings:** new queues, topics and subscriptions get Service Bus's defaults, such as a `MaxDeliveryCount` of 10. Topics need the Standard tier or above.
-- **Subscription rules** select the exact `cloudEvents_type` application property. A new subscription gets one correlation filter per received type. This keeps unrelated events off the subscription. Route66 adds missing filters to existing subscriptions only when all their rules are type filters of this form. It leaves subscriptions with a default rule, custom filter or action alone.
+- **Subscription rules** select the exact `cloudEvents_type` application property. A new subscription gets one correlation filter per accepted type or type and subject pair, including configured aliases. This keeps unrelated events off the subscription. Route66 adds missing filters to existing subscriptions only when all their rules are type filters of this form. It leaves subscriptions with a default rule, custom filter or action alone.
 - **Rule names** use the message type name if it fits in 50 characters, contains only letters, digits, `.`, `-` and `_`, and begins and ends with a letter or digit. Otherwise Route66 keeps the end of the sanitised name and adds eight hex characters of its hash. When nothing of the name survives, it uses `route66-<hash>`.
 - **Concurrent creation and collisions** trigger a check of the rule that already owns the name. An equivalent filter counts as success. If another type owns the name, Route66 tries a stable alternate name using a longer hash. For example, `orders/ready` and `orders_ready-f6d3f354` each get their own filter. An incompatible alternate rule or a conflicting custom rule created during setup causes startup to fail without overwriting the existing rule.
 - **Removing a route** removes nothing. A type rule that's no longer needed stays, and messages of that type are dead-lettered as `Route66.Rejected`.
@@ -356,10 +414,10 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 
 ## Not supported yet
 
-- Sessions, apart from the answer queue's, and receiving messages that were deferred
+- Sessions for command or query requests and retrieval of broker-deferred messages
 - Changing or deleting existing queues, topics, subscriptions or rules
 - Microsoft Entra ID (`TokenCredential`, managed identity) and custom `ServiceBusClientOptions`, such as AMQP over WebSockets or a different retry policy
-- Per-message settings: `SessionId`, `PartitionKey`, `TimeToLive`, `Subject`
+- Arbitrary per-message SDK settings for `PartitionKey`, `TimeToLive` and native `Subject`. Event subjects use `cloudEvents_subject`.
 - Sending in batches
 
 ## Errors

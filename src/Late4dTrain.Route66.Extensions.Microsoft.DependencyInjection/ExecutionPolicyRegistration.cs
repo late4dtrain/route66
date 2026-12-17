@@ -20,11 +20,20 @@ public static class ExecutionPolicyRegistration
     /// <summary>Enable read-only probes after the last ordinary handler or decorator has been removed.</summary>
     public static void AddExecutionPolicy<TPolicy>(this Route66Builder builder, IEnumerable<Type> contracts,
         bool useBrokerCache, bool deferCommandActivation, string? name, bool probePreviousOwnership)
+        where TPolicy : class, IHandlerExecutionPolicy =>
+        builder.AddExecutionPolicy<TPolicy>(contracts, Array.Empty<(string, Type?)>(), useBrokerCache,
+            deferCommandActivation, name, probePreviousOwnership);
+
+    public static void AddExecutionPolicy<TPolicy>(this Route66Builder builder, IEnumerable<Type> contracts,
+        IEnumerable<(string Name, Type? Type)> endpoints, bool useBrokerCache, bool deferCommandActivation,
+        string? name, bool probePreviousOwnership)
         where TPolicy : class, IHandlerExecutionPolicy
     {
         name ??= typeof(TPolicy).Name;
         var services = builder.Services;
         var selection = new HashSet<Type>(contracts);
+        var groups = endpoints.ToHashSet();
+        foreach (var group in groups) builder.RequireEndpoint(group.Name, group.Type);
         if (selection.Any(t => !typeof(ICommand).IsAssignableFrom(t) && !typeof(IEvent).IsAssignableFrom(t)))
         {
             throw new ArgumentException("An execution policy requires command or event contracts.", nameof(contracts));
@@ -36,14 +45,14 @@ public static class ExecutionPolicyRegistration
             {
                 throw new InvalidOperationException($"Configure {name} once per service collection.");
             }
-            if (existing.Contracts.Count == 0 || selection.Count == 0 || selection.Overlaps(existing.Contracts))
+            if (existing.IsDefault || selection.Count == 0 && groups.Count == 0 || selection.Overlaps(existing.Contracts))
             {
                 throw new InvalidOperationException($"{existing.Name} and {name} require disjoint For<T>() selections.");
             }
         }
 
         services.TryAddScoped<TPolicy>();
-        services.AddSingleton(new Registration(name, selection, sp => sp.GetRequiredService<TPolicy>(),
+        services.AddSingleton(new Registration(name, selection, groups, sp => sp.GetRequiredService<TPolicy>(),
             useBrokerCache, deferCommandActivation, probePreviousOwnership));
     }
 
@@ -81,7 +90,7 @@ public static class ExecutionPolicyRegistration
         Registration? fallback = null;
         foreach (var registration in policies)
         {
-            if (registration.Contracts.Count == 0)
+            if (registration.IsDefault)
             {
                 fallback = registration;
             }
@@ -91,6 +100,28 @@ public static class ExecutionPolicyRegistration
                 selected.Add(contract, registration);
             }
         }
+
+        var mapped = new Dictionary<(string, Type), ExecutionPolicy>();
+        var scopedRecovery = services.Where(d => d.IsKeyedService && d.ServiceKey is string &&
+            d.ServiceType.IsConstructedGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(IDuplicateRecovery<>))
+            .Select(d => ((string)d.ServiceKey!, d.ServiceType.GenericTypeArguments[0])).ToHashSet();
+        foreach (var group in EventEndpointRegistration.Groups(services))
+        {
+            var owners = policies.Where(p => p.IsDefault || p.Contracts.Contains(group.Contract) ||
+                p.Groups.Contains((group.Name, null)) || p.Groups.Contains(group)).ToArray();
+            if (owners.Length > 1)
+                throw new InvalidOperationException($"Multiple transaction owners for {group.Contract.Name} on '{group.Name}'.");
+            if (owners.Length == 1)
+                mapped.Add(group, scopedRecovery.Contains(group) ? owners[0].WithRecovery : owners[0].Ordinary);
+        }
+        services.Replace(ServiceDescriptor.Singleton<EndpointExecutionPolicySelector>((name, type) =>
+        {
+            if (mapped.TryGetValue((name, type), out var policy)) return policy;
+            // Custom transports can construct an EventEndpoint directly. An application-wide
+            // owner still applies, but only recovery participants for this key may run.
+            var owner = selected.GetValueOrDefault(type) ?? fallback;
+            return scopedRecovery.Contains((name, type)) ? owner?.WithRecovery : owner?.Ordinary;
+        }));
 
         services.Replace(ServiceDescriptor.Singleton<ExecutionPolicySelector>(contract =>
         {
@@ -117,11 +148,13 @@ public static class ExecutionPolicyRegistration
 
     private sealed class Registration
     {
-        public Registration(string name, HashSet<Type> contracts, Func<IServiceProvider, IHandlerExecutionPolicy> resolve,
+        public Registration(string name, HashSet<Type> contracts, HashSet<(string Name, Type? Type)> groups,
+            Func<IServiceProvider, IHandlerExecutionPolicy> resolve,
             bool cache, bool defer, bool probePreviousOwnership)
         {
             Name = name;
             Contracts = contracts;
+            Groups = groups;
             ProbePreviousOwnership = probePreviousOwnership;
             Ordinary = new ExecutionPolicy(resolve, cache, defer, false, probePreviousOwnership);
             Factory = new ExecutionPolicy(resolve, cache, defer, false, probePreviousOwnership, inspectCommandFactory: true);
@@ -131,6 +164,8 @@ public static class ExecutionPolicyRegistration
 
         public string Name { get; }
         public HashSet<Type> Contracts { get; }
+        public HashSet<(string Name, Type? Type)> Groups { get; }
+        public bool IsDefault => Contracts.Count == 0 && Groups.Count == 0;
         public bool ProbePreviousOwnership { get; }
         public ExecutionPolicy Ordinary { get; }
         public ExecutionPolicy Factory { get; }

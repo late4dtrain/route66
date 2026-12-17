@@ -19,6 +19,7 @@ namespace Late4dTrain.Route66.AzureServiceBus;
 public class ServiceBusEntityCreator
 {
     private const string MessageTypeProperty = CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Type;
+    private const string SubjectProperty = CloudEventAttributes.AmqpPrefix + "subject";
     private const int MaxRuleNameLength = 50;
 
     private readonly ServiceBusAdministrationClient _administrationClient;
@@ -45,19 +46,28 @@ public class ServiceBusEntityCreator
 
     // The queue an application's answers come back to, which needs sessions: each instance of the application receives
     // its own. An existing queue without sessions can't be used, and fails here rather than on the first query.
-    public async Task EnsureAnswerQueueCreatedAsync(string queueName, CancellationToken cancellationToken = default)
+    public Task EnsureAnswerQueueCreatedAsync(string queueName, CancellationToken cancellationToken = default)
+        => EnsureReceiverQueueAsync(queueName, useSessions: true, answer: true, cancellationToken);
+
+    internal Task EnsureReceiverQueueCreatedAsync(string queueName, bool useSessions, CancellationToken cancellationToken)
+        => EnsureReceiverQueueAsync(queueName, useSessions, answer: false, cancellationToken);
+
+    private async Task EnsureReceiverQueueAsync(string queueName, bool useSessions, bool answer, CancellationToken cancellationToken)
     {
         if (!await _administrationClient.QueueExistsAsync(queueName, cancellationToken)
-            && await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateQueueAsync(new CreateQueueOptions(queueName) { RequiresSession = true }, cancellationToken)))
+            && await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateQueueAsync(new CreateQueueOptions(queueName) { RequiresSession = useSessions }, cancellationToken)))
         {
-            ServiceBusLog.AnswerQueueCreated(_logger, queueName);
+            if (answer) ServiceBusLog.AnswerQueueCreated(_logger, queueName);
+            else ServiceBusLog.QueueCreated(_logger, queueName);
             return;
         }
 
         // A competing creator can win the race with different settings.
         QueueProperties queue = await _administrationClient.GetQueueAsync(queueName, cancellationToken);
-        if (!queue.RequiresSession)
+        if (queue.RequiresSession != useSessions)
         {
+            if (!useSessions) throw new InvalidOperationException($"Queue {queueName} has sessions enabled, but UseSessions is off for this receiver.");
+            if (!answer) throw new InvalidOperationException($"Event queue {queueName} requires sessions.");
             throw new InvalidOperationException(
                 $"Queue {queueName} is the answer queue, but it doesn't have sessions, which answers need. Delete it to have it created again, or choose another AnswerQueue.");
         }
@@ -79,20 +89,35 @@ public class ServiceBusEntityCreator
     // The topic has to exist. A new subscription gets one rule per message type, selecting it by its cloudEvents_type
     // application property, in place of the default rule that selects everything; other types published to the topic are
     // never copied to it. Without message types it keeps the default rule.
-    public async Task EnsureSubscriptionCreatedAsync(
+    public Task EnsureSubscriptionCreatedAsync(
         string topicName,
         string subscriptionName,
         IReadOnlyCollection<string> messageTypeNames,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        EnsureSubscriptionCreatedAsync(topicName, subscriptionName, messageTypeNames.Select(name => (name, (string?)null)).ToList(),
+            null, cancellationToken);
+
+    internal async Task EnsureSubscriptionCreatedAsync(string topicName, string subscriptionName,
+        IReadOnlyCollection<(string Type, string? Subject)> selections, bool? useSessions, CancellationToken cancellationToken)
     {
         if (!await _administrationClient.SubscriptionExistsAsync(topicName, subscriptionName, cancellationToken)
-            && await IgnoreIfCreatedMeanwhileAsync(() => CreateSubscriptionAsync(topicName, subscriptionName, messageTypeNames, cancellationToken)))
+            && await IgnoreIfCreatedMeanwhileAsync(() => CreateSubscriptionAsync(topicName, subscriptionName, selections, useSessions ?? false, cancellationToken)))
         {
             ServiceBusLog.SubscriptionCreated(_logger, subscriptionName, topicName);
             return;
         }
 
-        await AddMissingRulesAsync(topicName, subscriptionName, messageTypeNames, cancellationToken);
+        if (useSessions.HasValue)
+        {
+            SubscriptionProperties existing = await _administrationClient.GetSubscriptionAsync(topicName, subscriptionName, cancellationToken);
+            if (existing.RequiresSession != useSessions.Value)
+            {
+                if (existing.RequiresSession)
+                    throw new InvalidOperationException($"Subscription {subscriptionName} on {topicName} has sessions enabled, but UseSessions is off for this receiver.");
+                throw new InvalidOperationException($"Event subscription {subscriptionName} on {topicName} requires sessions.");
+            }
+        }
+        await AddMissingRulesAsync(topicName, subscriptionName, selections, cancellationToken);
     }
 
     // Keep existing names stable. A valid type name can also be the generated name of a different type,
@@ -119,98 +144,93 @@ public class ServiceBusEntityCreator
         return string.Concat(hash.Take(bytes).Select(hashByte => hashByte.ToString("x2")));
     }
 
-    private async Task CreateSubscriptionAsync(string topicName, string subscriptionName, IReadOnlyCollection<string> messageTypeNames, CancellationToken cancellationToken)
+    private static string RuleName((string Type, string? Subject) selection) => selection.Subject is null
+        ? GetRuleName(selection.Type)
+        : $"route66-{TypeHash(FormattableString.Invariant($"subject:{selection.Type.Length}:{selection.Type}:{selection.Subject}"), 20)}";
+
+    private async Task CreateSubscriptionAsync(string topicName, string subscriptionName,
+        IReadOnlyCollection<(string Type, string? Subject)> selections, bool useSessions, CancellationToken cancellationToken)
     {
-        var subscriptionOptions = new CreateSubscriptionOptions(topicName, subscriptionName);
-        if (messageTypeNames.Count == 0)
+        var subscriptionOptions = new CreateSubscriptionOptions(topicName, subscriptionName) { RequiresSession = useSessions };
+        if (selections.Count == 0)
         {
             await _administrationClient.CreateSubscriptionAsync(subscriptionOptions, cancellationToken);
             return;
         }
 
-        // The first rule replaces the default rule as the subscription is created, so it never selects everything.
-        var firstType = messageTypeNames.First();
-        var firstRule = new CreateRuleOptions(GetRuleName(firstType), CreateFilter(firstType));
+        // Install the first rule with the subscription so the default wildcard never receives traffic.
+        var first = selections.First();
+        var firstRule = new CreateRuleOptions(RuleName(first), CreateFilter(first));
         await _administrationClient.CreateSubscriptionAsync(subscriptionOptions, firstRule, cancellationToken);
-        foreach (var messageTypeName in messageTypeNames.Skip(1))
+        foreach (var selection in selections.Skip(1))
         {
-            await EnsureRuleCreatedAsync(topicName, subscriptionName, messageTypeName, cancellationToken);
+            await EnsureRuleCreatedAsync(topicName, subscriptionName, selection, cancellationToken);
         }
     }
 
-    // Only for a subscription whose rules all select message types, as this class creates them. Any other rule, such as
-    // the default rule or a filter of the application's own, means the subscription is managed some other way.
-    private async Task AddMissingRulesAsync(string topicName, string subscriptionName, IReadOnlyCollection<string> messageTypeNames, CancellationToken cancellationToken)
+    private async Task AddMissingRulesAsync(string topicName, string subscriptionName,
+        IReadOnlyCollection<(string Type, string? Subject)> selections, CancellationToken cancellationToken)
     {
-        var selectedMessageTypeNames = new HashSet<string>(StringComparer.Ordinal);
+        var existing = new HashSet<(string Type, string? Subject)>();
         await foreach (var rule in _administrationClient.GetRulesAsync(topicName, subscriptionName, cancellationToken))
         {
-            var selectedMessageTypeName = GetSelectedMessageTypeName(rule);
-            if (selectedMessageTypeName is null)
-            {
-                return;
-            }
-
-            selectedMessageTypeNames.Add(selectedMessageTypeName);
+            // A custom filter or action makes this an application-managed subscription.
+            if (GetSelection(rule) is not { } selected) return;
+            existing.Add(selected);
         }
 
-        foreach (var messageTypeName in messageTypeNames.Where(messageTypeName => !selectedMessageTypeNames.Contains(messageTypeName)))
+        foreach (var selection in selections)
         {
-            if (await EnsureRuleCreatedAsync(topicName, subscriptionName, messageTypeName, cancellationToken))
+            // Keep earlier type-only rules but also install each exact selection in the deployment manifest.
+            if (existing.Contains(selection)) continue;
+            if (await EnsureRuleCreatedAsync(topicName, subscriptionName, selection, cancellationToken))
             {
-                ServiceBusLog.SubscriptionRuleAdded(_logger, messageTypeName, subscriptionName, topicName);
+                ServiceBusLog.SubscriptionRuleAdded(_logger, selection.Type, subscriptionName, topicName);
             }
         }
     }
 
-    private async Task<bool> EnsureRuleCreatedAsync(string topicName, string subscriptionName, string messageTypeName, CancellationToken cancellationToken)
+    private async Task<bool> EnsureRuleCreatedAsync(string topicName, string subscriptionName,
+        (string Type, string? Subject) selection, CancellationToken cancellationToken)
     {
-        var ruleName = GetRuleName(messageTypeName);
+        var ruleName = RuleName(selection);
         for (var attempt = 0; ; attempt++)
         {
-            var options = new CreateRuleOptions(ruleName, CreateFilter(messageTypeName));
+            var options = new CreateRuleOptions(ruleName, CreateFilter(selection));
             if (await IgnoreIfCreatedMeanwhileAsync(() => _administrationClient.CreateRuleAsync(topicName, subscriptionName, options, cancellationToken)))
             {
                 return true;
             }
 
             RuleProperties existing = await _administrationClient.GetRuleAsync(topicName, subscriptionName, ruleName, cancellationToken);
-            var selectedType = GetSelectedMessageTypeName(existing);
-            if (selectedType == messageTypeName)
-            {
-                return false;
-            }
-
-            // Leave custom rules alone. For a different type rule, try one stable alternate name so
-            // concurrent instances pick the same rule without overwriting each other's filters.
-            if (selectedType is null || attempt != 0)
+            var selected = GetSelection(existing);
+            if (selected == selection) return false;
+            if (selected is null || attempt != 0 || selection.Subject is not null)
             {
                 throw new InvalidOperationException(
-                    $"Rule '{ruleName}' on subscription '{subscriptionName}' of topic '{topicName}' already exists with a different filter or action. Cannot add a rule for '{messageTypeName}'.");
+                    $"Rule '{ruleName}' on subscription '{subscriptionName}' of topic '{topicName}' already exists with a different filter or action. Cannot add a rule for '{selection.Type}'.");
             }
 
-            ruleName = $"route66-{TypeHash(messageTypeName, 20)}";
+            ruleName = $"route66-{TypeHash(selection.Type, 20)}";
         }
     }
 
-    // A correlation filter rather than a SQL filter: Service Bus evaluates them far more cheaply.
-    private static CorrelationRuleFilter CreateFilter(string messageTypeName)
+    private static CorrelationRuleFilter CreateFilter((string Type, string? Subject) selection)
     {
-        return new CorrelationRuleFilter { ApplicationProperties = { [MessageTypeProperty] = messageTypeName } };
+        var filter = new CorrelationRuleFilter { ApplicationProperties = { [MessageTypeProperty] = selection.Type } };
+        if (selection.Subject is not null) filter.ApplicationProperties[SubjectProperty] = selection.Subject;
+        return filter;
     }
 
-    private static string? GetSelectedMessageTypeName(RuleProperties rule)
+    private static (string Type, string? Subject)? GetSelection(RuleProperties rule)
     {
-        if (rule.Action is null
-            && rule.Filter is CorrelationRuleFilter filter
-            && filter.ApplicationProperties.TryGetValue(MessageTypeProperty, out var value)
-            && value is string messageTypeName
-            && filter.Equals(CreateFilter(messageTypeName)))
-        {
-            return messageTypeName;
-        }
-
-        return null;
+        if (rule.Action is not null || rule.Filter is not CorrelationRuleFilter filter ||
+            !filter.ApplicationProperties.TryGetValue(MessageTypeProperty, out var value) || value is not string type)
+            return null;
+        var subject = filter.ApplicationProperties.TryGetValue(SubjectProperty, out var text) ? text as string : null;
+        var selection = (type, subject);
+        if (subject is not null && rule.Name != RuleName(selection)) return null;
+        return filter.Equals(CreateFilter(selection)) ? selection : null;
     }
 
     // Another instance of the application may create the same entity at the same time. Returns whether this call created it.

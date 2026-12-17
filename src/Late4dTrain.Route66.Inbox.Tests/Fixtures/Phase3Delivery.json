@@ -1,0 +1,30 @@
+{
+  "Version": 1,
+  "EndpointId": "order-board",
+  "Binding": "queue-order-board",
+  "Consumer": "urn:shop",
+  "Envelope": {
+    "Id": "42",
+    "Source": "urn:kitchen",
+    "Type": "placed.v1",
+    "Time": "2026-12-17T09:15:00+00:00",
+    "DataContentType": "application/json",
+    "CorrelationId": "conversation",
+    "CausationId": "request",
+    "Data": "eyJOdW1iZXIiOjQyfQ==",
+    "TraceParent": null,
+    "TraceState": null
+  },
+  "UnreadableBody": null,
+  "Reference": null,
+  "BodyDigest": "EEBA1A433E1AD44FED30506553217C09D4FAAA707D3378276D889C4D61DE1E24",
+  "FirstFailure": "2026-12-17T09:16:00+00:00",
+  "BudgetStart": "2026-12-17T09:16:00+00:00",
+  "ErrorCode": "handler_failure",
+  "Attempts": 0,
+  "TotalAttempts": 0,
+  "Interruptions": 0,
+  "Fence": 0,
+  "Conflict": false,
+  "Audit": []
+}

@@ -41,6 +41,24 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
             : client.CreateProcessor(queueOrTopicName, subscriptionName, processorOptions);
     }
 
+    // Session IDs are chosen by event publishers. Each session has exactly one active handler.
+    public ServiceBusSessionProcessor CreateEventSessionProcessor(string connectionString, string queueOrTopicName,
+        string? subscriptionName, int maxConcurrentMessages)
+    {
+        var options = new ServiceBusSessionProcessorOptions
+        {
+            ReceiveMode = ServiceBusReceiveMode.PeekLock,
+            AutoCompleteMessages = false,
+            MaxConcurrentSessions = maxConcurrentMessages,
+            MaxConcurrentCallsPerSession = 1,
+            MaxAutoLockRenewalDuration = TimeSpan.FromMinutes(5)
+        };
+        var client = GetClient(connectionString);
+        return subscriptionName is null
+            ? client.CreateSessionProcessor(queueOrTopicName, options)
+            : client.CreateSessionProcessor(queueOrTopicName, subscriptionName, options);
+    }
+
     // One per answer queue, shared by every answer sent there.
     public ServiceBusSender GetAnswerSender(string connectionString, string queueName)
     {

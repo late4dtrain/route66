@@ -112,7 +112,8 @@ public static class Route66ServiceCollectionExtensions
             var metrics = serviceProvider.GetRequiredService<Route66Metrics>();
             var policyFor = serviceProvider.GetRequiredService<Route66RouteRegistry.Snapshot>().PolicyFor;
             return new HandlerRunner(scopes, logger, metrics, policyFor, serviceProvider.GetService<TimeProvider>(),
-                serviceProvider.GetService<ExecutionPolicySelector>());
+                serviceProvider.GetService<ExecutionPolicySelector>(),
+                serviceProvider.GetService<EndpointExecutionPolicySelector>(), serviceProvider.GetService<EndpointRetrySelector>());
         });
         services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<Route66RouteRegistry.Snapshot>().BuildRouter(serviceProvider));
         services.AddSingleton<IRoute66Router>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

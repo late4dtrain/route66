@@ -26,6 +26,8 @@ The [inbox test project](../Late4dTrain.Route66.Inbox.Tests/README.md#coverage) 
 
 The shared store contracts check escaped and reordered receipt fields across all providers. Only the first pending envelope's `InputReceipt` can match. A missing or null receipt, a match in a message body or a later envelope cannot trigger a reload. The [Azure paging fixture](Fixtures/AzurePendingPagesFixture.cs) creates a dedicated table, seeds 1,002 pending rows in batches and checks that lookup crosses page boundaries and excludes incomplete records. It deletes the table on disposal.
 
+[Endpoint tests](SagaEndpointTests.cs) verify keyed handlers, independent histories across replicas and protection against reusing another endpoint's state. [State migrations](SagaStateMigrationTests.cs) exercise competing updates, failed conversions, rollback and unknown versions. [Contract tests](SagaContractTests.cs) use a [previous-format fixture](Fixtures/Snapshots/phase3-pending.json) for generic type upgrades. The shared store contract replays a pending terminal event across a CLR rename while preserving the saved identity and event attributes.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, run the runtime and in-memory store tests without contacting a database.

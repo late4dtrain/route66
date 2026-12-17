@@ -151,13 +151,30 @@ def checks(manifest):
         if not isinstance(subscriptions, list) or not (topics or queues):
             raise ValueError("Expected Service Bus entities and a list of subscriptions")
         for subscription in subscriptions:
-            topic, name, types = fields(subscription, "topic", "name", "types")
+            if not isinstance(subscription, dict) or set(subscription) - {
+                "topic", "name", "types", "aliases", "subjects", "requiresSession"
+            } or not {"topic", "name", "types"} <= subscription.keys():
+                raise ValueError("Wrong subscription fields")
+            topic, name, types = subscription["topic"], subscription["name"], names(subscription["types"])
+            aliases = names(subscription.get("aliases", []))
+            subjects = subscription.get("subjects", [])
+            sessions = subscription.get("requiresSession")
+            if set(types) & set(aliases) or aliases and not types:
+                raise ValueError("An alias must be distinct from the current types")
+            if (not isinstance(subjects, list) or
+                    any(not isinstance(s, str) or not s.strip() or not s.isprintable() or
+                        len(s.encode("utf-8")) > 512 for s in subjects) or
+                    len(set(subjects)) != len(subjects) or subjects and not types):
+                raise ValueError("Invalid event subjects")
+            if "requiresSession" in subscription and type(sessions) is not bool:
+                raise ValueError("Expected a Boolean requiresSession")
             if topic not in topics:
                 raise ValueError("A subscription must refer to a required topic")
             path = f"{root}/topics/{segment(topic)}/subscriptions/{segment(name)}"
-            yield path, "entity", (name,)
-            for message_type in names(types):
-                yield path + "/rules", "filter", (message_type,)
+            yield path, "entity", (name, sessions)
+            for message_type in types + aliases:
+                for subject in subjects or [None]:
+                    yield path + "/rules", "filter", (message_type, subject)
 
 
 def selected_type(rule):
@@ -171,7 +188,10 @@ def selected_type(rule):
         return None
     attributes = correlation["properties"]
     if set(attributes) == {"cloudEvents_type"} and isinstance(attributes["cloudEvents_type"], str):
-        return attributes["cloudEvents_type"]
+        return attributes["cloudEvents_type"], None
+    if (set(attributes) == {"cloudEvents_type", "cloudEvents_subject"} and
+            all(isinstance(value, str) for value in attributes.values())):
+        return attributes["cloudEvents_type"], attributes["cloudEvents_subject"]
     return None
 
 
@@ -179,11 +199,13 @@ def verify(data, kind, expected):
     if kind == "entity":
         if data["name"] != expected[0] or data["properties"]["status"] != "Active":
             raise Unverified("wrong entity or inactive")
+        if len(expected) > 1 and expected[1] is not None and data["properties"].get("requiresSession") is not expected[1]:
+            raise Unverified("session setting missing or incorrect")
     elif kind == "filter":
         if data.get("nextLink") or not isinstance(data["value"], list):
             raise Unverified("unverifiable rule list (incomplete)")
         types = [selected_type(rule) for rule in data["value"]]
-        if expected[0] not in types:
+        if expected not in types:
             raise Unverified("unverifiable custom filter or action" if None in types else "missing type filter")
     elif kind == "binding":
         if not isinstance(data, list):
@@ -208,6 +230,8 @@ def failures(manifest, read):
     errors = []
     for path, kind, expected in required:
         label = f"{path} {expected[-1]!r}" if kind in ("binding", "filter") else path
+        if kind == "filter":
+            label = f"{path} {expected[0]!r}" + (f" subject {expected[1]!r}" if expected[1] else "")
         try:
             if path not in observations:
                 data = read(path)

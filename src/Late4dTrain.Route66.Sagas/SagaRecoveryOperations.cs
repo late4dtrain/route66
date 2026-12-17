@@ -101,7 +101,7 @@ public sealed class SagaRecoveryOperations
             return null;
         }
         var history = SagaHistory.Read(stored);
-        return history.BelongsTo(_settings.Source) ? (stored, history) : null;
+        return history.BelongsTo(_settings, name) ? (stored, history) : null;
     }
 
     public async Task<SagaPendingSend?> PreviewAsync(string sagaName, string sagaKey, CancellationToken token = default)
@@ -292,14 +292,12 @@ public sealed class SagaRecoveryOperations
             .OrderBy(item => item.DueAt).FirstOrDefault();
         if (deadline is not null)
         {
-            var contract = UnsentMessages.ReplayName(deadline.Contract);
-            var handler = _handlers.SingleOrDefault(h => h.SagaName == name && h.Contract == contract)
-                ?? throw new InvalidOperationException("The stored deadline has no registered continuation.");
+            var (handler, convert) = _settings.Contracts.Resolve(name, deadline, _handlers);
             // Claim atomically with the instance. The continuation checks this lease on every optimistic retry.
             deadline.LeaseId = Guid.NewGuid().ToString("N");
             deadline.LeaseUntil = _settings.Clock.GetUtcNow().AddMinutes(2);
             await _store.UpdateAsync(name, key, history.Record(stored.State, null), stored.Version, token);
-            await handler.Invoke(deadline, key, token);
+            await handler.Invoke(deadline, key, convert, token);
             return true;
         }
 

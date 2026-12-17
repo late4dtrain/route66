@@ -111,9 +111,9 @@ public static class ServiceBusRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Publish"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Topic");
+            route.EnsureOnlyKnownSettings("MessageType", "Topic", "UseSessions");
             var eventType = GetMessageType(builder, route, typeof(IEvent), "an event");
-            options.EventRoutes.Add(new ServiceBusEventRoute(eventType, route.GetRequiredSetting("Topic")));
+            options.EventRoutes.Add(new ServiceBusEventRoute(eventType, route.GetRequiredSetting("Topic"), route.GetOptionalFlag("UseSessions")));
         }
 
         foreach (var route in section.GetEntries("Query"))
@@ -130,7 +130,7 @@ public static class ServiceBusRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Receive"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription", "RequireHandler", "RecoveryEndpoint", "ImportDeadLetters");
+            route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription", "RequireHandler", "RecoveryEndpoint", "ImportDeadLetters", "Endpoint", "UseSessions");
             var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
             if (!ReceivableMessages.IsReceivable(messageType))
             {
@@ -143,9 +143,11 @@ public static class ServiceBusRoute66BuilderExtensions
             var requireHandler = route.GetOptionalFlag("RequireHandler");
             var endpoint = route.GetOptionalSetting("RecoveryEndpoint");
             var import = route.GetOptionalFlag("ImportDeadLetters");
+            var endpointName = route.GetOptionalSetting("Endpoint");
+            var sessions = route.GetOptionalFlag("UseSessions");
             if (!string.IsNullOrWhiteSpace(queue) && topic is null && subscription is null)
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null, requireHandler, endpoint, import));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null, requireHandler, endpoint, import, endpointName, sessions));
             }
             else if (QueryTypes.TryGetResultType(messageType, out _))
             {
@@ -153,7 +155,7 @@ public static class ServiceBusRoute66BuilderExtensions
             }
             else if (queue is null && !string.IsNullOrWhiteSpace(topic) && !string.IsNullOrWhiteSpace(subscription))
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription, requireHandler, endpoint, import));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription, requireHandler, endpoint, import, endpointName, sessions));
             }
             else
             {
@@ -175,6 +177,7 @@ public static class ServiceBusRoute66BuilderExtensions
 
     private static void AddRoutes(Route66Builder builder, Route66AzureServiceBusOptions options)
     {
+        ValidateSessionRoutes(builder, options);
         var serializer = options.Serializer;
         builder.Services.TryAddSingleton<ServiceBusClientCache>();
         builder.Services.TryAddSingleton<ServiceBusAdministrationClientFactory>();
@@ -194,13 +197,17 @@ public static class ServiceBusRoute66BuilderExtensions
         foreach (var eventRoute in options.EventRoutes)
         {
             builder.AddEventRoute(eventRoute.EventType, serviceProvider =>
-                new ServiceBusEventTransport(
+            {
+                ValidateSessionContracts(serviceProvider);
+                return new ServiceBusEventTransport(
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
                         .CreateSender(options.ConnectionString, eventRoute.TopicName, eventRoute.EventType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusEventTransport>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>()));
+                    serviceProvider.GetRequiredService<Route66Metrics>(),
+                    eventRoute.UseSessions);
+            });
         }
 
         AddQueryRoutes(builder, options);
@@ -244,6 +251,87 @@ public static class ServiceBusRoute66BuilderExtensions
                     loggerFactory?.CreateLogger<ServiceBusQueryTransport>(),
                     metrics);
             });
+        }
+    }
+
+    private sealed class SessionRoutes : Dictionary<((string Host, int Port) Broker, string Entity, Type? Event), bool> { }
+
+    // Keep these registrations immutable. A later AddRoute66 may add an alias or a publisher
+    // without changing the routes and wire names visible to an already-built provider.
+    private sealed class SessionTopic
+    {
+        public SessionTopic((string Host, int Port) broker, string topic, Type contract, string? endpoint)
+            => (Broker, Topic, Contract, Endpoint) = (broker, topic.ToUpperInvariant(), contract, endpoint);
+
+        public (string Host, int Port) Broker { get; }
+        public string Topic { get; }
+        public Type Contract { get; }
+        public string? Endpoint { get; }
+    }
+
+    private sealed class SessionContracts
+    {
+        public SessionContracts(IEnumerable<SessionTopic> routes, MessageEnvelopeFactory factory, IServiceProvider provider)
+        {
+            var names = factory.TypeNames;
+            var publishers = routes.Where(r => r.Endpoint is null)
+                .Select(r => (r.Broker, r.Topic, names.GetDeclaredName(r.Contract))).ToHashSet();
+            foreach (var route in routes.Where(r => r.Endpoint is not null))
+            {
+                var endpoint = provider.GetEventEndpoint(route.Endpoint!);
+                var accepted = endpoint.AcceptedNames(route.Contract, names.GetDeclaredName(route.Contract));
+                if (accepted.Any(name => publishers.Contains((route.Broker, route.Topic, name))))
+                    throw new InvalidOperationException($"Session endpoint '{route.Endpoint}' requires UseSessions on local publishers of its accepted wire names to the same topic.");
+            }
+        }
+    }
+
+    internal static void ValidateSessionContracts(IServiceProvider provider) => _ = provider.GetService<SessionContracts>();
+
+    // Event processors accept any session. Never let them acquire a query reply session, even
+    // if the answer queue was declared in a separate AddRoute66 call on the same namespace.
+    private static void ValidateSessionRoutes(Route66Builder builder, Route66AzureServiceBusOptions options)
+    {
+        if (GetReceiveEndpoint(options.ConnectionString) is not { } broker) return;
+        var routes = builder.Services.FirstOrDefault(s => s.ServiceType == typeof(SessionRoutes))?.ImplementationInstance as SessionRoutes;
+        if (routes is null)
+        {
+            routes = new SessionRoutes();
+            builder.Services.AddSingleton(routes);
+        }
+        void Register(string entity, bool eventSessions, Type? contract = null)
+        {
+            var key = (broker, entity.ToUpperInvariant(), contract);
+            if (routes.TryGetValue(key, out var existing) && existing != eventSessions)
+                throw new InvalidOperationException(contract is null
+                    ? "Event sessions need a dedicated receiver distinct from command, query and answer queues."
+                    : "A session subscription requires UseSessions on the local publisher of this event to the same topic.");
+            routes[key] = eventSessions;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.AnswerQueue)) Register(options.AnswerQueue!, false);
+        foreach (var command in options.CommandRoutes) Register(command.QueueName, false);
+        foreach (var query in options.QueryRoutes) Register(query.QueueName, false);
+
+        // A non-session subscription can accept either publisher. A session subscription
+        // would dead-letter every matching message sent without a session ID.
+        foreach (var publish in options.EventRoutes.Where(r => !r.UseSessions))
+        {
+            Register(publish.TopicName, false, publish.EventType);
+            builder.Services.AddSingleton(new SessionTopic(broker, publish.TopicName, publish.EventType, null));
+        }
+        foreach (var route in options.ReceiveRoutes)
+        {
+            if (route.SubscriptionName is null) Register(route.QueueOrTopicName, route.UseSessions);
+            else if (route.UseSessions)
+            {
+                Register(route.QueueOrTopicName, true, route.MessageType);
+                if (route.EndpointName is not null)
+                {
+                    builder.Services.AddSingleton(new SessionTopic(broker, route.QueueOrTopicName, route.MessageType, route.EndpointName));
+                    builder.Services.TryAddSingleton<SessionContracts>();
+                }
+            }
         }
     }
 
@@ -337,6 +425,22 @@ public static class ServiceBusRoute66BuilderExtensions
             }
 
             var messageTypes = entity.Select(route => route.MessageType).Distinct().ToList();
+            var name = first.EndpointName;
+            if ((name is not null || first.UseSessions) && (endpoint is null || entityPath.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal)))
+                throw new InvalidOperationException("A named or session receiver needs a valid namespace and source queue or subscription.");
+            if (entity.Any(route => route.EndpointName != name || route.UseSessions != first.UseSessions))
+                throw new InvalidOperationException("All routes on one receiver must use the same Endpoint and UseSessions setting.");
+            if (name is not null)
+            {
+                if (entity.Any(route => route.RecoveryEndpoint is not null && route.RecoveryEndpoint != name))
+                    throw new InvalidOperationException("DurableRetry must use the same logical ID as Endpoint.");
+                builder.RegisterEndpoint(name, messageTypes);
+            }
+            if (first.UseSessions)
+            {
+                foreach (var type in messageTypes) ReceivableMessages.EnsureEvent(type);
+            }
+
             var required = Route66HandlerRegistration.RequiredEvents(entity.Select(route => (route.MessageType, route.RequireHandler)));
             ReceivedMessageProcessor Processor(IServiceProvider sp) => new(
                 sp.GetMessageTypesByName(messageTypes),
@@ -346,7 +450,8 @@ public static class ServiceBusRoute66BuilderExtensions
                 sp.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
                 sp.GetRequiredService<Route66Metrics>(),
                 sp.GetRequiredService<MessageEnvelopeFactory>(),
-                required);
+                required,
+                name is null ? null : sp.GetEventEndpoint(name));
 
             var durable = entity.FirstOrDefault(route => route.RecoveryEndpoint is not null);
             BrokerEndpoint Endpoint(IServiceProvider sp) => sp.GetServices<BrokerEndpoint>()
@@ -382,7 +487,7 @@ public static class ServiceBusRoute66BuilderExtensions
                 }
                 var binding = DeliveryIdentity.ConsumerKey(FormattableString.Invariant(
                     $"servicebus:v1:{broker.Host.Length}:{broker.Host}:{broker.Port}:{entity.Key.QueueOrTopic.Length}:{entity.Key.QueueOrTopic}:{entity.Key.Subscription}"));
-                builder.RequireSource();
+                if (name is null) builder.RegisterEndpointId(durable.RecoveryEndpoint!);
                 builder.Services.AddSingleton(sp => new BrokerEndpoint(durable.RecoveryEndpoint!, binding, Processor(sp)));
                 if (durable.ImportDeadLetters)
                 {
@@ -393,18 +498,26 @@ public static class ServiceBusRoute66BuilderExtensions
                     builder.Services.AddSingleton(sp => new ServiceBusDeadLetterImporter(
                         sp.GetRequiredService<ServiceBusClientCache>().GetClient(options.ConnectionString),
                         first.QueueOrTopicName, first.SubscriptionName, Endpoint(sp), sp.GetRequiredService<IBrokerRecovery>(),
-                        sp.GetRequiredService<Route66Metrics>()));
+                        sp.GetRequiredService<Route66Metrics>(), first.UseSessions));
                 }
             }
 
             builder.Services.AddSingleton(sp =>
             {
+                ValidateSessionContracts(sp);
                 var clients = sp.GetRequiredService<ServiceBusClientCache>();
                 var logger = sp.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance;
                 var metrics = sp.GetRequiredService<Route66Metrics>();
                 var clock = sp.GetService<TimeProvider>() ?? TimeProvider.System;
                 var selected = durable is null ? null : Endpoint(sp);
                 var handoff = selected is null ? null : sp.GetRequiredService<IBrokerRecovery>();
+                if (first.UseSessions)
+                {
+                    var sessions = clients.CreateEventSessionProcessor(options.ConnectionString, first.QueueOrTopicName,
+                        first.SubscriptionName, maxConcurrentMessages);
+                    return new ServiceBusReceiveLoop(sessions, selected?.Processor ?? Processor(sp), selected, handoff,
+                        logger, metrics, clock);
+                }
                 var processor = clients.CreateProcessor(options.ConnectionString, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages);
                 ServiceBusSender Answer(string queueName) => clients.GetAnswerSender(options.ConnectionString, queueName);
                 return selected is null

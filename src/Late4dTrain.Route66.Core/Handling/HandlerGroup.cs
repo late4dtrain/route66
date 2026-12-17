@@ -57,12 +57,13 @@ internal static class HandlerGroup
             return;
         }
 
-        if (broker is not null && selection.HasRecovery)
+        var probeBeforeRead = selection.HasRecovery || delivery.Endpoint is not null && selection.ProbePreviousOwnership;
+        if (broker is not null && probeBeforeRead)
         {
             policy = selection.Resolve(services);
             if (await policy.ProbeAsync(delivery, ProbePurpose.BeforeMaterialization, token) == ProbeResult.Committed)
             {
-                await RecoverAsync<T>(services, delivery, token);
+                if (selection.HasRecovery) await RecoverAsync<T>(services, delivery, token);
                 return;
             }
         }
@@ -77,7 +78,7 @@ internal static class HandlerGroup
             {
                 message = (T)await broker.ReadAsync();
             }
-            catch (DeadLetterMessageException error) when (selection.HasRecovery)
+            catch (DeadLetterMessageException error) when (probeBeforeRead)
             {
                 readFailure = error;
             }
@@ -133,10 +134,24 @@ internal static class HandlerGroup
     private static async Task RecoverAsync<T>(IServiceProvider services, DeliveryInfo delivery, CancellationToken token)
         where T : IMessage
     {
-        foreach (var recovery in services.GetServices<IDuplicateRecovery<T>>())
+        var recoveries = delivery.Endpoint is { } name
+            ? services.GetKeyedServices<IDuplicateRecovery<T>>(name) : services.GetServices<IDuplicateRecovery<T>>();
+        foreach (var recovery in recoveries)
         {
             token.ThrowIfCancellationRequested();
             await recovery.RecoverAsync(delivery, token);
         }
+    }
+
+    internal static async Task RecoverFilteredAsync<T>(IServiceProvider services, DeliveryInfo delivery,
+        ExecutionPolicy selection, BrokerDelivery broker, CancellationToken token) where T : IMessage
+    {
+        var owner = selection.Resolve(services);
+        var committed = await owner.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed;
+        if (!committed && (selection.HasRecovery || selection.UseBrokerCache))
+            committed = await broker.CheckCacheAsync();
+        if (!committed) return;
+        if (selection.HasRecovery) await RecoverAsync<T>(services, delivery, token);
+        broker.ConfirmedDuplicate = true;
     }
 }

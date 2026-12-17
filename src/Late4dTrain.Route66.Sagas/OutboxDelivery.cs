@@ -13,6 +13,7 @@ internal sealed class OutboxDelivery : IDisposable
     private readonly string _sagaName;
     private readonly string _sagaKey;
     private readonly string _owner;
+    private readonly string? _endpoint;
     private readonly string _headId;
     private readonly string _receipt;
     private volatile ISagaStateStore? _store;
@@ -25,6 +26,7 @@ internal sealed class OutboxDelivery : IDisposable
         _sagaName = sagaName;
         _sagaKey = sagaKey;
         _owner = history.Owner;
+        _endpoint = history.Endpoint;
         _headId = head.MessageId;
         _receipt = head.InputReceipt;
         InstanceId = history.InstanceId;
@@ -54,7 +56,7 @@ internal sealed class OutboxDelivery : IDisposable
                 // A concurrent checkpoint, quarantine or replacement invalidates the caller.
                 // Never let an old Direct callback enter a different head's lifecycle.
                 if (stored?.UnsentMessages is null || delivery.Version != stored.Version ||
-                    delivery.InstanceId != history.InstanceId || delivery._owner != history.Owner)
+                    delivery.InstanceId != history.InstanceId || delivery._owner != history.Owner || delivery._endpoint != history.Endpoint)
                 {
                     throw new SagaConflictException(sagaName, sagaKey);
                 }

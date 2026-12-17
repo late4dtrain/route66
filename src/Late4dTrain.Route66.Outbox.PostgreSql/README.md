@@ -93,6 +93,6 @@ With [quarantine enabled](../Late4dTrain.Route66.Outbox/README.md#quarantine-and
 - PostgreSQL uses an advisory transaction lock during initialization. `ON CONFLICT DO NOTHING` waits for a competing reservation, and `FOR UPDATE SKIP LOCKED` avoids blocked rows during cleanup. A receipt suppresses a duplicate only once committed.
 - A pending batch also counts as committed. Ordered dispatch saves a cursor after each send. Lease and cursor checks fence stale workers, but a crash between sending and saving progress can repeat a message with its original ID. Cleanup never removes pending batches. Keep the hosted worker running and make consumers idempotent.
 
-Give all replicas the same application `Source`, database, schema, table name and `For<T>()` selection. Keep these settings stable while receipts or pending batches are in use. Changing a table name directs the store to a different table and leaves receipts and pending batches in the original table.
+Give all replicas the same application `Source`, database, schema, table name and [handler and endpoint selections](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers). Keep these settings stable while receipts or pending batches are in use. Changing a table name directs the store to a different table and leaves receipts and pending batches in the original table.
 
 See the [outbox guide](../Late4dTrain.Route66.Outbox/README.md) and [provider tests](../Late4dTrain.Route66.Outbox.Tests/README.md).

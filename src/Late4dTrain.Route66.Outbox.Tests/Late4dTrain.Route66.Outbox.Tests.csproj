@@ -38,6 +38,7 @@
 
     <ItemGroup>
         <Using Include="Xunit"/>
+        <EmbeddedResource Include="Fixtures/Phase3Batch.json" LogicalName="Phase3Batch.json" />
     </ItemGroup>
 
 </Project>

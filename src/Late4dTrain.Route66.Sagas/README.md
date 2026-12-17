@@ -171,7 +171,26 @@ Plan for records that remain active while the application changes. With the defa
 | A property's type changed | Compatible values can still load. An incompatible value causes deserialization to fail before the handler runs |
 | An enum's numbers changed | Enums are stored as numbers, so the meaning of stored values changes |
 
-Matching is case-sensitive, and the state is serialized as the declared `TState`, so a derived state's extra properties are never written. For a long-running saga, treat its state like any other stored schema: add properties, don't rename or repurpose them, and give the saga an explicit `Named(…)` so the class can be moved.
+Matching is case-sensitive, and the state is serialized as the declared `TState`, so a derived state's extra properties are never written. Give a long-running saga an explicit `Named(…)` so the class can move without changing the storage key.
+
+### Upgrade stored state
+
+Adding optional properties usually needs no migration. When a property changes meaning or name, register one pure conversion per schema change. This example renames `Items` to `Count` for a state with just that field.
+
+```csharp
+sagas.Add<Checkout, OrderState>()
+    .Named("checkout")
+    .StartsWith<OrderPlaced>(m => m.OrderId)
+    .ContinuesWith<Paid>(m => m.OrderId)
+    .MigrateState(1, state => JsonSerializer.SerializeToElement(new OrderState
+    {
+        Count = state.GetProperty("Items").GetInt32()
+    }));
+```
+
+Use `System.Text.Json` for the JSON operations. Version 1 is the starting schema, including existing state with no version. Each `MigrateState(n, …)` produces version `n + 1`. Register every step in order, starting at 1. Preserve all fields the next version needs. Fresh instances start on the latest registered version.
+
+The runner converts the last committed state before invoking the step. A version conflict restarts from the winning record, so conversions must be deterministic and free of external effects. The new state and schema version commit together with the successful step. A failed conversion, failed callback or newer unsupported schema leaves the original state available for a later attempt. Deploy compatible readers before advancing long-lived instances.
 
 ## Registration
 
@@ -262,7 +281,27 @@ The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Ou
 
 **At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
 
-**Keep outgoing message types and routes available until pending messages drain.** Replay matches the saved .NET type and assembly names against registered outgoing routes. Removing a route after the save can block later steps for that key. The built-in router supplies the route catalog. Custom routers used for buffering or replay must implement `IOutgoingRouteCatalog` and list their registered command and event types.
+### Upgrade saved messages and deadlines
+
+New saga sends and deadlines store the wire name in a versioned record. Give contracts a stable `[MessageType("shop.order.opened.v1")]` to allow a CLR class rename. The replay worker resolves only registered routes and mapped continuations. The built-in router supplies the route catalogue. Custom routers used for buffering or replay must implement `IOutgoingRouteCatalog` and list their registered command and event types.
+
+Even with Direct, each buffered send must identify one outgoing route of its kind. A deadline must identify one continuation of its kind on that saga. The step rejects an ambiguous name before saving. Workers skip unreadable batches, including future record formats, without changing their revision or counting them against the resend limit.
+
+When withdrawing an old wire name, register a mapping under `UseSagas`. The example assumes a matching outgoing event route and command route.
+
+```csharp
+sagas.MapSavedEvent<OrderOpened>("shop.order.created.v1",
+    data => new OrderOpened(data.GetProperty("Order").GetGuid()));
+sagas.MapLegacyCommand<ReserveStock>("Shop.Reserve, Shop.Commands");
+```
+
+`MapSavedEvent` and `MapSavedCommand` accept a prior wire name. `MapLegacyEvent` and `MapLegacyCommand` accept a prior CLR full name and assembly name from an unversioned snapshot. A legacy name that still matches a registered type can replay directly. Closed generic arguments retain their assembly name, culture and public key token, with version-only changes accepted. No assembly is loaded from the saved name.
+
+The optional converter receives a `JsonElement` and must return the registered replacement. Compatible payloads can use the default deserializer. The names are specific to the operation and record format. Inbound aliases and ordinary outbox mappings have their own configuration. A missing route, unknown format or conversion failure leaves the original work pending for repair. Keep mappings available through the last pending send and deadline, including terminal instances.
+
+Route66 reports exceptions from explicit saved-message and state converters as a `JsonException` with a fixed message. This keeps the saved payload out of worker logs. Worker cancellation interrupts the upgrade and leaves the saved data available for another attempt.
+
+The saved identity, correlation, causation and supplied event attributes survive replay. A legacy record without a recorded occurrence has an unknown occurrence time. A deadline's due time is only its execution threshold.
 
 **If the handler throws**, the runner leaves this attempt’s state changes, buffered messages and incoming message ID unsaved. Direct propagates the exception. A broker receiver applies its own retry and settlement rules. External side effects performed by the handler may already have happened.
 

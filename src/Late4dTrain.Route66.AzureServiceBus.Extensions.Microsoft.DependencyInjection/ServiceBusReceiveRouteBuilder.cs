@@ -9,6 +9,7 @@ public class ServiceBusReceiveRouteBuilder
     private readonly Route66AzureServiceBusOptions _options;
     private Route66HandlerRegistration? _registration;
     private bool _sourceSelected;
+    private bool _useSessions;
     private string? _recoveryEndpoint;
     private bool _importDeadLetters;
 
@@ -21,6 +22,30 @@ public class ServiceBusReceiveRouteBuilder
     public ServiceBusReceiveRouteBuilder WithHandler<THandler>() where THandler : class
     {
         Registration().WithHandler<THandler>();
+        return this;
+    }
+
+    /// <summary>Restrict event handlers and delivery identity to this logical subscriber.</summary>
+    public ServiceBusReceiveRouteBuilder Endpoint(string name)
+    {
+        Registration().Endpoint(name);
+        return this;
+    }
+
+    /// <summary>Create the handler from the current attempt's scope.</summary>
+    public ServiceBusReceiveRouteBuilder WithHandler<THandler>(Func<IServiceProvider, THandler> factory) where THandler : class
+    {
+        Registration().WithHandler(factory);
+        return this;
+    }
+
+    /// <summary>Process one event at a time per stream, concurrently across sessions.</summary>
+    public ServiceBusReceiveRouteBuilder UseSessions()
+    {
+        Receiving.ReceivableMessages.EnsureEvent(_messageType);
+        Registration();
+        if (!_useSessions) _options.UnboundSessionRoutes++;
+        _useSessions = true;
         return this;
     }
 
@@ -69,7 +94,7 @@ public class ServiceBusReceiveRouteBuilder
     {
         CompleteRoute();
         _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, queueName, null, _registration?.RequiresHandler == true,
-            _recoveryEndpoint, _importDeadLetters));
+            _recoveryEndpoint, _importDeadLetters, _registration?.EndpointName, _useSessions));
     }
 
     // Each subscription gets its own copy of every event published to the topic. Queries can't come this way: each
@@ -83,7 +108,7 @@ public class ServiceBusReceiveRouteBuilder
 
         CompleteRoute();
         _options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(_messageType, topicName, subscriptionName, _registration?.RequiresHandler == true,
-            _recoveryEndpoint, _importDeadLetters));
+            _recoveryEndpoint, _importDeadLetters, _registration?.EndpointName, _useSessions));
     }
 
     private void CompleteRoute()
@@ -92,6 +117,7 @@ public class ServiceBusReceiveRouteBuilder
         {
             _options.UnboundRecoveryRoutes--;
         }
+        if (!_sourceSelected && _useSessions) _options.UnboundSessionRoutes--;
         _sourceSelected = true;
         _registration?.Complete();
     }

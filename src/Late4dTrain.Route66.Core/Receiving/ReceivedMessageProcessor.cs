@@ -26,6 +26,8 @@ public class ReceivedMessageProcessor
     private static readonly ConcurrentDictionary<Type, Func<ReceivedMessageProcessor, object, MessageEnvelope, CancellationToken, Task<MessageEnvelope>>> AnswerersByType = new();
 
     private readonly IReadOnlyDictionary<string, Type> _messageTypes;
+    private readonly EventEndpoint? _endpoint;
+    public string? Endpoint => _endpoint?.Name;
     private readonly HashSet<Type> _requiredEventTypes;
     private readonly IMessageSerializer _serializer;
     private readonly HandlerRunner _handlerRunner;
@@ -60,11 +62,19 @@ public class ReceivedMessageProcessor
         Route66Metrics? metrics,
         MessageEnvelopeFactory? answerFactory,
         IEnumerable<Type> requiredEventTypes)
+        : this(messageTypes, serializer, handlerRunner, handledMessages, logger, metrics, answerFactory, requiredEventTypes, null)
     {
+    }
+
+    public ReceivedMessageProcessor(IReadOnlyDictionary<string, Type> messageTypes, IMessageSerializer serializer,
+        HandlerRunner handlerRunner, IHandledMessageStore? handledMessages, ILogger<ReceivedMessageProcessor>? logger,
+        Route66Metrics? metrics, MessageEnvelopeFactory? answerFactory, IEnumerable<Type> requiredEventTypes, EventEndpoint? endpoint)
+    {
+        _endpoint = endpoint;
         _requiredEventTypes = new HashSet<Type>(requiredEventTypes);
         // Keep the mapping and the strict policy together. A later edit to a shared map must
         // never turn a required event into an optional one after validation.
-        _messageTypes = _requiredEventTypes.Count == 0
+        _messageTypes = endpoint is not null ? endpoint.Bind(messageTypes) : _requiredEventTypes.Count == 0
             ? messageTypes
             : new Dictionary<string, Type>(messageTypes, (messageTypes as Dictionary<string, Type>)?.Comparer ?? StringComparer.Ordinal);
         foreach (var contract in _requiredEventTypes)
@@ -90,7 +100,7 @@ public class ReceivedMessageProcessor
     {
         if (_requiredEventTypes.Count != 0)
         {
-            _handlerRunner.ValidateHandlers(_requiredEventTypes, endpoint);
+            _handlerRunner.ValidateHandlers(_requiredEventTypes, endpoint, Endpoint);
         }
     }
 
@@ -102,7 +112,25 @@ public class ReceivedMessageProcessor
         => ProcessCoreAsync(envelope, canDefer: false, requireEventHandler: false, cancellationToken);
 
     public bool IsRecoverable(MessageEnvelope envelope) =>
-        _messageTypes.TryGetValue(envelope.Type, out var contract) && !QueryTypes.TryGetResultType(contract, out _);
+        HasValidIdentity(envelope) && _messageTypes.TryGetValue(envelope.Type, out var contract) && !QueryTypes.TryGetResultType(contract, out _) &&
+        (_endpoint?.Contract(contract)?.Accepts(envelope) ?? true) && AcceptsMedia(envelope, _endpoint?.Contract(contract));
+
+    private static bool HasValidIdentity(MessageEnvelope envelope) =>
+        DeliveryIdentity.IsUnicode(envelope.Id) && DeliveryIdentity.IsUnicode(envelope.Source ?? string.Empty);
+
+    private bool AcceptsMedia(MessageEnvelope envelope, EventContract? contract) =>
+        contract?.AcceptsMedia(envelope.DataContentType) ?? IsSameMediaType(envelope.DataContentType, _serializer.ContentType);
+
+    /// <summary>Keep only approved extension fields when saving the original delivery for later replay.</summary>
+    public MessageEnvelope ForStorage(MessageEnvelope message)
+    {
+        if (message.Event.Extensions.Count == 0) return message;
+        var contract = _messageTypes.TryGetValue(message.Type, out var type) ? _endpoint?.Contract(type) : null;
+        var approved = contract?.Approved(message.Event) ?? message.Event.Select(Array.Empty<string>());
+        return new MessageEnvelope(message.Id, message.Source, message.Type, message.Time, message.DataContentType,
+            message.CorrelationId, message.CausationId, message.Data, message.TraceParent, message.TraceState)
+        { Event = approved, UsedNativeMessageId = message.UsedNativeMessageId };
+    }
 
     /// <summary>Expose exhausted transient handler failures for a broker handoff. Queries retain their normal replies.</summary>
     public Task<ReceiveResult> ProcessWithDeferralAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
@@ -113,7 +141,14 @@ public class ReceivedMessageProcessor
     {
         if (!IsRecoverable(envelope))
             throw new InvalidOperationException("Only a registered command or event can be replayed.");
-        return ProcessCoreAsync(envelope, canDefer: true, requireEventHandler: true, cancellationToken);
+        return ReplayCoreAsync(envelope, cancellationToken);
+    }
+
+    // Preserve synchronous argument validation while keeping the span alive across asynchronous dispatch.
+    private async Task<ReceiveResult> ReplayCoreAsync(MessageEnvelope envelope, CancellationToken cancellationToken)
+    {
+        using var activity = MessageProcessTelemetry.StartReplay(envelope);
+        return await ProcessCoreAsync(envelope, canDefer: true, requireEventHandler: true, cancellationToken);
     }
 
     private async Task<ReceiveResult> ProcessCoreAsync(MessageEnvelope envelope, bool canDefer, bool requireEventHandler,
@@ -121,13 +156,18 @@ public class ReceivedMessageProcessor
     {
         if (!_messageTypes.TryGetValue(envelope.Type, out var messageType))
         {
+            if (_endpoint is not null) return ReceiveResult.Rejected("Unknown event contract.");
             // It may be a query sent to the wrong queue, whose sender is waiting for an answer.
             return await RejectAsync(envelope, $"No message type is received here under the name \"{envelope.Type}\".", isQuery: true, cancellationToken);
         }
 
         var isQuery = QueryTypes.TryGetResultType(messageType, out _);
-        if (!IsSameMediaType(envelope.DataContentType, _serializer.ContentType))
+        var contract = _endpoint?.Contract(messageType);
+        if (!HasValidIdentity(envelope) || contract?.Accepts(envelope) == false)
+            return ReceiveResult.Rejected("Invalid event identity or schema.");
+        if (!AcceptsMedia(envelope, contract))
         {
+            if (_endpoint is not null) return ReceiveResult.Rejected("Unsupported event content type.");
             return await RejectAsync(envelope, $"The content type \"{envelope.DataContentType}\" can't be read here; expected \"{_serializer.ContentType}\".", isQuery, cancellationToken);
         }
 
@@ -146,7 +186,19 @@ public class ReceivedMessageProcessor
             return await AnswerAsync(query, messageType, envelope, cancellationToken);
         }
 
-        var delivery = new BrokerDelivery(this, envelope, messageType, cancellationToken, canDefer, requireEventHandler);
+        var delivery = new BrokerDelivery(this, envelope, messageType, cancellationToken, canDefer, requireEventHandler, contract);
+        cancellationToken.ThrowIfCancellationRequested();
+        var filter = contract?.EvaluateFilter(delivery.Metadata, cancellationToken) ?? EventContract.FilterResult.Include;
+        if (filter != EventContract.FilterResult.Include)
+        {
+            await _handlerRunner.RecoverFilteredAsync(delivery);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (filter == EventContract.FilterResult.Failed)
+                return delivery.ConfirmedDuplicate ? ReceiveResult.Handled : ReceiveResult.Rejected("Event filtering failed.");
+            if (requireEventHandler && delivery.ConfirmedDuplicate) return ReceiveResult.Handled;
+            _metrics.RecordSkipped(messageType, "filtered");
+            return ReceiveResult.Filtered;
+        }
         try
         {
             await _handlerRunner.RunAsync(delivery);
@@ -179,11 +231,18 @@ public class ReceivedMessageProcessor
         object message;
         try
         {
-            message = await _serializer.DeserializeAsync(envelope.Data, messageType, token);
+            var contract = _endpoint?.Contract(messageType);
+            var data = contract?.Upgrade(envelope, token) ?? envelope.Data;
+            token.ThrowIfCancellationRequested();
+            message = await _serializer.DeserializeAsync(data, messageType, token);
+            if (_endpoint is not null && (!messageType.IsInstanceOfType(message) || contract?.Valid(message, token) == false))
+                throw new FormatException();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             token.ThrowIfCancellationRequested();
+            if (_endpoint is not null)
+                throw new DeadLetterMessageException("Event conversion or validation failed.");
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: {exception.Message}", exception);
         }
 

@@ -10,6 +10,8 @@ The receive tests use a recording receiver to check that local retries keep the 
 
 [Durable settlement tests](ServiceBusRecoveryTests.cs) check delayed handoff, a repeated broker delivery, explicit rejection, oversized messages, configuration and uncertain settlements. [Dead-letter import tests](ServiceBusRecoveryNamespaceTests.cs) run against both a queue and a topic subscription. They interrupt a confirmed store response, import again and verify one quarantine, one resume and one delivery under the original message ID. These tests use an isolated in-memory recovery store.
 
+[Endpoint tests](ServiceBusEndpointTests.cs) cover named handler registration, routing conflicts and broker metadata. The [live scenario](ServiceBusEndpointNamespaceTests.cs) provisions two session subscriptions, publishes old and current wire names, and checks subject selection, ordering and message identity.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, exclude the namespace tests to run without Azure credentials, even if a connection string is already set.

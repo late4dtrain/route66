@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Configuration;
@@ -34,6 +35,26 @@ public class Route66SagaOptions
 
     /// <summary>Opt in to durable deferral and quarantine of failed saga sends.</summary>
     public SagaSendRetryPolicy? SendRetryPolicy { get; set; }
+
+    /// <summary>Accept a withdrawn event wire name on a saved saga send or deadline.</summary>
+    public void MapSavedEvent<T>(string oldWireName, Func<JsonElement, T>? convert = null) where T : IEvent =>
+        Map(1, "event", oldWireName, convert);
+
+    /// <summary>Accept a withdrawn command wire name on a saved saga send or deadline.</summary>
+    public void MapSavedCommand<T>(string oldWireName, Func<JsonElement, T>? convert = null) where T : ICommand =>
+        Map(1, "command", oldWireName, convert);
+
+    /// <summary>Map a former CLR event name and assembly to the currently registered type.</summary>
+    public void MapLegacyEvent<T>(string oldClrName, Func<JsonElement, T>? convert = null) where T : IEvent =>
+        Map(0, "event", oldClrName, convert);
+
+    /// <summary>Map a former CLR command name and assembly to the currently registered type.</summary>
+    public void MapLegacyCommand<T>(string oldClrName, Func<JsonElement, T>? convert = null) where T : ICommand =>
+        Map(0, "command", oldClrName, convert);
+
+    private void Map<T>(int version, string kind, string name, Func<JsonElement, T>? convert) =>
+        _services.AddSingleton(new SagaContractAlias(version, kind, name, typeof(T),
+            convert is null ? null : data => convert(data)));
 
     internal List<Action> RegistrationChecks { get; } = new();
     internal ServiceDescriptor? StoreRegistration { get; private set; }
@@ -117,7 +138,8 @@ public class Route66SagaOptions
         var definition = new SagaDefinition<TSaga, TState>(typeof(TSaga).FullName!);
         _services.TryAddTransient<TSaga>();
         _services.AddSingleton(definition);
-        _services.AddSingleton(new RegisteredSaga(typeof(TSaga), typeof(TState), () => definition.Name));
+        _services.AddSingleton(new RegisteredSaga(typeof(TSaga), typeof(TState), () => definition.Name,
+            () => (definition.Endpoint, definition.StateVersion)));
         RegistrationChecks.Add(() =>
         {
             if (!definition.HasStartingMessage)
@@ -128,6 +150,14 @@ public class Route66SagaOptions
             foreach (var commandType in definition.MessageTypes.Where(typeof(ICommand).IsAssignableFrom))
             {
                 _builder?.RequireCommandHandler(commandType);
+            }
+
+            if (definition.Endpoint is { } endpoint)
+            {
+                foreach (var contract in definition.MessageTypes)
+                {
+                    _builder?.RequireEndpoint(endpoint, contract);
+                }
             }
         });
 

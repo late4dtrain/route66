@@ -59,6 +59,54 @@ Inject the smallest router you need from `Late4dTrain.Route66.Abstractions.Route
 
 To group several sends, wrap them in `using (MessageScope.BeginConversation(correlationId)) { … }`. Within a handler, outgoing messages normally inherit the correlation ID and use the current message ID as their cause. A saga uses a separate [business key](../Late4dTrain.Route66.Sagas/README.md#registration) to load state across deliveries.
 
+## Event contracts and metadata
+
+A broker subscription can select an [event endpoint](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#named-event-registration). Each accepted name identifies one registered CLR event on that endpoint. The primary name comes from `MessageTypeNames`. For long-lived contracts set a stable `[MessageType("dinner.ready.v2")]` independent of the class name.
+
+```csharp
+routes.EventContract<DinnerIsReady>("order-board", c =>
+{
+    c.StrictIdentity = true;
+    c.MediaType("application/json");
+    c.Schema("urn:dinner:ready:1");
+    c.Schema("urn:dinner:ready:2");
+    c.Subject("table");
+    c.Extension("tenant", propagate: true);
+    c.Extension("region");
+    c.Convert("dinner.ready.v1", data =>
+    {
+        var old = JsonSerializer.Deserialize<ReadyV1>(data.Span)!;
+        return JsonSerializer.SerializeToUtf8Bytes(new DinnerIsReady(old.Id, old.Dish));
+    });
+    c.ValidateData(data => JsonSerializer.Deserialize<JsonElement>(data.Span).TryGetProperty("DinnerId", out _));
+    c.Validate(e => e.DinnerId != Guid.Empty && !string.IsNullOrWhiteSpace(e.Dish));
+    c.Filter(m => m.Event.Extensions.ContainsKey("tenant"));
+});
+```
+
+Import `System.Text.Json` for this example. The conversion and validation APIs also accept other serializers. Use `Alias("old-name")` for compatible data. Use `Convert("v0", "dinner.ready.v1", upgrade)` to run a first conversion before the terminal v1 converter. Registration rejects duplicate names, collisions with any current contract, dangling paths and cycles. Keep converters pure and deterministic. Schema identifiers are compared as strings. Route66 never retrieves a schema or loads a CLR type from the message.
+
+Strict identity checks the original producer source and ID before cache or receipt lookup. By default the AMQP reader accepts a native ID and a missing source becomes the empty string. Media type matching ignores parameters. A configured list replaces the serializer's default type check. A schema list requires an exact match. After any positive duplicate probe, pending work can recover without decoding. Fresh work upgrades, checks raw fields, deserializes and validates once outside the write transaction. Retries reuse the materialized object. Invalid data produces a stable rejection without echoing the payload. An optional subject list and metadata predicate can deliberately exclude a delivery. A filtered event creates no receipt and still allows committed duplicate recovery.
+
+Register multiple `Filter`, `ValidateData` or `Validate` checks to require all of them. Each stage runs its checks in registration order and stops at the first false result. Keep these callbacks deterministic. A filter returning false excludes a fresh delivery. A filter throwing an exception rejects fresh work with a fixed reason. Both paths still check for committed duplicates. Cancelling the receiver token interrupts processing.
+
+Use `context is IMessageMetadataContext view` to read `view.Metadata` on Route66 contexts. Its `Source`, `WireType`, `MessageId`, `CorrelationId`, `CausationId` and `Endpoint` describe the original delivery. Direct has no producer source, wire type or endpoint. `Metadata.Event.OccurredAt` is nullable. A missing producer time remains unknown even when the transport records a local receive time in `MessageEnvelope.Time`.
+
+```csharp
+using (MessageScope.BeginEvent(new EventMetadata(occurredAt, subject: "table",
+    schema: "urn:dinner:ready:2", extensions: new Dictionary<string, string> { ["tenant"] = tenant },
+    streamKey: dinnerId.ToString("N"), sequence: version)))
+{
+    await router.PublishAsync(new DinnerIsReady(dinnerId, dish), token);
+}
+```
+
+`MessageScope.BeginEvent` adds attributes without starting a conversation. An independent root send uses its own message ID as its correlation ID. For custom transport replay, restore the original IDs and attributes with `MessageMetadata.FromSnapshot` and `MessageScope.BeginSendingAs`. An inner `BeginEvent` can add attributes while preserving the restored identity.
+
+Extension names use 1–20 lower-case ASCII letters or digits. System attributes and endpoint selectors are reserved. Values are strings or their UTF-8 AMQP byte representation. A message permits 16 extension fields, up to 1,024 characters per value and 4,096 UTF-8 bytes across names and values. Subject, schema and stream key limits are 512, 1,024 and 128 UTF-8 bytes respectively. A stream key requires a positive sequence. A child has a fresh ID and names its parent as the cause. Only extensions marked for propagation flow automatically. Explicit child fields win on collision and the combined budget is checked again. Treat received fields as untrusted data.
+
+For ordered projections, lock the application row inside the [enlisted transaction](../Late4dTrain.Route66.Inbox/README.md#apply-versions-in-order). Call `EventOrder.Check(current, incoming)` with the last applied version, starting at zero. Apply and persist the next version when it returns true. False indicates a stale duplicate. A gap throws `DeferDeliveryException` with code `sequence_gap`. Configure durable retry to park the gap after the attempt or age budget expires. Repair the missing predecessor before resuming. Timestamps and broker sessions alone cannot enforce projection ordering across delayed retries.
+
 ## Handler recovery
 
 `HandlerRunner` runs one attempt by default. Use [`UseRecoverability`](../../README.md#handler-retries-and-recoverability) for automatic registration, or provide a selector when constructing a runner manually.

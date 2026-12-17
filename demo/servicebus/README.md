@@ -17,9 +17,12 @@ sequenceDiagram
     SB->>Kitchen: Deliver OrderDinner from order-dinner
     Kitchen->>SB: Schedule DinnerIsReady (5 s)
     Note over SB: Publish when the scheduled delivery is due
-    par API subscription
-        SB-->>API: DinnerIsReady from dinner-events
+    par API board subscription
+        SB-->>API: DinnerIsReady from api
         API->>Board: Mark dinner ready
+    and API notification subscription
+        SB-->>API: DinnerIsReady from api-notifications
+        API->>API: Record notification
     and Kitchen subscription
         SB-->>Kitchen: DinnerIsReady from dinner-events
         Kitchen->>Kitchen: Clear station
@@ -37,7 +40,7 @@ sequenceDiagram
     end
 ```
 
-`DinnerIsReady` is published once to the `dinner-events` topic. The API and kitchen are separate projects, each with its own subscription (`api` and `kitchen`), so both receive a copy. If either service runs several pods, those pods share their service's subscription and split its messages.
+`DinnerIsReady` is published once to the `dinner-events` topic. The API's `order-board` and `notifications` endpoints have separate subscriptions. The kitchen retains its own subscription. [Simulate a board outage](../README.md#one-event-two-independent-subscribers) to see one subscriber retry independently. The demo's receipts and recovery records are volatile.
 
 ## What you need
 
@@ -77,7 +80,7 @@ dotnet run --project demo/servicebus/Route66.Demo.ServiceBus.Kitchen
 dotnet run --project demo/servicebus/Route66.Demo.ServiceBus.Api
 ```
 
-Together the hosts create the `order-dinner` and `chase-dinner` queues and the `dinner-events` topic. Each host creates its own subscription (`api` or `kitchen`) with a rule that selects `DinnerIsReady`. Later starts reuse these entities.
+Together the hosts create the `order-dinner` and `chase-dinner` queues and the `dinner-events` topic. The API creates the `api` and `api-notifications` subscriptions. The kitchen creates `kitchen`. Each subscribes to `DinnerIsReady`. Check that existing custom subscription rules also allow the required wire names before testing an upgrade.
 
 ## Trying it
 
@@ -113,7 +116,8 @@ Each application chooses one setup at startup. Compare the [API](Route66.Demo.Se
 | Setting | Fluent API (default) | [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) |
 |---|---|---|
 | Broker routes | `AddRoute66InCode` uses `Send<T>().To(…)`, `Publish<T>().To(…)` and `Receive<T>().From(…)`. | `AddRoute66FromAppSettings` reads the `Route66` section and resolves CloudEvents names such as `com.late4dtrain.dinners.order_dinner`. The API's `MessageTypeAssemblies` includes the contracts assembly for outbound commands. |
-| Broker handlers | Each receive route calls `WithHandler`. | The applications register their handlers in DI before calling `AddRoute66`. |
+| Broker handlers | The API binds each `WithHandler` to its `Endpoint` and uses the same name for `DurableRetry`. | The API registers keyed handlers in DI. Each receive entry specifies the matching `Endpoint` and `RecoveryEndpoint`. |
+| Event contract and receipts | [DinnerSubscriptions](Route66.Demo.ServiceBus.Api/DinnerSubscriptions.cs) sets aliases, validation, inbox and retry policy. | The API uses the same code for these settings. |
 | Kitchen duplicate detection | `RememberHandledMessages` tracks the CloudEvents source and ID together for one hour in memory. | `RememberHandledMessagesFor` sets the same window. |
 | Entity creation | Both hosts call `EnsureCreated()`. | Both enable `EnsureCreated` in `appsettings.Development.json`. |
 | Direct query | The API configures `GetDinner` with `UseDirect`. | The Direct route and handler stay in code. |

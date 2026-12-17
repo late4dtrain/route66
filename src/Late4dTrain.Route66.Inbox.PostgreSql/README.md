@@ -65,6 +65,6 @@ Route66 commits after the ordinary handlers succeed. Failure or cancellation bef
 - PostgreSQL uses an advisory transaction lock during initialization. `ON CONFLICT DO NOTHING` waits for a competing reservation, and `FOR UPDATE SKIP LOCKED` avoids blocked rows during cleanup. A receipt suppresses a duplicate only once committed.
 - Cleanup deletes only completed receipts for the selected application once they meet the retention threshold. Choose retention longer than your redelivery window.
 
-Give all replicas the same application `Source`, database, schema, table name and `For<T>()` selection. Keep these settings stable while receipts are in use. Changing a table name directs the store to a different table and leaves receipts in the original table.
+Give all replicas the same application `Source`, database, schema, table name and [handler and endpoint selections](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers). Keep these settings stable while receipts are in use. Changing a table name directs the store to a different table and leaves receipts in the original table.
 
 See the [inbox guide](../Late4dTrain.Route66.Inbox/README.md) and [provider tests](../Late4dTrain.Route66.Inbox.Tests/README.md).

@@ -10,8 +10,9 @@ public sealed class DinnerIsReadyHandler(IDinnerDataStore dinners, ILogger<Dinne
 {
     public Task HandleAsync(IMessageContext<DinnerIsReady> context, CancellationToken cancellationToken = default)
     {
-        logger.LogInformation("{Dish} is ready: off to the table.", context.Message.Dish);
-        dinners.Ready(context.Message.DinnerId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (dinners.Ready(context.Message.DinnerId, context.Message.Version))
+            logger.LogInformation("Order board applied {MessageId} for {Dish}.", context.MessageId, context.Message.Dish);
         return Task.CompletedTask;
     }
 }

@@ -12,7 +12,7 @@ namespace Late4dTrain.Route66.DependencyInjection;
 // Shared by Direct and broker route builders: each fluent declaration registers handlers against one closed message contract.
 public sealed class Route66HandlerRegistration
 {
-    private readonly List<Type> _handlers = new();
+    private readonly List<(Type Type, Func<IServiceProvider, object>? Factory)> _handlers = new();
     private readonly Type _handlerServiceType;
     private bool _completed;
 
@@ -38,6 +38,23 @@ public sealed class Route66HandlerRegistration
     public Type MessageType { get; }
 
     public bool RequiresHandler { get; private set; }
+    public string? EndpointName { get; private set; }
+
+    public void Endpoint(string name)
+    {
+        if (_completed || EndpointName is not null)
+            throw new InvalidOperationException("Select the event endpoint once before completing the route.");
+        ReceivableMessages.EnsureEvent(MessageType);
+        EndpointName = EventEndpoint.ValidateName(name);
+    }
+
+    public void WithHandler<THandler>(Func<IServiceProvider, THandler> factory) where THandler : class
+    {
+        if (factory is null) throw new ArgumentNullException(nameof(factory));
+        if (_completed || !_handlerServiceType.IsAssignableFrom(typeof(THandler)))
+            throw new InvalidOperationException("The handler factory must implement this open route's handler contract.");
+        _handlers.Add((typeof(THandler), factory));
+    }
 
     /// <summary>Require a subscriber on this event's incoming route, including DI-only subscribers.</summary>
     public void RequireHandler()
@@ -89,7 +106,7 @@ public sealed class Route66HandlerRegistration
             throw new InvalidOperationException($"{handlerType.FullName} must be a concrete, closed implementation of {serviceType} to handle {MessageType.FullName}.");
         }
 
-        _handlers.Add(handlerType);
+        _handlers.Add((handlerType, null));
     }
 
     public void Complete() => _completed = true;
@@ -100,6 +117,7 @@ public sealed class Route66HandlerRegistration
         _handlerServiceType = source._handlerServiceType;
         _completed = source._completed;
         RequiresHandler = source.RequiresHandler;
+        EndpointName = source.EndpointName;
         _handlers.AddRange(source._handlers);
     }
 
@@ -111,6 +129,8 @@ public sealed class Route66HandlerRegistration
         var completed = registrations.ToList();
         foreach (var registration in completed)
         {
+            if (!registration._completed && registration.EndpointName is not null)
+                throw new InvalidOperationException("An event endpoint needs a source. Call From(...).");
             if (!registration._completed && registration.RequiresHandler)
             {
                 throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().RequireHandler() needs a source. Call From(...).");
@@ -125,8 +145,22 @@ public sealed class Route66HandlerRegistration
         foreach (var registration in completed.Where(registration => registration._completed))
         {
             var serviceType = registration.HandlerServiceType;
-            foreach (var handlerType in registration._handlers)
+            foreach (var (handlerType, factory) in registration._handlers)
             {
+                if (registration.EndpointName is { } key)
+                {
+                    if (factory is not null)
+                        services.AddKeyedTransient(serviceType, key, (sp, _) => factory(sp));
+                    else if (!services.Any(d => d.ServiceType == serviceType && d.IsKeyedService &&
+                        Equals(d.ServiceKey, key) && d.KeyedImplementationType == handlerType))
+                        services.AddKeyedTransient(serviceType, key, handlerType);
+                    continue;
+                }
+                if (factory is not null)
+                {
+                    services.AddTransient(serviceType, factory);
+                    continue;
+                }
                 // Keep a pre-existing typed registration and its lifetime. Do not hide distinct handlers.
                 if (!services.Any(descriptor => descriptor.ServiceType == serviceType
                     && !descriptor.IsKeyedService

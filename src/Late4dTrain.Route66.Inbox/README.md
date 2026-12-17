@@ -86,8 +86,39 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 
 - Register `UseInbox` once per service collection with exactly one store. Repeat `For<T>()` to select incoming contracts. Omitting the filter selects all commands and events. Queries, unsubscribed events and messages handled only by saga adapters create no ordinary receipt.
 - Set a stable `Source` for the receiving application. Replicas must share this value and the same store. Give independent applications different values. Changing the source makes existing receipts ineligible for duplicate detection and cleanup by the new application.
-- Broker identities combine the producer's source and message ID. Direct identities use the message ID in a separate namespace. Ordinary Direct sends generate fresh IDs. The contract, correlation ID and business key do not distinguish two receipts. Give different messages unique IDs across contracts and retain business constraints for operations that can arrive under different IDs.
+- Broker identities combine the producer's source and message ID. A named receiver adds its stable endpoint name. Direct identities use the message ID in a separate namespace. Ordinary Direct sends generate fresh IDs. The contract, correlation ID and business key do not distinguish two receipts. Give different messages unique IDs across contracts and retain business constraints for operations that can arrive under different IDs.
 - Broker deliveries that use an inbox receipt bypass `RememberHandledMessages` reads and writes. This includes events shared by ordinary handlers and sagas. A message handled exclusively by saga adapters keeps the configured broker cache. A cache hit can still recover pending saga sends.
+
+### Isolate event subscribers
+
+Declare one physical queue or subscription for each independent copy. In the same `AddRoute66` configuration, assign each group an explicit transaction owner. This example assumes a stable `Source`, named broker routes for `OrderPlaced` and the PostgreSQL provider packages.
+
+```csharp
+routes.UseInbox(inbox =>
+{
+    inbox.For<OrderPlaced>("order-board");
+    inbox.UsePostgreSqlStore(database);
+});
+routes.UseOutbox(outbox =>
+{
+    outbox.ForEndpoint("notifications");
+    outbox.UsePostgreSqlStore(database);
+});
+```
+
+`For<T>("order-board")` selects one event at that endpoint. `ForEndpoint("notifications")` selects every event on that receiver. An unqualified `For<T>()` applies to that type across receivers, including Direct. Keep all selections disjoint. Each receiver reserves its own receipt under the application's existing store owner. Retries and cache hits on one endpoint leave the other endpoint independent.
+
+When changing an unnamed receiver to a named one, stop old readers and reconcile pending work before starting the replacement. For each verified effect, compare `DeliveryIdentity.ForBroker(source, id).StorageKey` with `DeliveryIdentity.ForBroker(source, id, endpoint).StorageKey` using the original producer source and ID. A global receipt alone cannot prove that either new subscriber performed its business effect. A pending retry retains the original recovery ID and binding. Reuse them only for the corresponding group. See the [cutover tests](../Late4dTrain.Route66.Inbox.Tests/NamedEndpointReceiptTests.cs).
+
+### Apply versions in order
+
+Use the event's stable stream key and positive sequence. In the handler's `IInboxSession` transaction, lock the projection row for that stream and read the last applied version. Use `SELECT ... FOR UPDATE` on PostgreSQL or `WITH (UPDLOCK)` on SQL Server. With the row locked, call `EventOrder.Check(current, incoming)` from `Late4dTrain.Route66.Messaging`.
+
+- On `true`, apply the change and advance the version in the same transaction.
+- On `false`, count the stale update and return without changing the projection. The ordinary receipt can still commit.
+- A gap raises `DeferDeliveryException` with reason `sequence_gap`. Let it escape so the transaction rolls back. Configure [durable recovery](../Late4dTrain.Route66.Recovery/README.md) on this receiver. Other streams can progress while the missing predecessor arrives. Investigate a quarantined gap before resuming.
+
+The [relational fixture](../Late4dTrain.Route66.Inbox.Tests/Fixtures/OrderedProjectionFixture.cs) exercises both lock strategies with two replicas and two subscribers. If streams share a table, include the projection identity in its key.
 
 ## Transaction boundary and retries
 
@@ -101,13 +132,13 @@ Even if the same type implements both `ICommand` and `IEvent`, Direct publish ch
 
 The inbox defers ordinary command construction so a duplicate can finish without creating a handler. A factory returning `ICommandHandler<T>` hides the implementation. With read-only lookup, Route66 checks for a commit first, then inspects the factory result on a miss. With a reservation-only custom store, expose an independent handler through its implementation type, an instance or a typed `Func<IServiceProvider, MyIndependentHandler>` delegate. An opaque factory without a recovery mapping is treated as ordinary in that configuration.
 
-An event has one receipt for all ordinary subscribers. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
+An event has one receipt for all ordinary subscribers in its group. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 
 For [events shared with sagas](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), a saga commit survives a later subscriber's rollback. Once the ordinary receipt commits, redelivery skips the subscriber callbacks and saga steps. Route66 can still retry sends saved for that delivery in saga registration order. A duplicate cancellation therefore leaves a replacement saga at the same key intact.
 
 Use fresh IDs for nested Direct sends. Explicitly reusing an active caller's delivery identity would make the child wait for the caller to commit. Route66 rejects that send with `InvalidOperationException`.
 
-`SendAsync` and `PublishAsync` through the context or injected router run immediately. A Direct recipient can run before the parent transaction commits. Queries, scheduling, external APIs and writes on independent connections also have their own effects. Keep these operations idempotent. If using both `UseInbox` and `UseOutbox`, give **each** an explicit, disjoint `For<T>()` list. The outbox already records incoming receipts. Overlap or an unrestricted selection fails registration even across separate `AddRoute66` calls.
+`SendAsync` and `PublishAsync` through the context or injected router run immediately. A Direct recipient can run before the parent transaction commits. Queries, scheduling, external APIs and writes on independent connections also have their own effects. Keep these operations idempotent. If using both `UseInbox` and `UseOutbox`, give **each** an explicit, disjoint [handler selection](#isolate-event-subscribers). The outbox already records incoming receipts. Overlap or an unrestricted selection fails registration even across separate `AddRoute66` calls.
 
 ## Settings and schema
 

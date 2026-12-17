@@ -1,5 +1,7 @@
 # Route66 Core tests
 
+[Named endpoint tests](EventEndpointTests.cs) cover retry precedence, contract conversion, receipt lookup, deliberate filtering and scoped duplicate recovery. [Event metadata tests](EventMetadataTests.cs) cover custom serializers, extension budgets, child propagation, callback faults and invalid AMQP identity headers. The [replay fixture](../Late4dTrain.Route66.Recovery.Tests/EventReplayTests.cs) verifies retained work after a filter change.
+
 [Delivery identity vectors](DeliveryIdentityTests.cs) cover persisted keys for Direct, absent broker sources and Unicode. [Provider isolation](ProviderIsolationTests.cs) checks settings and routes before and after additional registrations. [Outgoing capture](OutgoingCaptureTests.cs) checks restoration across awaits and rejects escaped sends.
 
 These tests exercise the shared [Core](../Late4dTrain.Route66.Core/README.md) messaging contracts and the code that processes incoming messages. They run locally without a broker, database or credentials.

@@ -18,7 +18,16 @@ internal sealed class StoredMessage
     [JsonRequired]
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? OccurredAt { get; set; }
+    public string? Subject { get; set; }
+    public string? Schema { get; set; }
+    public IReadOnlyDictionary<string, string>? Extensions { get; set; }
+    public string? StreamKey { get; set; }
+    public long? Sequence { get; set; }
     public JsonElement Data { get; set; }
+
+    // A missing occurrence in an older snapshot must stay unknown, including on a scheduled send.
+    public MessageMetadata RestoreMetadata() => MessageMetadata.FromSnapshot(Id, CorrelationId, CausationId,
+        new EventMetadata(OccurredAt, Subject, Schema, Extensions, StreamKey, Sequence));
 }
 
 internal sealed class OutgoingBatch : IOutgoingMessageCapture, IOutboxWriter
@@ -145,7 +154,12 @@ internal sealed class OutgoingBatch : IOutgoingMessageCapture, IOutboxWriter
             CorrelationId = metadata.CorrelationId,
             CausationId = metadata.CausationId,
             CreatedAt = _dispatcher.Clock.GetUtcNow(),
-            OccurredAt = occurredAt?.ToUniversalTime(),
+            OccurredAt = (occurredAt ?? metadata.Event.OccurredAt)?.ToUniversalTime(),
+            Subject = metadata.Event.Subject,
+            Schema = metadata.Event.Schema,
+            Extensions = metadata.Event.Extensions,
+            StreamKey = metadata.Event.StreamKey,
+            Sequence = metadata.Event.Sequence,
             Data = JsonSerializer.SerializeToElement(message, _dispatcher.Settings.Json)
         };
         if (snapshot.Data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)

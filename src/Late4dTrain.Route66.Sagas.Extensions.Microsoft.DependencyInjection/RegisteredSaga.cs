@@ -9,17 +9,20 @@ namespace Late4dTrain.Route66.DependencyInjection;
 internal sealed class RegisteredSaga
 {
     private readonly Func<string> _getName;
+    private readonly Func<(string? Endpoint, int StateVersion)> _getMapping;
 
-    public RegisteredSaga(Type sagaType, Type stateType, Func<string> getName)
+    public RegisteredSaga(Type sagaType, Type stateType, Func<string> getName, Func<(string?, int)> getMapping)
     {
         SagaType = sagaType;
         StateType = stateType;
         _getName = getName;
+        _getMapping = getMapping;
     }
 
     private Type SagaType { get; }
     private Type StateType { get; }
     public string Name => _getName();
+    public (string? Endpoint, int StateVersion) Mapping => _getMapping();
 
     public static void EnsureUniqueNames(IServiceCollection services)
     {

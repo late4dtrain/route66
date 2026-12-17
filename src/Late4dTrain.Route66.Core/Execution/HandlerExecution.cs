@@ -93,3 +93,6 @@ public sealed class ExecutionPolicy
 }
 
 public delegate ExecutionPolicy? ExecutionPolicySelector(Type contract);
+
+public delegate ExecutionPolicy? EndpointExecutionPolicySelector(string endpoint, Type contract);
+public delegate Recoverability.RecoverabilityPolicy? EndpointRetrySelector(string endpoint, Type contract);

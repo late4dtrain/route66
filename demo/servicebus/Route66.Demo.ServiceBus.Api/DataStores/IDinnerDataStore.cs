@@ -4,5 +4,6 @@ public interface IDinnerDataStore
 {
     DinnerView? Find(Guid dinnerId);
     void Ordered(Guid dinnerId, string dish);
-    void Ready(Guid dinnerId);
+    bool Ready(Guid dinnerId, long version);
+    bool Notify(Guid dinnerId);
 }

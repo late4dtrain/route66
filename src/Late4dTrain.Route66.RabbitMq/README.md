@@ -180,11 +180,11 @@ Each bound queue receives a copy of a matching event. Replicas consuming from on
 
 Group all types received from a queue in one `UseRabbitMq` call. Route66 creates one consumer that recognises every listed type. Registering the same queue in a second call throws `InvalidOperationException`, even across `AddRoute66` calls on one service collection. Route66 compares the broker host, effective port, virtual host and case-sensitive queue name. Changing credentials does not create a separate receiver.
 
-Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it when DI already supplies a handler, including a saga adapter. Events can chain several handlers. All handlers registered for a message are shared across transports and run in one scope per attempt.
+Call `WithHandler<THandler>()` before `From` to register a concrete, closed handler as transient. Omit it when DI already supplies a handler, including a saga adapter. Events can chain several handlers. Unnamed events use the application-wide handler list across transports. A named receiver uses only its own handlers.
 
 A hosted service consumes each queue on a dedicated channel on the `Route66 (receiving)` connection. `MaxConcurrentMessages` sets dispatch concurrency and prefetch per queue per instance. Values above one allow out-of-order completion. Host startup fails if the broker cannot be reached. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
 
-A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A failure stops the remaining handlers for that attempt.
+A command or query needs exactly one handler by the end of `AddRoute66`. Events go to each handler in the selected group in registration order. A failure stops the remaining handlers for that attempt.
 
 For a queue that requires a subscriber, use `rabbitMq.Receive<DinnerIsReady>().RequireHandler().From("order-board-events")` or set `"RequireHandler": true` on the receive entry. Supply the handler through DI, a saga mapping or `WithHandler`. A missing registration fails preflight before this transport starts consuming. If DI fails to provide the handler at delivery time, the receiver pauses and requeues the fresh delivery. Repair the registration before restarting. See [required event handlers](../../README.md#require-an-event-handler-on-a-broker-receiver).
 
@@ -209,6 +209,41 @@ The following table describes the default behavior without a policy and the fall
 When a message is permanently rejected, Route66 logs any failure to create or send its reply and still rejects the delivery without requeue. The caller may time out.
 
 Deliveries rejected without requeue and messages that reach the quorum queue's delivery limit go to the queue's dead-letter exchange if configured. Otherwise RabbitMQ drops them.
+
+### Named event subscribers
+
+To isolate two consumers in one host, bind each name to a different queue. Use a stable application source and the same names on every replica. The board in this example has a recovery store.
+
+```csharp
+routes.Source = new Uri("urn:restaurant");
+routes.EventContract<DinnerIsReady>("order-board", contract =>
+{
+    contract.Alias("dinner.ready.v1");
+    contract.Subject("table");
+    contract.StrictIdentity = true;
+});
+routes.UseRabbitMq(broker, mq =>
+{
+    mq.Receive<DinnerIsReady>().Endpoint("order-board")
+        .WithHandler<BoardHandler>().RequireHandler().DurableRetry("order-board")
+        .From("board").BoundTo("dinner-events", "ready.v1").BoundTo("dinner-events", "ready.v2");
+    mq.Receive<DinnerIsReady>().Endpoint("notifications")
+        .WithHandler<NotificationHandler>().RequireHandler()
+        .From("notifications").BoundTo("dinner-events", "ready.v2");
+});
+```
+
+Choose `Endpoint` before `From`. It scopes `WithHandler` even when the handler comes first. A factory such as `WithHandler(sp => new BoardHandler(sp.GetRequiredService<BoardStore>()))` receives the current attempt's scope. Configuration can set `Endpoint` on each receive entry with matching keyed event handlers in DI. All events on a physical receiver must agree on its case-sensitive endpoint name. Commands, queries and unnamed routes cannot share a named receiver.
+
+The logical name also scopes cache and receipt keys. Set `RecoveryEndpoint` to that same name when enabling durable retry. A failure can then retry one subscriber without rerunning the others. Producer IDs stay unchanged. Drain outstanding unnamed work and reconcile receipts before enabling isolation. A shared receipt cannot determine which new subscriber succeeded.
+
+### Ordering a stream
+
+Choose a fixed number of partitions. For example, hash the UTF-8 bytes of the stable stream key with SHA-256, read the first four bytes as an unsigned big-endian integer and take the remainder modulo the partition count. Route the resulting partition key to one queue per subscriber per partition. Keep the same encoding and count across all publishers. Configure that mapping at the publisher or broker. The built-in publish route has a fixed routing key per event type.
+
+Bind all supported version keys during upgrades. A wire alias changes accepted CloudEvents names only. RabbitMQ routes on the exchange and binding key, so include every matching key in the deployment definitions or call `BoundTo` for each one as shown above. The endpoint filters validated subjects locally. Reserve one active consumer per partition through broker topology or ownership, set `MaxConcurrentMessages = 1` and give each physical queue a distinct logical name.
+
+Under the projection's lock in its enlisted transaction, call `EventOrder.Check(current, incoming)` before applying the next version. A false result skips a stale version. A gap requests delayed delivery on a durable endpoint. Other streams can continue. Reconcile any permanent gap before resuming quarantined work. To change the partition count, pause publishers, drain queues and pending retries, reconcile projection checkpoints, change all bindings and partition maps together, then resume. Ordering applies within one stream only.
 
 ### Durable retry and dead-letter import
 
@@ -341,7 +376,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Exchange, RoutingKey)` with optional `RoutingKey`. Set `"RequireRoute": true` on an individual entry to enable mandatory publishing. |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry. `BindingKey` defaults to `#`. For events set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `DeadLetterQueue`](#durable-retry-and-dead-letter-import) for durable retry. |
+| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry. `BindingKey` defaults to `#`. For events set `Endpoint` to [isolate a subscriber](#named-event-subscribers). Set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `DeadLetterQueue`](#durable-retry-and-dead-letter-import) for durable retry. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -356,7 +391,7 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `message_id` | The same value as `cloudEvents_id`. Ordinary sends create a GUID. A saga resending a stored message keeps its original ID. |
 | `correlation_id` | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `type` | The message type name |
-| `timestamp` | When it was sent, in whole seconds |
+| `timestamp` | Supplied occurrence time in whole seconds, omitted if unknown |
 | `delivery_mode` | 2 (persistent); 1 for a query or an answer |
 | `reply_to` | For a query, `amq.rabbitmq.reply-to`, which the broker replaces with the asking channel's own address |
 | `expiration` | For a query, `QueryTimeout` in milliseconds |
@@ -364,7 +399,10 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `cloudEvents_id` header | The message ID |
 | `cloudEvents_source` header | `Source` |
 | `cloudEvents_type` header | The message type name |
-| `cloudEvents_time` header | When it was sent, as an RFC 3339 string in UTC, with fractional seconds |
+| `cloudEvents_time` header | Supplied occurrence time as an RFC 3339 string in UTC with fractional seconds, omitted if unknown |
+| `cloudEvents_subject`, `cloudEvents_dataschema` | Optional event subject and schema identifier |
+| `cloudEvents_streamkey`, `cloudEvents_sequence` | Optional stream identity and positive sequence as strings |
+| `cloudEvents_<extension>` | Bounded text metadata exposed to handlers only when approved on their contract |
 | `cloudEvents_correlationid` header | The conversation's correlation ID; see [Correlation and causation](../../README.md#correlation-and-causation) |
 | `cloudEvents_causationid` header | The ID of the message being handled when this one was sent. Only present when sent from a handler. |
 | `cloudEvents_traceparent` header | The W3C trace context of the span that sent the message. Only present when something was traced. |

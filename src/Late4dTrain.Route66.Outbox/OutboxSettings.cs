@@ -13,9 +13,11 @@ internal sealed class OutboxSettings
     public TimeSpan Retention { get; }
     public int BatchSize { get; }
     public JsonSerializerOptions Json { get; }
+    public IReadOnlyDictionary<(string Kind, string Contract), OutboxMigration> Migrations { get; }
 
     public OutboxSettings(bool ensureCreated, TimeSpan pollInterval, TimeSpan retryDelay, TimeSpan leaseDuration,
-        TimeSpan retention, int batchSize, JsonSerializerOptions serializerOptions, int? maxDeliveryAttempts, TimeSpan maxDeliveryAge)
+        TimeSpan retention, int batchSize, JsonSerializerOptions serializerOptions, int? maxDeliveryAttempts, TimeSpan maxDeliveryAge,
+        IDictionary<(string Kind, string Contract), OutboxMigration> migrations)
     {
         EnsureCreated = ensureCreated;
         PollInterval = Positive(pollInterval, nameof(PollInterval));
@@ -32,6 +34,7 @@ internal sealed class OutboxSettings
         Retention = Positive(retention, nameof(Retention));
         BatchSize = batchSize > 0 ? batchSize : throw new ArgumentOutOfRangeException(nameof(BatchSize));
         Json = new JsonSerializerOptions(serializerOptions);
+        Migrations = new Dictionary<(string Kind, string Contract), OutboxMigration>(migrations);
     }
 
     private static TimeSpan Positive(TimeSpan value, string name)

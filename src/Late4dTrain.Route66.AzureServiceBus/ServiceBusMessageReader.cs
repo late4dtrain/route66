@@ -7,7 +7,7 @@ namespace Late4dTrain.Route66.AzureServiceBus;
 // The reverse of ServiceBusMessageFactory: reads the CloudEvent back from the application properties.
 internal static class ServiceBusMessageReader
 {
-    public static MessageEnvelope? TryRead(ServiceBusReceivedMessage message, out string? rejectionReason)
+    public static MessageEnvelope? TryRead(ServiceBusReceivedMessage message, out string? rejectionReason, bool useSessions = false)
     {
         // The SDK throws when Body is read on AMQP value or sequence sections.
         var bodyType = message.GetRawAmqpMessage().Body.BodyType;
@@ -17,11 +17,19 @@ internal static class ServiceBusMessageReader
             return null;
         }
 
-        return AmqpCloudEventReader.TryRead(
+        var envelope = AmqpCloudEventReader.TryRead(
             name => message.ApplicationProperties.TryGetValue(name, out var value) ? value : null,
             message.ContentType,
             message.MessageId,
             message.Body.ToMemory(),
-            out rejectionReason);
+            out rejectionReason,
+            message.ApplicationProperties.Keys);
+        if (useSessions && envelope is not null &&
+            (string.IsNullOrWhiteSpace(message.SessionId) || message.SessionId != envelope.Event.StreamKey))
+        {
+            rejectionReason = "The event stream key does not match the broker session.";
+            return null;
+        }
+        return envelope;
     }
 }

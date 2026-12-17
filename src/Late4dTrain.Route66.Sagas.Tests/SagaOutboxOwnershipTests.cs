@@ -72,13 +72,15 @@ public class SagaOutboxOwnershipTests
     }
 
     [Theory]
-    [AutoData]
-    public async Task UnreadableOwnershipCannotStarveLaterMessagesOrBeOverwritten(OwnershipFixture fixture)
+    [InlineAutoData(false, false)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public async Task UnreadableRecordsCannotStarveLaterMessagesOrBeOverwritten(bool futureBatch, bool manual, OwnershipFixture fixture)
     {
         await using (fixture)
         {
-            this.Given(_ => fixture.GivenALocalMessageBehindUnreadableRecords())
-                .When(_ => fixture.WhenTheHostSweeps())
+            this.Given(_ => fixture.GivenALocalMessageBehindUnreadableRecords(futureBatch))
+                .When(_ => fixture.WhenTheHostDrains(manual))
                 .Then(_ => fixture.ThenOnlyTheLocalMessageIsDelivered())
                 .BDDfy();
         }
@@ -127,12 +129,15 @@ public class SagaOutboxOwnershipTests
         private StoredSagaState? _unreadable;
         private int _sent;
 
-        public async Task GivenALocalMessageBehindUnreadableRecords()
+        public async Task GivenALocalMessageBehindUnreadableRecords(bool futureBatch)
         {
             _provider = Build(_store, "urn:orders", "orders", _delivered);
+            var pending = JsonNode.Parse(Pending("unknown"))!;
+            if (futureBatch) pending[0]!["Version"] = 42;
+            var record = new SagaRecord(null, pending.ToJsonString(), futureBatch ? LocalRecord().HandledMessageIds : "{}");
             for (var i = 0; i < 100; i++)
             {
-                await _store.InsertAsync("orders", i.ToString(), new SagaRecord(null, Pending("unknown"), "{}"));
+                await _store.InsertAsync("orders", i.ToString(), record);
             }
 
             _unreadable = await _store.FindAsync("orders", "0");
@@ -176,6 +181,10 @@ public class SagaOutboxOwnershipTests
         }
 
         public async Task WhenTheHostSweeps() => _sent = await SweepAsync(_provider);
+
+        public async Task WhenTheHostDrains(bool manual) => _sent = manual
+            ? await _provider.GetRequiredService<SagaRecoveryOperations>().DrainAsync()
+            : await SweepAsync(_provider);
 
         public async Task ThenOnlyTheLocalMessageIsDelivered()
         {

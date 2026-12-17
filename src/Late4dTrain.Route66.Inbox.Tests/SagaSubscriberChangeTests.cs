@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -18,6 +19,66 @@ public class SagaSubscriberChangeTests
     private readonly InMemoryInboxStore _inbox = new();
     private readonly InMemoryOutboxStore _outbox = new();
     private readonly Recorder _recorder = new();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARemovedSubscriberProtectsOnlyItsOwnWorkflowFromAnOldCancellation(bool useOutbox)
+    {
+        const string board = "order-board";
+        const string other = "notifications";
+        ServiceProvider Application(bool mixed)
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton(_recorder);
+            services.AddKeyedSingleton<IEventHandler<OrderCancelled>>(other, _recorder);
+            if (mixed) services.AddKeyedSingleton<IEventHandler<OrderCancelled>>(board, _recorder);
+            services.AddRoute66(routes =>
+            {
+                routes.Source = new Uri("urn:orders");
+                routes.RegisterEndpoint(board, [typeof(Opened), typeof(OrderCancelled)]);
+                routes.RegisterEndpoint(other, [typeof(OrderCancelled)]);
+                routes.UseSagas(options =>
+                {
+                    options.UseStore(_ => _sagas);
+                    options.Add<Workflow, State>().Named("orders").Endpoint(board)
+                        .StartsWith<Opened>(_ => "one")
+                        .CancelsWith<OrderCancelled>(_ => "one");
+                });
+                if (useOutbox) routes.UseOutbox(o => o.UseStore(_outbox));
+                else routes.UseInbox(o => o.UseStore(_inbox));
+            });
+            return services.BuildServiceProvider(validateScopes: true);
+        }
+
+        ReceivedMessageProcessor Receiver(IServiceProvider provider, string endpoint)
+        {
+            var routes = new Dictionary<string, Type> { ["cancel"] = typeof(OrderCancelled) };
+            if (endpoint == board) routes.Add("open", typeof(Opened));
+            return new(routes, new SystemTextJsonMessageSerializer(), provider.GetRequiredService<HandlerRunner>(),
+                null, null, null, null, routes.Values, provider.GetEventEndpoint(endpoint));
+        }
+
+        MessageEnvelope Envelope(string id, string contract, byte[] body) =>
+            new(id, "urn:producer", contract, DateTimeOffset.UtcNow, "application/json", "conversation", null, body);
+        var cancellation = Envelope("cancel-A", "cancel", "{}"u8.ToArray());
+        await using (var first = Application(mixed: true))
+        {
+            var initial = Receiver(first, board);
+            Assert.True((await initial.ProcessAsync(Envelope("A", "open", JsonSerializer.SerializeToUtf8Bytes(new Opened("A"))))).IsHandled);
+            Assert.True((await initial.ProcessAsync(cancellation)).IsHandled);
+            Assert.Null(await _sagas.FindAsync("orders", "one"));
+        }
+
+        await using var updated = Application(mixed: false);
+        var replacement = Receiver(updated, board);
+        Assert.True((await replacement.ProcessAsync(Envelope("B", "open", JsonSerializer.SerializeToUtf8Bytes(new Opened("B"))))).IsHandled);
+        Assert.True((await replacement.ReplayAsync(Envelope("cancel-A", "cancel", "{"u8.ToArray()))).IsHandled);
+        Assert.True((await Receiver(updated, other).ProcessAsync(cancellation)).IsHandled);
+        Assert.Equal(new[] { "A" }, _recorder.Cancelled);
+        Assert.NotNull(await _sagas.FindAsync("orders", "one"));
+        Assert.Equal(2, _recorder.OrdinaryCalls);
+    }
 
     [Theory]
     [InlineData(false)]
@@ -135,13 +196,20 @@ public class SagaSubscriberChangeTests
     }
 
     public sealed record Open(string Instance) : ICommand;
+    public sealed record Opened(string Instance) : IEvent;
     public sealed record CancelOrder : ICommand;
     public sealed record OrderCancelled : IEvent;
     public sealed class State { public string Instance { get; set; } = ""; }
 
-    public sealed class Workflow(Recorder recorder) : IStartSagaHandler<State, Open>,
+    public sealed class Workflow(Recorder recorder) : IStartSagaHandler<State, Open>, IStartSagaHandler<State, Opened>,
         ICancelSagaHandler<State, CancelOrder>, ICancelSagaHandler<State, OrderCancelled>
     {
+        public Task HandleAsync(ISagaContext<State, Opened> context, CancellationToken token)
+        {
+            context.State.Instance = context.Message.Instance;
+            return Task.CompletedTask;
+        }
+
         public Task HandleAsync(ISagaContext<State, Open> context, CancellationToken token)
         {
             context.State.Instance = context.Message.Instance;

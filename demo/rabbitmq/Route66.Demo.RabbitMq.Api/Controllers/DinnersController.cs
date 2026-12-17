@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Microsoft.AspNetCore.Mvc;
 using Route66.Demo.RabbitMq.Api.DataStores;
@@ -44,4 +45,4 @@ public sealed class DinnersController(ICommandRouter commands, IQueryRouter quer
             { error = "RabbitMQ can't withdraw a scheduled message: the kitchen will still be chased." });
 }
 
-public sealed record OrderRequest(string Dish, int Guests);
+public sealed record OrderRequest([Required] string Dish, int Guests);

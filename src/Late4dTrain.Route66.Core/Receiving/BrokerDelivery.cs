@@ -13,13 +13,14 @@ internal sealed class BrokerDelivery
     private bool? _hit;
 
     public BrokerDelivery(ReceivedMessageProcessor processor, MessageEnvelope envelope, Type contract, CancellationToken token,
-        bool canDefer = false, bool requireEventHandler = false)
+        bool canDefer = false, bool requireEventHandler = false, EventContract? options = null)
     {
         _processor = processor;
         _envelope = envelope;
         Contract = contract;
         Token = token;
-        Metadata = new MessageMetadata(envelope, canDefer);
+        Metadata = options?.Metadata(envelope, canDefer, processor.Endpoint!) ??
+            new MessageMetadata(envelope, canDefer, processor.Endpoint);
         RequiresHandler = requireEventHandler || processor.RequiresHandler(contract);
     }
 
@@ -29,6 +30,8 @@ internal sealed class BrokerDelivery
     public Exception? HandlerFailure { get; set; }
     public bool ShouldRemember => _hit == false;
     public bool IsUnhandled { get; private set; }
+    public bool IsFiltered { get; set; }
+    public bool ConfirmedDuplicate { get; set; }
     public bool RequiresHandler { get; }
     public Task<object> ReadAsync() => _body ??= _processor.DeserializeAsync(_envelope, Contract, Token);
 

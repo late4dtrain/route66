@@ -10,6 +10,18 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 {
     [SkippableTheory]
     [AutoData]
+    public void Replay_PreservesIdentityWhenThePublishingClassIsRenamed(TFixture fixture, Guid id)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        var scenario = fixture.ReplayScenario(id);
+        this.Given(_ => scenario.GivenAnUndeliveredTerminalEvent())
+            .When(_ => scenario.WhenThePublishingClassIsRenamed())
+            .Then(_ => scenario.ThenOnlyTheSavedIdentityWasPublished())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();
