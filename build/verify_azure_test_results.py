@@ -1,30 +1,59 @@
-"""Fail CI if the real Azure integration test classes did not run successfully."""
+"""Check Azure test results, or all enabled services in an integration workflow run."""
 
+import argparse
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("directory", type=Path)
+parser.add_argument("--integration", action="store_true", help="also check database and RabbitMQ tests")
+parser.add_argument("--azurite", action="store_true", help="check Tables without requiring Service Bus")
+parser.add_argument("--sql-server", action="store_true", help="require SQL Server tests")
+options = parser.parse_args()
+
 required = {
-    "ServiceBusNamespaceTests": [],
     "AzureTableSagaStateStoreTests": [],
     "AzureTableSagaStoreSchemaTests": [],
 }
+if not options.azurite:
+    required["ServiceBusNamespaceTests"] = []
+if options.integration:
+    for name in ("RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
+                 "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
+                 "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
+        required[name] = []
+if options.sql_server:
+    required["SqlServerSagaStateStoreTests"] = []
+    required["SqlServerSagaStoreSchemaTests"] = []
 
-for path in Path(sys.argv[1]).glob("*.trx"):
+# Both engines use the same test methods with the variable name as the theory argument.
+# Use only the name's prefix since xUnit truncates long argument values in display names.
+relational = ("RelationalInboxTests", "RelationalOutboxTests")
+for suite in relational:
+    if options.integration:
+        required[suite + "/POSTGRESQL"] = []
+    if options.sql_server:
+        required[suite + "/SQLSERVER"] = []
+
+for path in options.directory.glob("*.trx"):
     root = ET.parse(path).getroot()
     definitions = {}
     for test in root.findall(".//{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.get("id")] = method.get("className", "")
+            definitions[test.get("id")] = method.get("className", "").split(",", 1)[0].split(".")[-1]
     for result in root.findall(".//{*}UnitTestResult"):
-        class_name = definitions.get(result.get("testId"), "")
-        for name in required:
-            if class_name.split(",", 1)[0].endswith("." + name):
-                required[name].append(result.get("outcome", ""))
+        name = definitions.get(result.get("testId"), "")
+        if name in relational:
+            for engine in ("POSTGRESQL", "SQLSERVER"):
+                if "ROUTE66_" + engine in result.get("testName", ""):
+                    name += "/" + engine
+        if name in required:
+            required[name].append(result.get("outcome", ""))
 
 failed = [name for name, outcomes in required.items() if not outcomes or any(outcome != "Passed" for outcome in outcomes)]
 if failed:
-    print("Azure integration tests missing or not passed: " + ", ".join(failed), file=sys.stderr)
+    print("Integration tests missing or not passed: " + ", ".join(failed), file=sys.stderr)
     sys.exit(1)
-print("Azure integration test classes executed and passed.")
+print(f"All {len(required)} required integration test suites executed and passed.")
