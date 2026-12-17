@@ -4,6 +4,8 @@
 
 For in-memory or custom stores, [reference](../../README.md#installing) `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`. Each durable saga provider includes this registration layer as a dependency.
 
+For timestamp keys, call `.UseKeyFormat(SagaKeyFormat.UtcDateTime)` or `.UseKeyFormat(SagaKeyFormat.DateTimeOffsetInstant)` on the result of `Add<TSaga, TState>()`. Every lifecycle mapping uses that format, regardless of declaration order. Existing registrations retain the legacy convention. Review [key formats and migration](../Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) before changing a stored key.
+
 ## Automatic completion and cancellation
 
 Use `EndsWith` and `CancelsWith` when each message always ends the workflow. If a handler sometimes keeps the saga alive, use [a continuation with explicit Finish and Cancel calls](../Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) instead.

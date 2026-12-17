@@ -52,6 +52,19 @@ public class HandlerRunner
         }
     }
 
+    internal void ValidateHandlers(IEnumerable<Type> requiredEventTypes, string endpoint)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var services = scope.ServiceProvider.GetService<IServiceProviderIsService>();
+        foreach (var contract in requiredEventTypes)
+        {
+            if (services?.IsService(typeof(IEventHandler<>).MakeGenericType(contract)) != true)
+            {
+                throw new RequiredHandlerUnavailableException(contract, endpoint);
+            }
+        }
+    }
+
     public Task RunCommandHandlerAsync<TCommand>(TCommand command, MessageMetadata metadata, CancellationToken cancellationToken = default)
         where TCommand : ICommand => RunCommandAsync(command, null, _select?.Invoke(typeof(TCommand)), metadata, cancellationToken);
 
@@ -87,11 +100,25 @@ public class HandlerRunner
     {
         return ExecuteAsync(typeof(T), HandlerOperation.Event, metadata, token, (services, delivery) =>
         {
-            var resolved = services.GetServices<IEventHandler<T>>();
-            var handlers = resolved as IEventHandler<T>[] ?? resolved.ToArray();
+            IEventHandler<T>[] handlers;
+            try
+            {
+                var resolved = services.GetServices<IEventHandler<T>>();
+                handlers = resolved as IEventHandler<T>[] ?? resolved.ToArray();
+            }
+            catch (Exception error) when (broker?.RequiresHandler == true && error is not OperationCanceledException)
+            {
+                return HandlerGroup.MissingHandlerAsync<T>(services, delivery, selection, token, error);
+            }
+
+            if (broker?.RequiresHandler == true && (handlers.Length == 0 || handlers.Any(handler => handler is null)))
+            {
+                return HandlerGroup.MissingHandlerAsync<T>(services, delivery, selection, token);
+            }
+
             if (handlers.Length == 0)
             {
-                return broker?.ReadAsync() ?? Task.CompletedTask;
+                return broker?.ReadUnhandledAsync() ?? Task.CompletedTask;
             }
 
             var independent = selection is not null && handlers.All(handler => handler is IIndependentHandler);
@@ -159,7 +186,8 @@ public class HandlerRunner
                 {
                     failure = exception;
                     telemetry.Failed(exception);
-                    if (!retry || exception is OperationCanceledException or DeadLetterMessageException || token.IsCancellationRequested)
+                    if (!retry || exception is OperationCanceledException or DeadLetterMessageException or RequiredHandlerUnavailableException
+                        || token.IsCancellationRequested)
                     {
                         throw;
                     }

@@ -35,6 +35,21 @@ public static class Route66ConfigurationExtensions
         return value!;
     }
 
+    /// <summary>An omitted switch is off. A misshapen switch must never silently disable a safeguard.</summary>
+    public static bool GetOptionalFlag(this IConfiguration section, string key)
+    {
+        var setting = section.GetChildren().FirstOrDefault(child => string.Equals(child.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (setting is null)
+        {
+            return false;
+        }
+        if (setting.GetChildren().Any() || !bool.TryParse(setting.Value, out var enabled))
+        {
+            throw new InvalidOperationException($"{setting.Path} must be true or false.");
+        }
+        return enabled;
+    }
+
     // The entries of a list setting, such as Send:0, Send:1, …
     public static IEnumerable<IConfigurationSection> GetEntries(this IConfiguration section, string key)
     {

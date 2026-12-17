@@ -12,6 +12,8 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Connect a command, event and query | [Define the contracts](src/Late4dTrain.Route66.Core/README.md) and [register the application](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md) |
 | Use a broker | [Service Bus worker](src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ subscriber](src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) |
 | Complete or cancel a saga | [Decide inside the handler](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) or [map a final event](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation) |
+| Keep distinct workflow keys separate | [Choose a precise timestamp format](src/Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) · [SQL Server exact keys](src/Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) · [Migrate existing records](src/Late4dTrain.Route66.Sagas.SqlServer/README.md#offline-migration) |
+| Protect a required event subscription | [Require a handler](#require-an-event-handler-on-a-broker-receiver) · [Check broker destinations](build/broker-routes.md) · [Require a RabbitMQ route](src/Late4dTrain.Route66.RabbitMq/README.md#requiring-a-route) |
 | Skip redeliveries and commit application data | [Standalone durable inbox](src/Late4dTrain.Route66.Inbox/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Inbox.MongoDb/README.md) |
 | Commit application data and messages together | [Ordinary handler outbox](src/Late4dTrain.Route66.Outbox/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) |
 | Run a complete application | [Demo setup and project guides](demo/README.md), including a [mixed workflow](demo/mixed/README.md) using all three transports |
@@ -398,7 +400,7 @@ services.AddRoute66(options =>
 ```
 
 - **Commands** are published through the default exchange straight to the named queue, as mandatory messages: if no queue receives the command, `SendAsync` throws `PublishException` (with `IsReturn` set) instead of the broker dropping it.
-- **Events** are published to the named exchange. They are not mandatory, because an event with no bound queue simply has no subscribers.
+- **Events** allow zero subscribers by default. Use `rabbitMq.Publish<DinnerIsReady>().RequireRoute().To("dinner-events", "dinner.ready")` to request a mandatory publish. A return fails the publish and leaves committed outbox work pending. A confirmation alone cannot prove that every intended subscriber has a matching binding.
 - Publisher confirms are on, so `SendAsync`/`PublishAsync` complete only once the broker has accepted the message. Messages are persistent and go out as CloudEvents; see [Message format](#message-format-cloudevents).
 - The connection opens on the first send, one per connection string, and is closed when the container is disposed. Each publish uses its own channel.
 - Route66 doesn't declare queues, exchanges or bindings unless you ask it to with `EnsureCreated()`; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions).
@@ -485,8 +487,8 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 | `Route66` | `Source`, `MessageTypePrefix`, `RememberHandledMessagesFor` (a `TimeSpan`, such as `01:00:00`), `MessageTypeAssemblies` | `Source`, `MessageTypePrefix`, `RememberHandledMessages(…)`, `AddMessageTypesFrom(…)` |
 | `Route66:Recoverability` | `Enabled`, `MaxRetries`, `InitialDelay`, `MaxDelay`, `BackoffMultiplier`, `JitterRatio`, `OnExhaustion` | [`UseRecoverability(…)`](#handler-retries-and-recoverability) |
 | `Route66:Direct` | `MessageTypes`: names | `Send<T>()`, `Publish<T>()`, or `Query<T>()` for code-based routes |
-| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Topic`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, and `Queue`, or `Topic` and `Subscription` (not for a query) | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
-| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`; `Send` entries: `MessageType`, `Queue`; `Publish` entries: `MessageType`, `Exchange`, `RoutingKey`; `Query` entries: `MessageType`, `Queue`; `Receive` entries: `MessageType`, `Queue`, `BoundTo` (entries: `Exchange`, `BindingKey`) | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
+| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType` and `Topic`. Receive routes use `MessageType`, optional `RequireHandler` for events and either `Queue` or both `Topic` and `Subscription` (queues only for queries). | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
+| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType`, `Exchange`, `RoutingKey` and optional `RequireRoute`. Receive routes use `MessageType`, `Queue`, optional `RequireHandler` for events and `BoundTo` entries containing `Exchange` and `BindingKey`. | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, `Store` | [Saga settings](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
 | `Route66:Inbox` | `CleanupInterval`, `Retention`, `BatchSize`, `Store` | [`UseInbox`](src/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) |
 | `Route66:Outbox` | `PollInterval`, `RetryDelay`, `LeaseDuration`, `Retention`, `BatchSize`, `Store` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) |
@@ -654,6 +656,24 @@ An application handles broker messages with the same handler interfaces it uses 
 - **Type names:** each message's CloudEvents `type` picks the .NET type, using the same naming rules as sending (see [Naming message types](#naming-message-types)). A queue only accepts the types configured to be received from it.
 - **Hosting:** a hosted service starts receiving when the host starts and stops when it stops, after the messages being handled have finished. Run the application on the .NET Generic Host (or ASP.NET Core) to receive.
 - **Concurrency:** each queue or subscription handles one message at a time unless `MaxConcurrentMessages` is raised on the transport's options.
+
+### Require an event handler on a broker receiver
+
+If a deployment must process every event on a queue or subscription, call `RequireHandler()` before `From(...)`. This works with `WithHandler`, a saga mapping or a separate DI registration. The equivalent receive setting is `"RequireHandler": true`.
+
+```csharp
+serviceBus.Receive<DinnerIsReady>().RequireHandler().WithHandler<OrderBoardProjection>()
+    .From("dinner-events", "order-board");
+rabbitMq.Receive<DinnerIsReady>().RequireHandler().From("order-board-events");
+```
+
+Each transport checks all its required registrations before starting its first receiver. Manually started loops perform the same check. This checks the final provider without creating a handler. An absent registration raises `RequiredHandlerUnavailableException`. A keyed-only registration does not satisfy the requirement. Declarations for the same event on the same endpoint must agree.
+
+If DI cannot supply the required handlers during delivery, Route66 pauses that receiver and returns fresh work to the broker. Repair the registration before restarting. The fault bypasses local handler retries. A committed duplicate can still recover pending sends. Optional events retain their existing behaviour, including acknowledgement with no local subscribers. Monitor `route66.unhandled_events` to detect unexpected gaps. Direct dispatch is unchanged.
+
+Check the broker topology separately. The [deployment verifier](build/broker-routes.md) compares a manifest with the queues, exchanges, bindings, topics, subscriptions and type filters in the deployment. Run it with read-only management access before enabling publishers. One matching queue can satisfy a mandatory RabbitMQ publish even when a second required binding is missing.
+
+### Delivery outcomes
 
 The following table describes the default behavior. See [handler retries and recoverability](#handler-retries-and-recoverability) for configurable backoff and failure actions.
 
@@ -1122,7 +1142,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 3007 | `AnswerSent` | Debug | `AzureServiceBus.ServiceBusReceiveLoop` | A received query's answer was sent to the asking application's answer queue |
 | 3010 | `ReceivingStarted` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | Receiving from a queue or subscription started |
 | 3011 | `ReceivingStopped` | Information | `AzureServiceBus.ServiceBusReceiveLoop` | It stopped |
-| 3012 | `MessageHandlingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | A handler threw; the message is abandoned, to be delivered again |
+| 3012 | `MessageHandlingFailed` | Error | `AzureServiceBus.ServiceBusReceiveLoop` | Processing failed and the receiver will request abandonment |
 | 3013 | `MessageDeadLettered` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A message was dead-lettered, with the reason |
 | 3014 | `ReceivingFailed` | Error | `AzureServiceBus.ServiceBus{ReceiveLoop,AnswerReceiver}` | The Service Bus processor reported an error |
 | 3015 | `AnswerNotSent` | Warning | `AzureServiceBus.ServiceBusReceiveLoop` | A query was answered, but had no `ReplyTo` to send the answer to |
@@ -1143,11 +1163,13 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 4007 | `AnswerSent` | Debug | `RabbitMq.RabbitMqReceiveLoop` | A received query's answer was sent to its `reply_to` |
 | 4010 | `ReceivingStarted` | Information | `RabbitMq.RabbitMqReceiveLoop` | Consuming a queue started |
 | 4011 | `ReceivingStopped` | Information | `RabbitMq.RabbitMqReceiveLoop` | It stopped |
-| 4012 | `MessageHandlingFailed` | Error | `RabbitMq.RabbitMqReceiveLoop` | A handler threw; the message goes back to the queue |
+| 4012 | `MessageHandlingFailed` | Error | `RabbitMq.RabbitMqReceiveLoop` | Processing failed and the receiver will request requeue |
 | 4013 | `MessageRejected` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A message was rejected without requeue, with the reason |
 | 4014 | `AnswerNotSent` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A query was answered, but had no `reply_to` to send the answer to |
 | 4015 | `UnreadableAnswer` | Warning | `RabbitMq.RabbitMqQueryChannel` | A message that arrived as an answer wasn't a CloudEvent, and was ignored |
 | 4016 | `RejectionReplyFailed` | Warning | `RabbitMq.RabbitMqReceiveLoop` | Could not publish the failure reply for a rejected message |
+| 4017 | `ReceiverRecoveryFailed` | Warning | `RabbitMq.RabbitMqReceiveLoop` | A consumer recovery attempt failed and another attempt is due |
+| 4018 | `ReceiverFaulted` | Error | `RabbitMq.RabbitMqReceiveLoop` | Automatic consumer supervision failed. Inspect the receiver snapshot |
 | 4020 | `QueueCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | `EnsureCreated()` declared a queue and its dead-letter queue |
 | 4021 | `ExchangeCreated` | Information | `RabbitMq.RabbitMqEntityCreator` | It declared an exchange |
 | 4022 | `BindingCreated` | Debug | `RabbitMq.RabbitMqEntityCreator` | It bound a queue to an exchange |
@@ -1242,6 +1264,8 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `messaging.client.operation.duration` | Histogram | `s` | The same | How long each of those took |
 | `messaging.client.consumed.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `messaging.destination.subscription.name` | Messages received from a broker |
 | `messaging.process.duration` | Histogram | `s` | The same, and `error.type` | How long processing a received message took, until it was settled |
+| `route66.settlements` | Counter | `{settlement}` | `messaging.system`, `route66.endpoint`, `route66.processing.result`, `route66.settlement.operation`, `route66.settlement.outcome` | One measurement per local broker settlement call |
+| `route66.unhandled_events` | Counter | `{event}` | `route66.message.type` | Fresh, readable broker events on optional routes with no handler |
 | `route66.handler.duration` | Histogram | `s` | `route66.message.type`, `route66.message.kind`, `error.type` | How long a message's handlers took, through Direct or received |
 | `route66.handler.retries` | Counter | `{retry}` | `route66.message.type`, `error.type` | Local handler retries started after backoff. Excludes initial attempts, broker redeliveries and cancelled delays. |
 | `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
@@ -1249,9 +1273,8 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled`, `not_running` or `instance_changed`) | Messages a saga skipped |
 
-- **Rejections and failures:** count `messaging.process.duration` measurements by `error.type`:
-  - `route66.rejected` counts messages rejected or dead-lettered;
-  - an exception type counts messages handed back to the broker to be delivered again.
+- **Processing and settlement** — Use `route66.settlements` to distinguish the processing result (`handled`, `rejected` or `failed`) from the local settlement outcome (`succeeded`, `failed` or `cancelled`). The endpoint is the configured queue or subscription path. RabbitMQ operations are `ack`, `requeue` and `reject`. Service Bus operations are `complete`, `abandon` and `dead_letter`. A local failure can leave the broker outcome uncertain. Route66 propagates the exception without making a second settlement attempt.
+- **Failure diagnosis** — The process span records the same result, operation and outcome. A failed settlement sets `error.type` on that span and the process duration metric to the settlement exception type. The span keeps an earlier processing error under `route66.processing.error.type`. After successful settlement, `error.type` still indicates a rejection (`route66.rejected`) or a processing exception. An idle receiver can be healthy. Inspect [RabbitMQ supervision](src/Late4dTrain.Route66.RabbitMq/README.md#receiver-supervision) and [Service Bus lifecycle](src/Late4dTrain.Route66.AzureServiceBus/README.md#receiver-lifecycle) independently of message counts.
 - **Buckets:** the histograms advise the bucket boundaries the conventions recommend, from 5 ms to 10 s.
 - **One meter per service provider:** where `AddMetrics()` registered an `IMeterFactory`, Route66 creates its meter through it, so separate service providers in one process keep their measurements apart. The Generic Host and ASP.NET Core call `AddMetrics()` for you.
 - **Saga keys aren't attributes:** they'd make too many distinct values.
@@ -1658,9 +1681,9 @@ For example, `python -B build/release.py plan core/v1.0.0` prints the projects a
 3. **Azure integration tests** require the identity settings and remote state configuration described in [GitHub Actions setup](deploy/azure/terraform/README.md#github-actions-setup).
 4. **SQL Server tests (optional):** set the repository variable `ROUTE66_RELEASE_SQL_SERVER` to `true` to run them before each release. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
 
-The package verifier warns about missing licence metadata. To include the chosen licence, select one of the following options.
-- set `<PackageLicenseExpression>`, such as `MIT`, in `src/Directory.Build.props`; or
-- add a `LICENSE` file and point `<PackageLicenseFile>` at it.
+## Licence
+
+Route66 is distributed under the [MIT licence](LICENSE). Every NuGet package declares the `MIT` licence expression and includes the full licence text. The [package smoke test](build/smoke_packages.py) checks both against the packaged files.
 
 ## Project structure
 

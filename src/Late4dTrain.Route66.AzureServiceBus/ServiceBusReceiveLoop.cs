@@ -24,6 +24,12 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
     private readonly string _destinationName;
     private readonly string? _subscriptionName;
     private readonly Func<string, ServiceBusSender>? _answerSenders;
+    private readonly TimeProvider _clock;
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private readonly object _state = new();
+    private volatile ReceiverSnapshot _snapshot;
+    private int _stops;
+    private bool _disposed;
 
     // answerSenders returns a sender for the queue a query's answer goes to; without it, answers can't be sent.
     public ServiceBusReceiveLoop(
@@ -32,36 +38,214 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         ILogger logger,
         Route66Metrics? metrics = null,
         Func<string, ServiceBusSender>? answerSenders = null)
+        : this(processor, messages, logger, metrics, answerSenders, TimeProvider.System)
+    {
+    }
+
+    public ServiceBusReceiveLoop(
+        ServiceBusProcessor processor,
+        ReceivedMessageProcessor messages,
+        ILogger logger,
+        Route66Metrics? metrics,
+        Func<string, ServiceBusSender>? answerSenders,
+        TimeProvider clock)
     {
         _processor = processor;
         _messages = messages;
         _logger = logger;
         _metrics = metrics ?? Route66Metrics.Shared;
         _answerSenders = answerSenders;
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _snapshot = new ReceiverSnapshot(EntityPath, ReceiverState.Stopped, _clock.GetUtcNow(), ReceiverCause.None);
         (_destinationName, _subscriptionName) = ServiceBusTelemetry.SplitEntityPath(processor.EntityPath);
-        _processor.ProcessMessageAsync += HandleAsync;
+        _processor.ProcessMessageAsync += OnDeliveryAsync;
         _processor.ProcessErrorAsync += HandleErrorAsync;
     }
 
     // "{queue}" or "{topic}/Subscriptions/{subscription}".
     internal string EntityPath => _processor.EntityPath;
 
+    public ReceiverSnapshot Snapshot => _snapshot;
+
+    public void ValidateHandlers() => _messages.ValidateHandlers(EntityPath);
+
+    // State changes and stop requests are short and synchronous. Processor operations run outside
+    // the state lock because StopProcessingAsync waits for the processor's callbacks to return.
+    private void Transition(ReceiverState state, ReceiverCause cause = ReceiverCause.None)
+    {
+        _snapshot = new ReceiverSnapshot(EntityPath, state, _clock.GetUtcNow(), cause);
+    }
+
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        await _processor.StartProcessingAsync(cancellationToken);
-        ServiceBusLog.ReceivingStarted(_logger, _processor.EntityPath);
+        if (Snapshot.State == ReceiverState.Stopping)
+        {
+            return;
+        }
+        await _lifecycle.WaitAsync(cancellationToken);
+        try
+        {
+            lock (_state)
+            {
+                if (_disposed)
+                {
+                    throw new ObjectDisposedException(nameof(ServiceBusReceiveLoop));
+                }
+                if (_stops != 0 || Snapshot.State == ReceiverState.Active)
+                {
+                    return;
+                }
+                if (Snapshot.Cause == ReceiverCause.RetirementFailed)
+                {
+                    throw new InvalidOperationException($"Complete StopAsync for {EntityPath} before restarting the processor.");
+                }
+                Transition(ReceiverState.Starting);
+            }
+
+            try
+            {
+                ValidateHandlers();
+                await _processor.StartProcessingAsync(cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                lock (_state)
+                {
+                    if (_stops == 0)
+                    {
+                        Transition(ReceiverState.Faulted, exception is RequiredHandlerUnavailableException
+                            ? ReceiverCause.InvalidHandler : ReceiverCause.StartFailed);
+                    }
+                }
+                throw;
+            }
+
+            lock (_state)
+            {
+                if (Snapshot.State != ReceiverState.Starting)
+                {
+                    return;
+                }
+                Transition(ReceiverState.Active);
+            }
+            ServiceBusLog.ReceivingStarted(_logger, EntityPath);
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
     }
 
-    // Waits for the messages being handled to finish.
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    /// <summary>Pause intake and drain the processor. StartAsync validates the route before resuming.</summary>
+    public Task PauseAsync(CancellationToken cancellationToken = default) =>
+        HaltAsync(ReceiverCause.Pressure, cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken = default) =>
+        HaltAsync(ReceiverCause.None, cancellationToken);
+
+    private async Task HaltAsync(ReceiverCause cause, CancellationToken token, Task? settlement = null)
     {
-        await _processor.StopProcessingAsync(cancellationToken);
-        ServiceBusLog.ReceivingStopped(_logger, _processor.EntityPath);
+        Task enter;
+        lock (_state)
+        {
+            if (_disposed || Snapshot.State == ReceiverState.Stopped ||
+                cause != ReceiverCause.None && Snapshot.State is ReceiverState.Paused or ReceiverState.Stopping)
+            {
+                return;
+            }
+            _stops++;
+            enter = _lifecycle.WaitAsync();
+            Transition(cause == ReceiverCause.None ? ReceiverState.Stopping : ReceiverState.Paused, cause);
+        }
+
+        if (settlement is not null)
+        {
+            await settlement;
+        }
+        await enter;
+        try
+        {
+            if (_disposed || Snapshot.State == ReceiverState.Stopped)
+            {
+                return;
+            }
+            await _processor.StopProcessingAsync(token);
+            lock (_state)
+            {
+                if (cause == ReceiverCause.None)
+                {
+                    Transition(ReceiverState.Stopped);
+                }
+            }
+            ServiceBusLog.ReceivingStopped(_logger, EntityPath);
+        }
+        catch (Exception exception)
+        {
+            lock (_state)
+            {
+                if (Snapshot.State != ReceiverState.Stopping || cause == ReceiverCause.None)
+                {
+                    Transition(ReceiverState.Faulted, ReceiverCause.RetirementFailed);
+                }
+            }
+            if (cause != ReceiverCause.InvalidHandler)
+            {
+                throw;
+            }
+            ServiceBusLog.ReceivingFailed(_logger, exception, EntityPath, "pause");
+        }
+        finally
+        {
+            lock (_state)
+            {
+                _stops--;
+            }
+            _lifecycle.Release();
+        }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        return _processor.DisposeAsync();
+        await _lifecycle.WaitAsync();
+        try
+        {
+            lock (_state)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _disposed = true;
+                Transition(ReceiverState.Stopping);
+            }
+            await _processor.DisposeAsync();
+            Transition(ReceiverState.Stopped);
+        }
+        catch
+        {
+            Transition(ReceiverState.Faulted, ReceiverCause.RetirementFailed);
+            throw;
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
+
+    private Task OnDeliveryAsync(ProcessMessageEventArgs args)
+    {
+        // A failed or cancelled stop can leave the SDK running while the loop is faulted.
+        // Restrict admission to a live generation, including callbacks during SDK startup.
+        if (Snapshot.State is ReceiverState.Starting or ReceiverState.Active)
+        {
+            return HandleAsync(args);
+        }
+
+        // DI disables auto-completion. A late delivery stays unsettled until its lock is
+        // released or expires. If a manual processor would complete it, fail the callback.
+        return _processor.AutoCompleteMessages
+            ? Task.FromException(new InvalidOperationException("Disable AutoCompleteMessages when the Route66 receiver owns settlement."))
+            : Task.CompletedTask;
     }
 
     internal async Task HandleAsync(ProcessMessageEventArgs args)
@@ -99,21 +283,39 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            telemetry.Failed(exception);
-            ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, _processor.EntityPath);
-            await args.AbandonMessageAsync(message, cancellationToken: args.CancellationToken);
+            TaskCompletionSource<bool>? settled = null;
+            if (exception is RequiredHandlerUnavailableException)
+            {
+                // Reject new callbacks before abandoning the message. StopProcessingAsync must
+                // run outside this callback and must leave its settlement token usable.
+                settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _ = HaltAsync(ReceiverCause.InvalidHandler, CancellationToken.None, settled.Task);
+            }
+            try
+            {
+                telemetry.Failed(exception);
+                ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, _processor.EntityPath);
+                await telemetry.SettleAsync(EntityPath, "abandon",
+                    () => new ValueTask(args.AbandonMessageAsync(message, cancellationToken: args.CancellationToken)));
+            }
+            finally
+            {
+                settled?.TrySetResult(true);
+            }
             return;
         }
 
         if (result.IsHandled)
         {
-            await args.CompleteMessageAsync(message, args.CancellationToken);
+            await telemetry.SettleAsync(EntityPath, "complete",
+                () => new ValueTask(args.CompleteMessageAsync(message, args.CancellationToken)));
             return;
         }
 
         telemetry.Rejected(result.RejectionReason!);
+        await telemetry.SettleAsync(EntityPath, "dead_letter",
+            () => new ValueTask(args.DeadLetterMessageAsync(message, RejectedDeadLetterReason, result.RejectionReason, args.CancellationToken)));
         ServiceBusLog.MessageDeadLettered(_logger, message.MessageId, _processor.EntityPath, result.RejectionReason);
-        await args.DeadLetterMessageAsync(message, RejectedDeadLetterReason, result.RejectionReason, args.CancellationToken);
     }
 
     // A query without a ReplyTo has nowhere to send its answer. A rejected message may be a query too: if it has a
@@ -149,6 +351,15 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
     private Task HandleErrorAsync(ProcessErrorEventArgs args)
     {
+        // A transient error on a running processor is handled by the SDK. Only a processor that
+        // has actually stopped can be restarted by the caller.
+        lock (_state)
+        {
+            if (Snapshot.State == ReceiverState.Active && !_processor.IsProcessing)
+            {
+                Transition(ReceiverState.Faulted, ReceiverCause.ReceiveFailed);
+            }
+        }
         ServiceBusLog.ReceivingFailed(_logger, args.Exception, args.EntityPath, args.ErrorSource.ToString());
         return Task.CompletedTask;
     }

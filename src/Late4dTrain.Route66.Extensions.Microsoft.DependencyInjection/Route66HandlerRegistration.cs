@@ -37,6 +37,42 @@ public sealed class Route66HandlerRegistration
 
     public Type MessageType { get; }
 
+    public bool RequiresHandler { get; private set; }
+
+    /// <summary>Require a subscriber on this event's incoming route, including DI-only subscribers.</summary>
+    public void RequireHandler()
+    {
+        if (_completed)
+        {
+            throw new InvalidOperationException($"The handler registration for {MessageType.Name} is complete.");
+        }
+
+        ReceivableMessages.EnsureEvent(MessageType);
+        RequiresHandler = true;
+    }
+
+    /// <summary>Freeze a single handler requirement per contract for one physical receiver.</summary>
+    public static Type[] RequiredEvents(IEnumerable<(Type MessageType, bool RequireHandler)> routes)
+    {
+        var required = new List<Type>();
+        foreach (var group in routes.GroupBy(route => route.MessageType))
+        {
+            if (!group.Any(route => route.RequireHandler))
+            {
+                continue;
+            }
+
+            ReceivableMessages.EnsureEvent(group.Key);
+            if (group.Any(route => !route.RequireHandler))
+            {
+                throw new InvalidOperationException($"Conflicting RequireHandler settings for {group.Key.FullName} on the same receiver.");
+            }
+            required.Add(group.Key);
+        }
+
+        return required.ToArray();
+    }
+
     internal Type HandlerServiceType => _handlerServiceType;
 
     public void WithHandler<THandler>() where THandler : class
@@ -63,6 +99,7 @@ public sealed class Route66HandlerRegistration
         MessageType = source.MessageType;
         _handlerServiceType = source._handlerServiceType;
         _completed = source._completed;
+        RequiresHandler = source.RequiresHandler;
         _handlers.AddRange(source._handlers);
     }
 
@@ -74,6 +111,11 @@ public sealed class Route66HandlerRegistration
         var completed = registrations.ToList();
         foreach (var registration in completed)
         {
+            if (!registration._completed && registration.RequiresHandler)
+            {
+                throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().RequireHandler() needs a source. Call From(...).");
+            }
+
             if (!registration._completed && registration._handlers.Count > 0)
             {
                 throw new InvalidOperationException($"Receive<{registration.MessageType.Name}>().WithHandler(...) needs a source: call From(...).");

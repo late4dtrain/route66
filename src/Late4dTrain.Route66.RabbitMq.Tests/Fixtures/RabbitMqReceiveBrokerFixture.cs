@@ -29,6 +29,7 @@ public class RabbitMqReceiveBrokerFixture
     private IConnection? _testConnection;
     private IChannel? _testChannel;
     private ServiceProvider? _serviceProvider;
+    private ReceiverSnapshot? _initialSubscription;
     private int? _localRetries;
 
     public void GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue()
@@ -40,6 +41,7 @@ public class RabbitMqReceiveBrokerFixture
             rabbitMq.Send<MakeDinner>().To(_queueName);
             rabbitMq.Receive<MakeDinner>().From(_queueName);
         });
+        _initialSubscription = _serviceProvider!.GetRequiredService<RabbitMqReceiveLoop>().Snapshot;
     }
 
     public void GivenAMakeDinnerHandlerThatPublishesDinnerIsReadyToAnExchangeThisApplicationAlsoReceivesFrom()
@@ -111,6 +113,40 @@ public class RabbitMqReceiveBrokerFixture
     public void WhenSendingMakeDinner()
     {
         Router.SendAsync(new MakeDinner(Guid.NewGuid())).GetAwaiter().GetResult();
+    }
+
+    public void WhenTheBrokerCancelsTheConsumerByRemovingItsQueue()
+    {
+        _testChannel!.QueueDeleteAsync(_queueName, ifUnused: false, ifEmpty: false).GetAwaiter().GetResult();
+        DeclareQueue(_queueName);
+    }
+
+    public async Task WhenTheReceivingConnectionCloses()
+    {
+        // Clear just this application's lazy receiving connection. Closing the real AMQP
+        // connection shuts down its channel without deleting the queue or stopping the loop.
+        var connections = _serviceProvider!.GetRequiredService<RabbitMqConnectionCache>();
+        await connections.GetReceivingConnection(_connectionString).DisposeAsync();
+    }
+
+    public void ThenOneConsumerShouldReturnAndProcessAProbe()
+    {
+        var loop = _serviceProvider!.GetRequiredService<RabbitMqReceiveLoop>();
+        try
+        {
+            WaitUntil(() => loop.Snapshot != _initialSubscription && loop.Snapshot.State == ReceiverState.Active &&
+                _testChannel!.ConsumerCountAsync(_queueName).GetAwaiter().GetResult() == 1);
+            loop.Snapshot.ShouldNotBeSameAs(_initialSubscription);
+            loop.Snapshot.State.ShouldBe(ReceiverState.Active);
+            _testChannel!.ConsumerCountAsync(_queueName).GetAwaiter().GetResult().ShouldBe(1u);
+            WhenSendingMakeDinner();
+        }
+        catch
+        {
+            StopApplication();
+            CloseTestChannel();
+            throw;
+        }
     }
 
     public void WhenSendingMakeDinnerThatItsHandlerMustRejectPermanently()

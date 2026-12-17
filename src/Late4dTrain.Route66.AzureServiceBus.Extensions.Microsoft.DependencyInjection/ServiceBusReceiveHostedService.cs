@@ -19,6 +19,13 @@ internal class ServiceBusReceiveHostedService : IHostedService
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        // Validate every endpoint before opening the first consumer.
+        foreach (var receiveLoop in _receiveLoops)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            receiveLoop.ValidateHandlers();
+        }
+
         foreach (var receiveLoop in _receiveLoops)
         {
             await receiveLoop.StartAsync(cancellationToken);

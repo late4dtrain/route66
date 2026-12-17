@@ -6,28 +6,51 @@ from pathlib import Path
 
 
 SCRIPT = Path(__file__).with_name("verify_azure_test_results.py")
-CLASSES = ("ServiceBusNamespaceTests", "AzureTableSagaStateStoreTests", "AzureTableSagaStoreSchemaTests")
+LOCK_LOSS = "ServiceBusNamespaceTests/ExpiredLock_FailsCompletionAfterTheCallbackReturns"
+CLASSES = (LOCK_LOSS, "AzureTableSagaStateStoreTests", "AzureTableSagaStoreSchemaTests")
+RABBITMQ_SCENARIOS = (
+    "RabbitMqBrokerTests/AnUnboundExchangeReturnsARequiredEvent",
+    "RabbitMqBrokerTests/ARequiredEventReachesEveryMatchingQueue",
+    "RabbitMqBrokerTests/ACommittedReturnedEventIsRetriedAfterItsBindingIsRestored",
+    "RabbitMqReceiveBrokerTests/BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",
+    "RabbitMqReceiveBrokerTests/ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
+)
 BROKER_SUITES = ("RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests")
+MIGRATION_SCENARIOS = (
+    "SqlServerSagaMigrationTests/ExactKeysRequireTheCorrectSchemaAndProtectBothNamesAndKeys",
+    "SqlServerSagaMigrationTests/AChangedIndexCannotTurnAConflictIntoAnApparentlySuccessfulInsert",
+    "SqlServerSagaMigrationTests/CopyChecksTheWholeMappingPreservesVersionsAndRecoversADuplicate",
+)
 MIXED = (
     "RabbitMqTelemetryTests/SendingAndReceiving_ThroughTheBroker_IsOneTrace",
     "MongoDbSagaStoreIndexTests/TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
 )
 SERVICES = (
-    *CLASSES[1:], *BROKER_SUITES, *MIXED, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
+    *CLASSES[1:], *BROKER_SUITES, *MIXED, *RABBITMQ_SCENARIOS, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
     "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
     "MongoDbOutboxConcurrencyTests",
     "PostgreSqlReceiptTests", "PostgreSqlNestedDeliveryTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests",
     "RelationalInboxTests/ROUTE66_POSTGRESQL", "RelationalOutboxTests/ROUTE66_POSTGRESQL",
-    "SqlServerSagaWriteTests", "SqlServerReceiptTests", "SqlServerSagaStateStoreTests", "SqlServerSagaStoreSchemaTests",
+    "SqlServerSagaWriteTests", *MIGRATION_SCENARIOS, "SqlServerReceiptTests", "SqlServerSagaStateStoreTests", "SqlServerSagaStoreSchemaTests",
     "RelationalInboxTests/ROUTE66_SQLSERVER", "RelationalOutboxTests/ROUTE66_SQLSERVER",
 )
 
 
 class VerifyAzureResultsTests(unittest.TestCase):
     def check_results(self, outcomes, classes=CLASSES, *args):
+        def class_name(name):
+            suite = name.partition("/")[0]
+            if suite.startswith("RabbitMq"):
+                return "Late4dTrain.Route66.RabbitMq.Tests." + suite
+            if suite.startswith("ServiceBus"):
+                return "Late4dTrain.Route66.AzureServiceBus.Tests." + suite
+            if suite == "SqlServerSagaMigrationTests":
+                return "Late4dTrain.Route66.Sagas.Tests." + suite
+            return "Example." + suite + ", Assembly"
+
         with tempfile.TemporaryDirectory() as directory:
             definitions = "".join(
-                f'<UnitTest id="{i}"><TestMethod className="Example.{name.partition("/")[0]}, Assembly" '
+                f'<UnitTest id="{i}"><TestMethod className="{class_name(name)}" '
                 f'name="{name.partition("/")[2]}"/></UnitTest>'
                 for i, name in enumerate(classes)
             )
@@ -67,6 +90,31 @@ class VerifyAzureResultsTests(unittest.TestCase):
         self.assertIn("ServiceBusNamespaceTests", failed.stderr)
         passed = self.check_results(outcomes + ["Passed"], (*SERVICES, CLASSES[0]), "--integration", "--sql-server")
         self.assertEqual(0, passed.returncode, passed.stderr)
+
+    def test_other_passing_broker_methods_cannot_mask_missing_delivery_safeguards(self):
+        for scenario in (LOCK_LOSS, *RABBITMQ_SCENARIOS):
+            with self.subTest(scenario=scenario):
+                classes = [name for name in (*SERVICES, LOCK_LOSS) if name != scenario]
+                classes.append(scenario.partition("/")[0] + "/OtherTest")
+                failed = self.check_results(["Passed"] * len(classes), classes, "--integration")
+                self.assertNotEqual(0, failed.returncode)
+                self.assertIn(scenario, failed.stderr)
+
+    def test_a_skipped_variant_fails_even_if_another_variant_passed(self):
+        scenario = RABBITMQ_SCENARIOS[0]
+        failed = self.check_results(["Passed"] * len(SERVICES) + ["NotExecuted"],
+                                    (*SERVICES, scenario), "--integration", "--azurite")
+        self.assertNotEqual(0, failed.returncode)
+        self.assertIn(scenario, failed.stderr)
+
+    def test_sql_server_requires_every_live_migration_scenario(self):
+        for scenario in MIGRATION_SCENARIOS:
+            with self.subTest(scenario=scenario):
+                classes = [name for name in SERVICES if name != scenario]
+                classes.append("SqlServerSagaMigrationScriptTests")
+                failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--azurite", "--sql-server")
+                self.assertNotEqual(0, failed.returncode)
+                self.assertIn(scenario, failed.stderr)
 
     def test_broker_setup_and_logging_are_required(self):
         classes = [name for name in SERVICES if name not in BROKER_SUITES]

@@ -41,7 +41,7 @@ public class Route66RabbitMqOptions
         snapshot.QueryRoutes.AddRange(QueryRoutes);
         foreach (var route in ReceiveRoutes)
         {
-            var copy = new RabbitMqReceiveRoute(route.MessageType, route.QueueName);
+            var copy = new RabbitMqReceiveRoute(route.MessageType, route.QueueName, route.RequireHandler);
             copy.Bindings.AddRange(route.Bindings);
             snapshot.ReceiveRoutes.Add(copy);
         }

@@ -31,6 +31,10 @@ public sealed class Route66Metrics
             "route66.handler.retries", "{retry}", "Handler retry attempts started within a delivery.");
         SkippedMessages = Meter.CreateCounter<long>(
             "route66.skipped_messages", "{message}", "Received messages skipped because this application had already handled them.");
+        UnhandledEvents = Meter.CreateCounter<long>(
+            "route66.unhandled_events", "{event}", "Received events with no handler on an optional route.");
+        Settlements = Meter.CreateCounter<long>(
+            "route66.settlements", "{settlement}", "Broker settlement calls by operation, processing result and local completion status.");
         QueryDuration = CreateDurationHistogram(
             "route66.query.duration", "How long a query sent over a broker took to be answered, from sending it to reading its answer.");
     }
@@ -54,6 +58,8 @@ public sealed class Route66Metrics
     internal Histogram<double> HandlerDuration { get; }
     internal Counter<long> HandlerRetries { get; }
     internal Counter<long> SkippedMessages { get; }
+    internal Counter<long> UnhandledEvents { get; }
+    internal Counter<long> Settlements { get; }
     internal Histogram<double> QueryDuration { get; }
 
     private Histogram<double> CreateDurationHistogram(string name, string description)

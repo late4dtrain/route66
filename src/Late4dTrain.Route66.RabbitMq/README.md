@@ -50,6 +50,7 @@ Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues,
 | `Serializer` | `SystemTextJsonMessageSerializer` | Serializes the message into the body. Its `ContentType` becomes the message's `content_type`. Applies to the routes in this `UseRabbitMq` call. |
 | `Send<TCommand>().To(string queueName)` | | Sends `TCommand` straight to the queue, through the default exchange |
 | `Publish<TEvent>().To(string exchangeName, string routingKey = "")` | | Publishes `TEvent` to the exchange with the routing key. Every queue bound to it for that key gets a copy. |
+| `Publish<TEvent>().RequireRoute().To(exchangeName, routingKey)` | Off | Requests a broker return if no queue receives the event. Applies to [immediate and scheduled events](#requiring-a-route). |
 | `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` straight to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
 | `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's `expiration` |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
@@ -91,12 +92,24 @@ Set both options on `AddRoute66` to control the CloudEvents metadata shared by t
 | Published to | The default exchange, with the queue name as routing key | The named exchange, with the routing key | The default exchange, with the queue name as routing key |
 | Publisher confirms | Yes: completes when the broker confirms; a nack throws | Yes | Yes |
 | Persistent | Yes | Yes | No: a query is no use after a broker restart |
-| Mandatory | Yes. An unroutable message raises a `PublishException` with `IsReturn` set. | No. An event with no matching binding can be dropped. | Yes, as for commands. |
+| Mandatory | Yes. An unroutable message raises a `PublishException` with `IsReturn` set. | Optional with `RequireRoute()`. By default an event with no matching binding can be dropped. | Yes, as for commands. |
 | Expires | No | No | After `QueryTimeout` |
 
 Persistent messages survive a broker restart only in durable queues.
 
 Check the broker's `max_message_size` before sending large payloads. Route66 publishes a message as a single body. Send a reference to storage for larger data.
+
+### Requiring a route
+
+Use mandatory publishing when an event must reach at least one queue.
+
+```csharp
+rabbitMq.Publish<DinnerIsReady>().RequireRoute().To("dinner-events", "dinner.ready");
+```
+
+If RabbitMQ returns the event, `PublishAsync` or `SchedulePublishAsync` propagates the client's `PublishReturnException` (a `PublishException` with `IsReturn` set). A scheduled event is routed at publication time. When the [outbox](../Late4dTrain.Route66.Outbox/README.md) replays a committed event, the current route applies. A return leaves the event pending for another attempt. The original handler may already have completed.
+
+One matching queue, including a queue reached through an alternate exchange, can prevent a return. The broker cannot confirm that every expected binding exists or that a handler processed the event. Run the [read-only deployment check](../../build/broker-routes.md) for each required destination.
 
 ## Scheduling
 
@@ -172,6 +185,8 @@ Call `WithHandler<THandler>()` before `From` to register a concrete, closed hand
 A hosted service consumes each queue on a dedicated channel on the `Route66 (receiving)` connection. `MaxConcurrentMessages` sets dispatch concurrency and prefetch per queue per instance. Values above one allow out-of-order completion. Host startup fails if the broker cannot be reached. Without a host, resolve the `RabbitMqReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
 
 A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A failure stops the remaining handlers for that attempt.
+
+For a queue that requires a subscriber, use `rabbitMq.Receive<DinnerIsReady>().RequireHandler().From("order-board-events")` or set `"RequireHandler": true` on the receive entry. Supply the handler through DI, a saga mapping or `WithHandler`. A missing registration fails preflight before this transport starts consuming. If DI fails to provide the handler at delivery time, the receiver pauses and requeues the fresh delivery. Repair the registration before restarting. See [required event handlers](../../README.md#require-an-event-handler-on-a-broker-receiver).
 
 [Handler retries](../../README.md#handler-retries-and-recoverability) run on one unacknowledged delivery and occupy one consumer slot during backoff. By default an enabled policy rejects an exhausted delivery without requeue, so configure a dead-letter exchange to retain it. A rejected query also gets a best-effort failure reply. Each broker redelivery has a fresh local retry budget.
 
@@ -292,9 +307,9 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
-| `Publish` | `Publish<T>().To(Exchange, RoutingKey)`; `RoutingKey` is optional |
+| `Publish` | `Publish<T>().To(Exchange, RoutingKey)` with optional `RoutingKey`. Set `"RequireRoute": true` on an individual entry to enable mandatory publishing. |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry; `BindingKey` defaults to `#` |
+| `Receive` | `Receive<T>().From(Queue)`, with `.BoundTo(Exchange, BindingKey)` for each `BoundTo` entry. `BindingKey` defaults to `#`. For events set `RequireHandler` to `true` to check for a subscriber at startup. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -337,6 +352,16 @@ Message contents are never logged. A received message's handlers run inside a lo
 
 The logs of one send can arrive out of order. The broker can hand a message to a consumer before it confirms the message to the sender, so the receiver's "handling" log can come before the sender's "sent" log.
 
+## Receiver supervision
+
+Inspect each registered `RabbitMqReceiveLoop.Snapshot` for its queue name (`Endpoint`), `State`, `ChangedAtUtc` and bounded `Cause`. A receiver can be `Active` while its queue is idle. Starting, stopping and stopped states describe local lifecycle changes. A failed initial connection still fails startup.
+
+An unexpected consumer cancellation or channel shutdown moves the loop to `Recovering`. Route66 waits six seconds for the SDK to confirm a restored consumer. Otherwise it retires the old channel and attempts to subscribe once on a fresh channel with the same settings. Failures trigger up to five more attempts, starting at 250 ms and doubling through 4 seconds, plus up to 249 ms of jitter per wait. Check the queue, bindings and permissions if the loop reaches `Faulted`. After repairing the cause call `StartAsync` explicitly. A `RetirementFailed` cause means retirement was uncertain. Stop the process and verify the old consumer is gone before restarting.
+
+Call `PauseAsync` to pause intake for pressure and drain current callbacks. A failed required handler resolution pauses the receiver before requesting requeue. Late deliveries remain unacknowledged for the closing channel to return to the broker. A deliberate pause suppresses automatic recovery. When capacity returns or the registration is repaired, call `StartAsync` to validate the route and resume. `StopAsync` cancels pending recovery. The host's stop deadline also reaches in-flight handlers. Repeated startup and recovery keep at most one current subscription per loop.
+
+The receiver distinguishes a delayed initial registration from a recovery confirmation. It ignores cancellations for a previous consumer tag after recovery. If the broker cancellation request fails, tracked handlers still drain before channel disposal and the failure reaches the caller. Await shutdown before restarting and run lifecycle operations outside delivery callbacks.
+
 ## Tracing and metrics
 
 Sends, publishes, schedules, queries and answers are `publish {destination}` producer spans, and each received message is a `process {destination}` consumer span. The process span continues the sender's trace through the `cloudEvents_traceparent` header.
@@ -346,7 +371,7 @@ Destinations follow the OpenTelemetry conventions for RabbitMQ:
 - **Processing:** the name adds the queue (`process dinner-events:dinner.ready:kitchen-dinner-events`), but a command's queue appears only once.
 - **Answers:** every direct reply-to address is named `amq.rabbitmq.reply-to` (`publish amq.rabbitmq.reply-to`), with `messaging.destination.temporary` set, since each channel's address is different.
 
-The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `rabbitmq`, and `route66.query.duration` for each query's round trip. See [Tracing and metrics](../../README.md#tracing-and-metrics).
+The metrics use `messaging.system` set to `rabbitmq`. `route66.query.duration` measures each query's round trip. `route66.settlements` reports each local `ack`, `requeue` or `reject` outcome separately from processing. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
 ## Connections and lifetime
 
@@ -379,6 +404,7 @@ The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to
 | Two brokered message types with the same type name | When resolving the router or receive loops | `InvalidOperationException` naming both types. Give one its own name with `[MessageType]`. |
 | The connection string isn't an `amqp` or `amqps` URI | When resolving the router, receive loops or provisioning | `UriFormatException` or `ArgumentException` |
 | A command's queue doesn't exist | At send | `PublishException` with `IsReturn` set |
+| A required event is unroutable | At publication or scheduling | `PublishException` with `IsReturn` set |
 | An event's exchange doesn't exist | At send | `AlreadyClosedException`: `404 NOT_FOUND - no exchange '<name>'` |
 | Scheduling with a negative delay | When scheduling | `ArgumentOutOfRangeException`: `A delay can't be negative.` |
 | The broker is unreachable | At the first send, or when receiving starts | `BrokerUnreachableException` |

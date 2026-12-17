@@ -122,7 +122,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Topic)` |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. |
+| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. For events set `RequireHandler` to `true` to check for a subscriber at startup. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -203,6 +203,8 @@ Use the same message names on both sides. The quick start uses `MessageTypePrefi
 A hosted service starts a `ServiceBusProcessor` in peek-lock mode for each queue or subscription. `MaxConcurrentMessages` sets its `MaxConcurrentCalls`. Values above one allow concurrent handling and out-of-order completion. Application replicas compete for messages on the same queue or subscription. Without a host, resolve the `ServiceBusReceiveLoop` singletons and call `StartAsync` and `StopAsync` yourself.
 
 A command or query needs exactly one handler by the end of `AddRoute66`. Events go to every registered handler in sequence. A failure stops the remaining handlers for that attempt.
+
+For a subscription that requires a subscriber, use `serviceBus.Receive<DinnerIsReady>().RequireHandler().From("dinner-is-ready", "order-board")` or set `"RequireHandler": true` on the receive entry. Supply the handler through DI, a saga mapping or `WithHandler`. A missing registration fails preflight before this transport starts consuming. If DI fails to provide the handler at delivery time, the receiver pauses and abandons the fresh delivery. Repair the registration before restarting. See [required event handlers](../../README.md#require-an-event-handler-on-a-broker-receiver).
 
 [Handler retries](../../README.md#handler-retries-and-recoverability) run inside the processor callback and keep one delivery locked. Include handling and backoff time in your lock-renewal budget. By default an enabled policy dead-letters exhausted messages as `Route66.Rejected`. A rejected query also gets a best-effort failure reply. These settings are independent of Service Bus client retries on sends.
 
@@ -293,7 +295,19 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 
 Message contents are never logged. A received message's handlers run inside a logging scope with its CloudEvent `id`, `correlationid` and `causationid`. See [Logging](../../README.md#logging) for the categories and the event IDs (3000–3999 for this package).
 
+## Receiver lifecycle
+
+Inspect each registered `ServiceBusReceiveLoop.Snapshot` for its queue or subscription path (`Endpoint`), `State`, `ChangedAtUtc` and bounded `Cause`. An idle processor remains `Active`. A transient SDK error on a running processor is logged separately. An error reported after processing has unexpectedly stopped changes the state to `Faulted`. Check the entity, permissions and processor errors before restarting.
+
+Call `PauseAsync` to pause for pressure and drain in-flight callbacks. If a required event handler fails to resolve, the receiver pauses with cause `InvalidHandler` before requesting abandonment. Call `StartAsync` after correcting the problem to validate the registrations and resume. `StopAsync` takes precedence over a pending pause. Keep long-running handlers within the broker lock budget. A successful callback can still be followed by a failed completion and redelivery.
+
+DI disables `AutoCompleteMessages`. Use the same setting when constructing a processor manually so that a delivery arriving during a pause stays unsettled. With automatic completion enabled, Route66 throws on a late callback to prevent the SDK from completing an unhandled delivery.
+
+If pausing or stopping fails or is cancelled, inspect `Snapshot.Cause`. With `RetirementFailed`, late callbacks remain blocked even if the SDK is still running. Call `StopAsync` again and wait for successful retirement before restarting. Run lifecycle operations outside delivery callbacks so the processor can drain its active handlers.
+
 ## Tracing and metrics
+
+`route66.settlements` distinguishes the local outcome of `complete`, `abandon` and `dead_letter` from the processing result. A lost lock during completion sets an error on the process span and duration metric. The original processing result remains visible.
 
 Sends and schedules are `send {queue or topic}` and `schedule {queue or topic}` producer spans, as are queries and the answers sent back, and each received message is a `process {queue or topic}` consumer span. The process span continues the sender's trace through `cloudEvents_traceparent`. Subscriptions are named in `messaging.destination.subscription.name`, and process spans carry the delivery count and enqueued time. The metrics are the OpenTelemetry messaging ones, with `messaging.system` set to `servicebus`, and `route66.query.duration` for each query's round trip. See [Tracing and metrics](../../README.md#tracing-and-metrics).
 
