@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -231,6 +232,13 @@ public class SagaContractTests
             head.GetProperty("Type").GetString().ShouldBe("order.opened.v1");
             head.GetProperty("Version").GetInt32().ShouldBe(1);
             head.GetProperty("MessageId").GetString().ShouldBe(_savedId);
+            var probe = provider.GetRequiredService<IWorkProbe>();
+            var pending = (await probe.ReadAsync(DateTimeOffset.UtcNow.AddDays(1), default)).ShouldNotBeNull();
+            pending.Due.ShouldBe(1);
+            pending.OldestDue.ShouldNotBeNull();
+            pending.Quarantined.ShouldBe(0);
+            pending.Estimated.ShouldBeFalse();
+            (await _store.FindAsync(_name, "one")).ShouldNotBeNull().Version.ShouldBe(stored.Version);
         }
 
         public async Task WhenThePublishingClassIsRenamed()

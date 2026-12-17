@@ -58,6 +58,24 @@ Finish route declarations and set concurrency and timeout options inside `UseRab
 - `WithHandler` adds a transient service under the closed handler interface. A matching unkeyed typed registration keeps its lifetime. Omit `WithHandler` when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches separate publishing and receiving connections per URI and one query channel per URI. A hosted service starts and stops one consumer per queue on each broker and virtual host. Without a host, call `EnsureRabbitMqEntitiesCreatedAsync()` on the provider if you opted in, then start and stop the resolved `RabbitMqReceiveLoop` instances. Dispose the provider asynchronously.
 
+### Configure a client factory
+
+Pass a configured `RabbitMQ.Client.ConnectionFactory` when the URI alone cannot express the required TLS, recovery or client settings. Load the URI from the host's secret provider. Use a TLS-enabled broker URI and configure any required certificates before registering the factory.
+
+```csharp
+var factory = new RabbitMQ.Client.ConnectionFactory
+{
+    Uri = new Uri(connection),
+    ClientProvidedName = "order-board",
+    AutomaticRecoveryEnabled = true,
+    NetworkRecoveryInterval = TimeSpan.FromSeconds(5)
+};
+routes.UseRabbitMq(factory, broker =>
+    broker.Receive<DinnerIsReady>().WithHandler<BoardHandler>().From("order-board-events"));
+```
+
+The application owns the factory and must keep it unchanged after registration. Route66 rejects a changed host, port or virtual host before opening a connection. Each factory registration has a separate cache per service provider, even when another registration uses the same factory. The provider owns the publishing connection, query channel and independent receiving connection. Supplying a factory preserves its client settings on both connections. Registration checks the same physical queue identity across URI and factory registrations. Ordinary consumption needs no queue declaration when the entities are already provisioned.
+
 ### Named subscribers
 
 Set `Endpoint("order-board")` before `From` and add the event handlers with `WithHandler<T>()`, a scoped factory or keyed DI registrations using that exact name. Set an explicit application `Source`. For configuration, use the receive entry's `Endpoint` setting. Separate queues or subscriptions can consume the same event without sharing a callback group or receipt. See [named event subscribers](../Late4dTrain.Route66.RabbitMq/README.md#named-event-subscribers) and [stream ordering](../Late4dTrain.Route66.RabbitMq/README.md#ordering-a-stream).

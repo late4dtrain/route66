@@ -6,6 +6,7 @@ namespace Late4dTrain.Route66.Relational;
 
 internal sealed class ReceiptDialect
 {
+    public const string Count = "COUNT_BIG";
     // SqlClient requires nvarchar(max) for batches longer than 4,000 characters.
     public const int PayloadSize = -1;
     public const string Now = "DATEDIFF_BIG(millisecond, '19700101', SYSUTCDATETIME())";
@@ -13,6 +14,7 @@ internal sealed class ReceiptDialect
     public string Table { get; }
     public string CompletedIndex { get; }
     public string PendingIndex { get; }
+    public string QuarantineIndex { get; }
     public string Resource { get; }
 
     // Both features take the same application lock for a given resource. Also guard
@@ -26,6 +28,7 @@ internal sealed class ReceiptDialect
         Table = Quote(schema, $"{path}:Schema") + "." + Quote(table, $"{path}:TableName");
         CompletedIndex = Quote(table + "_completed", $"{path}:TableName");
         PendingIndex = Quote(table + "_pending", $"{path}:TableName");
+        QuarantineIndex = Quote(table + "_parked", $"{path}:TableName");
         // Leave room for the two 64-character keys and two separators within the 255-character lock.
         var resource = schema + "." + table;
         if (resource.Length > 125)

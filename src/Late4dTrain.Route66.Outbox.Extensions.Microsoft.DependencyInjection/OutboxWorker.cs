@@ -22,6 +22,7 @@ internal sealed class OutboxWorker : BackgroundService
             try
             {
                 await _dispatcher.DrainAsync(stoppingToken);
+                _dispatcher.Worker.Succeeded(_clock.GetUtcNow());
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -29,6 +30,7 @@ internal sealed class OutboxWorker : BackgroundService
             }
             catch (Exception exception)
             {
+                _dispatcher.Worker.Failed(_clock.GetUtcNow());
                 OutboxLog.SweepFailed(_dispatcher.Logger, exception);
             }
 

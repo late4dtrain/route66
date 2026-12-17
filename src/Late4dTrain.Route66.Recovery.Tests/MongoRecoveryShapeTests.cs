@@ -75,6 +75,10 @@ public class MongoRecoveryShapeTests
 
         public async Task WhenScanningSmallPages()
         {
+            var work = await ((IRecoveryWorkQuery)_store).ReadWorkAsync(Owner, Now, default);
+            work.Sum(group => group.Count).ShouldBe(2);
+            work.Single(group => group.Status == RecoveryStatus.Pending).Count.ShouldBe(1);
+            work.Single(group => group.Status == RecoveryStatus.Completed).Count.ShouldBe(1);
             var all = await _store.ScanAsync(Owner, RecoveryScan.All, Now, null, 2, default);
             all.Select(row => row.Key).ShouldBe(new[] { "valid-Completed", "valid-Pending" });
             var due = await _store.ScanAsync(Owner, RecoveryScan.Due, Now, null, 1, default);

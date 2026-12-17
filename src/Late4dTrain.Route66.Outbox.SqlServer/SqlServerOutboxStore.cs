@@ -6,7 +6,7 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.SqlServer;
 
 /// <summary>SQL Server outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
 {
     public object ReservationDomain { get; }
 
@@ -118,7 +118,11 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'U')
     AND QUOTENAME(name) = N'{names.CompletedIndex.Replace("'", "''")}')
     CREATE INDEX {names.CompletedIndex} ON {names.Table}
-        (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;";
+        (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'U')
+    AND QUOTENAME(name) = N'{names.QuarantineIndex.Replace("'", "''")}')
+    CREATE INDEX {names.QuarantineIndex} ON {names.Table}
+        (owner_id, receipt_id) WHERE quarantine_revision IS NOT NULL;";
 
     public Task InitializeAsync(CancellationToken token) => _transactions.InitializeAsync(_initialize, token);
 
@@ -194,6 +198,9 @@ OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_
 
     public Task<bool> TryResumeAsync(string owner, string id, Guid revision, string recoveryData, CancellationToken token) =>
         _recovery.TryResumeAsync(owner, id, revision, recoveryData, token);
+
+    public Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token) =>
+        _recovery.ReadWorkAsync(owner, retention, token);
 
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
         _database.PurgeAsync(_purge, owner, retention, maxCount, token);

@@ -14,7 +14,7 @@ namespace Late4dTrain.Route66.RabbitMq;
 // rejected when it can never be handled (dead-lettered if the queue has a dead-letter exchange), and returned to the
 // queue for redelivery when a handler throws. Quorum queues dead-letter or drop a message once it reaches the queue's
 // delivery limit. A query is answered to its reply_to, through the default exchange, before it is acknowledged.
-public partial class RabbitMqReceiveLoop : IAsyncDisposable
+public partial class RabbitMqReceiveLoop : IAsyncDisposable, IReceiverProbe
 {
     private readonly RabbitMqConnection _connection;
     private readonly string _queueName;
@@ -25,6 +25,10 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
     private readonly RabbitMqConnection _answerConnection;
+    private int _callbacks;
+
+    public string? EndpointId => _messages.Endpoint ?? _endpoint?.Id;
+    public int ActiveCallbacks => Volatile.Read(ref _callbacks);
 
     /// <summary>Receive through a durable handoff while keeping settlement on this receiver.</summary>
     internal RabbitMqReceiveLoop(
@@ -85,6 +89,19 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
 
     internal async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken deadline = default)
     {
+        Interlocked.Increment(ref _callbacks);
+        try
+        {
+            await ProcessAsync(channel, delivery, deadline);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _callbacks);
+        }
+    }
+
+    private async Task ProcessAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken deadline)
+    {
         using var linked = deadline.CanBeCanceled && delivery.CancellationToken.CanBeCanceled
             ? CancellationTokenSource.CreateLinkedTokenSource(deadline, delivery.CancellationToken)
             : null;
@@ -102,8 +119,12 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
         ReceiveResult result;
         try
         {
+            var validate = envelope is not null && _messages.RequiresReplyValidation(envelope);
+            var replyTo = validate ? delivery.BasicProperties.ReplyTo : null;
             result = envelope is null
                 ? ReceiveResult.Rejected(unreadableReason!)
+                : validate && !_messages.Replies!.Allows(replyTo, null)
+                    ? ReceiveResult.Rejected("Query reply destination is not allowed.")
                 : _handoff is not null && _messages.IsRecoverable(envelope)
                     ? await _handoff.ProcessAsync(_endpoint!, envelope, cancellationToken)
                     : await _messages.ProcessAsync(envelope, cancellationToken);
@@ -112,7 +133,8 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
             {
                 try
                 {
-                    await SendAnswerAsync(delivery.BasicProperties, result, cancellationToken);
+                    await SendAnswerAsync(delivery.BasicProperties, result, validate ? replyTo : delivery.BasicProperties.ReplyTo,
+                        cancellationToken);
                 }
                 catch (Exception exception) when (!result.IsHandled)
                 {
@@ -136,7 +158,7 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
                 telemetry.Failed(exception);
                 RabbitMqLog.MessageHandlingFailed(_logger, exception, delivery.BasicProperties.MessageId, _queueName);
                 // RabbitMQ 4.3+ counts basic.reject toward a quorum queue's delivery limit. basic.nack would retry forever.
-                await telemetry.SettleAsync(_queueName, "requeue", () => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: true));
+                await telemetry.SettleAsync(EndpointId ?? _queueName, "requeue", () => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: true));
             }
             finally
             {
@@ -147,21 +169,21 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
 
         if (result.IsHandled)
         {
-            await telemetry.SettleAsync(_queueName, "ack", () => channel.BasicAckAsync(delivery.DeliveryTag, multiple: false));
+            await telemetry.SettleAsync(EndpointId ?? _queueName, "ack", () => channel.BasicAckAsync(delivery.DeliveryTag, multiple: false));
             return;
         }
 
         telemetry.Rejected(result.RejectionReason!);
-        await telemetry.SettleAsync(_queueName, "reject", () => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false));
+        await telemetry.SettleAsync(EndpointId ?? _queueName, "reject", () => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false));
         RabbitMqLog.MessageRejected(_logger, delivery.BasicProperties.MessageId, _queueName, result.RejectionReason);
     }
 
     // A query without a reply_to has nowhere to send its answer. A rejected message may be a query too: if it has a
     // reply_to, its sender gets the failure instead of waiting until it times out.
-    private async Task SendAnswerAsync(IReadOnlyBasicProperties query, ReceiveResult result, CancellationToken cancellationToken)
+    private async Task SendAnswerAsync(IReadOnlyBasicProperties query, ReceiveResult result, string? replyTo,
+        CancellationToken cancellationToken)
     {
         var answer = result.Answer!;
-        var replyTo = query.ReplyTo;
         if (string.IsNullOrEmpty(replyTo))
         {
             if (result.IsHandled)

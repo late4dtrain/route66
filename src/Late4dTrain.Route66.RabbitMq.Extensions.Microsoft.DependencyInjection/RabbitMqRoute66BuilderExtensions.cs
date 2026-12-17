@@ -25,12 +25,19 @@ public static class RabbitMqRoute66BuilderExtensions
 
     // Returns a builder for what else to do with the broker, such as EnsureCreated().
     public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, string connectionString, Action<Route66RabbitMqOptions> configureOptions)
-    {
-        var options = new Route66RabbitMqOptions
-        {
-            ConnectionString = connectionString
-        };
+        => Register(builder, new Route66RabbitMqOptions { ConnectionString = connectionString }, configureOptions);
 
+    /// <summary>The application owns this configured factory and must keep it unchanged. Route66 owns its connections.</summary>
+    public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, ConnectionFactory factory, Action<Route66RabbitMqOptions> configureOptions)
+    {
+        if (factory is null) throw new ArgumentNullException(nameof(factory));
+        if (string.IsNullOrWhiteSpace(factory.HostName) || string.IsNullOrEmpty(factory.VirtualHost))
+            throw new ArgumentException("The RabbitMQ factory needs a broker and virtual host.", nameof(factory));
+        return Register(builder, new Route66RabbitMqOptions { Factory = factory }, configureOptions);
+    }
+
+    private static Route66RabbitMqBuilder Register(Route66Builder builder, Route66RabbitMqOptions options, Action<Route66RabbitMqOptions> configureOptions)
+    {
         configureOptions(options);
         options = options.Snapshot();
         builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, options.HandlerRegistrations));
@@ -170,7 +177,7 @@ public static class RabbitMqRoute66BuilderExtensions
         {
             builder.AddCommandRoute(commandRoute.CommandType, serviceProvider =>
                 new RabbitMqCommandTransport(
-                    serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
+                    serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options),
                     commandRoute.QueueName,
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer,
@@ -182,7 +189,7 @@ public static class RabbitMqRoute66BuilderExtensions
         {
             builder.AddEventRoute(eventRoute.EventType, serviceProvider =>
                 new RabbitMqEventTransport(
-                    serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options.ConnectionString),
+                    serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(options),
                     eventRoute.ExchangeName,
                     eventRoute.RoutingKey,
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
@@ -202,7 +209,7 @@ public static class RabbitMqRoute66BuilderExtensions
             builder.AddQueryRoute(queryRoute.QueryType, serviceProvider =>
                 new RabbitMqQueryTransport(
                     serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetQueryChannel(
-                        options.ConnectionString,
+                        options,
                         serviceProvider.GetService<ILoggerFactory>(),
                         serviceProvider.GetRequiredService<Route66Metrics>()),
                     queryRoute.QueueName,
@@ -236,20 +243,20 @@ public static class RabbitMqRoute66BuilderExtensions
     }
 
     // A sender can declare the queue before its receiver, including across separate UseRabbitMq calls.
-    internal static IReadOnlyDictionary<string, string> GetDeadLetterQueues(IServiceProvider services, string connectionString)
+    internal static IReadOnlyDictionary<string, string> GetDeadLetterQueues(IServiceProvider services, Route66RabbitMqOptions options)
     {
-        var endpoint = GetReceiveEndpoint(connectionString);
+        var endpoint = GetReceiveEndpoint(options);
         return services.GetServices<ImportRoute>().Where(route => route.Broker == endpoint)
             .ToDictionary(route => route.Queue, route => route.DeadLetters);
     }
 
-    private static (string Host, int Port, string VirtualHost)? GetReceiveEndpoint(string connectionString)
+    private static (string Host, int Port, string VirtualHost)? GetReceiveEndpoint(Route66RabbitMqOptions options)
     {
+        if (options.FactoryEndpoint is { } endpoint) return endpoint;
         try
         {
             // Use the client's default port and decoded virtual host, independent of the credentials.
-            var factory = new ConnectionFactory { Uri = new Uri(connectionString) };
-            return (factory.HostName.ToUpperInvariant(), factory.Endpoint.Port, factory.VirtualHost);
+            return Route66RabbitMqOptions.EndpointOf(new ConnectionFactory { Uri = new Uri(options.ConnectionString) });
         }
         catch (Exception exception) when (exception is FormatException or ArgumentException)
         {
@@ -286,7 +293,7 @@ public static class RabbitMqRoute66BuilderExtensions
             builder.Services.AddSingleton(registered);
         }
 
-        var endpoint = GetReceiveEndpoint(options.ConnectionString);
+        var endpoint = GetReceiveEndpoint(options);
         var serializer = options.Serializer;
         var maxConcurrentMessages = options.MaxConcurrentMessages;
         foreach (var queue in options.ReceiveRoutes.GroupBy(route => route.QueueName))
@@ -320,7 +327,8 @@ public static class RabbitMqRoute66BuilderExtensions
                 sp.GetRequiredService<Route66Metrics>(),
                 sp.GetRequiredService<MessageEnvelopeFactory>(),
                 required,
-                name is null ? null : sp.GetEventEndpoint(name));
+                name is null ? null : sp.GetEventEndpoint(name))
+            { Replies = options.Replies };
 
             var durable = queue.FirstOrDefault(route => route.RecoveryEndpoint is not null);
             BrokerEndpoint Endpoint(IServiceProvider sp) => sp.GetServices<BrokerEndpoint>()
@@ -364,19 +372,21 @@ public static class RabbitMqRoute66BuilderExtensions
                     }
                     builder.Services.AddSingleton(new ImportRoute(broker, queue.Key, deadLetters));
                     builder.Services.AddSingleton(sp => new RabbitMqDeadLetterImporter(
-                        sp.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options.ConnectionString),
+                        sp.GetRequiredService<RabbitMqConnectionCache>().GetReceivingConnection(options),
                         queue.Key, deadLetters, Endpoint(sp), sp.GetRequiredService<IBrokerRecovery>(), sp.GetRequiredService<Route66Metrics>()));
+                    builder.Services.AddSingleton<IDeadLetterImporter>(sp => sp.GetServices<RabbitMqDeadLetterImporter>()
+                        .Single(importer => importer.EndpointId == durable.RecoveryEndpoint));
                 }
             }
 
-            builder.Services.AddSingleton(sp =>
+            builder.Services.AddRoute66Receiver(name ?? durable?.RecoveryEndpoint, queue.Key, sp =>
             {
                 var clients = sp.GetRequiredService<RabbitMqConnectionCache>();
                 var logger = sp.GetService<ILoggerFactory>()?.CreateLogger<RabbitMqReceiveLoop>() ?? NullLogger<RabbitMqReceiveLoop>.Instance;
                 var metrics = sp.GetRequiredService<Route66Metrics>();
                 var clock = sp.GetService<TimeProvider>() ?? TimeProvider.System;
-                var connection = clients.GetReceivingConnection(options.ConnectionString);
-                var answers = clients.GetConnection(options.ConnectionString);
+                var connection = clients.GetReceivingConnection(options);
+                var answers = clients.GetConnection(options);
                 return durable is null
                     ? new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Processor(sp), logger, metrics, answers, clock)
                     : new RabbitMqReceiveLoop(connection, queue.Key, maxConcurrentMessages, Endpoint(sp),

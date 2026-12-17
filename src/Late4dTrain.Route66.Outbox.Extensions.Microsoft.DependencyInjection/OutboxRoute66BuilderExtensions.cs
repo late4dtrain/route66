@@ -56,6 +56,8 @@ public static class OutboxRoute66BuilderExtensions
         }
         services.AddScoped<IOutboxSessionAccessor>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddScoped<IOutboxSession>(provider => provider.GetRequiredService<HandlerOutbox>());
+        services.AddSingleton<IWorkerProbe>(provider => provider.GetRequiredService<OutboxDispatcher>().Worker);
+        services.AddSingleton<IWorkProbe>(provider => provider.GetRequiredService<OutboxDispatcher>());
         services.AddSingleton<IHostedService>(provider => new OutboxWorker(
             provider.GetRequiredService<OutboxDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));
     }

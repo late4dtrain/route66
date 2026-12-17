@@ -31,10 +31,11 @@ public class ServiceBusNamespaceTests
     }
 
     [ServiceBusNamespaceTheory]
-    [AutoData]
-    public void Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue(ServiceBusQueryNamespaceFixture fixture)
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
+    public void Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue(bool restricted, ServiceBusQueryNamespaceFixture fixture)
     {
-        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates())
+        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates(restricted))
             .And(_ => fixture.GivenAFrontOfHouseThatQueriesItWithAnAnswerQueueItCreates())
             .When(_ => fixture.WhenTheFrontOfHouseAsksForTwoDinnersOneAfterTheOther())
             .Then(_ => fixture.ThenItShouldGetBothDinners())

@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace Late4dTrain.Route66.Recovery.SqlServer;
 
-public sealed class SqlServerRecoveryStore : IRecoveryStore
+public sealed class SqlServerRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
 {
     private readonly RecoveryTable _table;
 
@@ -15,6 +15,8 @@ public sealed class SqlServerRecoveryStore : IRecoveryStore
 
     public bool IsDurable => true;
     public Task InitializeAsync(CancellationToken token) => _table.InitializeAsync(token);
+    public Task<IReadOnlyList<RecoveryWorkGroup>> ReadWorkAsync(string owner, long now, CancellationToken token) =>
+        _table.ReadWorkAsync(owner, now, token);
     public Task<RecoveryRow?> FindAsync(string owner, string key, CancellationToken token) => _table.FindAsync(owner, key, token);
     public Task<bool> TryWriteAsync(RecoveryRow row, string? expectedRevision, long? leaseCutoff, CancellationToken token) =>
         _table.TryWriteAsync(row, expectedRevision, leaseCutoff, token);

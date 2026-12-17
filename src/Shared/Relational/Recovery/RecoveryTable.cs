@@ -91,6 +91,25 @@ WHERE owner_id=@owner AND entry_key=@key AND revision=@expected";
         return await RecoveryDialect.AffectedAsync(command, token) == 1;
     }
 
+    public async Task<IReadOnlyList<RecoveryWorkGroup>> ReadWorkAsync(string owner, long now, CancellationToken token)
+    {
+        await using var connection = _create();
+        await connection.OpenAsync(token);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $@"SELECT status, CASE WHEN available_at <= @now THEN 1 ELSE 0 END,
+       {RecoveryDialect.Count}(*), MIN(available_at)
+FROM {_table} WHERE owner_id = @owner
+GROUP BY status, CASE WHEN available_at <= @now THEN 1 ELSE 0 END";
+        Add(command, "@owner", owner);
+        Add(command, "@now", now, DbType.Int64);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var groups = new List<RecoveryWorkGroup>();
+        while (await reader.ReadAsync(token))
+            groups.Add(new RecoveryWorkGroup((RecoveryStatus)reader.GetInt32(0), reader.GetInt32(1) == 1,
+                reader.GetInt64(2), reader.GetInt64(3)));
+        return groups;
+    }
+
     public async Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after,
         int limit, CancellationToken token)
     {

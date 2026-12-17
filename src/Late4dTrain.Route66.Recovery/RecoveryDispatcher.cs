@@ -38,6 +38,7 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
         _consumer = factory.Source;
         _owner = DeliveryIdentity.ConsumerKey(_consumer);
         _policy = policy.Snapshot();
+        Worker = new WorkerProbe("recovery", _policy.PollInterval);
         _backoff = _policy.Backoff();
         _clock = clock;
         _logger = logger;
@@ -248,11 +249,15 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
         return row is null ? null : Summarize(row);
     }
 
-    public async Task<RecoveryAudit> ResumeAsync(string key, string revision, string operationId, string reason, CancellationToken token = default)
+    public Task<RecoveryAudit> ResumeAsync(string key, string revision, string operationId, string reason, CancellationToken token = default) =>
+        ResumeCoreAsync(null, null, key, revision, operationId, reason, token);
+
+    private async Task<RecoveryAudit> ResumeCoreAsync(string? endpointId, string? operatorId, string key,
+        string revision, string operationId, string reason, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(operationId) || operationId.Length > 128 || operationId.Any(char.IsControl))
+        if (!ValidAuditText(operationId, 128))
             throw new ArgumentException("A short, stable operation ID is required.", nameof(operationId));
-        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 256 || reason.Any(char.IsControl))
+        if (!ValidAuditText(reason, 256))
             throw new ArgumentException("A short reason is required.", nameof(reason));
         await InitializeAsync(token);
         for (var attempt = 0; attempt < 2; attempt++)
@@ -260,10 +265,12 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
             var row = await FindAsync(key, token)
                 ?? throw new InvalidOperationException("No such delivery for this consumer.");
             var item = SavedDelivery.Read(row);
+            if (endpointId is not null && item.EndpointId != endpointId)
+                throw new InvalidOperationException("No such delivery for this consumer.");
             var previous = item.Audit.SingleOrDefault(x => x.OperationId == operationId);
             if (previous is not null)
             {
-                if (previous.PreviousRevision != revision || previous.Reason != reason)
+                if (previous.PreviousRevision != revision || previous.Reason != reason || previous.OperatorId != operatorId)
                     throw new InvalidOperationException("That operation ID was used for another request.");
                 return previous;
             }
@@ -271,11 +278,18 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
                 throw new InvalidOperationException("The delivery is stale, blocked or not quarantined.");
 
             var now = Now;
-            var audit = new RecoveryAudit(operationId, reason, revision, Guid.NewGuid().ToString("N"), now, item.Attempts, item.ErrorCode);
+            // A lagging operator replica cannot start the next budget before the
+            // previous one. Such a record can appear to predate its own failure.
+            if (now < item.BudgetStart) now = item.BudgetStart;
+            var audit = new RecoveryAudit(operationId, reason, revision, Guid.NewGuid().ToString("N"), now, item.Attempts, item.ErrorCode)
+            {
+                OperatorId = operatorId
+            };
             item.Audit.Add(audit);
             item.BudgetStart = now;
             item.Attempts = 0;
             var next = item.Row(RecoveryStatus.Pending, now.UtcDateTime.Ticks, audit.Revision);
+            token.ThrowIfCancellationRequested();
             if (await _store.TryWriteAsync(next, revision, null, token))
             {
                 Count("resumed");

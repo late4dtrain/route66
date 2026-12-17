@@ -30,7 +30,7 @@ public class Route66RabbitMqBuilder
         _ensureCreated = true;
         // Built when resolved, so it also sees the routes configuration adds once AddRoute66's callback has finished.
         _services.AddSingleton(sp => new RabbitMqEntities(_options,
-            RabbitMqRoute66BuilderExtensions.GetDeadLetterQueues(sp, _options.ConnectionString)));
+            RabbitMqRoute66BuilderExtensions.GetDeadLetterQueues(sp, _options)));
         if (_services.All(serviceDescriptor => serviceDescriptor.ImplementationType != typeof(RabbitMqEntityCreationHostedService)))
         {
             // First among the hosted services, which start in registration order, so it runs before any receive loop.

@@ -6,7 +6,7 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.PostgreSql;
 
 /// <summary>PostgreSQL outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class PostgreSqlOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class PostgreSqlOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
 {
     public object ReservationDomain { get; }
 
@@ -106,7 +106,9 @@ FROM {names.Table} WHERE FALSE;
 CREATE INDEX IF NOT EXISTS {names.PendingIndex} ON {names.Table}
     (owner_id, available_at_ms, receipt_id) WHERE available_at_ms IS NOT NULL;
 CREATE INDEX IF NOT EXISTS {names.CompletedIndex} ON {names.Table}
-    (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;";
+    (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS {names.QuarantineIndex} ON {names.Table}
+    (owner_id, receipt_id) WHERE quarantine_revision IS NOT NULL;";
 
     public Task InitializeAsync(CancellationToken token) => _transactions.InitializeAsync(_initialize, token);
 
@@ -184,6 +186,9 @@ RETURNING batch.receipt_id, batch.payload, batch.next_index, batch.due_at_ms, ba
 
     public Task<bool> TryResumeAsync(string owner, string id, Guid revision, string recoveryData, CancellationToken token) =>
         _recovery.TryResumeAsync(owner, id, revision, recoveryData, token);
+
+    public Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token) =>
+        _recovery.ReadWorkAsync(owner, retention, token);
 
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
         _database.PurgeAsync(_purge, owner, retention, maxCount, token);

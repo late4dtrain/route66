@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using AutoFixture.Xunit2;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -6,6 +7,8 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Operations;
+using Late4dTrain.Route66.Operations.Recovery;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Recovery;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
@@ -43,6 +46,8 @@ public class ServiceBusRecoveryNamespaceTests
         private string _messageId = null!;
         private RecoverySummary _record = null!;
         private RecoveryDispatcher Dispatcher => _services.GetRequiredService<RecoveryDispatcher>();
+        private readonly ClaimsPrincipal _operator = new(new ClaimsIdentity("incident"));
+        private Route66Management _management = null!;
         private const string Subscriber = "projection";
         private ServiceBusAdministrationClient? _admin;
         private ServiceBusClient? _client;
@@ -137,8 +142,12 @@ public class ServiceBusRecoveryNamespaceTests
             _record.Status.ShouldBe(RecoveryStatus.Quarantined);
             _record.CanResume.ShouldBeTrue();
             var importer = _services.GetServices<ServiceBusDeadLetterImporter>().Single(x => x.EndpointId == Endpoint);
-            (await importer.ImportAsync(1)).ShouldBe(1);
-            (await importer.ImportAsync(1)).ShouldBe(0);
+            _services.GetServices<IDeadLetterImporter>().Single().ShouldBeSameAs(importer);
+            var target = new RecoveryManagementEndpoint("orders", Endpoint, Dispatcher, importSource: "native", importer: importer);
+            _management = new Route66Management([target], (_, _, _, _, _) => ValueTask.FromResult<string?>("on-call"),
+                allowResume: true, allowImport: true);
+            (await _management.ImportAsync(_operator, "orders", Endpoint, "native", 1)).ShouldBe(1);
+            (await _management.ImportAsync(_operator, "orders", Endpoint, "native", 1)).ShouldBe(0);
             (await Dispatcher.ListAsync()).ShouldHaveSingleItem().Revision.ShouldBe(_record.Revision);
             (await Dispatcher.DrainAsync()).ShouldBe(0);
             _delivered.ShouldBeEmpty();
@@ -146,11 +155,19 @@ public class ServiceBusRecoveryNamespaceTests
 
         public async Task AndOnlyAnExplicitResumeRunsTheOriginalConsumer()
         {
-            await Dispatcher.ResumeAsync(_record.Key, _record.Revision, "repair", "Projection restored");
-            await Dispatcher.ResumeAsync(_record.Key, _record.Revision, "repair", "Projection restored");
+            var failed = (await _management.ListFailedAsync(_operator, "orders", Endpoint)).Items.ShouldHaveSingleItem();
+            var preview = await _management.PreviewAsync(_operator, "orders", Endpoint, failed.RecordId);
+            preview.CanResume.ShouldBeTrue();
+            Task<AcceptedResume> Resume() => _management.ResumeAsync(_operator, "orders", Endpoint, preview.RecordId,
+                preview.Revision, "repair", "Projection restored");
+            var accepted = await Resume();
+            (await Resume()).Revision.ShouldBe(accepted.Revision);
+            _delivered.ShouldBeEmpty();
             (await Dispatcher.DrainAsync()).ShouldBe(1);
             (await Dispatcher.DrainAsync()).ShouldBe(0);
             _delivered.ShouldHaveSingleItem().ShouldBe(_messageId);
+            var completed = await _management.PreviewAsync(_operator, "orders", Endpoint, preview.RecordId);
+            completed.State.ShouldBe("Completed");
         }
 
         public Task HandleAsync(IMessageContext<Placed> context, CancellationToken cancellationToken)

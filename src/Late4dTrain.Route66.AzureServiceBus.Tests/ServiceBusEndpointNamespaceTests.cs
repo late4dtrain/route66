@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using AutoFixture.Xunit2;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -8,22 +9,25 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using TestStack.BDDfy;
+using Xunit.Abstractions;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 
 [Trait("Category", "Integration")]
-public class ServiceBusEndpointNamespaceTests
+public class ServiceBusEndpointNamespaceTests(ITestOutputHelper output)
 {
     [ServiceBusNamespaceTheory]
     [AutoData]
     public async Task NamedSessionSubscribersReceiveOnlyMatchingVersionsInOrder(Guid id)
     {
-        await using var fixture = new Scenario(id);
+        await using var fixture = new Scenario(id, output);
         this.Given(_ => fixture.GivenTwoSessionSubscriptions())
+            .And(_ => fixture.AndOnlyTheBoardPausesAndRestarts())
             .When(_ => fixture.WhenAnOldPublisherAndANewPublisherShareAStream())
             .Then(_ => fixture.ThenTheBoardGetsBothVersionsAndMailGetsOnlyTheCurrentOne())
             .BDDfy();
@@ -48,7 +52,7 @@ public class ServiceBusEndpointNamespaceTests
         }
     }
 
-    private sealed class Scenario(Guid id) : IAsyncDisposable
+    private sealed class Scenario(Guid id, ITestOutputHelper output) : IAsyncDisposable
     {
         private readonly string _settings = Environment.GetEnvironmentVariable(ServiceBusNamespaceTheoryAttribute.ConnectionStringVariable)!;
         private readonly string _topic = $"route66-board-{id:N}";
@@ -58,6 +62,7 @@ public class ServiceBusEndpointNamespaceTests
         private ServiceProvider? _provider;
         private ServiceBusAdministrationClient? _admin;
         private ServiceBusReceiveLoop[] _loops = Array.Empty<ServiceBusReceiveLoop>();
+        private IReceiverProbe[] _probes = Array.Empty<IReceiverProbe>();
         private string _firstId = null!;
 
         public async Task GivenTwoSessionSubscriptions()
@@ -84,9 +89,32 @@ public class ServiceBusEndpointNamespaceTests
             _provider = services.BuildServiceProvider(validateScopes: true);
             _admin = new ServiceBusAdministrationClient(_settings);
             await _provider.EnsureServiceBusEntitiesCreatedAsync();
+            _probes = _provider.GetServices<IReceiverProbe>().ToArray();
+            _probes.Length.ShouldBe(2);
+            _probes.ShouldAllBe(probe => probe.Snapshot.State == ReceiverState.Stopped);
             _loops = _provider.GetServices<ServiceBusReceiveLoop>().ToArray();
             _loops.Length.ShouldBe(2);
             foreach (var loop in _loops) await loop.StartAsync();
+        }
+
+        public async Task AndOnlyTheBoardPausesAndRestarts()
+        {
+            _probes.ShouldAllBe(probe => probe.Snapshot.State == ReceiverState.Active && probe.ActiveCallbacks == 0);
+            var board = _probes.Single(p => p.EndpointId == "board");
+            var mail = _probes.Single(p => p.EndpointId == "mail");
+            var active = mail.Snapshot;
+            var loop = _loops.Single(l => l.EndpointId == "board");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var watch = Stopwatch.StartNew();
+            var pause = loop.PauseAsync(timeout.Token);
+            board.Snapshot.State.ShouldBe(ReceiverState.Paused);
+            board.Snapshot.Cause.ShouldBe(ReceiverCause.Pressure);
+            var detected = watch.Elapsed;
+            await pause;
+            await loop.StartAsync(timeout.Token);
+            board.Snapshot.State.ShouldBe(ReceiverState.Active);
+            mail.Snapshot.ShouldBeSameAs(active);
+            output.WriteLine($"Service Bus observed a pause in {detected.TotalMilliseconds:F0} ms and resumed in {(watch.Elapsed - detected).TotalMilliseconds:F0} ms.");
         }
 
         public async Task WhenAnOldPublisherAndANewPublisherShareAStream()
@@ -109,6 +137,7 @@ public class ServiceBusEndpointNamespaceTests
                 await router.PublishAsync(new Ready(3));
             await Task.WhenAll(_board.Processed.Task, _mail.Processed.Task).WaitAsync(TimeSpan.FromSeconds(40));
             foreach (var loop in _loops) await loop.StopAsync();
+            _probes.ShouldAllBe(probe => probe.Snapshot.State == ReceiverState.Stopped && probe.ActiveCallbacks == 0);
         }
 
         public void ThenTheBoardGetsBothVersionsAndMailGetsOnlyTheCurrentOne()

@@ -3,6 +3,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Outbox;
@@ -606,6 +607,12 @@ public class InboxRegistrationTests
         {
             await using var provider = _services.BuildServiceProvider();
             _owner = provider.GetRequiredService<InboxMaintenance>().Owner;
+            var probe = provider.GetServices<IWorkProbe>().ShouldHaveSingleItem();
+            (await probe.ReadAsync(DateTimeOffset.UtcNow, default)).ShouldBeNull();
+            _store.Initializations.ShouldBe(0);
+            var status = provider.GetServices<IWorkerProbe>().ShouldHaveSingleItem();
+            status.Interval.ShouldBe(TimeSpan.FromHours(1));
+            status.Read().LastSuccess.ShouldBeNull();
             var worker = provider.GetServices<IHostedService>().ShouldHaveSingleItem();
             await worker.StartAsync(default);
             try
@@ -616,6 +623,10 @@ public class InboxRegistrationTests
             {
                 await worker.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
             }
+            var sample = status.Read();
+            sample.LastSuccess.ShouldNotBeNull();
+            sample.LastProgress.ShouldBeNull();
+            sample.Attempts.ShouldBe(1);
         }
 
         public void ThenTheWorkerPurgedOnePageForTheConfiguredOwner() =>

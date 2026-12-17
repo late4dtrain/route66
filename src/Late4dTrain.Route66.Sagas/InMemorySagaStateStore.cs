@@ -9,11 +9,18 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
 // shared between instances of it.
-public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
     // Allocate under the dictionary lock, across keys, so deleting a saga never resets its version.
     private long _lastVersion;
+    private readonly TimeProvider _clock;
+
+    public InMemorySagaStateStore() : this(TimeProvider.System) { }
+
+    // The resender and its read-only probe compare this timestamp with the host's clock.
+    public InMemorySagaStateStore(TimeProvider clock) =>
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
 
     // There is nothing to create in memory.
     public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
@@ -44,7 +51,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
             }
 
             var version = checked(++_lastVersion);
-            _sagas[(sagaName, sagaKey)] = (record, version, DateTimeOffset.UtcNow);
+            _sagas[(sagaName, sagaKey)] = (record, version, _clock.GetUtcNow());
             return Task.FromResult(VersionText(version));
         }
     }
@@ -56,7 +63,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
         {
             EnsureVersion(sagaName, sagaKey, version);
             var newVersion = checked(++_lastVersion);
-            _sagas[(sagaName, sagaKey)] = (record, newVersion, DateTimeOffset.UtcNow);
+            _sagas[(sagaName, sagaKey)] = (record, newVersion, _clock.GetUtcNow());
             return Task.FromResult(VersionText(newVersion));
         }
     }
@@ -104,6 +111,26 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
         }
 
         return Task.FromResult<IReadOnlyList<string>>(keys);
+    }
+
+    Task<IReadOnlyList<SagaWorkRow>> ISagaWorkQuery.ReadWorkAsync(string sagaName, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_sagas)
+        {
+            var rows = new List<SagaWorkRow>();
+            foreach (var pair in _sagas)
+            {
+                token.ThrowIfCancellationRequested();
+                if (rows.Count >= limit) break;
+                var record = pair.Value.Record;
+                if (pair.Key.SagaName != sagaName || record.UnsentMessages is null && !record.MaintenanceAt.HasValue)
+                    continue;
+                rows.Add(new SagaWorkRow(record.HandledMessageIds,
+                    record.UnsentMessages is null ? null : pair.Value.ChangedAt));
+            }
+            return Task.FromResult<IReadOnlyList<SagaWorkRow>>(rows);
+        }
     }
 
     Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(

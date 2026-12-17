@@ -34,10 +34,19 @@ public class RabbitMqQueryBrokerFixture
     private Exception? _failure;
     private bool _stopped;
 
-    public void GivenAKitchenThatAnswersGetDinnerFromAQueue()
+    private bool _restricted;
+
+    public void GivenAKitchenThatAnswersGetDinnerFromAQueue() => GivenAKitchenThatAnswersGetDinnerFromAQueue(false);
+
+    public void GivenAKitchenThatAnswersGetDinnerFromAQueue(bool restricted)
     {
+        _restricted = restricted;
         GivenAQueueNobodyReceivesFrom();
-        StartKitchen(rabbitMq => rabbitMq.Receive<GetDinner>().From(_queueName));
+        StartKitchen(rabbitMq =>
+        {
+            if (restricted) rabbitMq.Replies = RabbitMqQueryReplies.Allow(directReplyTo: true);
+            rabbitMq.Receive<GetDinner>().From(_queueName);
+        });
     }
 
     public void GivenAKitchenThatAnswersGetDinnerFromAQueueFourAtATime()
@@ -236,7 +245,10 @@ public class RabbitMqQueryBrokerFixture
         services.AddRoute66(route66Options =>
         {
             route66Options.Source = new Uri(source);
-            route66Options.UseRabbitMq(_connectionString, configureRabbitMq);
+            if (_restricted)
+                route66Options.UseRabbitMq(new ConnectionFactory { Uri = new Uri(_connectionString) }, configureRabbitMq);
+            else
+                route66Options.UseRabbitMq(_connectionString, configureRabbitMq);
         });
 
         var serviceProvider = services.BuildServiceProvider();

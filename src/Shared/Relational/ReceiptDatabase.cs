@@ -102,6 +102,19 @@ internal sealed class ReceiptDatabase
         return command;
     }
 
+    public static DateTimeOffset? Instant(DbDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(ordinal));
+
+    public async Task<Diagnostics.WorkSample> ReadExpiredAsync(string sql, string owner, TimeSpan retention, CancellationToken token)
+    {
+        await using var connection = await OpenAsync(token);
+        await using var command = Command(connection, sql, owner);
+        AddDuration(command, retention);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) throw new InvalidOperationException("Missing receipt aggregate.");
+        return new Diagnostics.WorkSample { Expired = reader.GetInt64(0), OldestExpired = Instant(reader, 1) };
+    }
+
     public async Task<int> PurgeAsync(string sql, string owner, TimeSpan retention, int maxCount, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

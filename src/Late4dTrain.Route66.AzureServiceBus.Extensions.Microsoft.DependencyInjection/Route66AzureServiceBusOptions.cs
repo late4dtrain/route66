@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using Azure.Core;
+using Azure.Messaging.ServiceBus;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Querying;
@@ -11,6 +13,13 @@ namespace Late4dTrain.Route66.DependencyInjection;
 public class Route66AzureServiceBusOptions
 {
     public string ConnectionString { get; set; } = string.Empty;
+    public Action<ServiceBusClientOptions>? ConfigureClient { get; set; }
+    public QueryReplyPolicy? Replies { get; set; }
+    internal string? Namespace { get; set; }
+    internal Func<IServiceProvider, TokenCredential>? Credential { get; set; }
+
+    // Existing unmodified connection strings share clients. All other registrations have their own identity.
+    internal object ClientKey => Credential is null && ConfigureClient is null ? ConnectionString : this;
     public IMessageSerializer Serializer { get; set; } = new SystemTextJsonMessageSerializer();
     internal List<ServiceBusCommandRoute> CommandRoutes { get; } = new();
     internal List<ServiceBusEventRoute> EventRoutes { get; } = new();
@@ -35,6 +44,8 @@ public class Route66AzureServiceBusOptions
     // of options and route builders retained by the application.
     internal Route66AzureServiceBusOptions Snapshot()
     {
+        if (Credential is not null && !string.IsNullOrEmpty(ConnectionString))
+            throw new InvalidOperationException("Choose either a token credential or a connection string.");
         if (UnboundRecoveryRoutes > 0)
         {
             throw new InvalidOperationException("A DurableRetry route needs a source. Call From(...).");
@@ -48,6 +59,10 @@ public class Route66AzureServiceBusOptions
         var snapshot = new Route66AzureServiceBusOptions
         {
             ConnectionString = ConnectionString,
+            Namespace = Namespace,
+            Credential = Credential,
+            ConfigureClient = ConfigureClient,
+            Replies = Replies,
             Serializer = Serializer,
             MaxConcurrentMessages = MaxConcurrentMessages,
             AnswerQueue = AnswerQueue,

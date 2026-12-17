@@ -48,6 +48,11 @@ public class RelationalInboxTests
             await fixture.DeliverAsync(other);
             Assert.Equal(new[] { 1, 2 }, await fixture.CommittedAttemptsAsync());
             Assert.Equal(new[] { 42, 42 }, fixture.Notifications);
+            var query = Assert.IsAssignableFrom<IInboxWorkQuery>(restarted.GetRequiredService<IInboxStore>());
+            var owner = restarted.GetRequiredService<InboxMaintenance>().Owner;
+            var sample = await query.ReadWorkAsync(owner, TimeSpan.Zero, default);
+            Assert.Equal(1, sample.Expired);
+            Assert.NotNull(sample.OldestExpired);
             Assert.Equal(1, await PurgeReceiptsAsync(restarted));
             Assert.Equal(1, await PurgeReceiptsAsync(other));
         });

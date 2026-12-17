@@ -1,5 +1,6 @@
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
@@ -178,6 +179,8 @@ public class SagaStoreOwnershipTests
             _error.ShouldBeNull();
             using var provider = _services.BuildServiceProvider();
             provider.GetServices<IHostedService>().ShouldHaveSingleItem();
+            provider.GetServices<IWorkProbe>().ShouldHaveSingleItem().Kind.ShouldBe("sagas");
+            provider.GetServices<IWorkerProbe>().ShouldHaveSingleItem().Interval.ShouldBe(TimeSpan.FromSeconds(12));
             provider.GetRequiredService<SagaSettings>().HandledMessageIdsToKeep.ShouldBe(4);
             provider.GetRequiredService<SagaUnsentMessageResender>().ResendAfter.ShouldBe(TimeSpan.FromSeconds(12));
         }

@@ -2,6 +2,12 @@ using System.Data.Common;
 
 namespace Late4dTrain.Route66.Inbox;
 
+/// <summary>Optional read-only counts and expiry time using the store's own purge clock.</summary>
+public interface IInboxWorkQuery
+{
+    Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token);
+}
+
 /// <summary>Assign both properties to business commands. Route66 owns the connection and transaction.</summary>
 public interface IInboxSession
 {

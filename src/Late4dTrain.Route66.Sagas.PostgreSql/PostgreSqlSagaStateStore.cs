@@ -14,7 +14,7 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
 // Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
-public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
 {
     private const int SagaNameLength = 200;
     private const int SagaKeyLength = 250;
@@ -207,6 +207,25 @@ WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
         }
 
         return keys;
+    }
+
+    async Task<IReadOnlyList<SagaWorkRow>> ISagaWorkQuery.ReadWorkAsync(string sagaName, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit < 1) return Array.Empty<SagaWorkRow>();
+        await using var connection = await OpenAsync(token);
+        await using var command = new NpgsqlCommand($@"SELECT handled_message_ids,
+    CASE WHEN unsent_messages IS NOT NULL THEN updated_at END
+FROM {_table} WHERE saga_name COLLATE ""C"" = @name AND (unsent_messages IS NOT NULL OR maintenance_ticks IS NOT NULL)
+LIMIT @count", connection);
+        command.Parameters.AddWithValue("name", sagaName);
+        command.Parameters.AddWithValue("count", limit);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var rows = new List<SagaWorkRow>();
+        while (await reader.ReadAsync(token))
+            rows.Add(new SagaWorkRow(reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : new DateTimeOffset(reader.GetDateTime(1), TimeSpan.Zero)));
+        return rows;
     }
 
     async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(

@@ -12,19 +12,23 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 public class SqlServerReceiptTests
 {
     [SkippableTheory]
-    [InlineAutoData(false, false)]
-    [InlineAutoData(true, false)]
-    [InlineAutoData(false, true)]
-    [InlineAutoData(true, true)]
-    public async Task ConcurrentOutboxInitializersCreateOnlyMissingIndexes(bool dropPending, bool dropCompleted, Guid id)
+    [InlineAutoData(false, false, false)]
+    [InlineAutoData(true, false, false)]
+    [InlineAutoData(false, true, false)]
+    [InlineAutoData(true, true, false)]
+    [InlineAutoData(false, false, true)]
+    [InlineAutoData(true, false, true)]
+    [InlineAutoData(false, true, true)]
+    [InlineAutoData(true, true, true)]
+    public async Task ConcurrentOutboxInitializersCreateOnlyMissingIndexes(bool dropPending, bool dropCompleted, bool dropParked, Guid id)
     {
         const string variable = RelationalInboxFixture.SqlServer;
         var value = Environment.GetEnvironmentVariable(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this SQL Server integration test.");
         await using var fixture = new ExistingOutbox(value!, $"r66_]'{id:N}");
-        this.Given(_ => fixture.GivenAnOutboxWithReceipts(dropPending, dropCompleted))
+        this.Given(_ => fixture.GivenAnOutboxWithReceipts(dropPending, dropCompleted, dropParked))
             .When(_ => fixture.WhenInitializingConcurrentlyAndAgain())
-            .Then(_ => fixture.ThenBothIndexesExistAndRetainedIndexesAreUnchanged())
+            .Then(_ => fixture.ThenAllIndexesExistAndRetainedIndexesAreUnchanged())
             .And(_ => fixture.ThenThePendingBatchAndCompletedReceiptSurvive())
             .BDDfy();
     }
@@ -91,7 +95,7 @@ public class SqlServerReceiptTests
             TableName = name
         });
 
-        public async Task GivenAnOutboxWithReceipts(bool dropPending, bool dropCompleted)
+        public async Task GivenAnOutboxWithReceipts(bool dropPending, bool dropCompleted, bool dropParked)
         {
             var store = CreateStore();
             await store.InitializeAsync(default);
@@ -104,6 +108,8 @@ public class SqlServerReceiptTests
                 await ExecuteAsync($"DROP INDEX {Quote(name + "_pending")} ON {_table}");
             if (dropCompleted)
                 await ExecuteAsync($"DROP INDEX {Quote(name + "_completed")} ON {_table}");
+            if (dropParked)
+                await ExecuteAsync($"DROP INDEX {Quote(name + "_parked")} ON {_table}");
             _retained = await IndexPartitionsAsync();
         }
 
@@ -113,10 +119,10 @@ public class SqlServerReceiptTests
             await CreateStore().InitializeAsync(default);
         }
 
-        public async Task ThenBothIndexesExistAndRetainedIndexesAreUnchanged()
+        public async Task ThenAllIndexesExistAndRetainedIndexesAreUnchanged()
         {
             var indexes = await IndexPartitionsAsync();
-            indexes.Keys.ShouldBe(new[] { name + "_completed", name + "_pending" }, ignoreOrder: true);
+            indexes.Keys.ShouldBe(new[] { name + "_completed", name + "_pending", name + "_parked" }, ignoreOrder: true);
             foreach (var (index, partition) in _retained)
                 indexes[index].ShouldBe(partition);
         }

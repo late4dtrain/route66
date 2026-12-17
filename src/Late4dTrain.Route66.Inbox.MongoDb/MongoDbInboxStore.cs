@@ -6,7 +6,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Inbox.MongoDb;
 
 /// <summary>Transaction-backed receipts for a replica set or sharded cluster. An injected database remains caller-owned.</summary>
-public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain, IDisposable
+public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup, IInboxWorkQuery, IReservationDomain, IDisposable
 {
     public object ReservationDomain { get; }
 
@@ -162,6 +162,36 @@ public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup, IReser
         return message?.Contains(" index: _id_ dup key:", StringComparison.Ordinal) == true;
     }
 
+    private static FilterDefinition<BsonDocument> Expired(string owner, TimeSpan retention)
+    {
+        // MongoDB equality and type predicates can also match individual array elements.
+        // Require the same scalar identity, timestamp and reservation on reads and deletes.
+        static FilterDefinition<BsonDocument> Scalar(string field, BsonType type) =>
+            Filter.Type(field, type) & Filter.Not(Filter.Type(field, BsonType.Array));
+        var cutoff = new BsonDocument("$subtract", new BsonArray { "$$NOW", (long)Math.Ceiling(retention.TotalMilliseconds) });
+        return Filter.Eq("_id.owner", owner) & Scalar("_id.owner", BsonType.String) & Scalar("_id.id", BsonType.String)
+            & Scalar("reservation", BsonType.ObjectId) & Scalar("completedAt", BsonType.DateTime)
+            & new BsonDocument("$expr", new BsonDocument("$lte", new BsonArray { "$completedAt", cutoff }));
+    }
+
+    public async Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token)
+    {
+        var sample = await _receipts.Aggregate(new AggregateOptions { Collation = Collation.Simple })
+            .Match(Expired(owner, retention)).Group<BsonDocument>(new BsonDocument
+            {
+                ["_id"] = BsonNull.Value,
+                ["count"] = new BsonDocument("$sum", 1),
+                ["first"] = new BsonDocument("$min", "$completedAt")
+            }).FirstOrDefaultAsync(token);
+        return new Diagnostics.WorkSample
+        {
+            Expired = sample?["count"].ToInt64() ?? 0,
+            OldestExpired = sample is null ? null :
+                DateTimeOffset.FromUnixTimeMilliseconds(sample["first"].AsBsonDateTime.MillisecondsSinceEpoch +
+                    (long)Math.Ceiling(retention.TotalMilliseconds))
+        };
+    }
+
     public async Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -171,10 +201,8 @@ public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup, IReser
         }
 
         // The server clock is common to every replica. Limit the size of the subsequent $in filter.
-        var cutoff = new BsonDocument("$subtract", new BsonArray { "$$NOW", (long)Math.Ceiling(retention.TotalMilliseconds) });
-        var expired = Filter.Eq("_id.owner", owner) & Filter.Type("completedAt", BsonType.DateTime)
-            & new BsonDocument("$expr", new BsonDocument("$lte", new BsonArray { "$completedAt", cutoff }));
-        var candidates = await _receipts.Find(expired)
+        var expired = Expired(owner, retention);
+        var candidates = await _receipts.Find(expired, new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("completedAt").Ascending("_id.id"))
             .Limit(Math.Min(maxCount, 10_000))
             .Project(Builders<BsonDocument>.Projection.Include("_id").Include("reservation"))
@@ -186,7 +214,7 @@ public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup, IReser
 
         // A concurrent purge and redelivery can reuse a key. Match the original reservation too.
         var result = await _receipts.DeleteManyAsync(expired & Filter.In("_id", candidates.Select(row => row["_id"]))
-            & Filter.In("reservation", candidates.Select(row => row["reservation"])), token);
+            & Filter.In("reservation", candidates.Select(row => row["reservation"])), new DeleteOptions { Collation = Collation.Simple }, token);
         return (int)result.DeletedCount;
     }
 
