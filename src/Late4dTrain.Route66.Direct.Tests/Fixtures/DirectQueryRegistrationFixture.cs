@@ -1,9 +1,9 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -111,51 +111,44 @@ public class DirectQueryRegistrationFixture
 
     public void ThenQueryResultAndInvokedHandlerShouldMatchExpectedData()
     {
-        _queryResult.Should().NotBeNull();
-        _query.Should().NotBeNull();
+        _queryResult.ShouldNotBeNull();
+        _query.ShouldNotBeNull();
 
-        _queryResult!.DinnerId.Should().Be(_query!.DinnerId);
-        _queryResult.Source.Should().Be("direct");
+        _queryResult!.DinnerId.ShouldBe(_query!.DinnerId);
+        _queryResult.Source.ShouldBe("direct");
 
         var recorder = _serviceProvider!.GetRequiredService<QueryInvocationRecorder>();
-        recorder.WasInvoked.Should().BeTrue();
-        recorder.LastQuery.Should().BeSameAs(_query);
-        recorder.LastDinnerId.Should().Be(_query.DinnerId);
+        recorder.WasInvoked.ShouldBeTrue();
+        recorder.LastQuery.ShouldBeSameAs(_query);
+        recorder.LastDinnerId.ShouldBe(_query.DinnerId);
     }
 
     public void ThenQueryShouldFailWithRouteNotFound()
     {
-        _queryAction.Should().NotBeNull();
+        _queryAction.ShouldNotBeNull();
 
         _queryAction!
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for query type*")
-            .GetAwaiter()
-            .GetResult();
+            .ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldStartWith("No route found for query type");
     }
 
     public void ThenTheQueryShouldReturnNoDinner()
     {
-        _queryAction.Should().NotBeNull();
+        _queryAction.ShouldNotBeNull();
 
         _queryAction!
-            .Should()
-            .NotThrowAsync()
+            .ShouldNotThrowAsync()
             .GetAwaiter()
             .GetResult();
 
-        _foundDinner.Should().BeNull();
+        _foundDinner.ShouldBeNull();
     }
 
     public void ThenConfigurationShouldFailWithMultipleQueryHandlerError()
     {
-        _configureAction.Should().NotBeNull();
+        _configureAction.ShouldNotBeNull();
 
         _configureAction!
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("Multiple query handlers registered for query type*");
+            .ShouldThrow<InvalidOperationException>().Message.ShouldStartWith("Multiple query handlers registered for query type");
     }
 
     public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerDetails>;

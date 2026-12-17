@@ -299,13 +299,17 @@ On redelivery, a committed ordinary receipt allows **recovery only**. Route66 sk
 
 For example, an order projection commits and a saga's final notification fails. Redelivery retries that notification with its original outgoing ID without updating the projection again. If recovery finishes the terminal saga's pending work, Route66 can delete its record. A further duplicate has no pending work to recover.
 
+The receiver checks the envelope type and content type, then uses the committed receipt to recover saved sends even if the current serializer can no longer read the original body. A fresh delivery with an unreadable body is rejected and leaves its ID available for retry.
+
+For a mixed event or decorated saga command, the broker receiver checks for a committed receipt before reading the body. On a miss it releases the store connection, deserializes, then reserves the delivery atomically. This lets a custom serializer use the same connection pool. If another replica commits during deserialization, its receipt wins and the receiver runs recovery only.
+
 **Decorators.** Forward the original message ID when wrapping the public context. The saga runner retains the producer identity and retry state and isolates its sends from the ordinary outbox. If the decorator normalizes an order key, [recovery](SagaMessageRecovery.cs) can find the saved sends for the step that actually ran. If the decorator ignored an invalid message, redelivery has no saved sends to recover and never evaluates the missing key.
 
 **Broker cache.** For contracts selected by `UseInbox` or `UseOutbox`, Route66 distinguishes the handlers it resolves. Events shared by ordinary and saga subscribers bypass the [handled-message cache](../../README.md#messages-delivered-more-than-once). A command or event handled only by saga adapters keeps the configured cache and creates no ordinary receipt. A hit permits only recovery of pending sends for that delivery.
 
 **Changing subscribers.** An application can commit a receipt while a command decorator or ordinary event subscriber is present. If a later deployment removes it, the old receipt still protects the saga. After a cache miss, or when no cache is configured, the built-in inbox and outbox stores check the original source and delivery ID without reserving a new receipt. A match permits recovery only. The outbox can also retry a due ordinary batch. Keep the store, `Source` and receipt selection stable through the redelivery window. A failed lookup fails the attempt before the lifecycle step.
 
-Custom inbox and outbox stores can implement [`ICommittedReceiptLookup`](../Late4dTrain.Route66.Core/Receiving/ICommittedReceiptLookup.cs). Without this interface, saga-only handlers rely on the cache and saga history. A deleted saga has no history, so account for older deliveries before removing the last ordinary handler.
+Custom inbox and outbox stores can implement [`ICommittedReceiptLookup`](../Late4dTrain.Route66.Core/Receiving/ICommittedReceiptLookup.cs) for a read-only check. Without it, the receiver checks a mixed or decorated delivery with `BeginAsync` and disposes any fresh reservation without committing before it reads the body. The store must support rollback on disposal and a second reservation of the same ID. Saga-only handlers never make this reservation and rely on the cache and saga history instead. A deleted saga has no history, so account for older deliveries before removing the last ordinary handler.
 
 ## Stores
 

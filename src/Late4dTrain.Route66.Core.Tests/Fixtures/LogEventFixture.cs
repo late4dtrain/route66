@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
-using FluentAssertions;
 using Late4dTrain.Route66.AzureServiceBus;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
@@ -10,6 +9,7 @@ using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.RabbitMq;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Logging;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -57,35 +57,35 @@ public class LogEventFixture
             directory = directory.Parent;
         }
 
-        directory.Should().NotBeNull("the tests run from inside the repository");
+        directory.ShouldNotBeNull("the tests run from inside the repository");
         _readme = File.ReadAllText(Path.Combine(directory!.FullName, "README.md"));
     }
 
     public void ThenEveryPackageShouldHaveLogEvents()
     {
-        _events.Select(logEvent => logEvent.Package).Distinct().Should().BeEquivalentTo(Packages.Select(package => package.Package));
+        _events.Select(logEvent => logEvent.Package).Distinct().ShouldBe(Packages.Select(package => package.Package), ignoreOrder: true);
     }
 
     public void ThenNoTwoEventsShouldShareAnId()
     {
         _events.GroupBy(logEvent => logEvent.Id).Where(sameId => sameId.Count() > 1)
             .Select(sameId => $"{sameId.Key}: {string.Join(", ", sameId.Select(logEvent => logEvent.Method))}")
-            .Should().BeEmpty();
+            .ShouldBeEmpty();
     }
 
     public void ThenEveryEventIdShouldBeInItsPackagesRange()
     {
         _events.Where(logEvent => logEvent.Id < logEvent.First || logEvent.Id > logEvent.Last)
             .Select(logEvent => $"{logEvent.Method} has {logEvent.Id}, outside {logEvent.Package}'s {logEvent.First}–{logEvent.Last}")
-            .Should().BeEmpty();
+            .ShouldBeEmpty();
     }
 
     public void ThenNoTwoEventsInAPackageShouldShareAName()
     {
         _events.GroupBy(logEvent => (logEvent.Package, logEvent.Name)).Where(sameName => sameName.Count() > 1)
             .Select(sameName => $"{sameName.Key.Package}: {sameName.Key.Name}")
-            .Should().BeEmpty();
-        _events.Should().NotContain(logEvent => logEvent.Name.Length == 0);
+            .ShouldBeEmpty();
+        _events.ShouldNotContain(logEvent => logEvent.Name.Length == 0);
     }
 
     // Each event is a row "| <id> | `<name>` | <level> | …" in the README's Log events table, and every row is an event.
@@ -95,7 +95,7 @@ public class LogEventFixture
             .Select(row => (Id: int.Parse(row.Groups[1].Value), Name: row.Groups[2].Value, Level: row.Groups[3].Value))
             .ToList();
 
-        documented.Should().BeEquivalentTo(_events.Select(logEvent => (logEvent.Id, logEvent.Name, Level: logEvent.Level.ToString())));
+        documented.ShouldBe(_events.Select(logEvent => (logEvent.Id, logEvent.Name, Level: logEvent.Level.ToString())), ignoreOrder: true);
     }
 
     private sealed record LogEvent(string Package, int First, int Last, int Id, string Name, LogLevel Level, string Method);

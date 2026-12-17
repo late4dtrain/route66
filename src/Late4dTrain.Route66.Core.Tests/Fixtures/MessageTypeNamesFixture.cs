@@ -1,6 +1,6 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Messaging;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -62,41 +62,40 @@ public class MessageTypeNamesFixture
 
     public void ThenTheNameShouldBe(string expectedName)
     {
-        _name.Should().Be(expectedName);
+        _name.ShouldBe(expectedName);
     }
 
     public void ThenEachShouldBeNamedThePrefixAndItsClassNameInSnakeCase()
     {
-        _names.Should().BeEquivalentTo(new Dictionary<Type, string>
+        _names.ShouldBe(new Dictionary<Type, string>
         {
             [typeof(DinnerCancelled)] = "com.late4dtrain.dinner_cancelled",
             [typeof(HTTPDinnerRequested)] = "com.late4dtrain.http_dinner_requested",
             [typeof(DinnerIsReadyV2)] = "com.late4dtrain.dinner_is_ready_v2",
             [typeof(Envelope<DinnerCancelled>)] = "com.late4dtrain.envelope"
-        });
+        }, ignoreOrder: true);
     }
 
     public void ThenNamingTheSecondShouldFailBecauseTheNameIsTaken()
     {
-        _name.Should().Be("com.late4dtrain.created");
-        _action.Should().NotBeNull();
+        _name.ShouldBe("com.late4dtrain.created");
+        _action.ShouldNotBeNull();
 
-        _action!.Should().Throw<InvalidOperationException>().WithMessage(
-            "Message types *Orders+Created and *Invoices+Created are both named \"com.late4dtrain.created\". Give one of them its own name with [MessageType].");
+        _action!.ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage("Message types *Orders+Created and *Invoices+Created are both named \"com.late4dtrain.created\". Give one of them its own name with [MessageType].");
     }
 
     public void ThenCreatingShouldFailBecauseThePrefixIsEmpty()
     {
-        _action.Should().NotBeNull();
+        _action.ShouldNotBeNull();
 
-        _action!.Should().Throw<ArgumentException>().WithMessage("A message type prefix can't be empty.*");
+        _action!.ShouldThrow<ArgumentException>().Message.ShouldStartWith("A message type prefix can't be empty.");
     }
 
     public void ThenNamingShouldFailBecauseTheNameIsEmpty()
     {
-        _action.Should().NotBeNull();
+        _action.ShouldNotBeNull();
 
-        _action!.Should().Throw<ArgumentException>().WithMessage("A message type name can't be empty.*");
+        _action!.ShouldThrow<ArgumentException>().Message.ShouldStartWith("A message type name can't be empty.");
     }
 
     [MessageType("com.late4dtrain.dinner.ready.v1")]

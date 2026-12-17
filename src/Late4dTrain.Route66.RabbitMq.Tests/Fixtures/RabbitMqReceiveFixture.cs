@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -14,6 +13,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Testing;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -120,19 +120,19 @@ public class RabbitMqReceiveFixture
 
     public void ThenEachAttemptShouldHaveTheIncomingId(int attempts)
     {
-        _failingHandler!.MessageIds.Should().Equal(Enumerable.Repeat(_sent!.Id, attempts));
+        _failingHandler!.MessageIds.ShouldBe(Enumerable.Repeat(_sent!.Id, attempts));
     }
 
     public void ThenTheDeliveryShouldBeAcknowledged()
     {
-        _channel!.Acknowledgements.Should().ContainSingle().Which.Should().Be((42UL, false));
-        _channel.Rejections.Should().BeEmpty();
+        _channel!.Acknowledgements.ShouldHaveSingleItem().ShouldBe((42UL, false));
+        _channel.Rejections.ShouldBeEmpty();
     }
 
     public void ThenTheDeliveryShouldBeRejected(bool requeue)
     {
-        _channel!.Acknowledgements.Should().BeEmpty();
-        _channel!.Rejections.Should().ContainSingle().Which.Should().Be((42UL, requeue));
+        _channel!.Acknowledgements.ShouldBeEmpty();
+        _channel!.Rejections.ShouldHaveSingleItem().ShouldBe((42UL, requeue));
     }
 
     public async Task DeliverQueryWithBrokenReplyConnectionAsync(bool permanent)
@@ -157,43 +157,43 @@ public class RabbitMqReceiveFixture
 
         await loop.HandleAsync(channel, delivery);
 
-        handler.Calls.Should().Be(1);
-        ((SettlementChannel)channel).Rejections.Should().ContainSingle().Which.Should().Be((42UL, !permanent));
-        ((SettlementChannel)channel).Acknowledgements.Should().BeEmpty();
-        var logged = logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == (permanent ? 4016 : 4012)).Subject;
-        logged.Exception.Should().BeSameAs(((UnavailableBroker)factory).Failure);
-        logged.GetStructuredStateValue("MessageId").Should().Be(query.Id);
+        handler.Calls.ShouldBe(1);
+        ((SettlementChannel)channel).Rejections.ShouldHaveSingleItem().ShouldBe((42UL, !permanent));
+        ((SettlementChannel)channel).Acknowledgements.ShouldBeEmpty();
+        var logged = logger.Collector.GetSnapshot().Where(log => log.Id.Id == (permanent ? 4016 : 4012)).ShouldHaveSingleItem();
+        logged.Exception.ShouldBeSameAs(((UnavailableBroker)factory).Failure);
+        logged.GetStructuredStateValue("MessageId").ShouldBe(query.Id);
     }
 
     public void ThenTheEnvelopeShouldMatchTheOneThatWasSent()
     {
-        _read.Should().NotBeNull();
+        _read.ShouldNotBeNull();
         var read = _read!;
         var sent = _sent!;
 
-        read.Id.Should().Be(sent.Id);
-        read.Source.Should().Be(sent.Source);
-        read.Type.Should().Be("com.late4dtrain.dinner.make.v1");
-        read.Time.Should().Be(sent.Time);
-        read.DataContentType.Should().Be(sent.DataContentType);
-        read.CorrelationId.Should().Be("senders-conversation");
-        read.CausationId.Should().Be("senders-message-id");
-        read.Data.ToArray().Should().Equal(sent.Data.ToArray());
+        read.Id.ShouldBe(sent.Id);
+        read.Source.ShouldBe(sent.Source);
+        read.Type.ShouldBe("com.late4dtrain.dinner.make.v1");
+        read.Time.ShouldBe(sent.Time);
+        read.DataContentType.ShouldBe(sent.DataContentType);
+        read.CorrelationId.ShouldBe("senders-conversation");
+        read.CausationId.ShouldBe("senders-message-id");
+        read.Data.ToArray().ShouldBe(sent.Data.ToArray());
     }
 
     public void ThenThereShouldBeTwoReceiveLoopsAndOneHostedService()
     {
         var serviceProvider = _serviceProvider!;
 
-        serviceProvider.GetServices<RabbitMqReceiveLoop>().Should().HaveCount(2);
-        serviceProvider.GetServices<IHostedService>().Should().ContainSingle();
+        serviceProvider.GetServices<RabbitMqReceiveLoop>().Count().ShouldBe(2);
+        serviceProvider.GetServices<IHostedService>().ShouldHaveSingleItem();
     }
 
     public void ThenRegistrationShouldFailBecauseTheCommandHasNoHandler()
     {
-        _registerAction.Should().NotBeNull();
+        _registerAction.ShouldNotBeNull();
 
-        _registerAction!.Should().Throw<InvalidOperationException>().WithMessage($"No command handler registered for command type {typeof(MakeDinner).FullName}");
+        _registerAction!.ShouldThrow<InvalidOperationException>().Message.ShouldBe($"No command handler registered for command type {typeof(MakeDinner).FullName}");
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]

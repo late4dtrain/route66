@@ -1,0 +1,40 @@
+name: Component tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: component-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run component tests
+        run: >-
+          dotnet test src/Route66.slnx --configuration Release
+          --filter "Category!=Integration"
+          --logger trx --results-directory test-results
+
+      - name: Upload component test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: component-test-results
+          path: test-results/*.trx
+          if-no-files-found: error

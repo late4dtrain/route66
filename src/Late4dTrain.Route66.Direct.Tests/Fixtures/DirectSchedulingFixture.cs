@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -8,6 +7,7 @@ using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -155,31 +155,29 @@ public class DirectSchedulingFixture
 
     public void ThenTheScheduledMessageShouldBeDueIn(TimeSpan delay)
     {
-        _scheduled.Should().NotBeNull();
+        _scheduled.ShouldNotBeNull();
 
-        _scheduled!.Id.Should().NotBeNullOrEmpty();
-        _scheduled.DeliverAt.Should().Be(_scheduledFrom + delay);
+        _scheduled!.Id.ShouldNotBeNullOrEmpty();
+        _scheduled.DeliverAt.ShouldBe(_scheduledFrom + delay);
     }
 
     public void ThenTheCancellationsShouldHaveReturned(bool[] expectedResults)
     {
-        _cancellationResults.Should().Equal(expectedResults);
+        _cancellationResults.ShouldBe(expectedResults);
     }
 
     public void ThenCancellingShouldFailBecauseTheIdIsMissing()
     {
-        _scheduleAction.Should().NotBeNull();
+        _scheduleAction.ShouldNotBeNull();
 
-        _scheduleAction!.Should().ThrowAsync<ArgumentNullException>()
-            .GetAwaiter()
-            .GetResult();
+        _scheduleAction!.ShouldThrowAsync<ArgumentNullException>().GetAwaiter().GetResult();
     }
 
     public void ThenNoHandlerShouldHaveRun()
     {
         Thread.Sleep(QuietPeriod);
 
-        Handled.Should().BeEmpty();
+        Handled.ShouldBeEmpty();
     }
 
     public void ThenTheReminderShouldBeHandledOnceWithAMessageId()
@@ -187,9 +185,9 @@ public class DirectSchedulingFixture
         WaitUntil(() => Handled.Count >= 1);
         Thread.Sleep(QuietPeriod);
 
-        var handled = Handled.Should().ContainSingle().Subject;
-        handled.HandlerName.Should().Be(nameof(SendReminderHandler));
-        handled.MessageId.Should().NotBeNullOrEmpty();
+        var handled = Handled.ShouldHaveSingleItem();
+        handled.HandlerName.ShouldBe(nameof(SendReminderHandler));
+        handled.MessageId.ShouldNotBeNullOrEmpty();
     }
 
     public void ThenTheReminderShouldBeHandledTwice()
@@ -197,23 +195,22 @@ public class DirectSchedulingFixture
         WaitUntil(() => Handled.Count >= 2);
         Thread.Sleep(QuietPeriod);
 
-        Handled.Should().HaveCount(2);
-        Handled.Should().OnlyContain(handled => handled.HandlerName == nameof(SendReminderHandler));
+        Handled.Count().ShouldBe(2);
+        Handled.ShouldAllBe(handled => handled.HandlerName == nameof(SendReminderHandler));
     }
 
     public void ThenTheReminderShouldBeHandledInTheConversationItWasScheduledFrom()
     {
         WaitUntil(() => Handled.Count >= 1);
 
-        Handled.Should().ContainSingle().Which.CorrelationId.Should().Be("conversation-from-request");
+        Handled.ShouldHaveSingleItem().CorrelationId.ShouldBe("conversation-from-request");
     }
 
     public void ThenBothEventHandlersShouldHaveRun()
     {
         WaitUntil(() => Handled.Count >= 2);
 
-        Handled.Select(handled => handled.HandlerName).Should()
-            .BeEquivalentTo(nameof(DinnerIsReadyAuditHandler), nameof(DinnerIsReadyProjectionHandler));
+        Handled.Select(handled => handled.HandlerName).ShouldBe(new[] { nameof(DinnerIsReadyAuditHandler), nameof(DinnerIsReadyProjectionHandler) }, ignoreOrder: true);
     }
 
     public void ThenBothEventHandlersShouldHaveRunTwice()
@@ -221,44 +218,39 @@ public class DirectSchedulingFixture
         WaitUntil(() => Handled.Count >= 4);
         Thread.Sleep(QuietPeriod);
 
-        Handled.Select(handled => handled.HandlerName).Should().BeEquivalentTo(
+        Handled.Select(handled => handled.HandlerName).ShouldBe(new[]
+        {
             nameof(DinnerIsReadyAuditHandler), nameof(DinnerIsReadyAuditHandler),
-            nameof(DinnerIsReadyProjectionHandler), nameof(DinnerIsReadyProjectionHandler));
+            nameof(DinnerIsReadyProjectionHandler), nameof(DinnerIsReadyProjectionHandler)
+        }, ignoreOrder: true);
     }
 
     public void ThenTheFailureShouldBeLogged()
     {
         WaitUntil(() => _logs.Entries.Any(entry => entry.Level == LogLevel.Error));
 
-        var entry = _logs.Entries.Should().ContainSingle(logEntry => logEntry.Level == LogLevel.Error).Subject;
-        entry.Message.Should().Contain(typeof(BurnDinner).FullName);
-        entry.Exception.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Be("The dinner burnt.");
+        var entry = _logs.Entries.Where(logEntry => logEntry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        entry.Message.ShouldContain(typeof(BurnDinner).FullName!, Case.Sensitive);
+        entry.Exception.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("The dinner burnt.");
     }
 
     public void ThenTheDroppedMessageShouldBeLogged()
     {
-        _logs.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning)
-            .Which.Message.Should().Be("Dropped 1 scheduled direct messages that were still waiting at shutdown.");
+        _logs.Entries.Where(entry => entry.Level == LogLevel.Warning).ShouldHaveSingleItem().Message.ShouldBe("Dropped 1 scheduled direct messages that were still waiting at shutdown.");
     }
 
     public void ThenSchedulingShouldFailBecauseTheDelayIsNegative()
     {
-        _scheduleAction.Should().NotBeNull();
+        _scheduleAction.ShouldNotBeNull();
 
-        _scheduleAction!.Should().ThrowAsync<ArgumentOutOfRangeException>()
-            .WithMessage("A delay can't be negative.*")
-            .GetAwaiter()
-            .GetResult();
+        _scheduleAction!.ShouldThrowAsync<ArgumentOutOfRangeException>().GetAwaiter().GetResult().Message.ShouldStartWith("A delay can't be negative.");
     }
 
     public void ThenSchedulingShouldFailWithRouteNotFound()
     {
-        _scheduleAction.Should().NotBeNull();
+        _scheduleAction.ShouldNotBeNull();
 
-        _scheduleAction!.Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for command type*")
-            .GetAwaiter()
-            .GetResult();
+        _scheduleAction!.ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldStartWith("No route found for command type");
     }
 
     private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();

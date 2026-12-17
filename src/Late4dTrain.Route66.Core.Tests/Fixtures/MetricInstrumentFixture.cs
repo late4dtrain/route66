@@ -1,8 +1,8 @@
 using System.Diagnostics.Metrics;
 using System.Text.RegularExpressions;
-using FluentAssertions;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Sagas;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -52,7 +52,7 @@ public class MetricInstrumentFixture
             .Select(row => (Name: row.Groups[1].Value, Type: row.Groups[2].Value, Unit: (string?)row.Groups[3].Value))
             .ToList();
 
-        _instruments.Should().NotBeEmpty();
-        documented.Should().BeEquivalentTo(_instruments);
+        _instruments.ShouldNotBeEmpty();
+        documented.ShouldBe(_instruments, ignoreOrder: true);
     }
 }

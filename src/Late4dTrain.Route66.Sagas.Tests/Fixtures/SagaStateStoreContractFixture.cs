@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using FluentAssertions;
 using PendingBatch = Late4dTrain.Route66.Sagas.UnsentMessages;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -233,25 +233,25 @@ public abstract class SagaStateStoreContractFixture
 
     public void ThenNothingShouldBeFound()
     {
-        _found.Should().BeNull();
+        _found.ShouldBeNull();
     }
 
     public void ThenTheStoredStateShouldBe(string state)
     {
-        _found.Should().NotBeNull();
+        _found.ShouldNotBeNull();
 
         ShouldBeTheSameJson(_found!.State, state);
-        _found.UnsentMessages.Should().BeNull();
-        _found.Version.Should().NotBeNullOrEmpty();
+        _found.UnsentMessages.ShouldBeNull();
+        _found.Version.ShouldNotBeNullOrEmpty();
     }
 
     public void ThenItShouldBeFoundByThatNameAndKey()
     {
         var found = Store.FindAsync(_longestName, _longestKey).GetAwaiter().GetResult();
 
-        found.Should().NotBeNull();
+        found.ShouldNotBeNull();
         ShouldBeTheSameJson(found!.State, """{"Step":1}""");
-        found.Version.Should().Be(_returnedVersion);
+        found.Version.ShouldBe(_returnedVersion);
     }
 
     public void ThenTheStoredStateShouldStillBe(string state)
@@ -261,21 +261,21 @@ public abstract class SagaStateStoreContractFixture
 
     public void ThenTheVersionShouldHaveChanged()
     {
-        Find(_sagaKey)!.Version.Should().NotBe(_loaded!.Version);
+        Find(_sagaKey)!.Version.ShouldNotBe(_loaded!.Version);
     }
 
     public void ThenTheReturnedVersionShouldBeTheStoredOne()
     {
-        _returnedVersion.Should().NotBeNullOrEmpty();
-        Find(_sagaKey)!.Version.Should().Be(_returnedVersion);
+        _returnedVersion.ShouldNotBeNullOrEmpty();
+        Find(_sagaKey)!.Version.ShouldBe(_returnedVersion);
     }
 
     public void ThenTheStoredRecordShouldHaveNoStateAndTheUnsentMessages()
     {
         var found = Find(_sagaKey);
 
-        found.Should().NotBeNull();
-        found!.State.Should().BeNull();
+        found.ShouldNotBeNull();
+        found!.State.ShouldBeNull();
         ShouldBeTheSameJson(found.UnsentMessages, UnsentMessages);
     }
 
@@ -283,7 +283,7 @@ public abstract class SagaStateStoreContractFixture
     {
         var found = Find(_sagaKey);
 
-        found.Should().NotBeNull();
+        found.ShouldNotBeNull();
         ShouldBeTheSameJson(found!.State, """{"Step":2}""");
         ShouldBeTheSameJson(found.UnsentMessages, UnsentMessages);
         ShouldBeTheSameJson(found.HandledMessageIds, HandledMessageIds);
@@ -291,51 +291,50 @@ public abstract class SagaStateStoreContractFixture
 
     public void ThenOnlyTheSagaWithUnsentMessagesShouldBeFound()
     {
-        _withUnsentMessages.Should().Contain(saga => saga.SagaName == SagaName && saga.SagaKey == _sagaKey);
-        _withUnsentMessages.Should().NotContain(saga => saga.SagaKey == _otherSagaKey);
+        _withUnsentMessages.ShouldContain(saga => saga.SagaName == SagaName && saga.SagaKey == _sagaKey);
+        _withUnsentMessages.ShouldNotContain(saga => saga.SagaKey == _otherSagaKey);
     }
 
     public void ThenNeitherSagaShouldBeFound()
     {
-        _withUnsentMessages.Should().NotContain(saga => saga.SagaKey == _sagaKey || saga.SagaKey == _otherSagaKey);
+        _withUnsentMessages.ShouldNotContain(saga => saga.SagaKey == _sagaKey || saga.SagaKey == _otherSagaKey);
     }
 
     public void ThenOnlyThePendingCheckoutAndRefundShouldBeFound()
     {
-        _withUnsentMessages.Should().HaveCount(2);
-        _withUnsentMessages.Should().Contain(saga => saga.SagaName == _checkout && saga.SagaKey == _sagaKey);
-        _withUnsentMessages.Should().Contain(saga => saga.SagaName == _refund && saga.SagaKey == _otherSagaKey);
+        _withUnsentMessages.Count().ShouldBe(2);
+        _withUnsentMessages.ShouldContain(saga => saga.SagaName == _checkout && saga.SagaKey == _sagaKey);
+        _withUnsentMessages.ShouldContain(saga => saga.SagaName == _refund && saga.SagaKey == _otherSagaKey);
     }
 
     public void ThenOnePendingCheckoutOrRefundShouldBeFound()
     {
-        var saga = _withUnsentMessages.Should().ContainSingle().Subject;
-        saga.SagaName.Should().BeOneOf(_checkout, _refund);
+        var saga = _withUnsentMessages.ShouldHaveSingleItem();
+        saga.SagaName.ShouldBeOneOf(_checkout, _refund);
     }
 
     public void ThenNoPendingMessagesShouldBeFound()
     {
-        _withUnsentMessages.Should().BeEmpty();
+        _withUnsentMessages.ShouldBeEmpty();
     }
 
     public void ThenOnlyTheMatchingAndLegacyKeysShouldBeFound()
     {
-        _pendingKeys.Should().BeEquivalentTo(new[] { TerminalKey, _sagaKey, _otherSagaKey, "legacy-body" });
+        _pendingKeys.ShouldBe(new[] { TerminalKey, _sagaKey, _otherSagaKey, "legacy-body" }, ignoreOrder: true);
     }
 
     public void ThenTheLookupShouldBeCancelled()
     {
-        _action!.Should().ThrowAsync<OperationCanceledException>().GetAwaiter().GetResult();
+        _action!.ShouldThrowAsync<OperationCanceledException>().GetAwaiter().GetResult();
     }
 
     public void ThenItShouldFailWithAConflict()
     {
-        _action.Should().NotBeNull();
+        _action.ShouldNotBeNull();
 
-        _action!.Should().ThrowAsync<SagaConflictException>()
-            .Where(exception => exception.SagaName == SagaName && exception.SagaKey == _sagaKey)
-            .GetAwaiter()
-            .GetResult();
+        var exception = _action!.ShouldThrowAsync<SagaConflictException>().GetAwaiter().GetResult();
+        exception.SagaName.ShouldBe(SagaName);
+        exception.SagaKey.ShouldBe(_sagaKey);
     }
 
     private ISagaStateStore Store => _store!;
@@ -348,8 +347,8 @@ public abstract class SagaStateStoreContractFixture
     // A store may reformat the JSON (PostgreSQL's jsonb does), as long as the values come back the same.
     private static void ShouldBeTheSameJson(string? actual, string expected)
     {
-        actual.Should().NotBeNull();
-        JsonNode.DeepEquals(JsonNode.Parse(actual!), JsonNode.Parse(expected)).Should().BeTrue($"\"{actual}\" should hold the same JSON as \"{expected}\"");
+        actual.ShouldNotBeNull();
+        JsonNode.DeepEquals(JsonNode.Parse(actual!), JsonNode.Parse(expected)).ShouldBeTrue($"\"{actual}\" should hold the same JSON as \"{expected}\"");
     }
 }
 

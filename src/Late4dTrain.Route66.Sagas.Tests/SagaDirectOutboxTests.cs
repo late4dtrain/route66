@@ -1,85 +1,138 @@
 using System.Text.Json;
-using FluentAssertions;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaDirectOutboxTests
 {
-    [Fact]
-    public async Task ADirectCommandCanContinueItsOwnSagaAndAppendMessagesAfterTheOriginalBatch()
+    [Theory]
+    [AutoData]
+    public async Task ADirectCommandCanContinueItsOwnSagaAndAppendMessagesAfterTheOriginalBatch(DirectFixture fixture)
     {
-        var recorder = new Recorder();
-        await using var services = Build(recorder);
-        var router = services.GetRequiredService<IRoute66Router>();
-
-        await router.SendAsync(new Start());
-
-        recorder.Continuations.Should().Be(1);
-        recorder.Notices.Should().Equal("started", "continued");
-        var stored = await services.GetRequiredService<ISagaStateStore>().FindAsync("test", "one");
-        stored!.UnsentMessages.Should().BeNull();
-        JsonSerializer.Deserialize<State>(stored.State!)!.Steps.Should().Be(2);
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenASagaThatSendsToItself())
+                .When(_ => fixture.WhenTheSagaStarts())
+                .Then(_ => fixture.ThenTheContinuationAppendsToTheOriginalBatch())
+                .BDDfy();
+        }
     }
 
-    [Fact]
-    public async Task ASecondSagaKeyCanCallBackIntoTheFirstAcrossAnAsyncBoundary()
+    [Theory]
+    [AutoData]
+    public async Task ASecondSagaKeyCanCallBackIntoTheFirstAcrossAnAsyncBoundary(DirectFixture fixture)
     {
-        var recorder = new Recorder();
-        await using var services = Build(recorder);
-        var router = services.GetRequiredService<IRoute66Router>();
-        var store = services.GetRequiredService<ISagaStateStore>();
-
-        await router.SendAsync(new Start(ViaOtherKey: true));
-
-        recorder.Continuations.Should().Be(1);
-        recorder.Notices.Should().Equal("other", "started", "continued");
-        (await store.FindAsync("test", "one"))!.UnsentMessages.Should().BeNull();
-        (await store.FindAsync("test", "two"))!.UnsentMessages.Should().BeNull();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenASagaThatSendsToItself())
+                .When(_ => fixture.WhenAnotherKeyCallsBackIntoTheSaga())
+                .Then(_ => fixture.ThenBothBatchesDrainInOrder())
+                .BDDfy();
+        }
     }
 
-    [Fact]
-    public async Task AFailureAfterReentryKeepsTheEntireBatchAndDoesNotRepeatTheSavedStepOnRetry()
+    [Theory]
+    [AutoData]
+    public async Task AFailureAfterReentryKeepsTheEntireBatchAndDoesNotRepeatTheSavedStepOnRetry(DirectFixture fixture)
     {
-        var recorder = new Recorder { FailOnceOn = "started" };
-        await using var services = Build(recorder);
-        var router = services.GetRequiredService<IRoute66Router>();
-        var store = services.GetRequiredService<ISagaStateStore>();
-
-        await router.SendAsync(new Start());
-
-        var pending = await store.FindAsync("test", "one");
-        pending!.UnsentMessages.Should().Contain(nameof(Continue)).And.Contain("started").And.Contain("continued");
-        await ResendAsync(store, router, services.GetRequiredService<SagaSettings>());
-        recorder.Continuations.Should().Be(1);
-        recorder.Notices.Should().Equal("started", "continued");
-        recorder.Attempts[0].Should().Be(recorder.Attempts[1]);
-        (await store.FindAsync("test", "one"))!.UnsentMessages.Should().BeNull();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAFailureOn("started"))
+                .When(_ => fixture.WhenTheSagaStarts())
+                .Then(_ => fixture.ThenTheCompleteBatchCanBeRetriedWithoutRepeatingTheStep())
+                .BDDfy();
+        }
     }
 
-    [Fact]
-    public async Task ExplicitCancelDuringReentryKeepsOnlyTheUnsentFinalEventUntilItsRetry()
+    [Theory]
+    [AutoData]
+    public async Task ExplicitCancelDuringReentryKeepsOnlyTheUnsentFinalEventUntilItsRetry(DirectFixture fixture)
     {
-        var recorder = new Recorder { FailOnceOn = "cancelled" };
-        await using var services = Build(recorder);
-        var router = services.GetRequiredService<IRoute66Router>();
-        var store = services.GetRequiredService<ISagaStateStore>();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAFailureOn("cancelled"))
+                .When(_ => fixture.WhenTheContinuationCancels())
+                .Then(_ => fixture.ThenOnlyTheFinalEventIsRetried())
+                .BDDfy();
+        }
+    }
 
-        await router.SendAsync(new Start(Cancel: true));
+    public sealed class DirectFixture : IAsyncDisposable
+    {
+        private readonly Recorder _recorder = new();
+        private ServiceProvider _services = null!;
+        private IRoute66Router Router => _services.GetRequiredService<IRoute66Router>();
+        private ISagaStateStore Store => _services.GetRequiredService<ISagaStateStore>();
 
-        var pending = await store.FindAsync("test", "one");
-        pending!.State.Should().BeNull();
-        pending.UnsentMessages.Should().Contain("cancelled").And.NotContain(nameof(Continue)).And.NotContain("started");
-        await ResendAsync(store, router, services.GetRequiredService<SagaSettings>());
-        recorder.Continuations.Should().Be(1);
-        recorder.Notices.Should().Equal("started", "cancelled");
-        recorder.Attempts[1].Should().Be(recorder.Attempts[2]);
-        (await store.FindAsync("test", "one")).Should().BeNull();
+        public void GivenASagaThatSendsToItself() => _services = Build(_recorder);
+
+        public void GivenAFailureOn(string status)
+        {
+            _recorder.FailOnceOn = status;
+            GivenASagaThatSendsToItself();
+        }
+
+        public Task WhenTheSagaStarts() => Router.SendAsync(new Start());
+
+        public Task WhenAnotherKeyCallsBackIntoTheSaga() => Router.SendAsync(new Start(ViaOtherKey: true));
+
+        public Task WhenTheContinuationCancels() => Router.SendAsync(new Start(Cancel: true));
+
+        public async Task ThenTheContinuationAppendsToTheOriginalBatch()
+        {
+            _recorder.Continuations.ShouldBe(1);
+            _recorder.Notices.ShouldBe(new[] { "started", "continued" });
+            var stored = await Store.FindAsync("test", "one");
+            stored!.UnsentMessages.ShouldBeNull();
+            JsonSerializer.Deserialize<State>(stored.State!)!.Steps.ShouldBe(2);
+        }
+
+        public async Task ThenBothBatchesDrainInOrder()
+        {
+            _recorder.Continuations.ShouldBe(1);
+            _recorder.Notices.ShouldBe(new[] { "other", "started", "continued" });
+            (await Store.FindAsync("test", "one"))!.UnsentMessages.ShouldBeNull();
+            (await Store.FindAsync("test", "two"))!.UnsentMessages.ShouldBeNull();
+        }
+
+        public async Task ThenTheCompleteBatchCanBeRetriedWithoutRepeatingTheStep()
+        {
+            var pending = await Store.FindAsync("test", "one");
+            var messages = pending!.UnsentMessages.ShouldNotBeNull();
+            messages.ShouldContain(nameof(Continue), Case.Sensitive);
+            messages.ShouldContain("started", Case.Sensitive);
+            messages.ShouldContain("continued", Case.Sensitive);
+            await ResendAsync(Store, Router, _services.GetRequiredService<SagaSettings>());
+            _recorder.Continuations.ShouldBe(1);
+            _recorder.Notices.ShouldBe(new[] { "started", "continued" });
+            _recorder.Attempts[0].ShouldBe(_recorder.Attempts[1]);
+            (await Store.FindAsync("test", "one"))!.UnsentMessages.ShouldBeNull();
+        }
+
+        public async Task ThenOnlyTheFinalEventIsRetried()
+        {
+            var pending = await Store.FindAsync("test", "one");
+            pending!.State.ShouldBeNull();
+            var messages = pending.UnsentMessages.ShouldNotBeNull();
+            messages.ShouldContain("cancelled", Case.Sensitive);
+            messages.ShouldNotContain(nameof(Continue), Case.Sensitive);
+            messages.ShouldNotContain("started", Case.Sensitive);
+            await ResendAsync(Store, Router, _services.GetRequiredService<SagaSettings>());
+            _recorder.Continuations.ShouldBe(1);
+            _recorder.Notices.ShouldBe(new[] { "started", "cancelled" });
+            _recorder.Attempts[1].ShouldBe(_recorder.Attempts[2]);
+            (await Store.FindAsync("test", "one")).ShouldBeNull();
+        }
+
+        public ValueTask DisposeAsync() => _services?.DisposeAsync() ?? default;
     }
 
     private static Task ResendAsync(ISagaStateStore store, IRoute66Router router, SagaSettings settings)

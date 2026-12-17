@@ -18,6 +18,7 @@ public class MongoDbSagaStoreIndexTests
     }
 
     [SkippableTheory]
+    [Trait("Category", "Integration")]
     [AutoData]
     public void TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection(MongoDbSagaStoreIndexFixture fixture)
     {

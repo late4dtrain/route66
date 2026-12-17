@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -8,6 +7,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -38,7 +38,7 @@ public class RabbitMqTelemetryFixture
 
     public void ThenTheDestinationShouldBe(string expected)
     {
-        _destinationName.Should().Be(expected);
+        _destinationName.ShouldBe(expected);
     }
 
     // Started outside any trace, as a host starts it, so the consumer doesn't run inside a span of the test's.
@@ -86,19 +86,16 @@ public class RabbitMqTelemetryFixture
         var publish = Span($"publish {_queueName}");
         var process = Span($"process {_queueName}");
 
-        publish.Kind.Should().Be(ActivityKind.Producer);
-        publish.TagObjects.Should().Contain(new Dictionary<string, object?>
-        {
-            ["messaging.system"] = "rabbitmq",
-            ["messaging.operation.name"] = "publish",
-            ["messaging.destination.name"] = _queueName,
-            ["messaging.rabbitmq.destination.routing_key"] = _queueName
-        });
-        process.Kind.Should().Be(ActivityKind.Consumer);
-        process.ParentSpanId.Should().Be(publish.SpanId);
-        process.GetTagItem("messaging.message.id").Should().Be(publish.GetTagItem("messaging.message.id"));
-        process.GetTagItem("messaging.rabbitmq.message.delivery_tag").Should().NotBeNull();
-        Span("handle MakeDinner").ParentSpanId.Should().Be(process.SpanId);
+        publish.Kind.ShouldBe(ActivityKind.Producer);
+        publish.GetTagItem("messaging.system").ShouldBe("rabbitmq");
+        publish.GetTagItem("messaging.operation.name").ShouldBe("publish");
+        publish.GetTagItem("messaging.destination.name").ShouldBe(_queueName);
+        publish.GetTagItem("messaging.rabbitmq.destination.routing_key").ShouldBe(_queueName);
+        process.Kind.ShouldBe(ActivityKind.Consumer);
+        process.ParentSpanId.ShouldBe(publish.SpanId);
+        process.GetTagItem("messaging.message.id").ShouldBe(publish.GetTagItem("messaging.message.id"));
+        process.GetTagItem("messaging.rabbitmq.message.delivery_tag").ShouldNotBeNull();
+        Span("handle MakeDinner").ParentSpanId.ShouldBe(process.SpanId);
     }
 
     public void ThenTheEventsSpansShouldBeNamedByExchangeRoutingKeyAndQueue()
@@ -106,13 +103,13 @@ public class RabbitMqTelemetryFixture
         var publish = Span($"publish {_exchangeName}:dinner.ready");
         var process = Span($"process {_exchangeName}:dinner.ready:{_eventQueueName}");
 
-        process.ParentSpanId.Should().Be(publish.SpanId);
-        process.GetTagItem("messaging.rabbitmq.destination.routing_key").Should().Be("dinner.ready");
+        process.ParentSpanId.ShouldBe(publish.SpanId);
+        process.GetTagItem("messaging.rabbitmq.destination.routing_key").ShouldBe("dinner.ready");
     }
 
     private Activity Span(string name)
     {
-        return RecordedSpans.In(_traceId).Should().ContainSingle(span => span.DisplayName == name).Subject;
+        return RecordedSpans.In(_traceId).Where(span => span.DisplayName == name).ShouldHaveSingleItem();
     }
 
     private void StopAndCleanUp()

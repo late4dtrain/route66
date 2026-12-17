@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -10,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -113,8 +113,8 @@ public class RabbitMqEntityCreationBrokerFixture
         {
             WaitUntil(() => _handled.Commands.Count >= 1 && _handled.Events.Count >= 1);
 
-            _handled.Commands.Should().ContainSingle();
-            _handled.Events.Should().ContainSingle();
+            _handled.Commands.ShouldHaveSingleItem();
+            _handled.Events.ShouldHaveSingleItem();
         }, onlyOnFailure: true);
     }
 
@@ -133,9 +133,9 @@ public class RabbitMqEntityCreationBrokerFixture
                         ["x-queue-type"] = "quorum",
                         ["x-dead-letter-exchange"] = string.Empty,
                         ["x-dead-letter-routing-key"] = deadLetterQueueName
-                    })).Should().BeTrue($"{queueName} should be a quorum queue dead-lettering to {deadLetterQueueName}");
+                    })).ShouldBeTrue($"{queueName} should be a quorum queue dead-lettering to {deadLetterQueueName}");
                 Redeclare(channel => channel.QueueDeclareAsync(deadLetterQueueName, durable: true, exclusive: false, autoDelete: false,
-                    arguments: new Dictionary<string, object?> { ["x-queue-type"] = "quorum" })).Should().BeTrue();
+                    arguments: new Dictionary<string, object?> { ["x-queue-type"] = "quorum" })).ShouldBeTrue();
             }
         }, onlyOnFailure: true);
     }
@@ -143,7 +143,7 @@ public class RabbitMqEntityCreationBrokerFixture
     public void ThenTheExchangeShouldBeADurableTopicExchange()
     {
         WithCleanUp(() =>
-            Redeclare(channel => channel.ExchangeDeclareAsync(_exchangeName, ExchangeType.Topic, durable: true)).Should().BeTrue());
+            Redeclare(channel => channel.ExchangeDeclareAsync(_exchangeName, ExchangeType.Topic, durable: true)).ShouldBeTrue());
     }
 
     public void ThenTheEventShouldBeHandled()
@@ -152,7 +152,7 @@ public class RabbitMqEntityCreationBrokerFixture
         {
             WaitUntil(() => _handled.Events.Count >= 1);
 
-            _handled.Events.Should().ContainSingle();
+            _handled.Events.ShouldHaveSingleItem();
         });
     }
 
@@ -170,8 +170,8 @@ public class RabbitMqEntityCreationBrokerFixture
             }
 
             channel.CloseAsync().GetAwaiter().GetResult();
-            deadLettered.Should().NotBeNull();
-            deadLettered!.BasicProperties.MessageId.Should().Be("unknown-message");
+            deadLettered.ShouldNotBeNull();
+            deadLettered!.BasicProperties.MessageId.ShouldBe("unknown-message");
         });
     }
 
@@ -179,9 +179,9 @@ public class RabbitMqEntityCreationBrokerFixture
     {
         WithCleanUp(() =>
         {
-            Redeclare(channel => channel.QueueDeclareAsync(_queueName, durable: true, exclusive: false, autoDelete: false)).Should().BeTrue();
-            Redeclare(channel => channel.ExchangeDeclareAsync(_exchangeName, ExchangeType.Fanout, durable: true)).Should().BeTrue();
-            Redeclare(channel => channel.QueueDeclarePassiveAsync(_queueName + ".dead-letter")).Should().BeFalse();
+            Redeclare(channel => channel.QueueDeclareAsync(_queueName, durable: true, exclusive: false, autoDelete: false)).ShouldBeTrue();
+            Redeclare(channel => channel.ExchangeDeclareAsync(_exchangeName, ExchangeType.Fanout, durable: true)).ShouldBeTrue();
+            Redeclare(channel => channel.QueueDeclarePassiveAsync(_queueName + ".dead-letter")).ShouldBeFalse();
         });
     }
 
@@ -189,10 +189,10 @@ public class RabbitMqEntityCreationBrokerFixture
     {
         WithCleanUp(() =>
         {
-            var warning = _applications[0].GetFakeLogCollector().GetSnapshot().Should().ContainSingle(record => record.Level == LogLevel.Warning).Subject;
-            (warning.Id.Id, warning.Id.Name).Should().Be((4030, "EventQueueNotBound"));
-            warning.GetStructuredStateValue("QueueName").Should().Be(_eventQueueName);
-            warning.Message.Should().Contain("isn't bound to any exchange");
+            var warning = _applications[0].GetFakeLogCollector().GetSnapshot().Where(record => record.Level == LogLevel.Warning).ShouldHaveSingleItem();
+            (warning.Id.Id, warning.Id.Name).ShouldBe((4030, "EventQueueNotBound"));
+            warning.GetStructuredStateValue("QueueName").ShouldBe(_eventQueueName);
+            warning.Message.ShouldContain("isn't bound to any exchange", Case.Sensitive);
         });
     }
 

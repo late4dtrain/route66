@@ -1,60 +1,47 @@
-using System.Text;
-using System.Text.Json;
-using FluentAssertions;
-using Late4dTrain.Route66.Abstractions.Handlers;
-using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.Abstractions.Serializer;
-using Late4dTrain.Route66.DependencyInjection;
-using Late4dTrain.Route66.Handling;
-using Late4dTrain.Route66.Messaging;
+using AutoFixture.Xunit2;
+using Late4dTrain.Route66.Core.Tests.Fixtures;
 using Late4dTrain.Route66.Querying;
-using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Recoverability;
-using Late4dTrain.Route66.Serialization.SystemTextJson;
-using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
+using static Late4dTrain.Route66.Core.Tests.Fixtures.ReceivedMessageRecoverabilityFixture;
 
 namespace Late4dTrain.Route66.Core.Tests;
 
 public class ReceivedMessageRecoverabilityTests
 {
-    [Fact]
-    public async Task BrokenClassifierRejectsOnceWithOriginalQueryFailure()
+    [Theory]
+    [AutoData]
+    public void BrokenClassifierRejectsOnceWithOriginalQueryFailure(ReceivedMessageRecoverabilityFixture fixture)
     {
-        await using var app = new Receiver(_ => new IOException("offline"), RetryExhaustionAction.TransportDefault,
-            _ => throw new InvalidOperationException("classifier"));
-        var result = await app.ReceiveAsync("status");
-
-        result.RejectionReason.Should().Be("offline");
-        AssertFailedAnswer(result, typeof(IOException).FullName!, "offline");
-        app.AssertAttempts(1);
+        this.Given(_ => fixture.GivenAnOfflineQueryAndABrokenClassifier())
+            .When(_ => fixture.WhenReceivingTheQuery())
+            .Then(_ => fixture.ThenTheQueryIsRejectedWithItsOriginalFailure())
+            .And(_ => fixture.AndFreshAttemptsWereDisposed(1))
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ZeroRetriesStillAppliesExhaustionOnTheFirstFailure()
+    [Theory]
+    [AutoData]
+    public void ZeroRetriesStillAppliesExhaustionOnTheFirstFailure(ReceivedMessageRecoverabilityFixture fixture)
     {
-        await using var app = new Receiver(_ => new IOException("offline"), maxRetries: 0);
-        var result = await app.ReceiveAsync("place");
-
-        result.RejectionReason.Should().Be("offline");
-        app.AssertAttempts(1);
-        app.Operations.Should().Equal("lookup", "read", "handle");
+        this.Given(_ => fixture.GivenACommandWithNoRetries())
+            .When(_ => fixture.WhenReceivingTheCommand())
+            .Then(_ => fixture.ThenTheCommandIsRejectedWithoutRememberingIt())
+            .And(_ => fixture.AndFreshAttemptsWereDisposed(1))
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task Query_AnswersAfterTwoRetriesInFreshScopesWithoutUsingTheDuplicateStore()
+    [Theory]
+    [AutoData]
+    public void Query_AnswersAfterTwoRetriesInFreshScopesWithoutUsingTheDuplicateStore(ReceivedMessageRecoverabilityFixture fixture)
     {
-        await using var app = new Receiver(attempt => attempt < 3 ? new IOException() : null);
-
-        var result = await app.ReceiveAsync("status");
-
-        result.IsHandled.Should().BeTrue();
-        var answer = Assert.IsType<MessageEnvelope>(result.Answer);
-        answer.Type.Should().Be("status.answered");
-        answer.CausationId.Should().Be("delivery-1");
-        answer.CorrelationId.Should().Be("conversation");
-        JsonSerializer.Deserialize<string>(answer.Data.Span).Should().Be("ready");
-        app.Operations.Should().Equal("read", "handle", "handle", "handle");
-        app.AssertAttempts(3);
+        this.Given(_ => fixture.GivenAQueryThatFailsTwice())
+            .When(_ => fixture.WhenReceivingTheQuery())
+            .Then(_ => fixture.ThenTheQueryReturnsItsCorrelatedAnswer())
+            .And(_ => fixture.AndTheQueryBypassedDuplicateDetection())
+            .And(_ => fixture.AndFreshAttemptsWereDisposed(3))
+            .BDDfy();
     }
 
     [Theory]
@@ -67,37 +54,33 @@ public class ReceivedMessageRecoverabilityTests
 
         var result = await app.ReceiveAsync("status");
 
-        result.IsHandled.Should().Be(handled);
-        result.RejectionReason.Should().Be(handled ? null : "Failure 3");
+        result.IsHandled.ShouldBe(handled);
+        result.RejectionReason.ShouldBe(handled ? null : "Failure 3");
         AssertFailedAnswer(result, typeof(IOException).FullName!, "Failure 3");
-        app.Operations.Should().Equal("read", "handle", "handle", "handle");
+        app.Operations.ShouldBe(new[] { "read", "handle", "handle", "handle" });
         app.AssertAttempts(3);
     }
 
-    [Fact]
-    public async Task Query_OutsideTheRetryPredicate_IsRejectedImmediatelyWithItsOriginalError()
+    [Theory]
+    [AutoData]
+    public void Query_OutsideTheRetryPredicate_IsRejectedImmediatelyWithItsOriginalError(ReceivedMessageRecoverabilityFixture fixture)
     {
-        await using var app = new Receiver(_ => new InvalidOperationException("Unknown order"),
-            RetryExhaustionAction.TransportDefault, exception => exception is IOException);
-
-        var result = await app.ReceiveAsync("status");
-
-        result.RejectionReason.Should().Be("Unknown order");
-        AssertFailedAnswer(result, typeof(InvalidOperationException).FullName!, "Unknown order");
-        app.AssertAttempts(1);
+        this.Given(_ => fixture.GivenAQueryOutsideTheRetryPredicate())
+            .When(_ => fixture.WhenReceivingTheQuery())
+            .Then(_ => fixture.ThenTheQueryIsRejectedWithItsOriginalFailure())
+            .And(_ => fixture.AndFreshAttemptsWereDisposed(1))
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task Query_ExplicitlyDeadLettered_IsNeverRetriedEvenWhenThePredicateAcceptsEverything()
+    [Theory]
+    [AutoData]
+    public void Query_ExplicitlyDeadLettered_IsNeverRetriedEvenWhenThePredicateAcceptsEverything(ReceivedMessageRecoverabilityFixture fixture)
     {
-        await using var app = new Receiver(_ => new DeadLetterMessageException("Order expired"),
-            RetryExhaustionAction.TransportDefault, _ => true);
-
-        var result = await app.ReceiveAsync("status");
-
-        result.RejectionReason.Should().Be("Order expired");
-        AssertFailedAnswer(result, typeof(DeadLetterMessageException).FullName!, "Order expired");
-        app.AssertAttempts(1);
+        this.Given(_ => fixture.GivenARejectionDespiteAnAcceptingRetryPredicate())
+            .When(_ => fixture.WhenReceivingTheQuery())
+            .Then(_ => fixture.ThenTheQueryIsRejectedWithItsOriginalFailure())
+            .And(_ => fixture.AndFreshAttemptsWereDisposed(1))
+            .BDDfy();
     }
 
     [Theory]
@@ -110,9 +93,9 @@ public class ReceivedMessageRecoverabilityTests
         var result = await app.ReceiveAsync(type);
         var redelivery = await app.ReceiveAsync(type);
 
-        result.IsHandled.Should().BeTrue();
-        redelivery.IsHandled.Should().BeTrue();
-        app.Operations.Should().Equal("lookup", "read", "handle", "handle", "handle", "remember", "lookup");
+        result.IsHandled.ShouldBeTrue();
+        redelivery.IsHandled.ShouldBeTrue();
+        app.Operations.ShouldBe(new[] { "lookup", "read", "handle", "handle", "handle", "remember", "lookup" });
         app.AssertAttempts(3);
     }
 
@@ -125,12 +108,12 @@ public class ReceivedMessageRecoverabilityTests
 
         var result = await app.ReceiveAsync(type);
 
-        result.RejectionReason.Should().Be("Out of stock");
-        result.Answer.Should().BeNull();
-        app.Operations.Should().Equal("lookup", "read", "handle", "handle", "handle");
-        (await app.ReceiveAsync(type)).IsHandled.Should().BeTrue();
+        result.RejectionReason.ShouldBe("Out of stock");
+        result.Answer.ShouldBeNull();
+        app.Operations.ShouldBe(new[] { "lookup", "read", "handle", "handle", "handle" });
+        (await app.ReceiveAsync(type)).IsHandled.ShouldBeTrue();
         app.AssertAttempts(4);
-        app.Operations.Last().Should().Be("remember");
+        app.Operations.Last().ShouldBe("remember");
     }
 
     [Theory]
@@ -141,10 +124,10 @@ public class ReceivedMessageRecoverabilityTests
         await using var app = new Receiver(attempt => new IOException($"Failure {attempt}"),
             RetryExhaustionAction.TransportDefault);
 
-        var failure = await Assert.ThrowsAsync<IOException>(() => app.ReceiveAsync(type));
+        var failure = await Record.ExceptionAsync(() => app.ReceiveAsync(type));
 
-        failure.Message.Should().Be("Failure 3");
-        app.Operations.Should().Equal("lookup", "read", "handle", "handle", "handle");
+        failure.ShouldBeOfType<IOException>().Message.ShouldBe("Failure 3");
+        app.Operations.ShouldBe(new[] { "lookup", "read", "handle", "handle", "handle" });
         app.AssertAttempts(3);
     }
 
@@ -158,8 +141,8 @@ public class ReceivedMessageRecoverabilityTests
 
         var result = await app.ReceiveAsync(type, body: "{");
 
-        result.IsHandled.Should().BeFalse();
-        app.Operations.Should().Equal(type == "status" ? new[] { "read" } : new[] { "lookup", "read" });
+        result.IsHandled.ShouldBeFalse();
+        app.Operations.ShouldBe(type == "status" ? new[] { "read" } : new[] { "lookup", "read" });
         if (type == "status")
         {
             AssertFailedAnswer(result, QueryAnswers.RejectedErrorType, result.RejectionReason!);
@@ -179,124 +162,10 @@ public class ReceivedMessageRecoverabilityTests
             return new OperationCanceledException(stopping.Token);
         });
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => app.ReceiveAsync(type, token: stopping.Token));
+        var cancellation = await Record.ExceptionAsync(() => app.ReceiveAsync(type, token: stopping.Token));
+        cancellation.ShouldBeAssignableTo<OperationCanceledException>();
 
         app.AssertAttempts(1);
-        app.Operations.Should().NotContain("remember");
-    }
-
-    private static void AssertFailedAnswer(ReceiveResult result, string errorType, string message)
-    {
-        var answer = Assert.IsType<MessageEnvelope>(result.Answer);
-        answer.Type.Should().Be("status.failed");
-        answer.CausationId.Should().Be("delivery-1");
-        answer.CorrelationId.Should().Be("conversation");
-        var failure = JsonSerializer.Deserialize<QueryFailure>(answer.Data.Span)!;
-        failure.ErrorType.Should().Be(errorType);
-        failure.Message.Should().Be(message);
-    }
-
-    public sealed record Place : ICommand;
-    public sealed record Placed : IEvent;
-    public sealed record Status : IQuery<string>;
-
-    private sealed class Receiver : IAsyncDisposable, IHandledMessageStore, IMessageSerializer
-    {
-        private readonly SystemTextJsonMessageSerializer _serializer = new();
-        private readonly HashSet<string> _remembered = new();
-        private readonly ServiceProvider _services;
-        private readonly ReceivedMessageProcessor _processor;
-        private readonly Func<int, Exception?> _failure;
-        private readonly List<Handler> _attempts = new();
-
-        public List<string> Operations { get; } = new();
-        public string ContentType => _serializer.ContentType;
-
-        public Receiver(Func<int, Exception?> failure, RetryExhaustionAction action = RetryExhaustionAction.DeadLetter,
-            Func<Exception, bool>? shouldRetry = null, int maxRetries = 2)
-        {
-            _failure = failure;
-            var services = new ServiceCollection();
-            services.AddSingleton(this);
-            services.AddScoped<ICommandHandler<Place>, Handler>();
-            services.AddScoped<IEventHandler<Placed>, Handler>();
-            services.AddScoped<IQueryHandler<Status, string>, Handler>();
-            services.AddRoute66(routes => routes.UseRecoverability(options =>
-            {
-                options.MaxRetries = maxRetries;
-                options.InitialDelay = TimeSpan.Zero;
-                options.ShouldRetry = shouldRetry;
-                options.OnExhaustion = action;
-            }));
-            _services = services.BuildServiceProvider(validateScopes: true);
-            _processor = new ReceivedMessageProcessor(
-                new Dictionary<string, Type> { ["place"] = typeof(Place), ["placed"] = typeof(Placed), ["status"] = typeof(Status) },
-                this, _services.GetRequiredService<HandlerRunner>(), this);
-        }
-
-        public Task<ReceiveResult> ReceiveAsync(string type, string body = "{}", CancellationToken token = default) =>
-            _processor.ProcessAsync(new MessageEnvelope("delivery-1", "urn:shop", type, DateTimeOffset.UtcNow,
-                ContentType, "conversation", "parent", Encoding.UTF8.GetBytes(body)), token);
-
-        public Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken token)
-        {
-            Operations.Add("read");
-            return _serializer.DeserializeAsync(data, messageType, token);
-        }
-
-        public Task<string> SerializeAsync<T>(T message, CancellationToken token) =>
-            _serializer.SerializeAsync(message, token);
-
-        public Task<bool> WasHandledAsync(string messageId, CancellationToken token)
-        {
-            Operations.Add("lookup");
-            return Task.FromResult(_remembered.Contains(messageId));
-        }
-
-        public Task RememberAsync(string messageId, CancellationToken token)
-        {
-            Operations.Add("remember");
-            _remembered.Add(messageId);
-            return Task.CompletedTask;
-        }
-
-        public void AssertAttempts(int expected)
-        {
-            _attempts.Should().HaveCount(expected).And.OnlyHaveUniqueItems();
-            _attempts.Should().AllSatisfy(handler =>
-            {
-                handler.MessageId.Should().Be("delivery-1");
-                handler.Disposed.Should().BeTrue();
-            });
-        }
-
-        public ValueTask DisposeAsync() => _services.DisposeAsync();
-
-        private sealed class Handler(Receiver receiver) :
-            ICommandHandler<Place>, IEventHandler<Placed>, IQueryHandler<Status, string>, IDisposable
-        {
-            public string? MessageId { get; private set; }
-            public bool Disposed { get; private set; }
-
-            public Task HandleAsync(IMessageContext<Place> context, CancellationToken token) => HandleAsync(context.MessageId);
-            public Task HandleAsync(IMessageContext<Placed> context, CancellationToken token) => HandleAsync(context.MessageId);
-            public Task<string> HandleAsync(IQueryContext<Status> context, CancellationToken token) => HandleAsync(context.MessageId);
-
-            private async Task<string> HandleAsync(string messageId)
-            {
-                MessageId = messageId;
-                receiver.Operations.Add("handle");
-                receiver._attempts.Add(this);
-                await Task.Yield();
-                if (receiver._failure(receiver._attempts.Count) is { } failure)
-                {
-                    throw failure;
-                }
-
-                return "ready";
-            }
-
-            public void Dispose() => Disposed = true;
-        }
+        app.Operations.ShouldNotContain("remember");
     }
 }

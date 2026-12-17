@@ -1,135 +1,95 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection;
+using Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests;
 
 public class RabbitMqFluentReceiveTests
 {
-    private const string ConnectionString = "amqp://guest:guest@localhost:5672/";
+    internal const string ConnectionString = "amqp://guest:guest@localhost:5672/";
 
-    [Fact]
-    public void Receive_RegistersTransientHandlersAndPreservesQueueBinding()
+    [Theory]
+    [AutoData]
+    public void Receive_RegistersTransientHandlersAndPreservesQueueBinding(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
-        {
-            rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders");
-            rabbitMq.Receive<FindOrder>().WithHandler<FindOrderHandler>().From("queries");
-            rabbitMq.Receive<OrderPlaced>().WithHandler<OrderPlacedHandler>()
-                .From("kitchen-events").BoundTo("order-events", "placed");
-        }));
-
-        AssertRegistration<ICommandHandler<PlaceOrder>, PlaceOrderHandler>(services);
-        AssertRegistration<IQueryHandler<FindOrder, int>, FindOrderHandler>(services);
-        AssertRegistration<IEventHandler<OrderPlaced>, OrderPlacedHandler>(services);
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenRegisteringHandlersAndBindingTheEventQueue())
+            .Then(_ => fixture.ThenAllThreeHandlersShouldBeTransient())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_RepeatedPairAcrossAddRoute66CallsAddsOneService()
+    [Theory]
+    [AutoData]
+    public void Receive_RepeatedPairAcrossAddRoute66CallsAddsOneService(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
-            rabbitMq.Receive<OrderPlaced>().WithHandler<OrderPlacedHandler>().From("first")));
-        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
-            rabbitMq.Receive<OrderPlaced>().WithHandler<OrderPlacedHandler>().From("second")));
-
-        AssertRegistration<IEventHandler<OrderPlaced>, OrderPlacedHandler>(services);
+        this.Given(_ => fixture.GivenAnEventReceiver(queue))
+            .When(_ => fixture.WhenDeclaringTheSameHandlerOnAnotherQueue())
+            .Then(_ => fixture.ThenThereShouldBeOneTransientEventHandler())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_SplittingAQueueAcrossAddRoute66CallsFailsAtRegistration()
+    [Theory]
+    [AutoData]
+    public void Receive_SplittingAQueueAcrossAddRoute66CallsFailsAtRegistration(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
-            rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders")));
-
-        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
-            route66.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"))));
-
-        Assert.Contains("orders", exception.Message);
-        Assert.Contains("one UseRabbitMq call", exception.Message);
-        Assert.DoesNotContain(ConnectionString, exception.Message);
+        this.Given(_ => fixture.GivenAnOrderReceiver(queue))
+            .When(_ => fixture.WhenReceivingAnotherTypeFromTheSameQueue())
+            .Then(_ => fixture.ThenRegistrationShouldNameTheDuplicateQueue())
+            .And(_ => fixture.ThenTheFailureShouldOmitConnectionDetails())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_ChangingCredentialsOrSpellingTheDefaultVirtualHostDoesNotCreateAnotherQueue()
+    [Theory]
+    [AutoData]
+    public void Receive_ChangingCredentialsOrSpellingTheDefaultVirtualHostDoesNotCreateAnotherQueue(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 => route66.UseRabbitMq(ConnectionString, rabbitMq =>
-            rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders")));
-        var sameBroker = new UriBuilder(ConnectionString) { UserName = "", Password = "", Port = -1, Path = "/%2F" };
-
-        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
-            route66.UseRabbitMq(sameBroker.Uri.AbsoluteUri, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"))));
-
-        Assert.Contains("one UseRabbitMq call", exception.Message);
-        Assert.DoesNotContain(ConnectionString, exception.Message);
-        Assert.DoesNotContain(sameBroker.Uri.AbsoluteUri, exception.Message);
+        this.Given(_ => fixture.GivenAnOrderReceiver(queue))
+            .When(_ => fixture.WhenReceivingUsingTheExplicitDefaultVirtualHostWithoutCredentials())
+            .Then(_ => fixture.ThenRegistrationShouldRequireOneRabbitMqCall())
+            .And(_ => fixture.ThenTheFailureShouldOmitConnectionDetails())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_GroupsTypesWithinOneCallAndAllowsTheSameQueueOnAnotherBroker()
+    [Theory]
+    [AutoData]
+    public void Receive_GroupsTypesWithinOneCallAndAllowsTheSameQueueOnAnotherBroker(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 =>
-        {
-            route66.UseRabbitMq(ConnectionString, rabbitMq =>
-            {
-                rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>().From("orders");
-                rabbitMq.Receive<OrderPlaced>().From("orders");
-            });
-            route66.UseRabbitMq(ConnectionString.Replace("localhost", "other.invalid"), rabbitMq =>
-                rabbitMq.Receive<OrderPlaced>().From("orders"));
-        });
-
-        Assert.Equal(2, services.Count(descriptor => descriptor.ServiceType == typeof(RabbitMqReceiveLoop)));
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenGroupingOrdersAndReusingTheQueueOnAnotherBroker())
+            .Then(_ => fixture.ThenTheReceiveLoopCountShouldBe(2))
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_KeepsVirtualHostsPortsAndCaseSensitiveQueueNamesSeparate()
+    [Theory]
+    [AutoData]
+    public void Receive_KeepsVirtualHostsPortsAndCaseSensitiveQueueNamesSeparate(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 =>
-        {
-            route66.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"));
-            route66.UseRabbitMq(ConnectionString, rabbitMq => rabbitMq.Receive<OrderPlaced>().From("ORDERS"));
-            route66.UseRabbitMq(ConnectionString + "other", rabbitMq => rabbitMq.Receive<OrderPlaced>().From("orders"));
-            route66.UseRabbitMq(new UriBuilder(ConnectionString) { Port = 5673 }.Uri.AbsoluteUri, rabbitMq =>
-                rabbitMq.Receive<OrderPlaced>().From("orders"));
-        });
-
-        Assert.Equal(4, services.Count(descriptor => descriptor.ServiceType == typeof(RabbitMqReceiveLoop)));
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenVaryingQueueCaseVirtualHostAndPort())
+            .Then(_ => fixture.ThenTheReceiveLoopCountShouldBe(4))
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_InvalidConnectionIsStillValidatedWhenResolvingTheLoop()
+    [Theory]
+    [AutoData]
+    public void Receive_InvalidConnectionIsStillValidatedWhenResolvingTheLoop(RabbitMqFluentReceiveFixture fixture, string queue)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(route66 => route66.UseRabbitMq("placeholder", rabbitMq =>
-            rabbitMq.Receive<OrderPlaced>().From("orders")));
-
-        using var provider = services.BuildServiceProvider();
-        Assert.Throws<UriFormatException>(() => provider.GetRequiredService<RabbitMqReceiveLoop>());
+        this.Given(_ => fixture.GivenAReceiverWithAnInvalidConnection(queue))
+            .When(_ => fixture.WhenResolvingTheReceiveLoop())
+            .Then(_ => fixture.ThenResolutionShouldFailWithAUriFormatError())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Receive_UnfinishedHandlerDeclarationFails()
+    [Theory]
+    [AutoData]
+    public void Receive_UnfinishedHandlerDeclarationFails(RabbitMqFluentReceiveFixture fixture, Guid brokerId)
     {
-        var services = new ServiceCollection();
-        var exception = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(route66 =>
-            route66.UseRabbitMq(ConnectionString, rabbitMq =>
-                rabbitMq.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>())));
-
-        Assert.Contains("needs a source", exception.Message);
-    }
-
-    private static void AssertRegistration<TService, TImplementation>(IServiceCollection services)
-    {
-        var registration = Assert.Single(services, descriptor => descriptor.ServiceType == typeof(TService));
-        Assert.Equal(typeof(TImplementation), registration.ImplementationType);
-        Assert.Equal(ServiceLifetime.Transient, registration.Lifetime);
+        this.Given(_ => fixture.GivenABroker(brokerId))
+            .When(_ => fixture.WhenDeclaringAnOrderHandlerWithoutASource())
+            .Then(_ => fixture.ThenRegistrationShouldRequireASource())
+            .BDDfy();
     }
 
     public sealed record PlaceOrder : ICommand;

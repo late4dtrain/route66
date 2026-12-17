@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -17,6 +16,7 @@ using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -108,7 +108,7 @@ public class SagaFixture
         {
             var envelope = new MessageEnvelope("42", source, "order.placed", DateTimeOffset.UtcNow,
                 "application/json", "conversation", null, JsonSerializer.SerializeToUtf8Bytes(new OrderPlaced(_orderId, 42m)));
-            (await processor.ProcessAsync(envelope)).IsHandled.Should().BeTrue();
+            (await processor.ProcessAsync(envelope)).IsHandled.ShouldBeTrue();
         }
     }
 
@@ -140,117 +140,120 @@ public class SagaFixture
     {
         var state = StoredState();
 
-        state.Should().NotBeNull();
-        state!.Total.Should().Be(total);
-        state.Status.Should().Be(status);
+        state.ShouldNotBeNull();
+        state!.Total.ShouldBe(total);
+        state.Status.ShouldBe(status);
     }
 
     public void ThenTheStepShouldHaveSeenANewSaga()
     {
-        _recorder.PlaceOrderSawNewSaga.Should().Equal(true);
+        _recorder.PlaceOrderSawNewSaga.ShouldBe(new[] { true });
     }
 
     public void ThenThePlaceOrderStepShouldHaveSeenANewSagaThenAnExistingOne()
     {
-        _recorder.PlaceOrderSawNewSaga.Should().Equal(true, false);
+        _recorder.PlaceOrderSawNewSaga.ShouldBe(new[] { true, false });
     }
 
     // Nothing at all: not even a finished saga still waiting to send its last messages.
     public void ThenTheSagaShouldNoLongerBeStored()
     {
-        _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult().Should().BeNull();
+        _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult().ShouldBeNull();
     }
 
     // When the event went out, the finished saga (no state) was already stored with the event as its unsent message.
     public void ThenOrderConfirmedShouldHaveGoneOutOnlyOnceStoredWithTheFinishedSaga()
     {
-        var confirmed = _recorder.OrderConfirmed.Should().ContainSingle().Subject;
+        var confirmed = _recorder.OrderConfirmed.ShouldHaveSingleItem();
 
-        confirmed.StoredState.Should().BeNull();
-        confirmed.StoredUnsentMessages.Should().Contain(nameof(OrderConfirmed)).And.Contain(confirmed.MessageId);
+        confirmed.StoredState.ShouldBeNull();
+        confirmed.StoredUnsentMessages.ShouldNotBeNull().ShouldContain(nameof(OrderConfirmed), Case.Sensitive);
+        confirmed.StoredUnsentMessages.ShouldNotBeNull().ShouldContain(confirmed.MessageId, Case.Sensitive);
     }
 
     public void ThenTheSagaShouldBeCancelledWithOrderCancelledStillUnsent()
     {
         var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
 
-        stored.Should().NotBeNull();
-        JsonSerializer.Deserialize<CheckoutState>(stored!.State!)!.Status.Should().Be("cancelled");
-        stored.UnsentMessages.Should().Contain(nameof(OrderCancelled));
-        _recorder.OrderCancelledCount.Should().Be(0);
+        stored.ShouldNotBeNull();
+        JsonSerializer.Deserialize<CheckoutState>(stored!.State!)!.Status.ShouldBe("cancelled");
+        stored.UnsentMessages.ShouldNotBeNull().ShouldContain(nameof(OrderCancelled), Case.Sensitive);
+        _recorder.OrderCancelledCount.ShouldBe(0);
     }
 
     public void ThenOrderCancelledShouldHaveGoneOutOnTheRetryUnderItsOriginalMessageId()
     {
-        _recorder.OrderCancelledCount.Should().Be(1);
-        _recorder.OrderCancelledAttemptIds.Should().HaveCount(2).And.OnlyContain(id => id == _recorder.OrderCancelledAttemptIds.First());
+        _recorder.OrderCancelledCount.ShouldBe(1);
+        _recorder.OrderCancelledAttemptIds.Count().ShouldBe(2);
+        _recorder.OrderCancelledAttemptIds.ShouldAllBe(id => id == _recorder.OrderCancelledAttemptIds.First());
     }
 
     public void ThenOnlyTheFinalCancellationEventShouldRemainPending()
     {
         var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
 
-        stored.Should().NotBeNull();
-        stored!.State.Should().BeNull();
-        stored.UnsentMessages.Should().Contain(nameof(OrderCancelled)).And.Contain(_recorder.OrderCancelledAttemptIds.Single());
-        _recorder.OrderCancelledCount.Should().Be(0);
+        stored.ShouldNotBeNull();
+        stored!.State.ShouldBeNull();
+        stored.UnsentMessages.ShouldNotBeNull().ShouldContain(nameof(OrderCancelled), Case.Sensitive);
+        stored.UnsentMessages.ShouldNotBeNull().ShouldContain(_recorder.OrderCancelledAttemptIds.Single(), Case.Sensitive);
+        _recorder.OrderCancelledCount.ShouldBe(0);
     }
 
     public void ThenTheSagaShouldHaveNothingLeftToSend()
     {
         var stored = _store!.FindAsync(SagaName, _orderId.ToString()).GetAwaiter().GetResult();
 
-        stored.Should().NotBeNull();
-        stored!.UnsentMessages.Should().BeNull();
-        JsonSerializer.Deserialize<CheckoutState>(stored.State!)!.Status.Should().Be("cancelled");
+        stored.ShouldNotBeNull();
+        stored!.UnsentMessages.ShouldBeNull();
+        JsonSerializer.Deserialize<CheckoutState>(stored.State!)!.Status.ShouldBe("cancelled");
     }
 
     public void ThenTheEventsShouldHaveGoneOutInOrder(params string[] events)
     {
-        _recorder.EventsSent.Should().Equal(events);
+        _recorder.EventsSent.ShouldBe(events);
     }
 
     public void ThenOrderConfirmedShouldHaveBeenPublished()
     {
-        _recorder.OrderConfirmed.Should().ContainSingle();
+        _recorder.OrderConfirmed.ShouldHaveSingleItem();
     }
 
     public void ThenOrderConfirmedShouldContinueThePaymentsConversation()
     {
-        var confirmed = _recorder.OrderConfirmed.Should().ContainSingle().Subject;
+        var confirmed = _recorder.OrderConfirmed.ShouldHaveSingleItem();
 
-        confirmed.CorrelationId.Should().Be(_paymentCorrelationId);
-        confirmed.CausationId.Should().Be(_paymentMessageId);
+        confirmed.CorrelationId.ShouldBe(_paymentCorrelationId);
+        confirmed.CausationId.ShouldBe(_paymentMessageId);
     }
 
     public void ThenNoStepShouldHaveRun()
     {
-        _recorder.StepsRun.Should().Be(0);
+        _recorder.StepsRun.ShouldBe(0);
     }
 
     public void ThenNothingShouldHaveBeenPublished()
     {
-        _recorder.OrderConfirmed.Should().BeEmpty();
-        _recorder.OrderCancelledCount.Should().Be(0);
+        _recorder.OrderConfirmed.ShouldBeEmpty();
+        _recorder.OrderCancelledCount.ShouldBe(0);
     }
 
     public void ThenTheCancelStepShouldHaveRun(int times)
     {
-        _recorder.CancelStepsRun.Should().Be(times);
+        _recorder.CancelStepsRun.ShouldBe(times);
     }
 
     public void ThenTheStoredStateShouldKeepBothChanges()
     {
         var state = StoredState();
 
-        state.Should().NotBeNull();
-        state!.Status.Should().Be("cancelled");
-        state.Note.Should().Be("changed by another message");
+        state.ShouldNotBeNull();
+        state!.Status.ShouldBe("cancelled");
+        state.Note.ShouldBe("changed by another message");
     }
 
     public void ThenOrderCancelledShouldHaveBeenPublishedOnce()
     {
-        _recorder.OrderCancelledCount.Should().Be(1);
+        _recorder.OrderCancelledCount.ShouldBe(1);
     }
 
     private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();
@@ -267,43 +270,43 @@ public class SagaFixture
     public void ThenTheSagaShouldLogThatItStartedAndFinished()
     {
         SagaLogs().Select(record => (record.Id.Id, record.Id.Name, record.Level))
-            .Should().Equal((5001, "SagaStarted", LogLevel.Debug), (5002, "SagaFinished", LogLevel.Debug));
+            .ShouldBe(new (int, string?, LogLevel)[] { (5001, "SagaStarted", LogLevel.Debug), (5002, "SagaFinished", LogLevel.Debug) });
     }
 
     public void ThenTheSagaShouldLogThatItStartedAndWasCancelled()
     {
         SagaLogs().Select(record => (record.Id.Id, record.Id.Name, record.Level))
-            .Should().Equal((5001, "SagaStarted", LogLevel.Debug), (5007, "SagaCancelled", LogLevel.Debug));
+            .ShouldBe(new (int, string?, LogLevel)[] { (5001, "SagaStarted", LogLevel.Debug), (5007, "SagaCancelled", LogLevel.Debug) });
     }
 
     public void ThenTheSecondDeliveryShouldBeLoggedAsAlreadyHandled(string messageId)
     {
-        var record = SagaLogs().Should().ContainSingle(log => log.Id.Id == 5003).Subject;
+        var record = SagaLogs().Where(log => log.Id.Id == 5003).ShouldHaveSingleItem();
 
-        record.Level.Should().Be(LogLevel.Information);
-        record.GetStructuredStateValue("MessageId").Should().Be(messageId);
+        record.Level.ShouldBe(LogLevel.Information);
+        record.GetStructuredStateValue("MessageId").ShouldBe(messageId);
     }
 
     public void ThenTheIgnoredPaymentShouldBeLoggedAsNoSagaRunning()
     {
-        var record = SagaLogs().Should().ContainSingle().Subject;
+        var record = SagaLogs().ShouldHaveSingleItem();
 
-        (record.Id.Id, record.Id.Name, record.Level).Should().Be((5004, "NoSagaRunning", LogLevel.Information));
-        record.GetStructuredStateValue("MessageType").Should().Be(typeof(PaymentReceived).FullName);
+        (record.Id.Id, record.Id.Name, record.Level).ShouldBe((5004, "NoSagaRunning", LogLevel.Information));
+        record.GetStructuredStateValue("MessageType").ShouldBe(typeof(PaymentReceived).FullName);
     }
 
     public void ThenOneSkippedMessageShouldBeCounted(string reason)
     {
-        var measurement = _skippedMessages!.GetMeasurementSnapshot().Should().ContainSingle().Subject;
+        var measurement = _skippedMessages!.GetMeasurementSnapshot().ShouldHaveSingleItem();
 
-        measurement.Value.Should().Be(1);
-        measurement.Tags.Should().Contain("route66.saga.name", SagaName).And.Contain("route66.saga.skip_reason", reason);
+        measurement.Value.ShouldBe(1);
+        measurement.Tags.ShouldContainKeyAndValue("route66.saga.name", SagaName);
+        measurement.Tags.ShouldContainKeyAndValue("route66.saga.skip_reason", reason);
     }
 
     public void ThenOneConflictShouldBeCounted()
     {
-        _conflicts!.GetMeasurementSnapshot().Should().ContainSingle()
-            .Which.Tags.Should().Contain("route66.saga.name", SagaName);
+        _conflicts!.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("route66.saga.name", SagaName);
     }
 
     // Saga steps log under Route66's category, naming the saga and its key.
@@ -312,11 +315,11 @@ public class SagaFixture
         var sagaLogs = _serviceProvider!.GetFakeLogCollector().GetSnapshot()
             .Where(record => record.Category == "Late4dTrain.Route66.Sagas.SagaRunner")
             .ToList();
-        sagaLogs.Should().AllSatisfy(record =>
+        foreach (var record in sagaLogs)
         {
-            record.GetStructuredStateValue("SagaName").Should().Be(SagaName);
-            record.GetStructuredStateValue("SagaKey").Should().Be(_orderId.ToString());
-        });
+            record.GetStructuredStateValue("SagaName").ShouldBe(SagaName);
+            record.GetStructuredStateValue("SagaKey").ShouldBe(_orderId.ToString());
+        }
 
         return sagaLogs;
     }

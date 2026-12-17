@@ -1,8 +1,8 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -59,23 +59,20 @@ public class SagaStoreEnsureCreatedFixture
     {
         var hostedServices = _serviceProvider!.GetServices<IHostedService>().ToList();
 
-        hostedServices.First().GetType().Name.Should().Be("SagaStoreSchemaHostedService");
-        hostedServices.Count(hostedService => hostedService.GetType().Name == "SagaStoreSchemaHostedService").Should().Be(1);
+        hostedServices.First().GetType().Name.ShouldBe("SagaStoreSchemaHostedService");
+        hostedServices.Count(hostedService => hostedService.GetType().Name == "SagaStoreSchemaHostedService").ShouldBe(1);
     }
 
     public void ThenTheSchemaShouldHaveBeenCreatedOnce()
     {
-        _store!.TimesCreated.Should().Be(1);
+        _store!.TimesCreated.ShouldBe(1);
     }
 
     public void ThenItShouldFailBecauseTheStoreCantCreateItsSchema()
     {
-        _ensureAction.Should().NotBeNull();
+        _ensureAction.ShouldNotBeNull();
 
-        _ensureAction!.Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("The saga store *StoreWithoutSchema can't create its own schema: it doesn't implement ISagaStoreSchema.*")
-            .GetAwaiter()
-            .GetResult();
+        _ensureAction!.ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldMatchMessage("The saga store *StoreWithoutSchema can't create its own schema: it doesn't implement ISagaStoreSchema.*");
     }
 
     private void Build(Action<Route66SagaOptions> chooseStore)

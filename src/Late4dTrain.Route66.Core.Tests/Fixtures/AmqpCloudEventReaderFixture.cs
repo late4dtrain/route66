@@ -1,6 +1,6 @@
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Messaging;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -66,31 +66,31 @@ public class AmqpCloudEventReaderFixture
 
     public void ThenEveryAttributeShouldBeRead()
     {
-        _envelope.Should().NotBeNull();
+        _envelope.ShouldNotBeNull();
         var envelope = _envelope!;
 
-        envelope.Id.Should().Be("message-id");
-        envelope.Source.Should().Be("https://late4dtrain.com/orders");
-        envelope.Type.Should().Be("com.late4dtrain.order.placed.v1");
-        envelope.Time.Should().Be(new DateTimeOffset(SentAt));
-        envelope.DataContentType.Should().Be("application/json");
-        envelope.CorrelationId.Should().Be("conversation-id");
-        envelope.CausationId.Should().Be("cause-id");
-        Encoding.UTF8.GetString(envelope.Data.Span).Should().Be("{}");
-        _rejectionReason.Should().BeNull();
+        envelope.Id.ShouldBe("message-id");
+        envelope.Source.ShouldBe("https://late4dtrain.com/orders");
+        envelope.Type.ShouldBe("com.late4dtrain.order.placed.v1");
+        envelope.Time.ShouldBe(new DateTimeOffset(SentAt));
+        envelope.DataContentType.ShouldBe("application/json");
+        envelope.CorrelationId.ShouldBe("conversation-id");
+        envelope.CausationId.ShouldBe("cause-id");
+        Encoding.UTF8.GetString(envelope.Data.Span).ShouldBe("{}");
+        _rejectionReason.ShouldBeNull();
     }
 
     public void ThenTheCorrelationIdShouldBeTheMessageIdAndThereShouldBeNoCause()
     {
-        _envelope.Should().NotBeNull();
+        _envelope.ShouldNotBeNull();
 
-        _envelope!.CorrelationId.Should().Be("message-id");
-        _envelope.CausationId.Should().BeNull();
+        _envelope!.CorrelationId.ShouldBe("message-id");
+        _envelope.CausationId.ShouldBeNull();
     }
 
     public void ThenItShouldBeRejectedBecause(string reason)
     {
-        _envelope.Should().BeNull();
-        _rejectionReason.Should().Be(reason);
+        _envelope.ShouldBeNull();
+        _rejectionReason.ShouldBe(reason);
     }
 }

@@ -1,11 +1,11 @@
 using System.Collections.Concurrent;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -84,64 +84,65 @@ public class DirectMessageContextFixture
     {
         var commands = Recorded(nameof(MakeDinnerHandler));
 
-        commands.Should().HaveCount(2);
-        commands.Select(command => command.MessageId).Should().OnlyHaveUniqueItems();
-        commands.Should().AllSatisfy(command =>
+        commands.Count().ShouldBe(2);
+        commands.Select(command => command.MessageId).ShouldBeUnique();
+        foreach (var command in commands)
         {
-            command.Message.Should().BeOfType<MakeDinner>();
-            command.CorrelationId.Should().Be(command.MessageId);
-            command.CausationId.Should().BeNull();
-        });
+            command.Message.ShouldBeOfType<MakeDinner>();
+            command.CorrelationId.ShouldBe(command.MessageId);
+            command.CausationId.ShouldBeNull();
+        }
     }
 
     public void ThenBothEventHandlersShouldHaveSeenTheSameMessage()
     {
         var events = Recorded(nameof(DinnerIsReadyAuditHandler)).Concat(Recorded(nameof(DinnerIsReadyProjectionHandler))).ToList();
 
-        events.Should().HaveCount(2);
-        events.Select(@event => @event.MessageId).Distinct().Should().ContainSingle();
-        events.Select(@event => @event.Message).Distinct().Should().ContainSingle();
+        events.Count().ShouldBe(2);
+        events.Select(@event => @event.MessageId).Distinct().ShouldHaveSingleItem();
+        events.Select(@event => @event.Message).Distinct().ShouldHaveSingleItem();
     }
 
     public void ThenTheQueryHandlerShouldHaveSeenTheQueryInANewConversation()
     {
-        var query = Recorded(nameof(GetDinnerHandler)).Should().ContainSingle().Subject;
+        var query = Recorded(nameof(GetDinnerHandler)).ShouldHaveSingleItem();
 
-        query.Message.Should().BeOfType<GetDinner>();
-        query.CorrelationId.Should().Be(query.MessageId);
-        query.CausationId.Should().BeNull();
+        query.Message.ShouldBeOfType<GetDinner>();
+        query.CorrelationId.ShouldBe(query.MessageId);
+        query.CausationId.ShouldBeNull();
     }
 
     public void ThenTheEventShouldContinueTheCommandsConversation()
     {
-        var command = Recorded(nameof(MakeDinnerHandler)).Should().ContainSingle().Subject;
+        var command = Recorded(nameof(MakeDinnerHandler)).ShouldHaveSingleItem();
         var events = Recorded(nameof(DinnerIsReadyAuditHandler));
 
-        events.Should().ContainSingle().Which.Should().Match<RecordedContext>(@event =>
-            @event.CorrelationId == command.CorrelationId
-            && @event.CausationId == command.MessageId
-            && @event.MessageId != command.MessageId);
+        var @event = events.ShouldHaveSingleItem();
+        @event.CorrelationId.ShouldBe(command.CorrelationId);
+        @event.CausationId.ShouldBe(command.MessageId);
+        @event.MessageId.ShouldNotBe(command.MessageId);
     }
 
     public void ThenTheQueryShouldContinueTheCommandsConversation()
     {
-        var command = Recorded(nameof(MakeDinnerHandler)).Should().ContainSingle().Subject;
+        var command = Recorded(nameof(MakeDinnerHandler)).ShouldHaveSingleItem();
 
-        Recorded(nameof(GetDinnerHandler)).Should().ContainSingle().Which.Should().Match<RecordedContext>(query =>
-            query.CorrelationId == command.CorrelationId && query.CausationId == command.MessageId);
+        var query = Recorded(nameof(GetDinnerHandler)).ShouldHaveSingleItem();
+        query.CorrelationId.ShouldBe(command.CorrelationId);
+        query.CausationId.ShouldBe(command.MessageId);
     }
 
     public void ThenTheCommandShouldBeInThatConversationWithoutACause()
     {
-        var command = Recorded(nameof(MakeDinnerHandler)).Should().ContainSingle().Subject;
+        var command = Recorded(nameof(MakeDinnerHandler)).ShouldHaveSingleItem();
 
-        command.CorrelationId.Should().Be(ConversationFromRequest);
-        command.CausationId.Should().BeNull();
+        command.CorrelationId.ShouldBe(ConversationFromRequest);
+        command.CausationId.ShouldBeNull();
     }
 
     public void ThenNoScopeShouldBeLeftBehind()
     {
-        _scopeAfterDispatch.Should().BeNull();
+        _scopeAfterDispatch.ShouldBeNull();
     }
 
     private IRoute66Router Router => _serviceProvider!.GetRequiredService<IRoute66Router>();

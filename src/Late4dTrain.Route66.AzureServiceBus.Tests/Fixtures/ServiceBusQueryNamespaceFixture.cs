@@ -1,5 +1,4 @@
 using Azure.Messaging.ServiceBus.Administration;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -7,6 +6,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Querying;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -56,10 +56,12 @@ public class ServiceBusQueryNamespaceFixture
     {
         WithCleanUp(() =>
         {
-            _failure.Should().BeNull();
-            _results.Should().Equal(
-                new DinnerView(Guid.Parse("8a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d"), "Risotto"),
-                new DinnerView(Guid.Parse("1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e"), "Risotto"));
+            _failure.ShouldBeNull();
+            _results.ShouldBe(new[]
+        {
+            new DinnerView(Guid.Parse("8a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d"), "Risotto"),
+            new DinnerView(Guid.Parse("1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e"), "Risotto")
+        });
         }, keepEntities: true);
     }
 
@@ -68,7 +70,7 @@ public class ServiceBusQueryNamespaceFixture
         WithCleanUp(() =>
         {
             QueueProperties answerQueue = new ServiceBusAdministrationClient(_connectionString).GetQueueAsync(_answerQueueName).GetAwaiter().GetResult();
-            answerQueue.RequiresSession.Should().BeTrue();
+            answerQueue.RequiresSession.ShouldBeTrue();
         });
     }
 
@@ -76,9 +78,9 @@ public class ServiceBusQueryNamespaceFixture
     {
         WithCleanUp(() =>
         {
-            var exception = _failure.Should().BeOfType<QueryFailedException>().Subject;
-            exception.ErrorType.Should().Be(typeof(InvalidOperationException).FullName);
-            exception.ErrorMessage.Should().Be("The kitchen is closed.");
+            var exception = _failure.ShouldBeOfType<QueryFailedException>();
+            exception.ErrorType.ShouldBe(typeof(InvalidOperationException).FullName);
+            exception.ErrorMessage.ShouldBe("The kitchen is closed.");
         });
     }
 

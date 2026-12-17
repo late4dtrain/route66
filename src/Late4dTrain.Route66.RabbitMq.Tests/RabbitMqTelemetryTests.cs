@@ -52,6 +52,7 @@ public class RabbitMqTelemetryTests
     }
 
     [RabbitMqBrokerTheory]
+    [Trait("Category", "Integration")]
     [AutoData]
     public void SendingAndReceiving_ThroughTheBroker_IsOneTrace(RabbitMqTelemetryFixture fixture)
     {

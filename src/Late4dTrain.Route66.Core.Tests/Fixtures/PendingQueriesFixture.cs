@@ -1,6 +1,5 @@
 using System.Diagnostics.Metrics;
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
@@ -10,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -126,92 +126,91 @@ public class PendingQueriesFixture
 
     public void ThenTheResultShouldBeTheDinner()
     {
-        _reading!.GetAwaiter().GetResult().Should().Be(new DinnerView(DinnerId, "Risotto"));
+        _reading!.GetAwaiter().GetResult().ShouldBe(new DinnerView(DinnerId, "Risotto"));
     }
 
     public void ThenTheSecondQueryShouldReceiveItsOwnAnswer()
     {
         using var replacement = _replacement!;
-        _pending.Count.Should().Be(1);
+        _pending.Count.ShouldBe(1);
         var secondDinner = new DinnerView(DinnerId, "Ravioli");
-        _pending.TryAnswer(Answer(secondDinner)).Should().BeTrue();
-        replacement.ReadAsync<DinnerView?>(LongEnough, _serializer).GetAwaiter().GetResult().Should().Be(secondDinner);
-        _pending.Count.Should().Be(0);
+        _pending.TryAnswer(Answer(secondDinner)).ShouldBeTrue();
+        replacement.ReadAsync<DinnerView?>(LongEnough, _serializer).GetAwaiter().GetResult().ShouldBe(secondDinner);
+        _pending.Count.ShouldBe(0);
     }
 
     public void ThenTheResultShouldBeNull()
     {
-        _reading!.GetAwaiter().GetResult().Should().BeNull();
+        _reading!.GetAwaiter().GetResult().ShouldBeNull();
     }
 
     public void ThenNoQueryShouldBeWaiting()
     {
         _reading!.ContinueWith(_ => { }).GetAwaiter().GetResult();
 
-        _pending.Count.Should().Be(0);
+        _pending.Count.ShouldBe(0);
     }
 
     public void ThenTheQueryDurationShouldBeRecordedWithoutAnError()
     {
-        var measurement = _queryDurations.GetMeasurementSnapshot().Should().ContainSingle().Subject;
+        var measurement = _queryDurations.GetMeasurementSnapshot().ShouldHaveSingleItem();
 
-        measurement.Tags.Should().Contain("route66.message.type", typeof(GetDinner).FullName)
-            .And.Contain("messaging.system", "rabbitmq")
-            .And.Contain("messaging.destination.name", "kitchen-queries")
-            .And.NotContainKey("error.type");
+        measurement.Tags.ShouldContainKeyAndValue("route66.message.type", typeof(GetDinner).FullName);
+        measurement.Tags.ShouldContainKeyAndValue("messaging.system", "rabbitmq");
+        measurement.Tags.ShouldContainKeyAndValue("messaging.destination.name", "kitchen-queries");
+        measurement.Tags.ShouldNotContainKey("error.type");
     }
 
     public void ThenTheQueryDurationShouldBeRecordedWithTheError(string errorType)
     {
-        _queryDurations.GetMeasurementSnapshot().Should().ContainSingle()
-            .Which.Tags.Should().Contain("error.type", errorType);
+        _queryDurations.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("error.type", errorType);
     }
 
     public void ThenReadingShouldThrowQueryFailedExceptionWithTheFailure()
     {
-        var exception = Read().Should().Throw<QueryFailedException>().Which;
+        var exception = Read().ShouldThrow<QueryFailedException>();
 
-        exception.QueryType.Should().Be(typeof(GetDinner));
-        exception.MessageId.Should().Be("query-message-1");
-        exception.AnsweredBy.Should().Be("https://late4dtrain.com/kitchen");
-        exception.ErrorType.Should().Be("System.InvalidOperationException");
-        exception.ErrorMessage.Should().Be("The kitchen is closed.");
-        exception.Message.Should().Be(
+        exception.QueryType.ShouldBe(typeof(GetDinner));
+        exception.MessageId.ShouldBe("query-message-1");
+        exception.AnsweredBy.ShouldBe("https://late4dtrain.com/kitchen");
+        exception.ErrorType.ShouldBe("System.InvalidOperationException");
+        exception.ErrorMessage.ShouldBe("The kitchen is closed.");
+        exception.Message.ShouldBe(
             $"{typeof(GetDinner).FullName} query-message-1 failed in https://late4dtrain.com/kitchen: System.InvalidOperationException: The kitchen is closed.");
     }
 
     public void ThenReadingShouldThrowQueryFailedExceptionBecauseOfTheType()
     {
-        var exception = Read().Should().Throw<QueryFailedException>().Which;
+        var exception = Read().ShouldThrow<QueryFailedException>();
 
-        exception.ErrorType.Should().Be(QueryAnswers.RejectedErrorType);
-        exception.ErrorMessage.Should().Be(
+        exception.ErrorType.ShouldBe(QueryAnswers.RejectedErrorType);
+        exception.ErrorMessage.ShouldBe(
             $"The answer is a com.late4dtrain.dinner.cooked.v1, not {GetDinnerType}.answered or {GetDinnerType}.failed.");
     }
 
     public void ThenReadingShouldThrowQueryTimeoutException()
     {
-        var exception = Read().Should().Throw<QueryTimeoutException>().Which;
+        var exception = Read().ShouldThrow<QueryTimeoutException>();
 
-        exception.Should().BeAssignableTo<TimeoutException>();
-        exception.QueryType.Should().Be(typeof(GetDinner));
-        exception.DestinationName.Should().Be("kitchen-queries");
-        exception.Timeout.Should().Be(TimeSpan.FromMilliseconds(50));
-        exception.Message.Should().Be($"No answer to {typeof(GetDinner).FullName} query-message-1 from kitchen-queries within 00:00:00.0500000.");
+        exception.ShouldBeAssignableTo<TimeoutException>();
+        exception.QueryType.ShouldBe(typeof(GetDinner));
+        exception.DestinationName.ShouldBe("kitchen-queries");
+        exception.Timeout.ShouldBe(TimeSpan.FromMilliseconds(50));
+        exception.Message.ShouldBe($"No answer to {typeof(GetDinner).FullName} query-message-1 from kitchen-queries within 00:00:00.0500000.");
     }
 
     public void ThenReadingShouldThrowOperationCanceledException()
     {
-        Read().Should().Throw<OperationCanceledException>();
+        Read().ShouldThrow<OperationCanceledException>();
     }
 
     public void ThenTheAnswerShouldBeIgnoredAndLogged()
     {
-        _answered.Should().BeFalse();
+        _answered.ShouldBeFalse();
 
-        var record = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 1008).Subject;
-        record.Level.Should().Be(LogLevel.Debug);
-        record.GetStructuredStateValue("QueryMessageId").Should().Be("query-message-1");
+        var record = _logger.Collector.GetSnapshot().Where(log => log.Id.Id == 1008).ShouldHaveSingleItem();
+        record.Level.ShouldBe(LogLevel.Debug);
+        record.GetStructuredStateValue("QueryMessageId").ShouldBe("query-message-1");
     }
 
     private Action Read()

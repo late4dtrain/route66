@@ -5,6 +5,7 @@ using static Late4dTrain.Route66.Outbox.Tests.Fixtures.RelationalOutboxFixture;
 
 namespace Late4dTrain.Route66.Outbox.Tests;
 
+[Trait("Category", "Integration")]
 public class RelationalOutboxTests
 {
     [SkippableTheory]

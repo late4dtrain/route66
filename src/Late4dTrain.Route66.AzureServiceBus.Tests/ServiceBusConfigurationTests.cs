@@ -26,11 +26,11 @@ public class ServiceBusConfigurationTests
             .BDDfy();
     }
 
-    [Fact]
-    public void Receive_QueryFromAQueueWithASubscription_FailsNamingTheRoute()
+    [Theory]
+    [AutoData]
+    public void Receive_QueryFromAQueueWithASubscription_FailsNamingTheRoute(ServiceBusConfigurationFixture fixture, string queue, string subscription)
     {
-        var fixture = new ServiceBusConfigurationFixture();
-        this.Given(_ => fixture.GivenReceiveRoute("com.late4dtrain.queries.menu.get.v1", "bar", null, "chef"))
+        this.Given(_ => fixture.GivenReceiveRoute("com.late4dtrain.queries.menu.get.v1", queue, null, subscription))
             .When(_ => fixture.WhenAddingRoute66FromConfiguration())
             .Then(_ => fixture.ThenItShouldFailWith("Route66:AzureServiceBus:Receive:0*Queue*Subscription*"))
             .BDDfy();

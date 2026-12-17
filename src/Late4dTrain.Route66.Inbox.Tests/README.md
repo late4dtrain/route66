@@ -9,7 +9,7 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests
 To exercise the in-memory and registration behavior without contacting a database, even if database settings are present, run the filtered suite.
 
 ```sh
-dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName!~RelationalInboxTests&FullyQualifiedName!~MongoDbInboxTests"
+dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "Category!=Integration"
 ```
 
 ## Coverage
@@ -17,13 +17,14 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName!~Re
 | Suite | Behavior under test |
 |---|---|
 | [Handler delivery](HandlerInboxTests.cs) | Direct calls and broker envelopes, contract selection, producer and application identity, stale cache entries, event fan-out, query bypass, concurrent replicas, cancellation, retries and manual cleanup |
-| [Events shared with sagas](MixedSubscriberReceiptTests.cs) | Direct and broker redelivery with an inbox or outbox receipt. Covers subscriber order, active and terminal sagas, hidden adapters, repeated send failures, original message IDs and stale cache entries. |
+| [Mixed events and decorated saga commands](MixedSubscriberReceiptTests.cs) | Direct and broker redelivery with an inbox or outbox receipt. Covers subscriber order, active and terminal sagas, hidden adapters, unreadable bodies, cancellation during deserialization, repeated send failures, original message IDs and stale cache entries. |
 | [Saga receipt recovery](SagaReceiptRecoveryTests.cs) | Recovery across provider restarts, owner checks, legacy batches and custom stores, protection from a repeated cancellation, registration order across decorated and plain adapters, ignored messages and normalized keys |
 | [Saga-only broker cache](SagaOnlyCacheTests.cs) | Cache reads and writes for commands and events under global inbox and outbox policies, retry of pending sends and protection against restarting a terminal saga |
 | [Changing subscribers](SagaSubscriberChangeTests.cs) | A cancellation receipt protects a replacement saga after removal of an event subscriber or a command decorator |
 | [Dual-role messages](DualRoleInboxTests.cs) | Publishing an unsubscribed event creates no command receipt even when the contract also implements `ICommand` |
 | [Registration and worker](InboxRegistrationTests.cs) | Configuration, store ownership and disposal, disjoint inbox and outbox contracts, subscriber enumeration including empty and explicitly supplied collections, cleanup limits and shutdown |
 | [SQL Server and PostgreSQL](RelationalInboxTests.cs) | Enlisted writes observed from a second connection, rollback after failure or cancellation, successful retry, duplicate suppression across providers, competing reservations, owner isolation and retention |
+| [PostgreSQL serializer](PostgreSqlSerializerTests.cs) | A serializer and an inbox or outbox share a single-connection pool. A committed duplicate skips the serializer and both subscribers. |
 | [MongoDB](MongoDbInboxTests.cs) | Session-based writes, rollback, retries, restarts, competing reservations, majority confirmation, cleanup racing an `_id` conflict and unrelated unique-index errors |
 
 The handler tests process broker envelopes in memory. They need no live message broker. A key assertion across providers is that **an immediate send can remain visible after rollback**. Only the receipt and writes using the active session share the [inbox transaction](../Late4dTrain.Route66.Inbox/README.md#transaction-boundary-and-retries).

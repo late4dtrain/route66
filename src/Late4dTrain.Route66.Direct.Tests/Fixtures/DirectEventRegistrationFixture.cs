@@ -1,9 +1,9 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -120,39 +120,34 @@ public class DirectEventRegistrationFixture
     {
         var recorder = _serviceProvider!.GetRequiredService<EventInvocationRecorder>();
 
-        recorder.HandlerNames.Should().ContainSingle().Which.Should().Be(nameof(DinnerCreatedAuditHandler));
-        recorder.LastEvent.Should().BeSameAs(_dinnerCreated);
+        recorder.HandlerNames.ShouldHaveSingleItem().ShouldBe(nameof(DinnerCreatedAuditHandler));
+        recorder.LastEvent.ShouldBeSameAs(_dinnerCreated);
     }
 
     public void ThenAllHandlersShouldBeInvokedWithThePublishedEvent()
     {
         var recorder = _serviceProvider!.GetRequiredService<EventInvocationRecorder>();
 
-        recorder.HandlerNames.Should().HaveCount(2);
-        recorder.HandlerNames.Should().Contain(nameof(DinnerCreatedAuditHandler));
-        recorder.HandlerNames.Should().Contain(nameof(DinnerCreatedProjectionHandler));
-        recorder.LastEvent.Should().BeSameAs(_dinnerCreated);
+        recorder.HandlerNames.Count().ShouldBe(2);
+        recorder.HandlerNames.ShouldContain(nameof(DinnerCreatedAuditHandler));
+        recorder.HandlerNames.ShouldContain(nameof(DinnerCreatedProjectionHandler));
+        recorder.LastEvent.ShouldBeSameAs(_dinnerCreated);
     }
 
     public void ThenPublishingShouldFailWithRouteNotFound()
     {
-        _eventAction.Should().NotBeNull();
+        _eventAction.ShouldNotBeNull();
 
         _eventAction!
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for event type*")
-            .GetAwaiter()
-            .GetResult();
+            .ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldStartWith("No route found for event type");
     }
 
     public void ThenPublishingShouldCompleteWithoutThrowing()
     {
-        _eventAction.Should().NotBeNull();
+        _eventAction.ShouldNotBeNull();
 
         _eventAction!
-            .Should()
-            .NotThrowAsync()
+            .ShouldNotThrowAsync()
             .GetAwaiter()
             .GetResult();
     }

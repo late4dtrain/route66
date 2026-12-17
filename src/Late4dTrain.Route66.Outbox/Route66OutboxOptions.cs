@@ -10,7 +10,7 @@ public sealed class Route66OutboxOptions
 {
     internal Route66OutboxOptions(IServiceCollection services) => Services = services;
     internal IServiceCollection Services { get; }
-    internal Func<IServiceProvider, IOutboxStore>? StoreFactory { get; private set; }
+    internal ServiceDescriptor? StoreRegistration { get; private set; }
     internal HashSet<Type> Contracts { get; } = new();
 
     public bool EnsureCreated { get; set; }
@@ -38,6 +38,7 @@ public sealed class Route66OutboxOptions
     public void UsePostgreSql(Func<DbConnection> factory) => UseStore(new RelationalOutboxStore(factory, postgres: true));
     public void UseInMemoryStore() => UseStore(provider => new InMemoryOutboxStore(provider.GetService<TimeProvider>()));
 
+    /// <summary>Use a store owned and disposed by the caller.</summary>
     public void UseStore(IOutboxStore store)
     {
         if (store is null)
@@ -45,16 +46,22 @@ public sealed class Route66OutboxOptions
             throw new ArgumentNullException(nameof(store));
         }
 
-        UseStore(_ => store);
+        EnsureStoreNotSelected();
+        StoreRegistration = ServiceDescriptor.Singleton<IOutboxStore>(store);
     }
 
+    /// <summary>Let the service provider create and dispose its singleton store.</summary>
     public void UseStore(Func<IServiceProvider, IOutboxStore> factory)
     {
-        if (StoreFactory is not null)
+        EnsureStoreNotSelected();
+        StoreRegistration = ServiceDescriptor.Singleton<IOutboxStore>(factory ?? throw new ArgumentNullException(nameof(factory)));
+    }
+
+    private void EnsureStoreNotSelected()
+    {
+        if (StoreRegistration is not null)
         {
             throw new InvalidOperationException("Select exactly one outbox store.");
         }
-
-        StoreFactory = factory ?? throw new ArgumentNullException(nameof(factory));
     }
 }

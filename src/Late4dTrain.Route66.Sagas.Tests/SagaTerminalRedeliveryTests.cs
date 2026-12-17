@@ -1,5 +1,4 @@
 using System.Text.Json;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -9,6 +8,7 @@ using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
@@ -37,7 +37,7 @@ public class SagaTerminalRedeliveryTests
             {
                 var envelope = new MessageEnvelope(id, "urn:orders", "checkout.start", DateTimeOffset.UtcNow,
                     "application/json", "conversation", null, JsonSerializer.SerializeToUtf8Bytes(start));
-                (await receiver.ProcessAsync(envelope)).IsHandled.Should().BeTrue();
+                (await receiver.ProcessAsync(envelope)).IsHandled.ShouldBeTrue();
                 return;
             }
 
@@ -49,23 +49,23 @@ public class SagaTerminalRedeliveryTests
 
         await DeliverAsync("start-1");
         var pending = await store.FindAsync("checkout", start.OrderId);
-        pending!.State.Should().BeNull();
-        var originalId = recorder.Attempts.Should().ContainSingle().Subject;
-        pending.UnsentMessages.Should().Contain(originalId);
-        recorder.Delivered.Should().BeEmpty();
+        pending!.State.ShouldBeNull();
+        var originalId = recorder.Attempts.ShouldHaveSingleItem();
+        pending.UnsentMessages!.ShouldContain(originalId, Case.Sensitive);
+        recorder.Delivered.ShouldBeEmpty();
 
         await DeliverAsync("start-1");
-        recorder.Starts.Should().Equal("start-1");
-        recorder.Attempts.Should().Equal(originalId, originalId);
-        recorder.Delivered.Should().Equal(new Closed(cancel));
-        (await store.FindAsync("checkout", start.OrderId)).Should().BeNull();
+        recorder.Starts.ShouldBe(new[] { "start-1" });
+        recorder.Attempts.ShouldBe(new[] { originalId, originalId });
+        recorder.Delivered.ShouldBe(new[] { new Closed(cancel) });
+        (await store.FindAsync("checkout", start.OrderId)).ShouldBeNull();
 
         await DeliverAsync("start-2");
-        recorder.Starts.Should().Equal("start-1", "start-2");
-        recorder.Attempts.Should().HaveCount(3);
-        recorder.Attempts[2].Should().NotBe(originalId);
-        recorder.Delivered.Should().Equal(new Closed(cancel), new Closed(cancel));
-        (await store.FindAsync("checkout", start.OrderId)).Should().BeNull();
+        recorder.Starts.ShouldBe(new[] { "start-1", "start-2" });
+        recorder.Attempts.Count.ShouldBe(3);
+        recorder.Attempts[2].ShouldNotBe(originalId);
+        recorder.Delivered.ShouldBe(new[] { new Closed(cancel), new Closed(cancel) });
+        (await store.FindAsync("checkout", start.OrderId)).ShouldBeNull();
     }
 
     private static ServiceProvider Build(Recorder recorder)

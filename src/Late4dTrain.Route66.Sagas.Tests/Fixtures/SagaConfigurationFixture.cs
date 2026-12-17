@@ -1,11 +1,11 @@
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Sagas.SqlServer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -43,26 +43,26 @@ public class SagaConfigurationFixture
 
     public void ThenTheSagaSettingsShouldComeFromConfiguration()
     {
-        _serviceProvider!.GetRequiredService<SagaSettings>().HandledMessageIdsToKeep.Should().Be(3);
-        _serviceProvider!.GetRequiredService<SagaUnsentMessageResender>().ResendAfter.Should().Be(TimeSpan.FromSeconds(5));
+        _serviceProvider!.GetRequiredService<SagaSettings>().HandledMessageIdsToKeep.ShouldBe(3);
+        _serviceProvider!.GetRequiredService<SagaUnsentMessageResender>().ResendAfter.ShouldBe(TimeSpan.FromSeconds(5));
     }
 
     public void ThenTheStoreShouldBeBoundFromItsSection()
     {
-        _storeOptions!.ConnectionString.Should().Be("Server=localhost;Database=route66;Integrated Security=true");
-        _storeOptions.Schema.Should().Be("sagas");
-        _storeOptions.TableName.Should().Be("Checkout");
-        _serviceProvider!.GetRequiredService<ISagaStateStore>().Should().BeOfType<SqlServerSagaStateStore>();
+        _storeOptions!.ConnectionString.ShouldBe("Server=localhost;Database=route66;Integrated Security=true");
+        _storeOptions.Schema.ShouldBe("sagas");
+        _storeOptions.TableName.ShouldBe("Checkout");
+        _serviceProvider!.GetRequiredService<ISagaStateStore>().ShouldBeOfType<SqlServerSagaStateStore>();
     }
 
     public void ThenItsTableShouldBeCreatedBeforeAnythingElseStarts()
     {
-        _serviceProvider!.GetServices<IHostedService>().First().GetType().Name.Should().Be("SagaStoreSchemaHostedService");
+        _serviceProvider!.GetServices<IHostedService>().First().GetType().Name.ShouldBe("SagaStoreSchemaHostedService");
     }
 
     public void ThenItShouldFailWith(string message)
     {
-        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     public sealed record OrderPlaced(Guid OrderId) : IEvent;

@@ -1,11 +1,11 @@
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -83,18 +83,17 @@ public class RabbitMqQueryRegistrationFixture
 
     public void ThenItShouldFailWith(string message)
     {
-        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     public void ThenEnsureCreatedShouldDeclareBothQueues()
     {
-        _serviceProvider!.GetServices<RabbitMqEntities>().Should().ContainSingle()
-            .Which.QueueNames.Should().BeEquivalentTo("kitchen-queries", "bar-queries");
+        _serviceProvider!.GetServices<RabbitMqEntities>().ShouldHaveSingleItem().QueueNames.ShouldBe(new[] { "kitchen-queries", "bar-queries" }, ignoreOrder: true);
     }
 
     public void ThenTheAnsweringQueueShouldHaveAReceiveLoop()
     {
-        _serviceProvider!.GetServices<RabbitMqReceiveLoop>().Should().ContainSingle();
+        _serviceProvider!.GetServices<RabbitMqReceiveLoop>().ShouldHaveSingleItem();
     }
 
     [MessageType("com.late4dtrain.queries.dinner.get.v1")]

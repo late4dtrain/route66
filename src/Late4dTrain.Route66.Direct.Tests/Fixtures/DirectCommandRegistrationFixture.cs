@@ -1,9 +1,9 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Direct.Tests.Fixtures;
 
@@ -149,43 +149,33 @@ public class DirectCommandRegistrationFixture
     {
         var recorder = _serviceProvider!.GetRequiredService<CommandInvocationRecorder>();
 
-        recorder.WasInvoked.Should().BeTrue();
-        recorder.LastDinnerId.Should().Be(_dinnerId);
-        recorder.LastCommand.Should().BeSameAs(_createDinnerCommand);
+        recorder.WasInvoked.ShouldBeTrue();
+        recorder.LastDinnerId.ShouldBe(_dinnerId);
+        recorder.LastCommand.ShouldBeSameAs(_createDinnerCommand);
     }
 
     public void ThenSendingCancelDinnerShouldThrowRouteNotFound()
     {
-        _commandAction.Should().NotBeNull();
+        _commandAction.ShouldNotBeNull();
 
         _commandAction!
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for command type*")
-            .GetAwaiter()
-            .GetResult();
+            .ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldStartWith("No route found for command type");
     }
 
     public void ThenSendingRejectDinnerShouldFailWithTheHandlersOwnException()
     {
-        _commandAction.Should().NotBeNull();
+        _commandAction.ShouldNotBeNull();
 
         _commandAction!
-            .Should()
-            .ThrowExactlyAsync<ArgumentException>()
-            .WithMessage("Dinner rejected")
-            .GetAwaiter()
-            .GetResult();
+            .ShouldThrowAsync<ArgumentException>().GetAwaiter().GetResult().ShouldBeOfType<ArgumentException>().Message.ShouldBe("Dinner rejected");
     }
 
     public void ThenConfigurationShouldFailWithMultipleCommandHandlerError()
     {
-        _configureAction.Should().NotBeNull();
+        _configureAction.ShouldNotBeNull();
 
         _configureAction!
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("Multiple command handlers registered for command type*");
+            .ShouldThrow<InvalidOperationException>().Message.ShouldStartWith("Multiple command handlers registered for command type");
     }
 
     public sealed record CreateDinner(Guid DinnerId) : ICommand;

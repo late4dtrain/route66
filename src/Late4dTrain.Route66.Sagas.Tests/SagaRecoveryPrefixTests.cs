@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -9,56 +10,26 @@ using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaRecoveryPrefixTests
 {
-    [Fact]
-    public async Task DuplicateRecoveryCannotJumpTheQueueOrClearANestedTerminalTail()
+    [Theory]
+    [AutoData]
+    public async Task DuplicateRecoveryCannotJumpTheQueueOrClearANestedTerminalTail(RecoveryFixture fixture)
     {
-        var recorder = new Recorder { FinishOnRetry = true };
-        await using var services = Build(recorder);
-        var store = services.GetRequiredService<ISagaStateStore>();
-        var start = new MessageMetadata("start", "conversation", null);
-        using (MessageScope.BeginSendingAs(start))
+        await using (fixture)
         {
-            await services.GetRequiredService<ICommandRouter>().SendAsync(new Start(Emit: true, Reenter: true));
+            this.Given(_ => fixture.GivenAFailedParentAndANestedContinuation())
+                .When(_ => fixture.WhenTheContinuationRetriesAheadOfTheParent())
+                .Then(_ => fixture.ThenTheOriginalBatchIsUntouched())
+                .And(_ => fixture.AndTheParentRetryPreservesTheTerminalTail())
+                .And(_ => fixture.AndEachContinuationRecoversOnlyItsOwnNotice())
+                .BDDfy();
         }
-
-        // The first Direct continuation appended its notice before the parent's notice failed.
-        var first = Assert.Single(recorder.Continuations);
-        var original = (await store.FindAsync("workflow", "one"))!;
-        var batch = Read(original);
-        Assert.Equal(3, batch.Length);
-        Assert.Equal(first.MessageId, batch[0].MessageId);
-        Assert.Equal(new[] { batch[1].MessageId }, recorder.Attempts);
-
-        await RecoverAsync<Continue>(services, first);
-        Assert.Equal(original.Version, (await store.FindAsync("workflow", "one"))!.Version);
-        Assert.Single(recorder.Attempts);
-
-        // Retrying the parent sends its two items. The second item re-enters the
-        // saga and finishes it, appending a new notice behind the existing tail.
-        await RecoverAsync<Start>(services, start);
-        var terminal = (await store.FindAsync("workflow", "one"))!;
-        Assert.Null(terminal.State);
-        var tail = Read(terminal);
-        Assert.Equal(2, recorder.Continuations.Count);
-        Assert.Equal(2, tail.Length);
-        Assert.Equal(batch[2].MessageId, tail[0].MessageId);
-        Assert.Equal(recorder.Continuations[1].MessageId, tail[1].CausationId);
-        Assert.Equal(new[] { batch[1].MessageId, batch[1].MessageId }, recorder.Attempts);
-
-        await RecoverAsync<Continue>(services, first);
-        var remaining = (await store.FindAsync("workflow", "one"))!;
-        Assert.Null(remaining.State);
-        Assert.Equal(tail[1].MessageId, Assert.Single(Read(remaining)).MessageId);
-        await RecoverAsync<Continue>(services, recorder.Continuations[1]);
-
-        Assert.Null(await store.FindAsync("workflow", "one"));
-        Assert.Equal(new[] { batch[1].MessageId, batch[1].MessageId, tail[0].MessageId, tail[1].MessageId },
-            recorder.Attempts);
     }
 
     [Theory]
@@ -108,6 +79,72 @@ public class SagaRecoveryPrefixTests
         await resender.ResendAsync();
         Assert.Equal(new[] { notice.MessageId, notice.MessageId }, recorder.Attempts);
         Assert.Null((await store.FindAsync("workflow", "one"))!.UnsentMessages);
+    }
+
+    public sealed class RecoveryFixture : IAsyncDisposable
+    {
+        private readonly Recorder _recorder = new() { FinishOnRetry = true };
+        private readonly MessageMetadata _start = new("start", "conversation", null);
+        private ServiceProvider _services = null!;
+        private ISagaStateStore Store => _services.GetRequiredService<ISagaStateStore>();
+        private MessageMetadata _first = null!;
+        private StoredSagaState _original = null!;
+        private UnsentMessage[] _batch = null!;
+        private UnsentMessage[] _tail = null!;
+
+        public async Task GivenAFailedParentAndANestedContinuation()
+        {
+            _services = Build(_recorder);
+            using (MessageScope.BeginSendingAs(_start))
+            {
+                await _services.GetRequiredService<ICommandRouter>().SendAsync(new Start(Emit: true, Reenter: true));
+            }
+
+            // The first Direct continuation appended its notice before the parent's notice failed.
+            _first = _recorder.Continuations.ShouldHaveSingleItem();
+            _original = (await Store.FindAsync("workflow", "one"))!;
+            _batch = Read(_original);
+            _batch.Length.ShouldBe(3);
+            _batch[0].MessageId.ShouldBe(_first.MessageId);
+            _recorder.Attempts.ShouldBe(new[] { _batch[1].MessageId });
+        }
+
+        public Task WhenTheContinuationRetriesAheadOfTheParent() => RecoverAsync<Continue>(_services, _first);
+
+        public async Task ThenTheOriginalBatchIsUntouched()
+        {
+            (await Store.FindAsync("workflow", "one"))!.Version.ShouldBe(_original.Version);
+            _recorder.Attempts.ShouldHaveSingleItem();
+        }
+
+        public async Task AndTheParentRetryPreservesTheTerminalTail()
+        {
+            // Retrying the parent sends its two items. The second item re-enters the
+            // saga and finishes it, appending a new notice behind the existing tail.
+            await RecoverAsync<Start>(_services, _start);
+            var terminal = (await Store.FindAsync("workflow", "one"))!;
+            terminal.State.ShouldBeNull();
+            _tail = Read(terminal);
+            _recorder.Continuations.Count.ShouldBe(2);
+            _tail.Length.ShouldBe(2);
+            _tail[0].MessageId.ShouldBe(_batch[2].MessageId);
+            _tail[1].CausationId.ShouldBe(_recorder.Continuations[1].MessageId);
+            _recorder.Attempts.ShouldBe(new[] { _batch[1].MessageId, _batch[1].MessageId });
+        }
+
+        public async Task AndEachContinuationRecoversOnlyItsOwnNotice()
+        {
+            await RecoverAsync<Continue>(_services, _first);
+            var remaining = (await Store.FindAsync("workflow", "one"))!;
+            remaining.State.ShouldBeNull();
+            Read(remaining).ShouldHaveSingleItem().MessageId.ShouldBe(_tail[1].MessageId);
+            await RecoverAsync<Continue>(_services, _recorder.Continuations[1]);
+
+            (await Store.FindAsync("workflow", "one")).ShouldBeNull();
+            _recorder.Attempts.ShouldBe(new[] { _batch[1].MessageId, _batch[1].MessageId, _tail[0].MessageId, _tail[1].MessageId });
+        }
+
+        public ValueTask DisposeAsync() => _services?.DisposeAsync() ?? default;
     }
 
     private static UnsentMessage[] Read(StoredSagaState stored) =>

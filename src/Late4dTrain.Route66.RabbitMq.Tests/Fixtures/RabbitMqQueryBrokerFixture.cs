@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -11,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -121,55 +121,55 @@ public class RabbitMqQueryBrokerFixture
 
     public void ThenItShouldGetTheDinner()
     {
-        _failure.Should().BeNull();
-        _results.Should().Equal(new DinnerView(DinnerId, "Risotto"));
+        _failure.ShouldBeNull();
+        _results.ShouldBe(new[] { new DinnerView(DinnerId, "Risotto") });
     }
 
     public void ThenItShouldGetNull()
     {
-        _failure.Should().BeNull();
-        _results.Should().Equal(new DinnerView?[] { null });
+        _failure.ShouldBeNull();
+        _results.ShouldBe(new DinnerView?[] { null });
     }
 
     public void ThenTheKitchensHandlerShouldHaveRunInThatConversation()
     {
-        var asked = _asked.Queries.Should().ContainSingle().Subject;
+        var asked = _asked.Queries.ShouldHaveSingleItem();
 
-        asked.CorrelationId.Should().Be("conversation-from-request");
-        asked.CausationId.Should().BeNull();
+        asked.CorrelationId.ShouldBe("conversation-from-request");
+        asked.CausationId.ShouldBeNull();
     }
 
     public void ThenTheKitchensHandlerShouldHaveRunOnce()
     {
         StopApplications();
 
-        _asked.Queries.Should().ContainSingle();
+        _asked.Queries.ShouldHaveSingleItem();
     }
 
     public void ThenItShouldFailWithTheKitchensError()
     {
-        var exception = _failure.Should().BeOfType<QueryFailedException>().Subject;
+        var exception = _failure.ShouldBeOfType<QueryFailedException>();
 
-        exception.ErrorType.Should().Be(typeof(InvalidOperationException).FullName);
-        exception.ErrorMessage.Should().Be("The kitchen is closed.");
-        exception.AnsweredBy.Should().Be("https://late4dtrain.com/kitchen");
+        exception.ErrorType.ShouldBe(typeof(InvalidOperationException).FullName);
+        exception.ErrorMessage.ShouldBe("The kitchen is closed.");
+        exception.AnsweredBy.ShouldBe("https://late4dtrain.com/kitchen");
     }
 
     public void ThenItShouldFailBecauseTheKitchenRejectedIt()
     {
-        var exception = _failure.Should().BeOfType<QueryFailedException>().Subject;
+        var exception = _failure.ShouldBeOfType<QueryFailedException>();
 
-        exception.ErrorType.Should().Be(QueryAnswers.RejectedErrorType);
-        exception.ErrorMessage.Should().Be("No message type is received here under the name \"com.late4dtrain.dinner.get.v1\".");
+        exception.ErrorType.ShouldBe(QueryAnswers.RejectedErrorType);
+        exception.ErrorMessage.ShouldBe("No message type is received here under the name \"com.late4dtrain.dinner.get.v1\".");
         StopApplications();
     }
 
     public void ThenItShouldTimeOut()
     {
-        var exception = _failure.Should().BeOfType<QueryTimeoutException>().Subject;
+        var exception = _failure.ShouldBeOfType<QueryTimeoutException>();
 
-        exception.Timeout.Should().Be(TimeSpan.FromMilliseconds(500));
-        exception.DestinationName.Should().Be(_queueName);
+        exception.Timeout.ShouldBe(TimeSpan.FromMilliseconds(500));
+        exception.DestinationName.ShouldBe(_queueName);
     }
 
     public void ThenTheQueryShouldHaveExpiredFromTheQueue()
@@ -184,20 +184,20 @@ public class RabbitMqQueryBrokerFixture
             messageCount = _testChannel!.QueueDeclarePassiveAsync(_queueName).GetAwaiter().GetResult().MessageCount;
         }
 
-        messageCount.Should().Be(0);
+        messageCount.ShouldBe(0u);
         CloseTestChannel();
     }
 
     public void ThenItShouldFailBecauseNoQueueReceivedIt()
     {
-        _failure.Should().BeAssignableTo<PublishException>().Which.IsReturn.Should().BeTrue();
+        _failure.ShouldBeAssignableTo<PublishException>().ShouldNotBeNull().IsReturn.ShouldBeTrue();
         StopApplications();
     }
 
     public void ThenEachShouldGetItsOwnDinner()
     {
-        _failure.Should().BeNull();
-        _results.Should().Equal(_askedFor.Select(dinnerId => new DinnerView(dinnerId, "Risotto")));
+        _failure.ShouldBeNull();
+        _results.ShouldBe(_askedFor.Select(dinnerId => new DinnerView(dinnerId, "Risotto")));
         StopApplications();
     }
 
@@ -205,7 +205,7 @@ public class RabbitMqQueryBrokerFixture
     {
         StopApplications();
 
-        _testChannel!.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult().Should().BeNull();
+        _testChannel!.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult().ShouldBeNull();
         CloseTestChannel();
     }
 

@@ -1,10 +1,12 @@
-using FluentAssertions;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
@@ -25,23 +27,23 @@ public class SagaOutboxOwnershipTests
 
         await original.GetRequiredService<IEventRouter>().PublishAsync(new Start("1"));
         var pending = await store.FindAsync("orders", "1");
-        pending!.State.Should().BeNull();
-        pending.UnsentMessages.Should().Contain(failed.Attempts.Single());
+        pending!.State.ShouldBeNull();
+        pending.UnsentMessages!.ShouldContain(failed.Attempts.Single(), Case.Sensitive);
 
-        (await SweepAsync(other)).Should().Be(0);
-        (await store.FindAsync("orders", "1")).Should().BeEquivalentTo(pending);
+        (await SweepAsync(other)).ShouldBe(0);
+        (await store.FindAsync("orders", "1")).ShouldBeEquivalentTo(pending);
 
         if (otherName == "orders")
         {
             // An incoming message cannot flush another application's batch either.
             var publish = () => other.GetRequiredService<IEventRouter>().PublishAsync(new Start("1"));
-            await publish.Should().ThrowAsync<InvalidOperationException>().WithMessage("*different Route66 source*");
-            (await store.FindAsync("orders", "1")).Should().BeEquivalentTo(pending);
+            (await Should.ThrowAsync<InvalidOperationException>(publish)).Message.ShouldContain("different Route66 source");
+            (await store.FindAsync("orders", "1")).ShouldBeEquivalentTo(pending);
         }
 
-        (await SweepAsync(replica)).Should().Be(1);
-        delivered.Attempts.Should().Equal(failed.Attempts);
-        (await store.FindAsync("orders", "1")).Should().BeNull();
+        (await SweepAsync(replica)).ShouldBe(1);
+        delivered.Attempts.ShouldBe(failed.Attempts);
+        (await store.FindAsync("orders", "1")).ShouldBeNull();
     }
 
     [Theory]
@@ -63,38 +65,80 @@ public class SagaOutboxOwnershipTests
 
         // Old stores have no recorded source. Registration by saga name still scopes their recovery.
         await store.InsertAsync("orders", "local", new SagaRecord(null, Pending("ours"), """["start"]"""));
-        (await SweepAsync(provider)).Should().Be(1);
-        delivered.Attempts.Should().Equal("ours");
-        (await store.FindAsync("orders", "local")).Should().BeNull();
-        (await store.FindWithUnsentMessagesAsync(DateTimeOffset.MaxValue, 200)).Should().HaveCount(105);
+        (await SweepAsync(provider)).ShouldBe(1);
+        delivered.Attempts.ShouldBe(new[] { "ours" });
+        (await store.FindAsync("orders", "local")).ShouldBeNull();
+        (await store.FindWithUnsentMessagesAsync(DateTimeOffset.MaxValue, 200)).Count.ShouldBe(105);
     }
 
-    [Fact]
-    public async Task UnreadableOwnershipCannotStarveLaterMessagesOrBeOverwritten()
+    [Theory]
+    [AutoData]
+    public async Task UnreadableOwnershipCannotStarveLaterMessagesOrBeOverwritten(OwnershipFixture fixture)
     {
-        var store = new InMemorySagaStateStore();
-        var delivered = new Sink();
-        await using var provider = Build(store, "urn:orders", "orders", delivered);
-        for (var i = 0; i < 100; i++)
+        await using (fixture)
         {
-            await store.InsertAsync("orders", i.ToString(), new SagaRecord(null, Pending("unknown"), "{}"));
+            this.Given(_ => fixture.GivenALocalMessageBehindUnreadableRecords())
+                .When(_ => fixture.WhenTheHostSweeps())
+                .Then(_ => fixture.ThenOnlyTheLocalMessageIsDelivered())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task AHostWithoutSagaDefinitionsCannotResendOtherApplicationsMessages(OwnershipFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAHostWithNoDefinitionsAndAPendingMessage())
+                .When(_ => fixture.WhenTheHostSweeps())
+                .Then(_ => fixture.ThenThePendingMessageIsUntouched())
+                .BDDfy();
+        }
+    }
+
+    public sealed class OwnershipFixture : IAsyncDisposable
+    {
+        private readonly InMemorySagaStateStore _store = new();
+        private readonly Sink _delivered = new();
+        private ServiceProvider _provider = null!;
+        private StoredSagaState? _unreadable;
+        private int _sent;
+
+        public async Task GivenALocalMessageBehindUnreadableRecords()
+        {
+            _provider = Build(_store, "urn:orders", "orders", _delivered);
+            for (var i = 0; i < 100; i++)
+            {
+                await _store.InsertAsync("orders", i.ToString(), new SagaRecord(null, Pending("unknown"), "{}"));
+            }
+
+            _unreadable = await _store.FindAsync("orders", "0");
+            await _store.InsertAsync("orders", "local", new SagaRecord(null, Pending("ours"), null));
         }
 
-        var unreadable = await store.FindAsync("orders", "0");
-        await store.InsertAsync("orders", "local", new SagaRecord(null, Pending("ours"), null));
-        (await SweepAsync(provider)).Should().Be(1);
-        delivered.Attempts.Should().Equal("ours");
-        (await store.FindAsync("orders", "0")).Should().BeEquivalentTo(unreadable);
-    }
+        public async Task GivenAHostWithNoDefinitionsAndAPendingMessage()
+        {
+            await _store.InsertAsync("orders", "key", new SagaRecord(null, Pending("unowned"), null));
+            _provider = Build(_store, "urn:empty", null);
+        }
 
-    [Fact]
-    public async Task AHostWithoutSagaDefinitionsCannotResendOtherApplicationsMessages()
-    {
-        var store = new InMemorySagaStateStore();
-        await store.InsertAsync("orders", "key", new SagaRecord(null, Pending("unowned"), null));
-        await using var provider = Build(store, "urn:empty", null);
-        (await SweepAsync(provider)).Should().Be(0);
-        (await store.FindAsync("orders", "key")).Should().NotBeNull();
+        public async Task WhenTheHostSweeps() => _sent = await SweepAsync(_provider);
+
+        public async Task ThenOnlyTheLocalMessageIsDelivered()
+        {
+            _sent.ShouldBe(1);
+            _delivered.Attempts.ShouldBe(new[] { "ours" });
+            (await _store.FindAsync("orders", "0")).ShouldBeEquivalentTo(_unreadable);
+        }
+
+        public async Task ThenThePendingMessageIsUntouched()
+        {
+            _sent.ShouldBe(0);
+            (await _store.FindAsync("orders", "key")).ShouldNotBeNull();
+        }
+
+        public ValueTask DisposeAsync() => _provider?.DisposeAsync() ?? default;
     }
 
     private static Task<int> SweepAsync(ServiceProvider provider) =>

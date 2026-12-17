@@ -1,12 +1,12 @@
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -137,77 +137,68 @@ public class ServiceBusTransportFixture
 
     public void ThenTheConfiguredSerializerShouldReceiveTheCommand()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowExactlyAsync<MessageInterceptedException>()
-            .GetAwaiter()
-            .GetResult()
-            .Which.InterceptedMessage.Should().BeSameAs(_makeDinner);
+            .ShouldThrowAsync<MessageInterceptedException>().GetAwaiter().GetResult().ShouldBeOfType<MessageInterceptedException>().InterceptedMessage.ShouldBeSameAs(_makeDinner);
     }
 
     public void ThenTheConfiguredSerializerShouldReceiveTheEvent()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowExactlyAsync<MessageInterceptedException>()
-            .GetAwaiter()
-            .GetResult()
-            .Which.InterceptedMessage.Should().BeSameAs(_dinnerIsReady);
+            .ShouldThrowAsync<MessageInterceptedException>().GetAwaiter().GetResult().ShouldBeOfType<MessageInterceptedException>().InterceptedMessage.ShouldBeSameAs(_dinnerIsReady);
     }
 
     public void ThenServiceBusShouldHaveBeenAskedToEnqueueItAtThatTime()
     {
-        _sender.Should().NotBeNull();
-        var scheduled = _sender!.ScheduledMessages.Should().ContainSingle().Subject;
+        _sender.ShouldNotBeNull();
+        var scheduled = _sender!.ScheduledMessages.ShouldHaveSingleItem();
 
-        scheduled.ScheduledEnqueueTime.Should().Be(TomorrowEvening);
-        scheduled.Message.ApplicationProperties.Should().ContainKey("cloudEvents_type")
-            .WhoseValue.Should().Be(_scheduledMessage is MakeDinner ? "com.late4dtrain.dinner.make.v1" : typeof(DinnerIsReady).FullName);
-        scheduled.Message.Body.ToString().Should().Be(JsonSerializer.Serialize(_scheduledMessage, _scheduledMessage!.GetType()));
-        _sender.SentMessages.Should().BeEmpty();
+        scheduled.ScheduledEnqueueTime.ShouldBe(TomorrowEvening);
+        scheduled.Message.ApplicationProperties!["cloudEvents_type"].ShouldBe(_scheduledMessage is MakeDinner ? "com.late4dtrain.dinner.make.v1" : typeof(DinnerIsReady).FullName);
+        scheduled.Message.Body.ToString().ShouldBe(JsonSerializer.Serialize(_scheduledMessage, _scheduledMessage!.GetType()));
+        _sender.SentMessages.ShouldBeEmpty();
     }
 
     public void ThenTheScheduledMessageIdShouldBeItsSequenceNumber()
     {
-        _scheduled.Should().NotBeNull();
+        _scheduled.ShouldNotBeNull();
 
-        _scheduled!.Id.Should().Be(_sender!.ScheduledMessages.Single().SequenceNumber.ToString());
-        _scheduled.DeliverAt.Should().Be(TomorrowEvening);
+        _scheduled!.Id.ShouldBe(_sender!.ScheduledMessages.Single().SequenceNumber.ToString());
+        _scheduled.DeliverAt.ShouldBe(TomorrowEvening);
     }
 
     public void ThenCancellingShouldHaveReturned(bool expected)
     {
-        _cancelled.Should().Be(expected);
+        _cancelled.ShouldBe(expected);
     }
 
     public void ThenServiceBusShouldHaveBeenAskedToCancelItsSequenceNumber()
     {
-        _sender!.CancelledSequenceNumbers.Should().Equal(_sender.ScheduledMessages.Single().SequenceNumber);
+        _sender!.CancelledSequenceNumbers.ShouldBe(new[] { _sender.ScheduledMessages.Single().SequenceNumber });
     }
 
     public void ThenServiceBusShouldNotHaveBeenAskedToCancelAnything()
     {
-        _sender!.CancelledSequenceNumbers.Should().BeEmpty();
+        _sender!.CancelledSequenceNumbers.ShouldBeEmpty();
     }
 
     public void ThenTheBodyShouldBeTheCommandAndTheContentTypeItsMediaType()
     {
-        _serviceBusMessage.Should().NotBeNull();
+        _serviceBusMessage.ShouldNotBeNull();
 
-        JsonSerializer.Deserialize<MakeDinner>(_serviceBusMessage!.Body.ToString()).Should().Be(_makeDinner);
-        _serviceBusMessage.ContentType.Should().Be("application/json");
+        JsonSerializer.Deserialize<MakeDinner>(_serviceBusMessage!.Body.ToString()).ShouldBe(_makeDinner);
+        _serviceBusMessage.ContentType.ShouldBe("application/json");
     }
 
     public void ThenTheCloudEventAttributesShouldBePrefixedApplicationProperties()
     {
-        _serviceBusMessage.Should().NotBeNull();
+        _serviceBusMessage.ShouldNotBeNull();
         var envelope = _envelope!;
 
-        _serviceBusMessage!.ApplicationProperties.Should().BeEquivalentTo(new Dictionary<string, object>
+        _serviceBusMessage!.ApplicationProperties.ShouldBe(new Dictionary<string, object>
         {
             ["cloudEvents_specversion"] = "1.0",
             ["cloudEvents_id"] = envelope.Id,
@@ -216,28 +207,25 @@ public class ServiceBusTransportFixture
             ["cloudEvents_time"] = envelope.Time.UtcDateTime,
             // Sent outside any handler, so it starts its own conversation.
             ["cloudEvents_correlationid"] = envelope.Id
-        });
-        _serviceBusMessage.ApplicationProperties["cloudEvents_time"].Should().BeOfType<DateTime>()
-            .Which.Kind.Should().Be(DateTimeKind.Utc);
+        }, ignoreOrder: true);
+        _serviceBusMessage.ApplicationProperties["cloudEvents_time"].ShouldBeOfType<DateTime>().Kind.ShouldBe(DateTimeKind.Utc);
     }
 
     public void ThenTheMessageIdAndCorrelationIdShouldMatchTheEnvelope()
     {
-        _serviceBusMessage.Should().NotBeNull();
+        _serviceBusMessage.ShouldNotBeNull();
 
-        _serviceBusMessage!.MessageId.Should().Be(_envelope!.Id);
-        _serviceBusMessage.CorrelationId.Should().Be(_envelope.Id);
+        _serviceBusMessage!.MessageId.ShouldBe(_envelope!.Id);
+        _serviceBusMessage.CorrelationId.ShouldBe(_envelope.Id);
     }
 
     public void ThenItShouldContinueTheHandledMessagesConversation()
     {
-        _serviceBusMessage.Should().NotBeNull();
+        _serviceBusMessage.ShouldNotBeNull();
 
-        _serviceBusMessage!.ApplicationProperties.Should().ContainKey("cloudEvents_causationid")
-            .WhoseValue.Should().Be(HandledMessageId);
-        _serviceBusMessage.ApplicationProperties.Should().ContainKey("cloudEvents_correlationid")
-            .WhoseValue.Should().Be(ConversationId);
-        _serviceBusMessage.CorrelationId.Should().Be(ConversationId);
+        _serviceBusMessage!.ApplicationProperties!["cloudEvents_causationid"].ShouldBe(HandledMessageId);
+        _serviceBusMessage.ApplicationProperties!["cloudEvents_correlationid"].ShouldBe(ConversationId);
+        _serviceBusMessage.CorrelationId.ShouldBe(ConversationId);
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]

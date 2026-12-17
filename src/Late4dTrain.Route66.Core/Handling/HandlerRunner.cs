@@ -79,22 +79,22 @@ public class HandlerRunner
                 return;
             }
 
-            var context = new MessageContext<TCommand>(await read(), metadata, services.GetRequiredService<IRoute66Router>())
-            {
-                Attempts = attempts
-            };
-
             if (handler is IManagesOwnOutbox || mode == ReceiptMode.ReserveInbox)
             {
-                await handler.HandleAsync(context, cancellationToken);
-                return;
+                await InvokeAsync(await read());
             }
-
-            var invoked = await InvokeOrdinaryAsync(services, mode, typeof(TCommand), metadata,
-                () => handler.HandleAsync(context, cancellationToken), cancellationToken);
-            if (!invoked)
+            else if (!await InvokeOrdinaryAsync(services, mode, metadata, read, InvokeAsync, cancellationToken))
             {
                 await RecoverAsync<TCommand>(services, metadata, cancellationToken);
+            }
+
+            Task InvokeAsync(TCommand command)
+            {
+                var context = new MessageContext<TCommand>(command, metadata, services.GetRequiredService<IRoute66Router>())
+                {
+                    Attempts = attempts
+                };
+                return handler.HandleAsync(context, cancellationToken);
             }
         });
     }
@@ -117,27 +117,28 @@ public class HandlerRunner
                 return;
             }
 
-            var message = await read();
             if (handlers.Length == 0)
             {
+                // Still validate the payload, without reserving a receipt for an empty group.
+                await read();
                 return;
             }
 
-            var context = new MessageContext<TEvent>(message, metadata, services.GetRequiredService<IRoute66Router>())
-            {
-                Attempts = attempts
-            };
             if (sagaOnly)
             {
-                await InvokeAsync();
+                await InvokeAsync(await read());
             }
-            else if (!await InvokeOrdinaryAsync(services, mode, typeof(TEvent), metadata, InvokeAsync, cancellationToken))
+            else if (!await InvokeOrdinaryAsync(services, mode, metadata, read, InvokeAsync, cancellationToken))
             {
                 await RecoverAsync<TEvent>(services, metadata, cancellationToken);
             }
 
-            async Task InvokeAsync()
+            async Task InvokeAsync(TEvent message)
             {
+                var context = new MessageContext<TEvent>(message, metadata, services.GetRequiredService<IRoute66Router>())
+                {
+                    Attempts = attempts
+                };
                 foreach (var handler in handlers)
                 {
                     using var independent = handler is IManagesOwnOutbox ? OutboxScope.Enter(null) : null;
@@ -178,30 +179,61 @@ public class HandlerRunner
 
     // Both stores run the callback once for a fresh delivery and omit it only for
     // a committed receipt. A thrown exception escapes to the normal retry pipeline.
-    private static async Task<bool> InvokeOrdinaryAsync(IServiceProvider services, ReceiptMode mode, Type contract,
-        MessageMetadata metadata, Func<Task> handle, CancellationToken token)
+    private static async Task<bool> InvokeOrdinaryAsync<TMessage>(IServiceProvider services, ReceiptMode mode,
+        MessageMetadata metadata, Func<ValueTask<TMessage>> read, Func<TMessage, Task> handle, CancellationToken token)
     {
-        var invoked = false;
-        if (mode is ReceiptMode.CheckInboxHandlers or ReceiptMode.InboxWithSaga)
+        var inbox = mode is ReceiptMode.CheckInboxHandlers or ReceiptMode.InboxWithSaga
+            ? services.GetRequiredService<IHandlerInbox>() : null;
+        var outbox = inbox is null ? services.GetService<IHandlerOutbox>() : null;
+        if (inbox is null && outbox is null)
         {
-            await services.GetRequiredService<IHandlerInbox>().ExecuteAsync(contract, metadata, InvokeAsync, token);
+            await handle(await read());
+            return true;
         }
-        else if (services.GetService<IHandlerOutbox>() is { } outbox)
+
+        Task<TMessage>? body = null;
+        if (metadata.IsBrokerDelivery && mode is ReceiptMode.InboxWithSaga or ReceiptMode.OutboxWithSaga)
         {
-            await outbox.ExecuteAsync(contract, metadata, InvokeAsync, token);
+            // Older inbox/outbox packages may expose only the saga-only lookup.
+            var lookup = inbox as IHandlerReceiptLookup ?? outbox as IHandlerReceiptLookup;
+            var duplicate = lookup is IHandlerReceiptProbe probe
+                ? await probe.IsDuplicateAsync(typeof(TMessage), metadata, token)
+                : lookup is not null && await lookup.WasCommittedAsync(metadata, token);
+            if (duplicate)
+            {
+                return false;
+            }
+
+            // The serializer may need the same connection pool as the store.
+            // Finish reading before the atomic reservation, which still decides who handles the delivery.
+            body = read().AsTask();
+            try
+            {
+                await body;
+            }
+            catch (DeadLetterMessageException)
+            {
+                // A competing replica may commit during the read. Re-throw the saved
+                // error only if we actually acquire the reservation for a fresh delivery.
+            }
+        }
+
+        var invoked = false;
+        if (inbox is not null)
+        {
+            await inbox.ExecuteAsync(typeof(TMessage), metadata, InvokeAsync, token);
         }
         else
         {
-            await handle();
-            return true;
+            await outbox!.ExecuteAsync(typeof(TMessage), metadata, InvokeAsync, token);
         }
 
         return invoked;
 
-        Task InvokeAsync()
+        async Task InvokeAsync()
         {
             invoked = true;
-            return handle();
+            await handle(body is null ? await read() : await body);
         }
     }
 

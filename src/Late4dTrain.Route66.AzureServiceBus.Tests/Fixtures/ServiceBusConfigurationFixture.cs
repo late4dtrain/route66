@@ -1,12 +1,12 @@
 using System.Text;
 using Azure.Messaging.ServiceBus.Administration;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -129,21 +129,19 @@ public class ServiceBusConfigurationFixture
     {
         _serviceProvider!.GetServices<IHostedService>().First().StartAsync(CancellationToken.None).GetAwaiter().GetResult();
 
-        _namespace.Queues.Should().BeEquivalentTo("make-dinner", "cancel-dinner");
-        _namespace.Topics.Should().BeEquivalentTo("dinner-events");
-        _namespace.Subscriptions[("dinner-events", "kitchen")].Should().ContainSingle()
-            .Which.Filter.Should().BeOfType<CorrelationRuleFilter>()
-            .Which.ApplicationProperties.Should().Contain("cloudEvents_type", "com.late4dtrain.dinner_is_ready");
+        _namespace.Queues.ShouldBe(new[] { "make-dinner", "cancel-dinner" }, ignoreOrder: true);
+        _namespace.Topics.ShouldBe(new[] { "dinner-events" }, ignoreOrder: true);
+        _namespace.Subscriptions[("dinner-events", "kitchen")].ShouldHaveSingleItem().Filter.ShouldBeOfType<CorrelationRuleFilter>().ApplicationProperties.ShouldContainKeyAndValue("cloudEvents_type", "com.late4dtrain.dinner_is_ready");
     }
 
     public void ThenItShouldReceiveFrom(params string[] entityPaths)
     {
-        _serviceProvider!.GetServices<ServiceBusReceiveLoop>().Select(receiveLoop => receiveLoop.EntityPath).Should().BeEquivalentTo(entityPaths);
+        _serviceProvider!.GetServices<ServiceBusReceiveLoop>().Select(receiveLoop => receiveLoop.EntityPath).ShouldBe(entityPaths, ignoreOrder: true);
     }
 
     public void ThenItShouldFailWith(string message)
     {
-        _action.Should().Throw<InvalidOperationException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage(message);
     }
 
     private void AddHandlersAndFakeNamespace()

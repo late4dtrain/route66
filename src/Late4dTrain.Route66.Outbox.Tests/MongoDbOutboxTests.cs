@@ -1,3 +1,4 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -8,157 +9,262 @@ using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Outbox.Tests;
 
+[Trait("Category", "Integration")]
 public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : IClassFixture<MongoDbOutboxTests.ClientFixture>
 {
     private const string Variable = "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING";
     private const string Collection = "outgoing";
 
-    [SkippableFact]
-    public Task HandlerFailure_RollsBackTheOrderReceiptAndBatchBeforeRedelivery() => WithDatabaseAsync(async database =>
-    {
-        var orders = new Orders(database) { FailHandler = true };
-        await using var provider = orders.BuildProvider();
-        var dispatcher = provider.GetRequiredService<OutboxDispatcher>();
-
-        await Assert.ThrowsAsync<IOException>(() => DeliverAsync(provider));
-
-        Assert.Equal(0, await orders.CountAsync());
-        Assert.Empty(orders.Reservations);
-        Assert.Empty(orders.Publications);
-        Assert.Equal(0, await dispatcher.DrainAsync());
-        Assert.Equal(0, await database.GetCollection<BsonDocument>(Collection).CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty));
-
-        orders.FailHandler = false;
-        await DeliverAsync(provider);
-        await DeliverAsync(provider);
-
-        Assert.Equal(2, orders.HandlerCalls);
-        Assert.Equal(1, await orders.CountAsync());
-        Assert.Equal(1, Assert.Single(orders.Reservations));
-        Assert.Single(orders.Publications);
-    });
-
-    [SkippableFact]
-    public Task Restart_ResumesAtTheFailedMessageWithoutRehandlingOrReplayingThePrefix() => WithDatabaseAsync(async database =>
-    {
-        var orders = new Orders(database) { FailPublication = true };
-        await using (var first = orders.BuildProvider())
+    [SkippableTheory]
+    [AutoData]
+    public Task HandlerFailure_RollsBackTheOrderReceiptAndBatchBeforeRedelivery(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
         {
-            await DeliverAsync(first);
+            this.Given(_ => scenario.GivenAHandlerThatFailsBeforeCommit())
+                .When(_ => scenario.WhenTheHandlerFailsAndTheOrderIsRedelivered())
+                .Then(_ => scenario.ThenOnlyTheSuccessfulOrderAndItsMessagesAreCommitted())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task Restart_ResumesAtTheFailedMessageWithoutRehandlingOrReplayingThePrefix(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAFailurePublishingTheSecondMessage())
+                .When(_ => scenario.WhenARestartedDispatcherRetriesAndTheOrderIsRedelivered())
+                .Then(_ => scenario.ThenOnlyTheFailedPublicationIsRepeated())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task ANewDeliveryWithADuplicateBusinessKey_IsNotMistakenForAHandledMessage(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAnExistingOrder())
+                .When(_ => scenario.WhenANewDeliveryReusesTheBusinessKey())
+                .Then(_ => scenario.ThenTheDuplicateKeyErrorReachesTheCaller())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task AReclaimedLease_ResumesAtTheSavedPositionAndFencesThePreviousWorker(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAPartiallySentBatchWithAnAbandonedLease())
+                .When(_ => scenario.WhenAnotherWorkerReclaimsTheBatch())
+                .Then(_ => scenario.ThenOnlyTheNewWorkerCanCompleteAndPurgeTheBatch())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task Purge_RespectsRetentionPageSizeAndApplicationOwnership(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenPendingAndCompletedBatchesFromTwoOwners())
+                .When(_ => scenario.WhenPurgingWithRetentionAndPageLimits())
+                .Then(_ => scenario.ThenOnlyThePendingBatchCanBeClaimed())
+                .BDDfy();
+        });
+
+    public sealed class DatabaseFixture : IAsyncDisposable
+    {
+        private static readonly TimeSpan Lease = TimeSpan.FromMinutes(1);
+        private IMongoDatabase _database = null!;
+        private ServiceProvider _provider = null!;
+        private Orders _orders = null!;
+        private Publication _failed = null!;
+        private Exception? _error;
+        private IOutboxStore _store = null!;
+        private IOutboxStore _other = null!;
+        private ICommittedReceiptLookup _lookup = null!;
+        private OutboxBatch _abandoned = null!;
+        private OutboxBatch _current = null!;
+        private readonly List<int> _purged = new();
+
+        private OutboxDispatcher Dispatcher => _provider.GetRequiredService<OutboxDispatcher>();
+
+        public void UseDatabase(IMongoDatabase database) => _database = database;
+
+        public void GivenAHandlerThatFailsBeforeCommit()
+        {
+            _orders = new Orders(_database) { FailHandler = true };
+            _provider = _orders.BuildProvider();
         }
 
-        Assert.Equal(1, await orders.CountAsync());
-        Assert.Equal(1, Assert.Single(orders.Reservations));
-        var failed = Assert.Single(orders.Publications);
-        Assert.NotEqual("order-1", failed.Id);
-        Assert.Equal("conversation", failed.Correlation);
-        Assert.Equal("order-1", failed.Cause);
-
-        orders.FailPublication = false;
-        await using var restarted = orders.BuildProvider();
-        var dispatcher = restarted.GetRequiredService<OutboxDispatcher>();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (await dispatcher.DrainAsync(timeout.Token) == 0)
+        public async Task WhenTheHandlerFailsAndTheOrderIsRedelivered()
         {
-            await Task.Delay(10, timeout.Token);
+            (await Record.ExceptionAsync(() => DeliverAsync(_provider))).ShouldBeOfType<IOException>();
+
+            (await _orders.CountAsync()).ShouldBe(0);
+            _orders.Reservations.ShouldBeEmpty();
+            _orders.Publications.ShouldBeEmpty();
+            (await Dispatcher.DrainAsync()).ShouldBe(0);
+            (await _database.GetCollection<BsonDocument>(Collection).CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty)).ShouldBe(0);
+
+            _orders.FailHandler = false;
+            await DeliverAsync(_provider);
+            await DeliverAsync(_provider);
         }
 
-        await DeliverAsync(restarted);
-        Assert.Equal(1, orders.HandlerCalls);
-        Assert.Equal(1, await orders.CountAsync());
-        Assert.Single(orders.Reservations);
-        Assert.Equal(new[] { failed, failed }, orders.Publications);
-        Assert.Equal(0, await dispatcher.DrainAsync());
-        Assert.Equal(1, await NewStore(database).PurgeAsync(dispatcher.Owner, TimeSpan.Zero, 10, default));
-    });
-
-    [SkippableFact]
-    public Task ANewDeliveryWithADuplicateBusinessKey_IsNotMistakenForAHandledMessage() => WithDatabaseAsync(async database =>
-    {
-        var orders = new Orders(database);
-        await using var provider = orders.BuildProvider();
-        await DeliverAsync(provider);
-
-        var failure = await Assert.ThrowsAsync<MongoWriteException>(() => DeliverAsync(provider, "different-delivery"));
-
-        Assert.Equal(ServerErrorCategory.DuplicateKey, failure.WriteError.Category);
-        Assert.Equal(2, orders.HandlerCalls);
-        Assert.Equal(1, await orders.CountAsync());
-        Assert.Single(orders.Reservations);
-        Assert.Single(orders.Publications);
-    });
-
-    [SkippableFact]
-    public Task AReclaimedLease_ResumesAtTheSavedPositionAndFencesThePreviousWorker() => WithDatabaseAsync(async database =>
-    {
-        var store = NewStore(database);
-        var other = NewStore(database);
-        await store.InitializeAsync(default);
-        await other.InitializeAsync(default);
-        var lookup = Assert.IsAssignableFrom<ICommittedReceiptLookup>(other);
-        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
-        await using (var transaction = await store.BeginAsync("orders", "one", default))
+        public async Task ThenOnlyTheSuccessfulOrderAndItsMessagesAreCommitted()
         {
-            Assert.NotNull(transaction);
-            Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
-            await transaction.CommitAsync("batch", default);
-        }
-        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
-        Assert.False(await lookup.IsCommittedAsync("billing", "one", default));
-        Assert.False(await lookup.IsCommittedAsync("orders", "two", default));
-        var lease = TimeSpan.FromMinutes(1);
-        var first = await store.ClaimAsync("orders", "one", lease, default);
-        Assert.NotNull(first);
-        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
-        Assert.True(await store.AdvanceAsync(first, 1, false, default));
-        Assert.Equal(0, await store.PurgeAsync("orders", TimeSpan.Zero, 10, default));
-        await store.DeferAsync(first, TimeSpan.Zero, default);
-
-        var abandoned = await store.ClaimAsync("orders", "one", TimeSpan.FromMilliseconds(1), default);
-        Assert.NotNull(abandoned);
-        Assert.Equal(1, abandoned.NextIndex);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        OutboxBatch? current;
-        while ((current = await other.ClaimAsync("orders", null, lease, timeout.Token)) is null)
-        {
-            await Task.Delay(10, timeout.Token);
+            _orders.HandlerCalls.ShouldBe(2);
+            (await _orders.CountAsync()).ShouldBe(1);
+            _orders.Reservations.ShouldHaveSingleItem().ShouldBe(1);
+            _orders.Publications.ShouldHaveSingleItem();
         }
 
-        Assert.Equal("one", current.Id);
-        Assert.Equal("batch", current.Payload);
-        Assert.Equal(1, current.NextIndex);
-        Assert.NotEqual(abandoned.LeaseId, current.LeaseId);
-        Assert.False(await store.AdvanceAsync(abandoned, 2, true, default));
-        await store.DeferAsync(abandoned, TimeSpan.Zero, default);
-        Assert.Null(await store.ClaimAsync("orders", null, lease, default));
-        Assert.True(await other.AdvanceAsync(current, 2, true, default));
-        Assert.True(await lookup.IsCommittedAsync("orders", "one", default));
-        Assert.Null(await store.ClaimAsync("orders", null, lease, default));
-        Assert.Equal(1, await store.PurgeAsync("orders", TimeSpan.Zero, 10, default));
-        Assert.False(await lookup.IsCommittedAsync("orders", "one", default));
-    });
+        public async Task GivenAFailurePublishingTheSecondMessage()
+        {
+            _orders = new Orders(_database) { FailPublication = true };
+            await using (var first = _orders.BuildProvider())
+            {
+                await DeliverAsync(first);
+            }
 
-    [SkippableFact]
-    public Task Purge_RespectsRetentionPageSizeAndApplicationOwnership() => WithDatabaseAsync(async database =>
-    {
-        var store = NewStore(database);
-        await store.InitializeAsync(default);
-        await CommitAsync(store, "orders", "one", null);
-        await CommitAsync(store, "orders", "two", null);
-        await CommitAsync(store, "billing", "one", null);
-        await CommitAsync(store, "orders", "undelivered", "batch");
+            (await _orders.CountAsync()).ShouldBe(1);
+            _orders.Reservations.ShouldHaveSingleItem().ShouldBe(1);
+            _failed = _orders.Publications.ShouldHaveSingleItem();
+            _failed.Id.ShouldNotBe("order-1");
+            _failed.Correlation.ShouldBe("conversation");
+            _failed.Cause.ShouldBe("order-1");
+        }
 
-        Assert.Equal(0, await store.PurgeAsync("orders", TimeSpan.FromDays(1), 10, default));
-        Assert.Equal(1, await store.PurgeAsync("orders", TimeSpan.Zero, 1, default));
-        Assert.Equal(1, await store.PurgeAsync("orders", TimeSpan.Zero, 10, default));
-        Assert.Equal(1, await store.PurgeAsync("billing", TimeSpan.Zero, 10, default));
-        Assert.Null(await store.ClaimAsync("billing", null, TimeSpan.FromMinutes(1), default));
-        var remaining = await store.ClaimAsync("orders", null, TimeSpan.FromMinutes(1), default);
-        Assert.Equal("undelivered", remaining!.Id);
-    });
+        public async Task WhenARestartedDispatcherRetriesAndTheOrderIsRedelivered()
+        {
+            _orders.FailPublication = false;
+            _provider = _orders.BuildProvider();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (await Dispatcher.DrainAsync(timeout.Token) == 0)
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+
+            await DeliverAsync(_provider);
+        }
+
+        public async Task ThenOnlyTheFailedPublicationIsRepeated()
+        {
+            _orders.HandlerCalls.ShouldBe(1);
+            (await _orders.CountAsync()).ShouldBe(1);
+            _orders.Reservations.ShouldHaveSingleItem();
+            _orders.Publications.ShouldBe(new[] { _failed, _failed });
+            (await Dispatcher.DrainAsync()).ShouldBe(0);
+            (await NewStore(_database).PurgeAsync(Dispatcher.Owner, TimeSpan.Zero, 10, default)).ShouldBe(1);
+        }
+
+        public async Task GivenAnExistingOrder()
+        {
+            _orders = new Orders(_database);
+            _provider = _orders.BuildProvider();
+            await DeliverAsync(_provider);
+        }
+
+        public async Task WhenANewDeliveryReusesTheBusinessKey()
+        {
+            _error = await Record.ExceptionAsync(() => DeliverAsync(_provider, "different-delivery"));
+        }
+
+        public async Task ThenTheDuplicateKeyErrorReachesTheCaller()
+        {
+            _error.ShouldBeOfType<MongoWriteException>().WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
+            _orders.HandlerCalls.ShouldBe(2);
+            (await _orders.CountAsync()).ShouldBe(1);
+            _orders.Reservations.ShouldHaveSingleItem();
+            _orders.Publications.ShouldHaveSingleItem();
+        }
+
+        public async Task GivenAPartiallySentBatchWithAnAbandonedLease()
+        {
+            _store = NewStore(_database);
+            _other = NewStore(_database);
+            await _store.InitializeAsync(default);
+            await _other.InitializeAsync(default);
+            _lookup = _other.ShouldBeAssignableTo<ICommittedReceiptLookup>();
+            (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeFalse();
+            await using (var transaction = await _store.BeginAsync("orders", "one", default))
+            {
+                transaction.ShouldNotBeNull();
+                (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeFalse();
+                await transaction.CommitAsync("batch", default);
+            }
+            (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeTrue();
+            (await _lookup.IsCommittedAsync("billing", "one", default)).ShouldBeFalse();
+            (await _lookup.IsCommittedAsync("orders", "two", default)).ShouldBeFalse();
+            var first = await _store.ClaimAsync("orders", "one", Lease, default);
+            first.ShouldNotBeNull();
+            (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeTrue();
+            (await _store.AdvanceAsync(first, 1, false, default)).ShouldBeTrue();
+            (await _store.PurgeAsync("orders", TimeSpan.Zero, 10, default)).ShouldBe(0);
+            await _store.DeferAsync(first, TimeSpan.Zero, default);
+
+            _abandoned = (await _store.ClaimAsync("orders", "one", TimeSpan.FromMilliseconds(1), default))!;
+            _abandoned.ShouldNotBeNull();
+            _abandoned.NextIndex.ShouldBe(1);
+        }
+
+        public async Task WhenAnotherWorkerReclaimsTheBatch()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while ((_current = (await _other.ClaimAsync("orders", null, Lease, timeout.Token))!) is null)
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+
+        public async Task ThenOnlyTheNewWorkerCanCompleteAndPurgeTheBatch()
+        {
+            _current.Id.ShouldBe("one");
+            _current.Payload.ShouldBe("batch");
+            _current.NextIndex.ShouldBe(1);
+            _current.LeaseId.ShouldNotBe(_abandoned.LeaseId);
+            (await _store.AdvanceAsync(_abandoned, 2, true, default)).ShouldBeFalse();
+            await _store.DeferAsync(_abandoned, TimeSpan.Zero, default);
+            (await _store.ClaimAsync("orders", null, Lease, default)).ShouldBeNull();
+            (await _other.AdvanceAsync(_current, 2, true, default)).ShouldBeTrue();
+            (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeTrue();
+            (await _store.ClaimAsync("orders", null, Lease, default)).ShouldBeNull();
+            (await _store.PurgeAsync("orders", TimeSpan.Zero, 10, default)).ShouldBe(1);
+            (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeFalse();
+        }
+
+        public async Task GivenPendingAndCompletedBatchesFromTwoOwners()
+        {
+            _store = NewStore(_database);
+            await _store.InitializeAsync(default);
+            await CommitAsync(_store, "orders", "one", null);
+            await CommitAsync(_store, "orders", "two", null);
+            await CommitAsync(_store, "billing", "one", null);
+            await CommitAsync(_store, "orders", "undelivered", "batch");
+        }
+
+        public async Task WhenPurgingWithRetentionAndPageLimits()
+        {
+            _purged.Add(await _store.PurgeAsync("orders", TimeSpan.FromDays(1), 10, default));
+            _purged.Add(await _store.PurgeAsync("orders", TimeSpan.Zero, 1, default));
+            _purged.Add(await _store.PurgeAsync("orders", TimeSpan.Zero, 10, default));
+            _purged.Add(await _store.PurgeAsync("billing", TimeSpan.Zero, 10, default));
+        }
+
+        public async Task ThenOnlyThePendingBatchCanBeClaimed()
+        {
+            _purged.ShouldBe(new[] { 0, 1, 1, 1 });
+            (await _store.ClaimAsync("billing", null, TimeSpan.FromMinutes(1), default)).ShouldBeNull();
+            var remaining = await _store.ClaimAsync("orders", null, TimeSpan.FromMinutes(1), default);
+            remaining!.Id.ShouldBe("undelivered");
+        }
+
+        public ValueTask DisposeAsync() => _provider?.DisposeAsync() ?? default;
+    }
 
     public sealed class ClientFixture : IDisposable
     {
@@ -173,14 +279,14 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
         }
     }
 
-    private Task WithDatabaseAsync(Func<IMongoDatabase, Task> test)
+    private Task WithDatabaseAsync(DatabaseFixture scenario, Action test)
     {
         Skip.If(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)), $"Set {Variable} to run MongoDB outbox tests against a replica set.");
         // Keep pooled socket I/O on the thread pool across xUnit's per-test execution contexts.
-        return Task.Run(() => RunOnReplicaAsync(test));
+        return Task.Run(() => RunOnReplicaAsync(scenario, test));
     }
 
-    private async Task RunOnReplicaAsync(Func<IMongoDatabase, Task> test)
+    private async Task RunOnReplicaAsync(DatabaseFixture scenario, Action test)
     {
         var client = fixture.Client;
         var name = $"route66_outbox_test_{Guid.NewGuid():N}";
@@ -188,7 +294,11 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
         try
         {
             await database.CreateCollectionAsync("orders");
-            await test(database);
+            await using (scenario)
+            {
+                scenario.UseDatabase(database);
+                test();
+            }
         }
         finally
         {
@@ -201,7 +311,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
     private static async Task CommitAsync(IOutboxStore store, string owner, string id, string? payload)
     {
         await using var transaction = await store.BeginAsync(owner, id, default);
-        Assert.NotNull(transaction);
+        transaction.ShouldNotBeNull();
         await transaction.CommitAsync(payload, default);
     }
 
@@ -272,7 +382,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
         public async Task HandleAsync(IMessageContext<PlaceOrder> context, CancellationToken token)
         {
             orders.HandlerCalls++;
-            Assert.True(session.Session.IsInTransaction);
+            session.Session.IsInTransaction.ShouldBeTrue();
             await session.Database.GetCollection<BsonDocument>("orders").InsertOneAsync(
                 session.Session, new BsonDocument("_id", context.Message.Id), cancellationToken: token);
             await context.SendAsync(new Reserve(context.Message.Id), token);

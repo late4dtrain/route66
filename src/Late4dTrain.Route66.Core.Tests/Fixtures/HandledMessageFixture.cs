@@ -1,6 +1,5 @@
 using System.Diagnostics.Metrics;
 using System.Text;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -14,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -72,9 +72,13 @@ public class HandledMessageFixture
 
     public void ThenEachOrderShouldHaveBeenHandledOnce(string firstId, string secondId)
     {
-        _handled.MessageIds.Should().Equal(firstId, secondId);
-        _results.Should().HaveCount(4).And.AllSatisfy(result => result.IsHandled.Should().BeTrue());
-        _cache.Entries.Should().HaveCount(2);
+        _handled.MessageIds.ShouldBe(new[] { firstId, secondId });
+        _results.Count().ShouldBe(4);
+        foreach (var result in _results)
+        {
+            result.IsHandled.ShouldBeTrue();
+        }
+        _cache.Entries.Count().ShouldBe(2);
     }
 
     public void WhenRememberHandledMessagesIsGivenAWindowOf(TimeSpan window)
@@ -93,41 +97,45 @@ public class HandledMessageFixture
 
     public void ThenTheHandlerShouldHaveRun(int times)
     {
-        _handled.MessageIds.Should().HaveCount(times);
+        _handled.MessageIds.Count().ShouldBe(times);
     }
 
     public void ThenBothDeliveriesShouldBeSettledAsHandled()
     {
-        _results.Should().HaveCount(2).And.AllSatisfy(result => result.IsHandled.Should().BeTrue());
+        _results.Count().ShouldBe(2);
+        foreach (var result in _results)
+        {
+            result.IsHandled.ShouldBeTrue();
+        }
     }
 
     public void ThenTheMessageShouldBeRememberedUnderTheApplicationsSourceForTheWindow()
     {
-        var entry = _cache.Entries.Should().ContainSingle().Subject;
+        var entry = _cache.Entries.ShouldHaveSingleItem();
 
-        entry.Key.Should().StartWith("route66:handled-v2:https://late4dtrain.com/kitchen:");
-        entry.Value.Options.AbsoluteExpirationRelativeToNow.Should().Be(Window);
+        entry.Key.ShouldStartWith("route66:handled-v2:https://late4dtrain.com/kitchen:", Case.Sensitive);
+        entry.Value.Options.AbsoluteExpirationRelativeToNow.ShouldBe(Window);
     }
 
     public void ThenTheSecondDeliveryShouldBeLoggedAndCountedAsSkipped()
     {
-        var record = _logger.Collector.GetSnapshot().Should().ContainSingle(log => log.Id.Id == 1003).Subject;
-        record.Level.Should().Be(LogLevel.Information);
-        record.GetStructuredStateValue("MessageId").Should().Be("order-message-1");
+        var record = _logger.Collector.GetSnapshot().Where(log => log.Id.Id == 1003).ShouldHaveSingleItem();
+        record.Level.ShouldBe(LogLevel.Information);
+        record.GetStructuredStateValue("MessageId").ShouldBe("order-message-1");
 
-        _skippedMessages!.GetMeasurementSnapshot().Should().ContainSingle()
-            .Which.Tags.Should().Contain("route66.message.type", typeof(PlaceOrder).FullName).And.Contain("route66.skip_reason", "already_handled");
+        _skippedMessages!.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("route66.message.type", typeof(PlaceOrder).FullName);
+        _skippedMessages!.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("route66.skip_reason", "already_handled");
     }
 
     public void ThenTheFailuresToReachTheCacheShouldBeLoggedAsWarnings()
     {
         _logger.Collector.GetSnapshot().Where(log => log.Level == LogLevel.Warning).Select(log => log.Id.Id)
-            .Should().Equal(1004, 1005, 1004, 1005);
+            .ShouldBe(new[] { 1004, 1005, 1004, 1005 });
     }
 
     public void ThenItShouldFailWith<TException>(string message) where TException : Exception
     {
-        _action.Should().Throw<TException>().WithMessage(message);
+        _action.ShouldNotBeNull().ShouldThrow<TException>().Message.ShouldMatchMessage(message);
     }
 
     private ReceivedMessageProcessor BuildApplication(string source)

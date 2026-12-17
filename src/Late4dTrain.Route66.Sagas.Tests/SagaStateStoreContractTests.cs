@@ -348,18 +348,22 @@ public class InMemorySagaStateStoreTests : SagaStateStoreContractTests<InMemoryS
 {
 }
 
+[Trait("Category", "Integration")]
 public class SqlServerSagaStateStoreTests : SagaStateStoreContractTests<SqlServerSagaStateStoreFixture>
 {
 }
 
+[Trait("Category", "Integration")]
 public class PostgreSqlSagaStateStoreTests : SagaStateStoreContractTests<PostgreSqlSagaStateStoreFixture>
 {
 }
 
+[Trait("Category", "Integration")]
 public class MongoDbSagaStateStoreTests : SagaStateStoreContractTests<MongoDbSagaStateStoreFixture>
 {
 }
 
+[Trait("Category", "Integration")]
 public class AzureTableSagaStateStoreTests : SagaStateStoreContractTests<AzureTableSagaStateStoreFixture>
 {
 }

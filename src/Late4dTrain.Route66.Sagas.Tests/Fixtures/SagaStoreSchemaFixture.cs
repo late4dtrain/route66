@@ -1,8 +1,8 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Sagas.AzureTableStorage;
 using Late4dTrain.Route66.Sagas.MongoDb;
 using Late4dTrain.Route66.Sagas.PostgreSql;
 using Late4dTrain.Route66.Sagas.SqlServer;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -47,14 +47,14 @@ public abstract class SagaStoreSchemaFixture
     {
         AndASagaIsStored();
 
-        _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().Should().NotBeNull();
+        _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().ShouldNotBeNull();
         _store.FindWithUnsentMessagesAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10).GetAwaiter().GetResult()
-            .Should().Contain(saga => saga.SagaKey == _sagaKey);
+            .ShouldContain(saga => saga.SagaKey == _sagaKey);
     }
 
     public void ThenTheSagaShouldStillBeThere()
     {
-        _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().Should().NotBeNull();
+        _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().ShouldNotBeNull();
     }
 }
 
