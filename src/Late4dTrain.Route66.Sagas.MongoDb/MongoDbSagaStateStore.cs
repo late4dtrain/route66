@@ -13,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.MongoDb;
 // Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
 // message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
-public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, IDisposable
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, IDisposable
 {
     // MongoDB's error code when a collection that already exists is created.
     private const int NamespaceExists = 48;
@@ -71,6 +71,14 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
                 PartialFilterExpression = HasUnsentMessages
             });
         await _sagas.Indexes.CreateOneAsync(unsentIndex, cancellationToken: cancellationToken);
+        var dueIndex = new CreateIndexModel<BsonDocument>(
+            Builders<BsonDocument>.IndexKeys.Ascending("_id.sagaName").Ascending("maintenanceTicks"),
+            new CreateIndexOptions<BsonDocument>
+            {
+                Name = "due",
+                PartialFilterExpression = Builders<BsonDocument>.Filter.Type("maintenanceTicks", BsonType.Int64)
+            });
+        await _sagas.Indexes.CreateOneAsync(dueIndex, cancellationToken: cancellationToken);
     }
 
     /// <summary>Read-only deployment check for a collection whose default collation preserves exact string identities.</summary>
@@ -101,7 +109,8 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
                 StringOrNull(saga, "state"),
                 StringOrNull(saga, "unsentMessages"),
                 StringOrNull(saga, "handledMessageIds"),
-                VersionText(saga["version"].ToInt64()));
+                VersionText(saga["version"].ToInt64()),
+                saga.TryGetValue("maintenanceTicks", out var due) && due.IsInt64 ? new DateTimeOffset(due.AsInt64, TimeSpan.Zero) : null);
     }
 
     public async Task<string> InsertAsync(string sagaName, string sagaKey, SagaRecord record, CancellationToken cancellationToken = default)
@@ -114,6 +123,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
             ["state"] = (BsonValue?)record.State ?? BsonNull.Value,
             ["unsentMessages"] = (BsonValue?)record.UnsentMessages ?? BsonNull.Value,
             ["handledMessageIds"] = (BsonValue?)record.HandledMessageIds ?? BsonNull.Value,
+            ["maintenanceTicks"] = record.MaintenanceAt is { } due ? new BsonInt64(due.UtcDateTime.Ticks) : BsonNull.Value,
             ["version"] = initialVersion,
             ["createdAt"] = now,
             ["updatedAt"] = now
@@ -138,6 +148,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
             .Set("state", (BsonValue?)record.State ?? BsonNull.Value)
             .Set("unsentMessages", (BsonValue?)record.UnsentMessages ?? BsonNull.Value)
             .Set("handledMessageIds", (BsonValue?)record.HandledMessageIds ?? BsonNull.Value)
+            .Set("maintenanceTicks", record.MaintenanceAt is { } due ? (BsonValue)new BsonInt64(due.UtcDateTime.Ticks) : BsonNull.Value)
             .Inc("version", 1L)
             .Set("updatedAt", DateTime.UtcNow);
         var result = await _sagas.UpdateOneAsync(ByIdAndVersion(sagaName, sagaKey, expectedVersion), update, cancellationToken: cancellationToken);
@@ -200,6 +211,31 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         }
 
         return keys;
+    }
+
+    async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(
+        string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (maxCount <= 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var filter = Builders<BsonDocument>.Filter;
+        var query = filter.Eq("_id.sagaName", sagaName) & (dueBy.HasValue
+            ? filter.Type("maintenanceTicks", BsonType.Int64) & filter.Lte("maintenanceTicks", dueBy.Value.UtcDateTime.Ticks)
+            : HasPendingBatch);
+        if (afterKey is not null)
+        {
+            query &= filter.Gt("_id.sagaKey", afterKey);
+        }
+        var rows = await _sagas.Find(query, new FindOptions { Collation = Collation.Simple })
+            .Sort(Builders<BsonDocument>.Sort.Ascending("_id.sagaKey"))
+            .Limit(maxCount)
+            .Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .ToListAsync(cancellationToken);
+        return rows.Select(row => row["_id"]["sagaKey"].AsString).ToList();
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

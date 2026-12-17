@@ -17,13 +17,15 @@ public class MessageMetadata
     public string CorrelationId { get; }
     public string? CausationId { get; }
 
-    internal MessageMetadata(MessageEnvelope envelope)
+    internal MessageMetadata(MessageEnvelope envelope, bool canDefer = false)
         : this(envelope.Id, envelope.CorrelationId, envelope.CausationId)
     {
         _source = envelope.Source ?? string.Empty;
+        CanDefer = canDefer;
     }
 
     public bool IsBrokerDelivery => _source is not null;
+    internal bool CanDefer { get; }
     public DeliveryIdentity Identity => _identity ??= new DeliveryIdentity(_source, MessageId);
 
     // For a message about to be sent. Inside a handler it continues the handled message's conversation and names that

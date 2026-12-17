@@ -47,7 +47,8 @@ Automatic setup needs permission to create tables. To provision the table separa
 | `PartitionKey`, `RowKey` | Saga name and key, each escaped with `Uri.EscapeDataString` |
 | `State` | Serialized saga state, omitted once the saga completes or is cancelled |
 | `UnsentMessages` | Pending commands and events with the input delivery identity, omitted when empty |
-| `HandledMessageIds` | Saga instance ID, owning source and recent delivery keys. Required for every engine record |
+| `HandledMessageIds` | Saga instance ID, owning source, recent delivery keys and any retry, deadline, marker or resume data. Keep this entire field within 32,768 UTF-16 code units, including space for lease IDs and failure metadata. |
+| `MaintenanceTicks` | Earliest [deadline, lease or marker expiry](../Late4dTrain.Route66.Sagas/README.md#durable-deadlines-and-completion-markers) in UTC ticks. Omitted when there is no work. The worker scans the matching partition in escaped row-key order. |
 | `HasUnsentMessages` | Boolean written on every save so the resender can filter on it |
 | `Timestamp`, `ETag` | Service-managed last modification time and version |
 

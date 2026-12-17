@@ -98,7 +98,26 @@ public class ReceivedMessageProcessor
 
     // Local handler retries finish before settlement. Permanent failures reject the delivery.
     // Ordinary command/event errors escape for broker redelivery and queries receive failure replies.
-    public async Task<ReceiveResult> ProcessAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
+    public Task<ReceiveResult> ProcessAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
+        => ProcessCoreAsync(envelope, canDefer: false, requireEventHandler: false, cancellationToken);
+
+    public bool IsRecoverable(MessageEnvelope envelope) =>
+        _messageTypes.TryGetValue(envelope.Type, out var contract) && !QueryTypes.TryGetResultType(contract, out _);
+
+    /// <summary>Expose exhausted transient handler failures for a broker handoff. Queries retain their normal replies.</summary>
+    public Task<ReceiveResult> ProcessWithDeferralAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
+        => ProcessCoreAsync(envelope, canDefer: true, requireEventHandler: false, cancellationToken);
+
+    /// <summary>Replay a saved command or event. Require a subscriber or a confirmed duplicate before retiring an event.</summary>
+    public Task<ReceiveResult> ReplayAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
+    {
+        if (!IsRecoverable(envelope))
+            throw new InvalidOperationException("Only a registered command or event can be replayed.");
+        return ProcessCoreAsync(envelope, canDefer: true, requireEventHandler: true, cancellationToken);
+    }
+
+    private async Task<ReceiveResult> ProcessCoreAsync(MessageEnvelope envelope, bool canDefer, bool requireEventHandler,
+        CancellationToken cancellationToken)
     {
         if (!_messageTypes.TryGetValue(envelope.Type, out var messageType))
         {
@@ -127,7 +146,7 @@ public class ReceivedMessageProcessor
             return await AnswerAsync(query, messageType, envelope, cancellationToken);
         }
 
-        var delivery = new BrokerDelivery(this, envelope, messageType, cancellationToken);
+        var delivery = new BrokerDelivery(this, envelope, messageType, cancellationToken, canDefer, requireEventHandler);
         try
         {
             await _handlerRunner.RunAsync(delivery);
@@ -135,6 +154,12 @@ public class ReceivedMessageProcessor
         catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
             return ReceiveResult.Rejected(exception.Message);
+        }
+        catch (Exception exception) when (canDefer && ReferenceEquals(delivery.HandlerFailure, exception)
+            && exception is not (OperationCanceledException or RequiredHandlerUnavailableException))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new RetryableDeliveryException(exception);
         }
 
         if (delivery.IsUnhandled)

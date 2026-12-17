@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -36,6 +35,12 @@ internal class SagaUnsentMessageResender
     // How long a saga's messages may stay unsent before the resender sends them. Shorter than that, they are most likely
     // still being sent by the step that stored them.
     public TimeSpan ResendAfter { get; }
+
+    internal Task<int> DrainAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return _settings.SagaNames.Count == 0 ? Task.FromResult(0) : SendPageAsync(DateTimeOffset.MaxValue, token);
+    }
 
     // Returns how many sagas it found with messages to send.
     public async Task<int> ResendAsync(CancellationToken cancellationToken = default)
@@ -93,13 +98,18 @@ internal class SagaUnsentMessageResender
                         }
 
                         owned = stored;
-                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored, cancellationToken);
+                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored, cancellationToken, settings: _settings);
                         SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
                     }
 
                     madeProgress = true;
                 }
-                catch (JsonException exception) when (owned is null && !cancellationToken.IsCancellationRequested)
+                catch (SagaSendBlockedException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Blocked records must not use the quota or starve the next eligible page.
+                    continue;
+                }
+                catch (Exception exception) when (owned is null && !cancellationToken.IsCancellationRequested && SagaHistory.IsUnreadable(exception))
                 {
                     // Never update a record with unknown ownership or let it block later records.
                     SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
@@ -132,7 +142,10 @@ internal class SagaUnsentMessageResender
 
         cancellationToken.ThrowIfCancellationRequested();
         // A store outage that prevented the entire page from advancing should not pin the cutoff.
-        _continuationCutoff = count == SagasPerRound && madeProgress ? cutoff : null;
+        if (cutoff != DateTimeOffset.MaxValue)
+        {
+            _continuationCutoff = count == SagasPerRound && madeProgress ? cutoff : null;
+        }
         return count;
     }
 

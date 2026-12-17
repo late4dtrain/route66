@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>recovery-postgresql</Route66Component>
+        <Description>Durable broker recovery on PostgreSQL.</Description>
+        <PackageTags>route66;messaging;recovery;postgresql</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Npgsql" Version="8.0.9" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery/Late4dTrain.Route66.Recovery.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />
+        <Compile Include="../Shared/Relational/Recovery/*.cs" Link="Relational/%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>

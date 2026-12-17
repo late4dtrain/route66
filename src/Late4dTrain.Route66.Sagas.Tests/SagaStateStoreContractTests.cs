@@ -9,6 +9,18 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 public abstract class SagaStateStoreContractTests<TFixture> where TFixture : SagaStateStoreContractFixture
 {
     [SkippableTheory]
+    [AutoData]
+    public void FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        this.Given(_ => fixture.GivenDeadlineRecordsAndAnUnrelatedOwner())
+            .When(_ => fixture.WhenPagingDueRecords())
+            .Then(_ => fixture.ThenOnlyDueRecordsAreFoundOnce())
+            .And(_ => fixture.AndAConditionalUpdateRemovesTheDeadline())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
     [InlineAutoData("A", "a")]
     [InlineAutoData("a", "a ")]
     [InlineAutoData("é", "e\u0301")]
@@ -421,6 +433,16 @@ public class MongoDbSagaStateStoreTests : SagaStateStoreContractTests<MongoDbSag
 [Trait("Category", "Integration")]
 public class AzureTableSagaStateStoreTests : SagaStateStoreContractTests<AzureTableSagaStateStoreFixture>
 {
+    [SkippableTheory]
+    [AutoData]
+    public void ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity(AzureTableSagaStateStoreFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        this.When(_ => fixture.WhenTheDeadlineDoesNotFitTheHistoryProperty())
+            .Then(_ => fixture.ThenTheOversizedHistoryDoesNotReplaceTheRecord())
+            .BDDfy();
+    }
+
     [SkippableTheory]
     [AutoData]
     public void FindPendingKeysAsync_SkipsAnUnpairedSurrogateAndKeepsMatchingReceipts(AzureTableSagaStateStoreFixture fixture)

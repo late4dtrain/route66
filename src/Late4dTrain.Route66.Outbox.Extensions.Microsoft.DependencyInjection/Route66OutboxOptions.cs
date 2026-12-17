@@ -10,6 +10,10 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
 
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(10);
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>Failed sends at one position before quarantine, including the first. Null keeps retrying indefinitely.</summary>
+    public int? MaxDeliveryAttempts { get; set; }
+    /// <summary>Maximum retry window from the first failure at a position when MaxDeliveryAttempts is enabled.</summary>
+    public TimeSpan MaxDeliveryAge { get; set; } = TimeSpan.FromDays(1);
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
     public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
     public int BatchSize { get; set; } = 100;
@@ -28,5 +32,5 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     internal OutboxSettings RegisterStore() => new(
         ProducerOnly ? RegisterStoreOnly() :
             Register<HandlerOutbox>(useBrokerCache: true, deferCommandActivation: false, probePreviousOwnership: true),
-        PollInterval, RetryDelay, LeaseDuration, Retention, BatchSize, SerializerOptions);
+        PollInterval, RetryDelay, LeaseDuration, Retention, BatchSize, SerializerOptions, MaxDeliveryAttempts, MaxDeliveryAge);
 }

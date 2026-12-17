@@ -36,13 +36,52 @@ class PackageBoundaries(unittest.TestCase):
 
     def test_feature_runtimes_only_reference_core(self):
         drivers = set(smoke_packages.DRIVERS.values())
-        for feature in ("Inbox", "Outbox", "Sagas"):
+        for feature in ("Inbox", "Outbox", "Sagas", "Recovery"):
             with self.subTest(feature=feature):
                 project = self.projects[release.PREFIX + feature]
                 self.assertEqual((release.PREFIX + "Core",), project.references)
                 xml = ElementTree.parse(project.path)
                 packages = {p.attrib["Include"] for p in xml.findall(".//PackageReference")}
-                self.assertFalse(packages & (drivers | {"Microsoft.Extensions.Hosting.Abstractions"}))
+                self.assertFalse(packages & (drivers | smoke_packages.BROKERS_AND_HOSTING))
+
+    def test_recovery_owns_its_providers_and_only_relational_providers_share_sql(self):
+        runtime = release.PREFIX + "Recovery"
+        di = runtime + ".Extensions.Microsoft.DependencyInjection"
+        self.assertEqual("recovery", self.projects[runtime].component)
+        self.assertEqual("recovery", self.projects[di].component)
+        self.assertEqual({runtime, release.PREFIX + "Extensions.Microsoft.DependencyInjection"},
+                         set(self.projects[di].references))
+        self.assertEqual({"core"}, release.dependencies_of("recovery", self.projects))
+        providers = {"SqlServer", "PostgreSql", "MongoDb"}
+        for provider in providers:
+            with self.subTest(provider=provider):
+                project = self.projects[runtime + "." + provider]
+                self.assertEqual("recovery-" + provider.lower(), project.component)
+                self.assertEqual({runtime, di}, set(project.references))
+                self.assertEqual({"core", "recovery"}, release.dependencies_of(project.component, self.projects))
+                xml = ElementTree.parse(project.path)
+                packages = {p.attrib["Include"] for p in xml.findall(".//PackageReference")}
+                self.assertEqual({smoke_packages.DRIVERS[provider]}, packages & set(smoke_packages.DRIVERS.values()))
+                expected = () if provider == "MongoDb" else (":(glob)src/Shared/Relational/Recovery/*.cs",)
+                self.assertEqual(expected, project.linked_inputs)
+        recovery_packages = {runtime, di} | {runtime + "." + provider for provider in providers}
+        for name, project in self.projects.items():
+            if name not in recovery_packages:
+                with self.subTest(package=name):
+                    self.assertFalse(recovery_packages & set(project.references))
+                    self.assertFalse(any("/Relational/Recovery/" in path for path in project.linked_inputs))
+
+    def test_smoke_consumers_cover_recovery_in_isolation_and_in_a_broker_application(self):
+        consumers = {name: (set(references), drivers)
+                     for name, references, drivers in smoke_packages.consumers(self.projects)}
+        recovery = release.PREFIX + "Recovery"
+        self.assertEqual(({recovery}, set()), consumers["Recovery.Runtime"])
+        self.assertEqual(({recovery + ".Extensions.Microsoft.DependencyInjection"}, set()), consumers["Recovery"])
+        for provider in ("SqlServer", "PostgreSql", "MongoDb"):
+            self.assertEqual(({recovery + "." + provider}, {smoke_packages.DRIVERS[provider]}),
+                             consumers["Recovery." + provider])
+        postgres = {release.PREFIX + name + ".PostgreSql" for name in ("Inbox", "Outbox", "Sagas", "Recovery")}
+        self.assertEqual((postgres | {smoke_packages.RECOVERY_BROKER}, {"Npgsql"}), consumers["Recovery.RabbitMq"])
 
     def test_only_the_optional_outbox_adapter_depends_on_ef_core(self):
         adapter = self.projects[smoke_packages.EF_ADAPTER]
@@ -61,7 +100,8 @@ class PackageBoundaries(unittest.TestCase):
                     self.assertFalse({p for p in packages if "entityframeworkcore" in p.lower()})
 
     def test_shared_execution_does_not_select_named_features(self):
-        feature = re.compile(r"\b\w*(?:Inbox|Outbox|Saga|ReceiptMode|ReceiptSelection)\w*\b")
+        feature = re.compile(r"\b\w*(?:Inbox|Outbox|Saga|ReceiptMode|ReceiptSelection)\w*\b"
+                             r"|\b(?:IRecoveryStore|RecoveryDispatcher|RecoveryPolicy|UseRecovery)\b")
         for suffix in ("Core", "Extensions.Microsoft.DependencyInjection"):
             project = self.projects[release.PREFIX + suffix]
             self.assertTrue(all(self.projects[ref].component == "core" for ref in project.references))

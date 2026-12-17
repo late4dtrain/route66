@@ -15,6 +15,19 @@ RABBITMQ_SCENARIOS = (
     "RabbitMqReceiveBrokerTests/BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",
     "RabbitMqReceiveBrokerTests/ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
     "RabbitMqProducerBrokerTests/ConfirmationBeforeCheckpoint_ReplaysTheSameIdAndProtectsTheConsumer",
+    "RabbitMqRecoveryBrokerTests/TransientEventIsAcknowledgedThenRetriedByAFreshWorkerWithoutRepublishing",
+)
+RABBITMQ_IMPORTS = tuple(
+    f"RabbitMqRecoveryBrokerTests/DeadLettersAreImportedOnlyAfterDurableHandoff(provision: {provision})"
+    for provision in (False, True)
+)
+SERVICE_BUS_IMPORTS = tuple(
+    f"ServiceBusRecoveryNamespaceTests/DeadLettersAreImportedOnlyAfterDurableHandoff(subscription: {subscription})"
+    for subscription in (False, True)
+)
+RECOVERY_STORES = tuple(
+    f"RecoveryStoreTests/HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish(ROUTE66_{engine})"
+    for engine in ("SQLSERVER", "POSTGRESQL", "MONGODB")
 )
 BROKER_SUITES = ("RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests")
 SAGA_IDENTITY_SCENARIOS = (
@@ -33,6 +46,8 @@ MONGO_PRODUCERS = (
     "MongoDbOutboxTests/ProducerReservations_RequireAnActiveTransactionOnTheConfiguredClient",
     "MongoDbOutboxTests/ScheduledHandlerWork_FencesExpiredLeasesAndCannotBeCancelledAfterDeferral",
     "MongoDbOutboxTests/IncompleteReceiptsCannotBeClaimedOrPurged",
+    "MongoDbOutboxTests/InvalidRecoveryFieldsDoNotBlockHealthyClaimsOrQuarantinePages",
+    "MongoDbOutboxTests/QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
 )
 RELATIONAL_PRODUCERS = (
     "RelationalProducerTests/BorrowedTransactionsLeaveCommitAndRollbackToTheCaller",
@@ -40,10 +55,16 @@ RELATIONAL_PRODUCERS = (
     "RelationalProducerTests/OwnedOperationsReserveOnceAndRetainSchedulesUntilCancellation",
     "RelationalProducerTests/RepeatedInitializationPreservesPendingBatchesAndSchedules",
     "RelationalProducerTests/RejectedCancellationLeavesDueWorkClaimableBeforeTheCallerCommits",
+    "RelationalProducerTests/QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
     "RelationalProducerTests/ScheduledChildrenFenceStaleLeasesAndProtectTheirParent",
     "EntityFrameworkProducerTests/RetryingTheWholeTransactionCommitsOneOrderAndOneBatch",
 )
 SERVICES = (
+    "AzureTableSagaStateStoreTests/ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity",
+    "MongoRecoveryShapeTests/ArrayFieldsCannotBlockScansOrAllowClaimsOrPurges",
+    *RECOVERY_STORES, *RABBITMQ_IMPORTS,
+    *(f"{engine}SagaStateStoreTests/FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites"
+      for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
     *CLASSES[1:], *BROKER_SUITES, *MIXED, *RABBITMQ_SCENARIOS, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
     "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
     "MongoDbOutboxConcurrencyTests", *MONGO_PRODUCERS,
@@ -63,7 +84,9 @@ class VerifyAzureResultsTests(unittest.TestCase):
                 return "Late4dTrain.Route66.RabbitMq.Tests." + suite
             if suite.startswith("ServiceBus"):
                 return "Late4dTrain.Route66.AzureServiceBus.Tests." + suite
-            if suite in ("SqlServerSagaIdentityTests", "MongoDbSagaStoreIndexTests"):
+            if suite in ("RecoveryStoreTests", "MongoRecoveryShapeTests"):
+                return "Late4dTrain.Route66.Recovery.Tests." + suite
+            if suite in ("SqlServerSagaIdentityTests", "MongoDbSagaStoreIndexTests") or suite.endswith("SagaStateStoreTests"):
                 return "Late4dTrain.Route66.Sagas.Tests." + suite
             if suite in ("MongoDbOutboxTests", "RelationalProducerTests"):
                 return "Late4dTrain.Route66.Outbox.Tests." + suite
@@ -111,8 +134,17 @@ class VerifyAzureResultsTests(unittest.TestCase):
         failed = self.check_results(outcomes, SERVICES, "--integration")
         self.assertNotEqual(0, failed.returncode)
         self.assertIn("ServiceBusNamespaceTests", failed.stderr)
-        passed = self.check_results(outcomes + ["Passed"], (*SERVICES, CLASSES[0]), "--integration", "--sql-server")
+        classes = (*SERVICES, CLASSES[0], *SERVICE_BUS_IMPORTS)
+        passed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--sql-server")
         self.assertEqual(0, passed.returncode, passed.stderr)
+
+    def test_recovery_requires_each_live_provider_and_dead_letter_source(self):
+        for dropped in (*SERVICE_BUS_IMPORTS, *RABBITMQ_IMPORTS, *RECOVERY_STORES):
+            with self.subTest(dropped=dropped):
+                classes = [name for name in (*SERVICES, LOCK_LOSS, *SERVICE_BUS_IMPORTS) if name != dropped]
+                failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--sql-server")
+                self.assertNotEqual(0, failed.returncode)
+                self.assertIn(dropped.partition("(")[0], failed.stderr)
 
     def test_other_providers_cannot_mask_missing_producer_scenarios(self):
         dropped = [MONGO_PRODUCERS[0], RELATIONAL_PRODUCERS[0] + "(ROUTE66_SQLSERVER)",

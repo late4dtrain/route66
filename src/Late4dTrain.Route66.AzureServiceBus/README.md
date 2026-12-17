@@ -122,7 +122,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Topic)` |
 | `Query` | `Query<T>().To(Queue)` |
-| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. For events set `RequireHandler` to `true` to check for a subscriber at startup. |
+| `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. For events set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `ImportDeadLetters`](#durable-retry-and-dead-letter-import) for durable retry. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
 
@@ -227,6 +227,38 @@ The following table describes the default behavior without a policy and the fall
 Route66 accepts AMQP Data bodies. It dead-letters Value and Sequence deliveries and logs and ignores such replies. When a message is permanently rejected, a failure to create or send its reply is logged and the message is still dead-lettered. The caller may time out.
 
 A lost lock can prevent settlement and cause redelivery. Check processor errors (event 3014) and make handlers safe to run more than once.
+
+### Durable retry and dead-letter import
+
+To release a broker slot during a long outage, install a [recovery provider](../Late4dTrain.Route66.Recovery/README.md) and enable `DurableRetry` on the original receiver. This example assumes a registered `OrderPlaced` handler, private broker and database settings and a provisioned PostgreSQL recovery table.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.Source = new Uri("urn:orders:reader");
+    routes.UseRecovery(options => options.UsePostgreSqlStore(database));
+    routes.UseAzureServiceBus(broker, bus => bus.Receive<OrderPlaced>()
+        .RequireHandler()
+        .DurableRetry("orders.board", importDeadLetters: true)
+        .From("orders", "board"));
+});
+```
+
+Use one stable logical ID for every command and event on the same queue or subscription. Specify a subscription consistently as `.From(topicName, subscriptionName)`. Registration rejects a second receiver for the same entity path, including a subscription entered as a queue path. Give replicas the same application source, ID and transport binding. Give independent consumers distinct IDs. A different queue or subscription cannot silently inherit earlier work. Keep queries off `DurableRetry`, including queries on a shared queue.
+
+When local attempts end in a retryable failure, Route66 saves the original envelope for this endpoint. The receiver completes the message once the store confirms the handoff. If the handoff fails, it abandons the delivery or leaves the lock to expire during shutdown. A redelivery of an already stored message leaves the retry budget unchanged. The worker invokes the incoming processor for this receiver directly, so other subscriptions on the topic receive no extra copy. Explicit rejection and invalid messages still use normal broker dead-letter handling.
+
+With `importDeadLetters: true`, the importer uses the native dead-letter subqueue for the registered queue or subscription, in peek-lock mode. For a queue use `.From("board")`. Import at the original entity. The importer abandons auto-forwarded dead letters and stops the call to avoid resuming them under the wrong endpoint.
+
+Run import explicitly from an authorised operation. Choose a limit of 1 to 100 per call.
+
+```csharp
+var importer = provider.GetServices<ServiceBusDeadLetterImporter>()
+    .Single(x => x.EndpointId == "orders.board");
+var imported = await importer.ImportAsync(25, token);
+```
+
+Import stops after a receive waits two seconds without a message. The importer completes each delivery only after a confirmed store write and abandons on handoff failure. Unsupported AMQP value and sequence bodies are parked for inspection. An uncertain settlement can cause another import. Reimporting the same delivery preserves the stored record. Inspect the quarantine and reconcile business effects before resuming in [Recovery](../Late4dTrain.Route66.Recovery/README.md). Records without a readable identity cannot run.
 
 ## Queries
 

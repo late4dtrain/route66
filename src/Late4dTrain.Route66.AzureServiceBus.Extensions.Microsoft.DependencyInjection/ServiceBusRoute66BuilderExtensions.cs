@@ -130,7 +130,7 @@ public static class ServiceBusRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Receive"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription", "RequireHandler");
+            route.EnsureOnlyKnownSettings("MessageType", "Queue", "Topic", "Subscription", "RequireHandler", "RecoveryEndpoint", "ImportDeadLetters");
             var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
             if (!ReceivableMessages.IsReceivable(messageType))
             {
@@ -141,9 +141,11 @@ public static class ServiceBusRoute66BuilderExtensions
             var topic = route["Topic"];
             var subscription = route["Subscription"];
             var requireHandler = route.GetOptionalFlag("RequireHandler");
+            var endpoint = route.GetOptionalSetting("RecoveryEndpoint");
+            var import = route.GetOptionalFlag("ImportDeadLetters");
             if (!string.IsNullOrWhiteSpace(queue) && topic is null && subscription is null)
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null, requireHandler));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, queue!, null, requireHandler, endpoint, import));
             }
             else if (QueryTypes.TryGetResultType(messageType, out _))
             {
@@ -151,7 +153,7 @@ public static class ServiceBusRoute66BuilderExtensions
             }
             else if (queue is null && !string.IsNullOrWhiteSpace(topic) && !string.IsNullOrWhiteSpace(subscription))
             {
-                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription, requireHandler));
+                options.ReceiveRoutes.Add(new ServiceBusReceiveRoute(messageType, topic!, subscription, requireHandler, endpoint, import));
             }
             else
             {
@@ -246,7 +248,7 @@ public static class ServiceBusRoute66BuilderExtensions
     }
 
     // Shared across AddRoute66 calls. Competing processors with different type lists would reject each other's messages.
-    private sealed class ReceiveEntities : HashSet<((string Host, int Port) Endpoint, string QueueOrTopic, string? Subscription)>
+    private sealed class ReceiveEntities : HashSet<((string Host, int Port) Endpoint, string EntityPath)>
     {
     }
 
@@ -321,7 +323,11 @@ public static class ServiceBusRoute66BuilderExtensions
                      (QueueOrTopic: route.QueueOrTopicName.ToUpperInvariant(), Subscription: route.SubscriptionName?.ToUpperInvariant())))
         {
             var first = entity.First();
-            if (endpoint is { } address && !registered.Add((address, entity.Key.QueueOrTopic, entity.Key.Subscription)))
+            // The SDK also accepts a subscription path in its single-argument overload.
+            var entityPath = entity.Key.Subscription is null
+                ? entity.Key.QueueOrTopic
+                : $"{entity.Key.QueueOrTopic}/SUBSCRIPTIONS/{entity.Key.Subscription}";
+            if (endpoint is { } address && !registered.Add((address, entityPath)))
             {
                 var source = first.SubscriptionName is null
                     ? $"queue '{first.QueueOrTopicName}'"
@@ -332,22 +338,79 @@ public static class ServiceBusRoute66BuilderExtensions
 
             var messageTypes = entity.Select(route => route.MessageType).Distinct().ToList();
             var required = Route66HandlerRegistration.RequiredEvents(entity.Select(route => (route.MessageType, route.RequireHandler)));
-            builder.Services.AddSingleton(serviceProvider => new ServiceBusReceiveLoop(
-                serviceProvider.GetRequiredService<ServiceBusClientCache>()
-                    .CreateProcessor(options.ConnectionString, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages),
-                new ReceivedMessageProcessor(
-                    serviceProvider.GetMessageTypesByName(messageTypes),
-                    serializer,
-                    serviceProvider.GetRequiredService<HandlerRunner>(),
-                    serviceProvider.GetService<IHandledMessageStore>(),
-                    serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>(),
-                    serviceProvider.GetRequiredService<MessageEnvelopeFactory>(),
-                    required),
-                serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance,
-                serviceProvider.GetRequiredService<Route66Metrics>(),
-                answerQueueName => serviceProvider.GetRequiredService<ServiceBusClientCache>().GetAnswerSender(options.ConnectionString, answerQueueName),
-                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System));
+            ReceivedMessageProcessor Processor(IServiceProvider sp) => new(
+                sp.GetMessageTypesByName(messageTypes),
+                serializer,
+                sp.GetRequiredService<HandlerRunner>(),
+                sp.GetService<IHandledMessageStore>(),
+                sp.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
+                sp.GetRequiredService<Route66Metrics>(),
+                sp.GetRequiredService<MessageEnvelopeFactory>(),
+                required);
+
+            var durable = entity.FirstOrDefault(route => route.RecoveryEndpoint is not null);
+            BrokerEndpoint Endpoint(IServiceProvider sp) => sp.GetServices<BrokerEndpoint>()
+                .Single(item => item.Id == durable!.RecoveryEndpoint);
+            if (entity.Any(route => route.ImportDeadLetters && route.RecoveryEndpoint is null))
+            {
+                throw new InvalidOperationException("Dead-letter import requires a RecoveryEndpoint.");
+            }
+            if (durable is not null)
+            {
+                foreach (var route in entity)
+                {
+                    if (QueryTypes.TryGetResultType(route.MessageType, out _))
+                    {
+                        if (route.RecoveryEndpoint is not null)
+                        {
+                            throw new InvalidOperationException("DurableRetry applies only to commands and events.");
+                        }
+                        continue;
+                    }
+                    if (route.RecoveryEndpoint != durable.RecoveryEndpoint || route.ImportDeadLetters != durable.ImportDeadLetters)
+                    {
+                        throw new InvalidOperationException("Use the same recovery settings for every command and event on this receiver.");
+                    }
+                }
+
+                if (endpoint is not { } broker || string.IsNullOrWhiteSpace(entity.Key.QueueOrTopic) ||
+                    entity.Key.QueueOrTopic.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal) ||
+                    entity.Key.Subscription?.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal) == true ||
+                    (entity.Key.Subscription is not null && string.IsNullOrWhiteSpace(entity.Key.Subscription)))
+                {
+                    throw new InvalidOperationException("DurableRetry requires a valid namespace and queue or subscription.");
+                }
+                var binding = DeliveryIdentity.ConsumerKey(FormattableString.Invariant(
+                    $"servicebus:v1:{broker.Host.Length}:{broker.Host}:{broker.Port}:{entity.Key.QueueOrTopic.Length}:{entity.Key.QueueOrTopic}:{entity.Key.Subscription}"));
+                builder.RequireSource();
+                builder.Services.AddSingleton(sp => new BrokerEndpoint(durable.RecoveryEndpoint!, binding, Processor(sp)));
+                if (durable.ImportDeadLetters)
+                {
+                    if (!registered.Add((broker, entityPath + "/$DEADLETTERQUEUE")))
+                    {
+                        throw new InvalidOperationException("The dead-letter source already has a receiver.");
+                    }
+                    builder.Services.AddSingleton(sp => new ServiceBusDeadLetterImporter(
+                        sp.GetRequiredService<ServiceBusClientCache>().GetClient(options.ConnectionString),
+                        first.QueueOrTopicName, first.SubscriptionName, Endpoint(sp), sp.GetRequiredService<IBrokerRecovery>(),
+                        sp.GetRequiredService<Route66Metrics>()));
+                }
+            }
+
+            builder.Services.AddSingleton(sp =>
+            {
+                var clients = sp.GetRequiredService<ServiceBusClientCache>();
+                var logger = sp.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusReceiveLoop>() ?? NullLogger<ServiceBusReceiveLoop>.Instance;
+                var metrics = sp.GetRequiredService<Route66Metrics>();
+                var clock = sp.GetService<TimeProvider>() ?? TimeProvider.System;
+                var selected = durable is null ? null : Endpoint(sp);
+                var handoff = selected is null ? null : sp.GetRequiredService<IBrokerRecovery>();
+                var processor = clients.CreateProcessor(options.ConnectionString, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages);
+                ServiceBusSender Answer(string queueName) => clients.GetAnswerSender(options.ConnectionString, queueName);
+                return selected is null
+                    ? new ServiceBusReceiveLoop(processor, Processor(sp), logger, metrics, Answer, clock)
+                    : new ServiceBusReceiveLoop(processor, selected, handoff!, logger, metrics, Answer, clock);
+            });
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceBusReceiveHostedService>());

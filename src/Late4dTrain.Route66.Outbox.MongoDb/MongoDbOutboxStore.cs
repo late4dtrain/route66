@@ -6,7 +6,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
 /// <summary>Transactional outbox for a MongoDB replica set or sharded cluster. An injected database remains caller-owned.</summary>
-public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLookup, IReservationDomain, IDisposable
+public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain, IDisposable
 {
     public object ReservationDomain { get; }
 
@@ -26,6 +26,10 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
     private static readonly FilterDefinition<BsonDocument> Dispatchable =
         Scalar("payload", BsonType.String) & Scalar("nextIndex", BsonType.Int32)
         & ((PendingParent & Filter.Exists("dueAt", false)) | ScheduledChild);
+    private static readonly FilterDefinition<BsonDocument> RecoveryData = Scalar("recoveryData", BsonType.String);
+    private static readonly FilterDefinition<BsonDocument> NotQuarantined = Filter.Exists("quarantineRevision", false);
+    private static readonly FilterDefinition<BsonDocument> Claimable =
+        Dispatchable & NotQuarantined & (Filter.Exists("recoveryData", false) | RecoveryData);
     private static readonly TransactionOptions Options = new(
         readConcern: ReadConcern.Snapshot, readPreference: ReadPreference.Primary, writeConcern: WriteConcern.WMajority);
 
@@ -228,7 +232,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
         var identity = id is null ? Filter.Eq("_id.owner", owner) : Filter.Eq("_id", Key(owner, id));
         var leaseId = Guid.NewGuid().ToString("N");
         var receipt = await _receipts.FindOneAndUpdateAsync(
-            identity & Due("availableAt", TimeSpan.Zero) & Dispatchable, AvailableAfter(leaseDuration, leaseId),
+            identity & Due("availableAt", TimeSpan.Zero) & Claimable, AvailableAfter(leaseDuration, leaseId),
             new FindOneAndUpdateOptions<BsonDocument>
             {
                 Sort = Builders<BsonDocument>.Sort.Ascending("availableAt").Ascending("_id.id"),
@@ -237,7 +241,8 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
 
         return receipt is null ? null : new OutboxBatch(owner, receipt["_id"]["id"].AsString, leaseId,
             receipt["payload"].AsString, receipt["nextIndex"].AsInt32,
-            receipt.TryGetValue("dueAt", out var due) ? DateTimeOffset.FromUnixTimeMilliseconds(due.AsBsonDateTime.MillisecondsSinceEpoch) : null);
+            receipt.TryGetValue("dueAt", out var due) ? DateTimeOffset.FromUnixTimeMilliseconds(due.AsBsonDateTime.MillisecondsSinceEpoch) : null,
+            receipt.TryGetValue("recoveryData", out var data) ? data.AsString : null);
     }
 
     public async Task<bool> AdvanceAsync(OutboxBatch batch, int nextIndex, bool completed, CancellationToken token)
@@ -246,7 +251,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
         if (batch.DueAt.HasValue)
         {
             // Each scheduled document contains exactly one message.
-            return completed && nextIndex == 1 && await FinishChildAsync(expected, token);
+            return completed && nextIndex == 1 && await FinishChildAsync(expected, token, batch.RecoveryData is not null);
         }
 
         var update = completed ? FinishWork(nextIndex) : Update.Set("nextIndex", nextIndex);
@@ -259,25 +264,33 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
         FinishChildAsync(Cancellable(owner, id), token);
 
     private static FilterDefinition<BsonDocument> Cancellable(string owner, string id) =>
-        Filter.Eq("_id", Key(owner, id)) & Filter.Exists("leaseId", false) & Future("dueAt");
+        Filter.Eq("_id", Key(owner, id)) & Filter.Exists("leaseId", false) & Filter.Exists("recoveryData", false)
+        & NotQuarantined & Future("dueAt");
 
-    private async Task<bool> FinishChildAsync(FilterDefinition<BsonDocument> expected, CancellationToken token)
+    private async Task<bool> FinishChildAsync(FilterDefinition<BsonDocument> expected, CancellationToken token, bool keepAudit = false)
     {
         // Only retry this bookkeeping transaction. The transport send has already happened.
         using var session = await _database.Client.StartSessionAsync(cancellationToken: token);
-        return await session.WithTransactionAsync((active, ct) => FinishChildAsync(active, expected, ct), Options, token);
+        return await session.WithTransactionAsync((active, ct) => FinishChildAsync(active, expected, ct, keepAudit), Options, token);
     }
 
     private async Task<bool> FinishChildAsync(IClientSessionHandle session, FilterDefinition<BsonDocument> expected,
-        CancellationToken token)
+        CancellationToken token, bool keepAudit = false)
     {
-        var child = await _receipts.FindOneAndDeleteAsync(session, expected & ScheduledChild, cancellationToken: token);
+        // Keep a payload-free completion marker for a recovered child. The existing purge
+        // path removes it under the same retention and reservation fencing as other receipts.
+        var child = keepAudit
+            ? await _receipts.FindOneAndUpdateAsync(session, expected & ScheduledChild,
+                Update.Set("reservationId", Guid.NewGuid().ToString("N")).Set("outstanding", 0).Set("nextIndex", 1)
+                    .CurrentDate("completedAt").Unset("availableAt").Unset("leaseId").Unset("payload"),
+                cancellationToken: token)
+            : await _receipts.FindOneAndDeleteAsync(session, expected & ScheduledChild, cancellationToken: token);
         if (child is null)
         {
             return false;
         }
 
-        // Deletion and decrement are one atomic change. A stale lease or a repeated cancellation
+        // Completion and decrement are one atomic change. A stale lease or a repeated cancellation
         // never reaches the parent, even after the operation key has been reused.
         var parent = Key(child["_id"]["owner"].AsString, child["parentId"].AsString);
         var result = await _receipts.UpdateOneAsync(session, Filter.Eq("_id", parent)
@@ -314,6 +327,69 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
         await _receipts.UpdateOneAsync(Owned(batch), AvailableAfter(delay, null), cancellationToken: token);
     }
 
+    public async Task<bool> TryFailAsync(OutboxBatch batch, int cursor, string recoveryData, Guid? quarantineRevision,
+        TimeSpan retryDelay, CancellationToken token)
+    {
+        var values = new BsonDocument
+        {
+            ["recoveryData"] = new BsonDocument("$literal", recoveryData),
+            ["leaseId"] = "$$REMOVE",
+            ["quarantineRevision"] = quarantineRevision?.ToString("N") ?? "$$REMOVE",
+            ["availableAt"] = quarantineRevision.HasValue
+                ? new BsonString("$$REMOVE")
+                : new BsonDocument("$add", new BsonArray { "$$NOW", Milliseconds(retryDelay) })
+        };
+        var result = await _receipts.UpdateOneAsync(Owned(batch) & Filter.Eq("nextIndex", cursor),
+            Update.Pipeline(new[] { new BsonDocument("$set", values) }), cancellationToken: token);
+        return result.MatchedCount == 1;
+    }
+
+    private static readonly ProjectionDefinition<BsonDocument> RecoveryFields =
+        Builders<BsonDocument>.Projection.Include("recoveryData").Include("quarantineRevision");
+
+    private static OutboxRecoveryRow ReadRecovery(BsonDocument row)
+    {
+        Guid? revision = null;
+        if (row.TryGetValue("quarantineRevision", out var marker))
+        {
+            revision = marker.IsString && Guid.TryParseExact(marker.AsString, "N", out var parsed) ? parsed : Guid.Empty;
+        }
+        return new OutboxRecoveryRow(row["_id"]["id"].AsString, revision,
+            row.TryGetValue("recoveryData", out var data) && data.IsString ? data.AsString : null);
+    }
+
+    public async Task<IReadOnlyList<OutboxRecoveryRow>> ListQuarantinedAsync(string owner, string? afterId, int count, CancellationToken token)
+    {
+        if (count <= 0)
+        {
+            return Array.Empty<OutboxRecoveryRow>();
+        }
+        var match = Filter.Eq("_id.owner", owner) & Scalar("_id.owner", BsonType.String) & Filter.Exists("quarantineRevision")
+            & Scalar("_id.id", BsonType.String) & Filter.Gt("_id.id", afterId ?? string.Empty);
+        var rows = await _receipts.Find(match, new FindOptions { Collation = Collation.Simple })
+            .Sort(Builders<BsonDocument>.Sort.Ascending("_id.id")).Limit(count)
+            .Project(RecoveryFields).ToListAsync(token);
+        return rows.Select(ReadRecovery).ToArray();
+    }
+
+    public async Task<OutboxRecoveryRow?> FindRecoveryAsync(string owner, string id, CancellationToken token)
+    {
+        var match = Filter.Eq("_id", Key(owner, id)) & (Filter.Exists("recoveryData") | Filter.Exists("quarantineRevision"));
+        var row = await _receipts.Find(match, new FindOptions { Collation = Collation.Simple })
+            .Project(RecoveryFields).FirstOrDefaultAsync(token);
+        return row is null ? null : ReadRecovery(row);
+    }
+
+    public async Task<bool> TryResumeAsync(string owner, string id, Guid revision, string recoveryData, CancellationToken token)
+    {
+        var match = Filter.Eq("_id", Key(owner, id)) & Filter.Eq("quarantineRevision", revision.ToString("N"))
+            & Scalar("quarantineRevision", BsonType.String) & Filter.Exists("leaseId", false) &
+            Filter.Exists("availableAt", false) & RecoveryData & Dispatchable;
+        var result = await _receipts.UpdateOneAsync(match, Update.Set("recoveryData", recoveryData)
+            .Unset("quarantineRevision").CurrentDate("availableAt"), cancellationToken: token);
+        return result.MatchedCount == 1;
+    }
+
     public async Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -322,7 +398,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLoo
             return 0;
         }
 
-        var expired = Filter.Eq("_id.owner", owner) & CompletedParent & Due("completedAt", retention);
+        var expired = Filter.Eq("_id.owner", owner) & CompletedParent & NotQuarantined & Due("completedAt", retention);
         // Keep the subsequent $in command below MongoDB's BSON limit even for large batch sizes.
         var candidates = await _receipts.Find(expired)
             .Sort(Builders<BsonDocument>.Sort.Ascending("completedAt").Ascending("_id.id"))

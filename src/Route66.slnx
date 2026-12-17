@@ -52,6 +52,14 @@
     <Project Path="Late4dTrain.Route66.Outbox.Tests/Late4dTrain.Route66.Outbox.Tests.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox/Late4dTrain.Route66.Outbox.csproj" />
   </Folder>
+  <Folder Name="/Recovery/">
+    <Project Path="Late4dTrain.Route66.Recovery/Late4dTrain.Route66.Recovery.csproj" />
+    <Project Path="Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />
+    <Project Path="Late4dTrain.Route66.Recovery.PostgreSql/Late4dTrain.Route66.Recovery.PostgreSql.csproj" />
+    <Project Path="Late4dTrain.Route66.Recovery.SqlServer/Late4dTrain.Route66.Recovery.SqlServer.csproj" />
+    <Project Path="Late4dTrain.Route66.Recovery.MongoDb/Late4dTrain.Route66.Recovery.MongoDb.csproj" />
+    <Project Path="Late4dTrain.Route66.Recovery.Tests/Late4dTrain.Route66.Recovery.Tests.csproj" />
+  </Folder>
   <Folder Name="/Sagas/">
     <Project Path="Late4dTrain.Route66.Sagas.AzureTableStorage/Late4dTrain.Route66.Sagas.AzureTableStorage.csproj" />
     <Project Path="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />

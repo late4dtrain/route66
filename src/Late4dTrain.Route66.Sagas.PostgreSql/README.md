@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS "public"."route66_sagas" (
     state jsonb NULL,
     unsent_messages jsonb NULL,
     handled_message_ids jsonb NULL,
+    maintenance_ticks bigint NULL,
     version bigint NOT NULL,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
@@ -58,7 +59,11 @@ CREATE TABLE IF NOT EXISTS "public"."route66_sagas" (
 );
 CREATE INDEX IF NOT EXISTS "route66_sagas_unsent" ON "public"."route66_sagas" (updated_at)
 WHERE unsent_messages IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "route66_sagas_due" ON "public"."route66_sagas" (saga_name, maintenance_ticks)
+WHERE maintenance_ticks IS NOT NULL;
 ```
+
+The partial due index supports [deadline and completion marker sweeps](../Late4dTrain.Route66.Sagas/README.md#durable-deadlines-and-completion-markers). The engine writes UTC ticks atomically with the JSON and version so that fractional milliseconds survive storage.
 
 ## Limits
 

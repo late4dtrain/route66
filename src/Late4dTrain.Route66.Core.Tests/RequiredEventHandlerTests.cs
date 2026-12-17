@@ -35,12 +35,13 @@ public class RequiredEventHandlerTests
     }
 
     [Theory]
-    [AutoData]
-    public async Task ACommittedReceiptStillRecoversWhenTheRequiredFactoryBreaks(Guid id)
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task ACommittedReceiptStillRecoversWhenTheRequiredFactoryBreaks(bool replay, Guid id)
     {
         await using var fixture = new Scenario(id);
-        this.Given(_ => fixture.GivenAnEnrolledHandler())
-            .When(_ => fixture.WhenTheFactoryBreaksAfterCommitAsync())
+        this.Given(_ => fixture.GivenAnEnrolledHandler(!replay))
+            .When(_ => fixture.WhenTheFactoryBreaksAfterCommitAsync(replay))
             .Then(_ => fixture.ThenEachFreshDeliveryRanOnceAndTheDuplicateRecovered())
             .BDDfy();
     }
@@ -169,12 +170,12 @@ public class RequiredEventHandlerTests
             Build(required: true);
         }
 
-        public void GivenAnEnrolledHandler()
+        public void GivenAnEnrolledHandler(bool required)
         {
             _services.AddTransient<IEventHandler<Notice>>(_ => _broken ? null! : new Observer(() => _callbacks++, () => _disposals++));
             _services.AddSingleton<IDuplicateRecovery<Notice>>(this);
             _services.AddRoute66(routes => routes.UseInbox(options => options.UseInMemoryStore()));
-            Build(required: true);
+            Build(required);
         }
 
         public void GivenAnAdapterOrDecorator(bool saga)
@@ -293,12 +294,15 @@ public class RequiredEventHandlerTests
             _remembered.ShouldBeEmpty();
         }
 
-        public async Task WhenTheFactoryBreaksAfterCommitAsync()
+        public async Task WhenTheFactoryBreaksAfterCommitAsync(bool replay)
         {
+            Task<ReceiveResult> Deliver(MessageEnvelope message) =>
+                replay ? _receiver.ReplayAsync(message) : _receiver.ProcessAsync(message);
+
             (await _receiver.ProcessAsync(Envelope(id.ToString()))).IsHandled.ShouldBeTrue();
             _broken = true;
-            (await _receiver.ProcessAsync(Envelope(id.ToString(), valid: false))).IsHandled.ShouldBeTrue();
-            await Should.ThrowAsync<RequiredHandlerUnavailableException>(() => _receiver.ProcessAsync(Envelope("fresh")));
+            (await Deliver(Envelope(id.ToString(), valid: false))).IsHandled.ShouldBeTrue();
+            await Should.ThrowAsync<RequiredHandlerUnavailableException>(() => Deliver(Envelope("fresh")));
             _broken = false;
             (await _receiver.ProcessAsync(Envelope("fresh"))).IsHandled.ShouldBeTrue();
         }

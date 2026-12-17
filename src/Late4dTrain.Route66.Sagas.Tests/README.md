@@ -1,5 +1,9 @@
 # Route66 saga tests
 
+[Mixed receipt deferral](../Late4dTrain.Route66.Inbox.Tests/SagaDeferralTests.cs) covers an early payment arriving before its order. Both ordinary receipt policies release their reservation on deferral. A replay commits only after the order exists.
+
+[Durable recovery tests](SagaDurableRecoveryTests.cs) use a controllable clock to cover replays after restart, single-message checkpoints, blocked pages, conditional resume, completion markers and competing leases. The [store contract](SagaStateStoreContractTests.cs) verifies that each provider preserves deadlines down to the tick and pages only eligible records. The Azure Tables suite rejects an oversized history update and verifies the original entity survives.
+
 [Key format tests](SagaKeyFormatTests.cs) cover tick precision by default, culture independence, time zones and duplicate starts. The [shared contract](SagaStateStoreContractTests.cs) checks similar saga names and keys across all providers. [PostgreSQL limit tests](PostgreSqlSagaStoreLimitTests.cs) cover supplementary characters and excess spaces without a database. [SQL Server identity tests](SqlServerSagaIdentityTests.cs) verify exact keys after repeat setup, reject unsafe primary key settings and deliver pending work after a restart. Use a disposable database with permission to create and drop tables and modify a test index.
 
 [Registration lifetime](SagaRegistrationLifetimeTests.cs) protects the validated saga name and checks code overrides across mapping contributions. [Generic replay](SagaGenericReplayTests.cs) checks that a generic argument's assembly version can differ while the message still matches its registered route. [SQL Server write tests](SqlServerSagaWriteTests.cs) verify row counts with `NOCOUNT` and quoted schema objects. The shared [store contract](SagaStateStoreContractTests.cs) rejects empty and wildcard versions for updates and deletes.

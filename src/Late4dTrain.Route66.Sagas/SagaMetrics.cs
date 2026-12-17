@@ -20,9 +20,13 @@ internal sealed class SagaMetrics
 
     private readonly Counter<long> _conflicts;
     private readonly Counter<long> _skippedMessages;
+    private readonly Counter<long> _recovery;
+    private readonly Histogram<double> _retryAge;
 
     private SagaMetrics(Meter meter)
     {
+        _recovery = meter.CreateCounter<long>("route66.saga.recovery", "{operation}");
+        _retryAge = meter.CreateHistogram<double>("route66.saga.retry_age", "s");
         _conflicts = meter.CreateCounter<long>(
             "route66.saga.conflicts", "{conflict}", "Saga steps run again because another message changed the saga first.");
         _skippedMessages = meter.CreateCounter<long>(
@@ -38,6 +42,11 @@ internal sealed class SagaMetrics
     {
         _conflicts.Add(1, new KeyValuePair<string, object?>(SagaNameTag, sagaName));
     }
+
+    public void Recovery(string outcome) =>
+        _recovery.Add(1, new KeyValuePair<string, object?>("route66.outcome", outcome));
+
+    public void RetryAge(double seconds) => _retryAge.Record(System.Math.Max(0, seconds));
 
     public void Skipped(string sagaName, string reason)
     {

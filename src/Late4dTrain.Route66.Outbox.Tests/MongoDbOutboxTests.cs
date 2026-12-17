@@ -5,6 +5,7 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Outbox.MongoDb;
+using Late4dTrain.Route66.Outbox.Tests.Fixtures;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
@@ -19,6 +20,33 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
 {
     private const string Variable = "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING";
     private const string Collection = "outgoing";
+
+    [SkippableTheory]
+    [AutoData]
+    public Task QuarantineAndResumePreserveTheFailedCursorAndScheduledChild(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            var recovery = scenario.CreateRecoveryFixture();
+            this.Given(_ => recovery.GivenAFailedBatchAndAnOverdueSchedule())
+                .When(_ => recovery.WhenTheSecondWorkerSweeps())
+                .Then(_ => recovery.ThenBothFailuresAreFencedAndProtectedFromCleanup())
+                .And(_ => recovery.AndResumingTheChildDoesNotReleaseTheQuarantinedParent())
+                .And(_ => recovery.AndOnlyTheFailedMessageAndItsTailRunAgain())
+                .And(_ => recovery.AndStaleFailuresCannotRewriteANewerLeaseOrCheckpoint())
+                .And(_ => recovery.AndCorruptRecoveryDataCannotHideOrReleaseOtherQuarantines())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task InvalidRecoveryFieldsDoNotBlockHealthyClaimsOrQuarantinePages(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenInconsistentRecoveryDocuments())
+                .When(_ => scenario.WhenReinitializingTheCollection())
+                .Then(_ => scenario.ThenOnlyValidRecoveryDocumentsCanBeClaimedOrResumed())
+                .BDDfy();
+        });
 
     [SkippableTheory]
     [AutoData]
@@ -93,6 +121,51 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
         private OutboxDispatcher Dispatcher => _provider.GetRequiredService<OutboxDispatcher>();
 
         public void UseDatabase(IMongoDatabase database) => _database = database;
+
+        private readonly Guid _revision = Guid.NewGuid();
+
+        public async Task GivenInconsistentRecoveryDocuments()
+        {
+            _store = NewStore(_database);
+            await _store.InitializeAsync(default);
+            var collection = _database.GetCollection<BsonDocument>(Collection);
+            var update = Builders<BsonDocument>.Update;
+            foreach (var id in new[] { "deferred", "broken", "inconsistent", "valid", "ready" })
+            {
+                await CommitAsync(_store, "orders", id, "batch");
+                var filter = Builders<BsonDocument>.Filter.Eq("_id.id", id);
+                if (id is "deferred" or "broken")
+                {
+                    await collection.UpdateOneAsync(filter, update.Set("recoveryData", new BsonArray { "bad" }));
+                }
+                if (id is "broken" or "valid")
+                {
+                    await collection.UpdateOneAsync(filter, update.Set("quarantineRevision", _revision.ToString("N")).Unset("availableAt"));
+                }
+                if (id == "valid")
+                {
+                    await collection.UpdateOneAsync(filter, update.Set("recoveryData", "valid"));
+                }
+                if (id == "inconsistent")
+                {
+                    await collection.UpdateOneAsync(filter, update.Set("quarantineRevision", _revision.ToString("N")));
+                }
+            }
+        }
+
+        public async Task ThenOnlyValidRecoveryDocumentsCanBeClaimedOrResumed()
+        {
+            var store = (IOutboxRecoveryStore)_store;
+            (await store.ClaimAsync("orders", "deferred", Lease, default)).ShouldBeNull();
+            (await store.ClaimAsync("orders", null, Lease, default)).ShouldNotBeNull().Id.ShouldBe("ready");
+            (await store.ClaimAsync("orders", null, Lease, default)).ShouldBeNull();
+            var page = await store.ListQuarantinedAsync("orders", null, 10, default);
+            page.Select(row => row.Id).ShouldBe(new[] { "broken", "inconsistent", "valid" });
+            page[0].RecoveryData.ShouldBeNull();
+            page[1].RecoveryData.ShouldBeNull();
+            page[2].RecoveryData.ShouldBe("valid");
+            (await store.TryResumeAsync("orders", "broken", _revision, "replacement", default)).ShouldBeFalse();
+        }
 
         public void GivenAHandlerThatFailsBeforeCommit()
         {
@@ -263,7 +336,11 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
             remaining!.Id.ShouldBe("undelivered");
         }
 
-        public ValueTask DisposeAsync() => _provider?.DisposeAsync() ?? default;
+        private OutboxRecoveryFixture? _recovery;
+
+        internal OutboxRecoveryFixture CreateRecoveryFixture() => _recovery = new OutboxRecoveryFixture(() => NewStore(_database));
+
+        public ValueTask DisposeAsync() => _recovery?.DisposeAsync() ?? _provider?.DisposeAsync() ?? default;
     }
 
     public sealed class ClientFixture : IDisposable

@@ -22,4 +22,6 @@ Select one store for the service collection. The in-memory implementation is loc
 
 For [APIs and jobs](../Late4dTrain.Route66.Outbox/README.md#producers-in-apis-and-jobs), set a stable `routes.Source` and use `options.ProducerOnly = true` without handler filters, or `options.EnableProducers = true` alongside the handler selection. Both register `IProducerOutbox` and use the same store and worker. These flags also bind from the `Outbox` configuration section. In enrolled handlers, inject [`IOutboxScheduler`](../Late4dTrain.Route66.Outbox/README.md#durable-scheduling-in-handlers) for transactional scheduling.
 
+To [quarantine failed sends](../Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume), configure a stable `Source` and a positive `MaxDeliveryAttempts`. This registers `OutboxRecovery` for the same owner and worker. `MaxDeliveryAge` defaults to one day. Both settings can be supplied in the `Outbox` configuration section. Without the attempt limit, existing stores continue to use `RetryDelay`.
+
 See the [outbox guide](../Late4dTrain.Route66.Outbox/README.md) for enlistment, duplicate handling, guarantees and manual operations.

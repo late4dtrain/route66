@@ -19,6 +19,8 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
     private readonly ServiceBusProcessor _processor;
     private readonly ReceivedMessageProcessor _messages;
+    private readonly BrokerEndpoint? _endpoint;
+    private readonly IBrokerRecovery? _handoff;
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
     private readonly string _destinationName;
@@ -30,6 +32,22 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
     private volatile ReceiverSnapshot _snapshot;
     private int _stops;
     private bool _disposed;
+
+    /// <summary>Receive through a durable handoff while keeping settlement on this receiver.</summary>
+    internal ServiceBusReceiveLoop(
+        ServiceBusProcessor processor,
+        BrokerEndpoint endpoint,
+        IBrokerRecovery recovery,
+        ILogger logger,
+        Route66Metrics? metrics,
+        Func<string, ServiceBusSender>? answerSenders,
+        TimeProvider clock)
+        : this(processor, endpoint?.Processor ?? throw new ArgumentNullException(nameof(endpoint)),
+            logger, metrics, answerSenders, clock)
+    {
+        _endpoint = endpoint;
+        _handoff = recovery ?? throw new ArgumentNullException(nameof(recovery));
+    }
 
     // answerSenders returns a sender for the queue a query's answer goes to; without it, answers can't be sent.
     public ServiceBusReceiveLoop(
@@ -266,7 +284,9 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         {
             result = envelope is null
                 ? ReceiveResult.Rejected(unreadableReason!)
-                : await _messages.ProcessAsync(envelope, args.CancellationToken);
+                : _handoff is not null && _messages.IsRecoverable(envelope)
+                    ? await _handoff.ProcessAsync(_endpoint!, envelope, args.CancellationToken)
+                    : await _messages.ProcessAsync(envelope, args.CancellationToken);
 
             if (result.Answer is not null)
             {

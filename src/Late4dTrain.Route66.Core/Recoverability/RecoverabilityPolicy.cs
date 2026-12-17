@@ -63,8 +63,10 @@ public sealed class RecoverabilityPolicy
     public RetryExhaustionAction OnExhaustion { get; }
     internal Func<Exception, bool>? ShouldRetry { get; }
 
-    internal TimeSpan DelayFor(int retryNumber)
+    /// <summary>Compute the bounded delay, including jitter, for a one-based retry number.</summary>
+    public TimeSpan DelayFor(int retryNumber)
     {
+        if (retryNumber < 1) throw new ArgumentOutOfRangeException(nameof(retryNumber));
         // .NET Standard has no Random.Shared. Sample independently across threads and application instances.
         const int range = 1 << 24;
         var sample = _jitter == 0 || _initialDelay == TimeSpan.Zero ? 0.5 : RandomNumberGenerator.GetInt32(range) / (double)range;

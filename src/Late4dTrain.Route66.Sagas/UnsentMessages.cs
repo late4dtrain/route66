@@ -84,7 +84,7 @@ internal static class UnsentMessages
         return Serialize(all);
     }
 
-    private static List<UnsentMessage> Read(string messages)
+    internal static List<UnsentMessage> Read(string messages)
     {
         var batch = JsonSerializer.Deserialize<List<UnsentMessage>>(messages);
         if (batch is null || batch.Count == 0)
@@ -117,9 +117,8 @@ internal static class UnsentMessages
     internal static bool MatchesDelivery(string messages, string receiptId) =>
         Read(messages)[0].InputReceipt == receiptId;
 
-    // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal
-    // saga is deleted, any other keeps its state with nothing left to send. A conflict while clearing means another
-    // message for the saga loaded it in the meantime, and that one sends them itself, so it is ignored.
+    // A successful send advances exactly one message under the version that owned it.
+    // Failure after the transport confirmation but before this checkpoint can repeat this ID.
     public static async Task SendAndClearAsync(
         ISagaStateStore store,
         IRoute66Router router,
@@ -127,88 +126,136 @@ internal static class UnsentMessages
         string sagaKey,
         StoredSagaState stored,
         CancellationToken cancellationToken,
-        string? recoveryReceipt = null)
+        string? recoveryReceipt = null,
+        SagaSettings? settings = null)
     {
         using var independent = OutgoingCaptureScope.Suppress();
         var catalog = RoutesFor(router);
         var senders = Senders.GetOrCreateValue(catalog);
-        while (stored.UnsentMessages is not null)
+        var history = SagaHistory.Read(stored);
+        var clock = settings?.Clock ?? TimeProvider.System;
+        var batch = Read(stored.UnsentMessages!);
+        while (batch.Count != 0)
         {
-            var batch = Read(stored.UnsentMessages);
-            var sendCount = batch.Count;
-            if (recoveryReceipt is not null)
+            cancellationToken.ThrowIfCancellationRequested();
+            var head = batch[0];
+            if (recoveryReceipt is not null && head.InputReceipt != recoveryReceipt)
             {
-                sendCount = batch.TakeWhile(message => message.InputReceipt == recoveryReceipt).Count();
-                if (sendCount == 0)
-                {
-                    return;
-                }
+                return;
             }
 
-            var delivery = new OutboxDelivery(store, sagaName, sagaKey);
-            using (delivery)
+            if (history.Failure is { } failure)
             {
-                for (var i = 0; i < sendCount; i++)
+                var now = clock.GetUtcNow();
+                if (failure.MessageId != head.MessageId)
                 {
-                    var message = batch[i];
-                    var key = (message.Kind, Type: ReplayName(message.Type));
+                    throw new JsonException("The saved saga failure belongs to a different pending message.");
+                }
+                if (!failure.Quarantined && now >= failure.ExpiresAt)
+                {
+                    failure.RetryAt = null;
+                    failure.Code = "max_age";
+                    await store.UpdateAsync(sagaName, sagaKey, history.Record(stored.State, stored.UnsentMessages),
+                        stored.Version, cancellationToken);
+                    settings?.Metrics.Recovery("quarantined");
+                }
+                if (failure.IsBlocked(now))
+                {
+                    if (recoveryReceipt is not null)
+                    {
+                        return;
+                    }
+                    throw new SagaSendBlockedException(failure.Quarantined, failure.RetryAt);
+                }
+                settings?.Metrics.RetryAge((now - failure.FirstFailure).TotalSeconds);
+            }
+
+            var delivery = new OutboxDelivery(store, sagaName, sagaKey, history, stored.Version, head);
+            try
+            {
+                using (delivery)
+                {
+                    var key = (head.Kind, Type: ReplayName(head.Type));
                     if (!senders.TryGetValue(key, out var send))
                     {
                         send = senders.GetOrAdd(key, CreateSender(catalog, key));
                     }
-                    await send(router, message, cancellationToken);
+                    await send(router, head, cancellationToken);
                 }
             }
-
-            if (delivery.WasReentered)
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
             {
-                // A nested step may have saved new state and appended messages during the send. Only remove
-                // our exact prefix. If another sender already removed it, that sender owns the next batch.
-                var latest = await store.FindAsync(sagaName, sagaKey, cancellationToken);
-                if (latest?.UnsentMessages is null)
+                if (settings?.SendRetryPolicy is { } policy && await StillOwnsHeadAsync())
                 {
-                    return;
+                    var now = clock.GetUtcNow();
+                    var failed = history.Failure ??= new SagaSendFailure
+                    {
+                        Version = 1,
+                        MessageId = head.MessageId,
+                        FirstFailure = now,
+                        ExpiresAt = now + policy.MaxAge
+                    };
+                    failed.Attempts++;
+                    failed.Code = error is JsonException ? "invalid_payload" : "send_failed";
+                    failed.RetryAt = failed.Attempts >= policy.MaxAttempts || now + policy.RetryDelay >= failed.ExpiresAt
+                        ? null : now + policy.RetryDelay;
+                    await store.UpdateAsync(sagaName, sagaKey, history.Record(stored.State, stored.UnsentMessages),
+                        stored.Version, cancellationToken);
+                    settings.Metrics.Recovery(failed.Quarantined ? "quarantined" : "deferred");
                 }
-
-                var pending = Read(latest.UnsentMessages);
-                var sentIds = batch.Take(sendCount).Select(message => message.MessageId);
-                if (!sentIds.SequenceEqual(pending.Take(sendCount).Select(message => message.MessageId)))
-                {
-                    return;
-                }
-
-                batch = pending;
-                stored = latest;
+                throw;
             }
 
-            // Preserve both the original tail and anything added by a nested step.
-            string? remaining = null;
-            if (sendCount < batch.Count)
+            if (!await StillOwnsHeadAsync())
             {
-                batch.RemoveRange(0, sendCount);
-                remaining = Serialize(batch);
+                return;
             }
 
+            history.Failure = null;
+            batch.RemoveAt(0);
+            var record = history.Record(stored.State, Serialize(batch));
             try
             {
-                if (stored.State is null && remaining is null)
+                if (record.State is null && record.UnsentMessages is null && record.MaintenanceAt is null)
                 {
                     await store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
                     return;
                 }
 
-                var record = new SagaRecord(stored.State, remaining, stored.HandledMessageIds);
                 var version = await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
-                if (remaining is null || recoveryReceipt is not null)
-                {
-                    return;
-                }
-
-                stored = new StoredSagaState(record.State, remaining, record.HandledMessageIds, version);
+                stored = new StoredSagaState(record.State, record.UnsentMessages, record.HandledMessageIds, version, record.MaintenanceAt);
             }
             catch (SagaConflictException)
             {
+                // A competing writer owns the next attempt. Never trim against a newer version.
                 return;
+            }
+
+            async Task<bool> StillOwnsHeadAsync()
+            {
+                if (!delivery.WasReentered)
+                {
+                    return true;
+                }
+
+                // A nested Direct step may finish the instance or append to its tail.
+                var latest = await store.FindAsync(sagaName, sagaKey, cancellationToken);
+                if (latest?.UnsentMessages is null || latest.Version != delivery.Version)
+                {
+                    return false;
+                }
+                var current = SagaHistory.Read(latest);
+                var pending = Read(latest.UnsentMessages);
+                if (current.Owner != history.Owner || current.InstanceId != delivery.InstanceId ||
+                    pending[0].MessageId != head.MessageId || pending[0].InputReceipt != head.InputReceipt ||
+                    current.Failure?.Attempts != history.Failure?.Attempts)
+                {
+                    return false;
+                }
+                history = current;
+                batch = pending;
+                stored = latest;
+                return true;
             }
         }
     }
@@ -231,12 +278,12 @@ internal static class UnsentMessages
         return pending;
     }
 
-    private static string StoredName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
+    internal static string StoredName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
 
     // Type.FullName includes assembly versions inside closed generic arguments. A new assembly
     // version must still find the registered route. Keep the stored name unchanged and use the
     // same comparison key for replay and caching, retaining assembly names, culture and tokens.
-    private static string ReplayName(string name)
+    internal static string ReplayName(string name)
     {
         var start = name.IndexOf("[[", StringComparison.Ordinal);
         if (start < 0)

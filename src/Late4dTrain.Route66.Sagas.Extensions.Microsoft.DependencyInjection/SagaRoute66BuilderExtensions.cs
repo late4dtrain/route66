@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Configuration;
@@ -53,7 +54,10 @@ public static class SagaRoute66BuilderExtensions
         builder.Services.TryAddSingleton(serviceProvider => new SagaSettings(
             serviceProvider.GetRequiredService<SharedSettings>().HistorySize ?? Route66SagaOptions.DefaultHistorySize,
             serviceProvider.GetRequiredService<MessageEnvelopeFactory>().Source,
-            serviceProvider.GetServices<RegisteredSaga>().Select(saga => saga.Name)));
+            serviceProvider.GetServices<RegisteredSaga>().Select(saga => saga.Name),
+            serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+            serviceProvider.GetRequiredService<SharedSettings>().SendRetryPolicy,
+            serviceProvider.GetService<Route66Metrics>()));
 
         // Sends what sagas stored but couldn't send, while the host runs.
         builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(
@@ -63,8 +67,15 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResender>() ?? (ILogger)NullLogger.Instance,
             serviceProvider.GetRequiredService<SharedSettings>().ResendInterval ?? Route66SagaOptions.DefaultResendInterval,
             serviceProvider.GetRequiredService<SagaSettings>()));
+        builder.Services.TryAddSingleton(serviceProvider => new SagaRecoveryOperations(
+            serviceProvider.GetRequiredService<ISagaStateStore>(),
+            serviceProvider.GetRequiredService<SagaSettings>(),
+            serviceProvider.GetRequiredService<SagaUnsentMessageResender>(),
+            serviceProvider.GetServices<SagaDeadlineHandler>(),
+            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaRecoveryOperations>() ?? (ILogger)NullLogger.Instance));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SagaUnsentMessageResendService>(serviceProvider => new SagaUnsentMessageResendService(
             serviceProvider.GetRequiredService<SagaUnsentMessageResender>(),
+            serviceProvider.GetRequiredService<SagaRecoveryOperations>(),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResendService>() ?? (ILogger)NullLogger.Instance)));
 
@@ -97,6 +108,12 @@ public static class SagaRoute66BuilderExtensions
     {
         public SharedSettings(SharedSettings? previous, Route66SagaOptions options)
         {
+            if (previous?.SendRetryPolicy is not null && options.SendRetryPolicy is not null &&
+                !ReferenceEquals(previous.SendRetryPolicy, options.SendRetryPolicy))
+            {
+                throw new InvalidOperationException("Configure a single SendRetryPolicy across UseSagas calls.");
+            }
+            SendRetryPolicy = options.SendRetryPolicy ?? previous?.SendRetryPolicy;
             _history = Merge(previous?._history, options.HistorySize, nameof(options.HandledMessageIdsToKeep));
             _interval = Merge(previous?._interval, options.ResendInterval, nameof(options.UnsentMessageResendInterval));
             HistorySize = _history ?? Merge(previous?.HistorySize, options.ConfiguredHistorySize, nameof(options.HandledMessageIdsToKeep));
@@ -107,6 +124,7 @@ public static class SagaRoute66BuilderExtensions
         private readonly TimeSpan? _interval;
         public int? HistorySize { get; }
         public TimeSpan? ResendInterval { get; }
+        public SagaSendRetryPolicy? SendRetryPolicy { get; }
 
         public void Validate()
         {
