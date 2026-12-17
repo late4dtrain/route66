@@ -4,6 +4,12 @@
 
 ## Usage
 
+```sh
+dotnet add package Late4dTrain.Route66.Sagas.PostgreSql
+```
+
+The package includes the saga registration layer and database driver. Move the selected provider settings and environment keys to `Route66:Sagas:Store`. Choose only one store per service collection. Keep existing object names to reuse stored data.
+
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
@@ -14,7 +20,7 @@ sagas.UsePostgreSqlStore(connectionString, postgres =>
 }).EnsureCreated();
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UsePostgreSqlStore()`. The `Route66:Sagas:PostgreSql` section accepts these settings.
+For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UsePostgreSqlStore()`. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -22,6 +28,8 @@ For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration
 | `Schema` | `public` | Schema containing the table |
 | `TableName` | `route66_sagas` | Table name and prefix for the partial index |
 | `EnsureCreated` | `false` | Creates missing schema objects when the host starts |
+
+You can also supply `Func<NpgsqlConnection>` or `Func<IServiceProvider, NpgsqlConnection>`, for example `sagas.UsePostgreSqlStore(() => new NpgsqlConnection(connectionString))`. Return a fresh connection for each call. The store opens it if needed and disposes it even after a failed open. Resolve only singleton dependencies in a DI-aware factory. Choose a factory or a connection string. Both forms take store settings from code.
 
 ## The table
 
@@ -47,6 +55,8 @@ WHERE unsent_messages IS NOT NULL;
 ```
 
 ## Limits
+
+Schema names allow up to 63 UTF-8 bytes. Table names allow up to 56 to leave space for the generated `_unsent` index suffix.
 
 - The table allows 200 characters for a saga name and 250 for a key. PostgreSQL enforces these limits on insert.
 - `jsonb` can change whitespace and object key order when the store reads data back. Compare parsed values in tests. A JSON string containing `\u0000` cannot be stored in these columns.

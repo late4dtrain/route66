@@ -21,9 +21,11 @@ if not options.azurite:
 if options.integration:
     for name in ("RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
                  "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
+                 "MongoDbOutboxConcurrencyTests",
                  "PostgreSqlReceiptTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
         required[name] = []
 if options.sql_server:
+    required["SqlServerSagaWriteTests"] = []
     required["SqlServerReceiptTests"] = []
     required["SqlServerSagaStateStoreTests"] = []
     required["SqlServerSagaStoreSchemaTests"] = []

@@ -11,13 +11,15 @@ namespace Late4dTrain.Route66.DependencyInjection;
 
 public class Route66SagaOptions
 {
+    internal const int DefaultHistorySize = 100;
+    internal static readonly TimeSpan DefaultResendInterval = TimeSpan.FromSeconds(30);
     private readonly IServiceCollection _services;
     private readonly Route66Builder? _builder;
 
     public Route66SagaOptions(IServiceCollection services, IConfiguration? configuration = null)
     {
         _services = services;
-        Configuration = configuration;
+        StoreConfiguration = configuration?.GetSection("Store");
     }
 
     internal Route66SagaOptions(Route66Builder builder, IConfiguration? configuration)
@@ -27,53 +29,69 @@ public class Route66SagaOptions
         RegistrationChecks.Add(() => RegisteredSaga.EnsureUniqueNames(_services));
     }
 
-    // The Sagas section of the configuration given to AddRoute66, such as Route66:Sagas; null without one. The durable
-    // stores' Use…Store() methods read their settings from their subsections of it.
-    public IConfiguration? Configuration { get; }
+    /// <summary>Settings for the selected provider, under Sagas:Store. No provider is activated by configuration alone.</summary>
+    public IConfigurationSection? StoreConfiguration { get; }
 
     internal List<Action> RegistrationChecks { get; } = new();
+    internal TimeSpan? ConfiguredInterval { get; set; }
+    internal int? ConfiguredHistorySize { get; set; }
+    internal TimeSpan? ResendInterval { get; private set; }
+    internal int? HistorySize { get; private set; }
 
-    // How often the resender looks for messages sagas stored but couldn't send, and how long such messages wait before it
-    // sends them.
-    public TimeSpan UnsentMessageResendInterval { get; set; } = TimeSpan.FromSeconds(30);
-
-    // How many of the messages a saga handled most recently it remembers by ID, to skip one that is delivered again.
-    public int HandledMessageIdsToKeep { get; set; } = 100;
-
-    // For a durable store's Use…Store() without a connection string: binds the storeName subsection of Configuration, such
-    // as Route66:Sagas:SqlServer, onto storeOptions. The subsection holds ConnectionString (required), EnsureCreated and
-    // storeSettings. Returns whether EnsureCreated is set.
-    public bool BindStoreSettings(string storeName, object storeOptions, params string[] storeSettings)
+    /// <summary>Time between sweeps and minimum age of pending sends. Defaults to 30 seconds.</summary>
+    public TimeSpan UnsentMessageResendInterval
     {
-        var section = Configuration?.GetSection(storeName) ?? throw new InvalidOperationException(
-            $"A saga store's Use…Store() without a connection string reads the Sagas:{storeName} section of the configuration given to AddRoute66, " +
-            "but AddRoute66 wasn't given any. Call AddRoute66(configuration.GetSection(\"Route66\"), …), or pass the store a connection string.");
+        get => ResendInterval ?? ConfiguredInterval ?? DefaultResendInterval;
+        set => ResendInterval = value;
+    }
 
-        section.EnsureOnlyKnownSettings(new[] { "ConnectionString", "EnsureCreated" }.Concat(storeSettings).ToArray());
-        section.GetRequiredSetting("ConnectionString");
+    /// <summary>Number of recent delivery keys to keep for each saga. Defaults to 100.</summary>
+    public int HandledMessageIdsToKeep
+    {
+        get => HistorySize ?? ConfiguredHistorySize ?? DefaultHistorySize;
+        set => HistorySize = value;
+    }
+
+    /// <summary>Bind and validate the keys supported by a provider's configuration overload.</summary>
+    public void BindStoreSettings(object storeOptions, params string[] settings)
+    {
+        var section = StoreConfiguration ?? throw new InvalidOperationException(
+            "Provide Sagas:Store settings through AddRoute66(configuration, ...) or configure the store in code.");
+        section.EnsureOnlyKnownSettings(settings);
         section.Bind(storeOptions);
-
-        return section.GetValue<bool>("EnsureCreated");
     }
 
-    // For tests and local development: state is lost when the application stops and isn't shared between its instances.
-    public SagaStoreBuilder UseInMemoryStore()
-    {
-        return UseStore<InMemorySagaStateStore>();
-    }
+    /// <summary>Use a process-local store for tests and local development.</summary>
+    public SagaStoreBuilder UseInMemoryStore() => UseStore<InMemorySagaStateStore>();
 
-    // For a store of your own. The application has one saga store; the last one chosen wins.
-    public SagaStoreBuilder UseStore<TStore>() where TStore : class, ISagaStateStore
-    {
-        _services.Replace(ServiceDescriptor.Singleton<ISagaStateStore, TStore>());
-        return new SagaStoreBuilder(_services);
-    }
+    /// <summary>The caller owns the supplied store, including disposal.</summary>
+    public SagaStoreBuilder UseStore(ISagaStateStore store) =>
+        Register(ServiceDescriptor.Singleton(store ?? throw new ArgumentNullException(nameof(store))));
 
-    // For a store built from its own options; how the durable stores' Use… methods register themselves. The container
-    // owns the store and disposes it.
+    /// <summary>The provider creates and owns a singleton store.</summary>
+    public SagaStoreBuilder UseStore<TStore>() where TStore : class, ISagaStateStore =>
+        Register(ServiceDescriptor.Singleton<ISagaStateStore, TStore>());
+
+    /// <summary>The provider owns and disposes the singleton returned by this factory.</summary>
     public SagaStoreBuilder UseStore(Func<IServiceProvider, ISagaStateStore> createStore)
     {
-        _services.Replace(ServiceDescriptor.Singleton(createStore));
+        if (createStore is null)
+        {
+            throw new ArgumentNullException(nameof(createStore));
+        }
+
+        return Register(ServiceDescriptor.Singleton<ISagaStateStore>(provider =>
+            createStore(provider) ?? throw new InvalidOperationException("The saga store factory returned null.")));
+    }
+
+    private SagaStoreBuilder Register(ServiceDescriptor descriptor)
+    {
+        if (_services.Any(item => !item.IsKeyedService && item.ServiceType == typeof(ISagaStateStore)))
+        {
+            throw new InvalidOperationException("Select one saga store per service collection. Additional UseSagas calls can add mappings.");
+        }
+
+        _services.Add(descriptor);
         return new SagaStoreBuilder(_services);
     }
 
@@ -107,6 +125,8 @@ public class Route66SagaOptions
             }
         });
 
-        return new SagaRegistration<TSaga, TState>(definition, _services);
+        var mapping = new SagaRegistration<TSaga, TState>(definition, _services);
+        RegistrationChecks.Add(mapping.Complete);
+        return mapping;
     }
 }

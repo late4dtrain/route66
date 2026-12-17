@@ -114,6 +114,14 @@ public abstract class SagaStateStoreContractFixture
         _returnedVersion = Store.InsertAsync(SagaName, _sagaKey, new SagaRecord(state, null, null)).GetAwaiter().GetResult();
     }
 
+    public void WhenWritingWithAnInvalidVersion(bool delete, string version)
+    {
+        var store = Store;
+        _action = delete
+            ? () => store.DeleteAsync(SagaName, _sagaKey, version)
+            : () => store.UpdateAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":2}""", null, null), version);
+    }
+
     public void WhenUpdatingTheLoadedSagaWithAllThreeParts()
     {
         Store.UpdateAsync(SagaName, _sagaKey, new SagaRecord("""{"Step":2}""", UnsentMessages, HandledMessageIds), _loaded!.Version).GetAwaiter().GetResult();

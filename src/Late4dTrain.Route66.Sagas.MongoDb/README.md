@@ -6,6 +6,12 @@ This package stores saga state and pending messages in a single document. To enl
 
 ## Usage
 
+```sh
+dotnet add package Late4dTrain.Route66.Sagas.MongoDb
+```
+
+The package includes the saga registration layer and database driver. Move the selected provider settings and environment keys to `Route66:Sagas:Store`. Choose only one store per service collection. Keep existing object names to reuse stored data.
+
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
@@ -16,7 +22,7 @@ sagas.UseMongoDbStore(connectionString, mongo =>
 }).EnsureCreated();
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseMongoDbStore()`. The `Route66:Sagas:MongoDb` section accepts these settings.
+For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseMongoDbStore()`. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -25,7 +31,9 @@ For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration
 | `CollectionName` | `route66_sagas` | Collection for all saga types |
 | `EnsureCreated` | `false` | Creates the collection and the resender's index when the host starts |
 
-The store owns one `MongoClient`. With `UseMongoDbStore`, the DI container disposes it. If you construct a `MongoDbSagaStateStore` directly, dispose the store yourself.
+A connection string creates one `MongoClient` per store. The DI container disposes the store and its client. If you construct a `MongoDbSagaStateStore` directly, dispose the store yourself.
+
+For an existing `IMongoDatabase` use `sagas.UseMongoDbStore(database, options => options.CollectionName = "sagas")`. The caller owns the client. The supplied database fixes the database name and excludes a connection string. Explicit overloads use code settings for the store.
 
 ## The collection
 
@@ -45,6 +53,8 @@ If an index named `unsent` already has different options, reconcile the definiti
 The entire BSON document, including the key, timestamps and all pending messages, must fit within 16 MiB. The fields `state`, `unsentMessages` and `handledMessageIds` each hold a JSON string or BSON null. To inspect individual state fields, parse the JSON string.
 
 ## Consistency
+
+The store reads state and pending delivery ownership from the primary. It preserves the configured read and write concerns, including majority acknowledgement. An unacknowledged write concern fails store construction because it cannot confirm a successful insert or a key conflict.
 
 - Each insert starts the `version` counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key. Existing documents need no migration.
 - Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`.

@@ -11,7 +11,7 @@ A saga coordinates a process that spans several messages, such as an order that 
 | `Late4dTrain.Route66.Sagas.SqlServer` | `UseSqlServerStore`: saga state in a SQL Server table ([guide](../Late4dTrain.Route66.Sagas.SqlServer/README.md)) |
 | `Late4dTrain.Route66.Sagas.PostgreSql` | `UsePostgreSqlStore`: saga state in a PostgreSQL table ([guide](../Late4dTrain.Route66.Sagas.PostgreSql/README.md)) |
 | `Late4dTrain.Route66.Sagas.MongoDb` | `UseMongoDbStore`: saga state in a MongoDB collection ([guide](../Late4dTrain.Route66.Sagas.MongoDb/README.md)) |
-| `Late4dTrain.Route66.Sagas.AzureTableStorage` | `UseAzureTableStore`: saga state in an Azure Storage table ([guide](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md)) |
+| `Late4dTrain.Route66.Sagas.AzureTableStorage` | `UseAzureTableStorageStore`: saga state in an Azure Storage table ([guide](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md)) |
 
 Messages, handlers and routing are described in the [main README](../../README.md).
 
@@ -138,7 +138,7 @@ If the payment service emits separate final events, use the [automatic checkout 
 - `Finish()` and `Cancel()` record a decision for the current attempt. The handler keeps executing until it returns or throws. Repeating the same decision is harmless. Opposite decisions, including a conflict with an automatic role, throw `InvalidOperationException` before saving.
 - After a successful handler return, the runner clears live state for either outcome. With no outgoing messages it deletes the existing record, or skips insertion for a new saga. Otherwise it saves a record with `State == null` and the final messages. The record disappears after delivery. `FindAsync` can therefore return a record for a closed saga while delivery is pending.
 - `IsFinished` means successful completion. `IsCancelled` means business cancellation. Both start as `false` on each attempt. Automatic roles set their outcome after the handler returns. Neither flag is an audit history. Publish a domain event or keep an application record if the outcome must remain visible.
-- Cancelling a `CancellationToken` requests that an operation stop. To abort before saving, propagate cancellation from the handler, for example with `token.ThrowIfCancellationRequested()`. A thrown handler exception discards the attempt's changes and buffered messages. Cancellation after a save cannot roll it back.
+- Cancelling a `CancellationToken` requests that an operation stop. The runner checks cancellation before persisting the step, even if the handler returns normally. Propagate cancellation to operations inside the handler too. A thrown handler exception discards the attempt's changes and buffered messages. Cancellation after a save cannot roll it back.
 - `Cancel()` does not reverse earlier work or withdraw scheduled messages. If a refund needs acknowledgement, save a `RefundPending` stage, send a refund command and return. Cancel only once a later message confirms the refund. See [Consistency](#consistency) for immediate operations and retries.
 
 ## Steps
@@ -182,8 +182,9 @@ Matching is case-sensitive, and the state is serialized as the declared `TState`
 |---|---|
 | `UseInMemoryStore()` | Keeps state in memory: for tests and local development. It is lost when the application stops and isn't shared between instances. |
 | `….EnsureCreated()` | On the `SagaStoreBuilder` every store method returns: creates the store's tables or collections at startup. See [Creating the schema](#creating-the-schema). |
-| `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
-| `UseStore<TStore>()`, `UseStore(serviceProvider => store)` | Uses your own `ISagaStateStore`. The application has one saga store; the last one chosen wins. |
+| `UseSqlServerStore(connectionString, configure?)`, `UsePostgreSqlStore(…)`, `UseMongoDbStore(…)`, `UseAzureTableStorageStore(…)` | Keeps state in a database; see [Stores](#stores). Each comes from its own package. |
+| `UseStore(instance)` | Borrows your `ISagaStateStore`. The caller owns its lifetime. |
+| `UseStore<TStore>()`, `UseStore(serviceProvider => new MyStore(...))` | Creates a singleton `ISagaStateStore` owned and disposed by the service provider. |
 | `UnsentMessageResendInterval` | The wait between sweeps and the minimum age of pending messages. Defaults to 30 seconds. Registration accepts 1 to 4,294,967,294 milliseconds (about 49.7 days). See [Consistency](#consistency). |
 | `HandledMessageIdsToKeep` | Number of recent delivery keys retained per saga. Defaults to 100. See [duplicate delivery](#duplicate-delivery). |
 | `Add<TSaga, TState>()` | Registers a saga and returns its `SagaRegistration` |
@@ -315,7 +316,7 @@ Custom inbox and outbox stores can implement [`IInboxReceiptLookup`](../Late4dTr
 
 ## Stores
 
-Pick the store that matches the database the application already uses. It holds every saga, whichever transport delivers its messages.
+Select exactly one store across all `UseSagas` calls in the service collection. Additional calls can contribute mappings. Conflicting history sizes, resend intervals and repeated store choices fail at registration. Pick the store that matches the database the application already uses. It holds every saga, whichever transport delivers its messages.
 
 | Store | Where | Version checked on every change | What `EnsureCreated()` creates |
 |---|---|---|---|
@@ -323,7 +324,7 @@ Pick the store that matches the database the application already uses. It holds 
 | `UseSqlServerStore(connectionString)` | Table `[dbo].[Route66Sagas]` | A `BIGINT` counter | The schema if it isn't `dbo` and is missing, the table, and its filtered index |
 | `UsePostgreSqlStore(connectionString)` | Table `"public"."route66_sagas"`, state as `jsonb` | A `bigint` counter | The schema if missing, the table, and its partial index |
 | `UseMongoDbStore(connectionString)` | Collection `route66_sagas` in database `route66` | A `version` field | The collection, and a partial index on `updatedAt` for the resender. The saga's name and key are the document's `_id`, so MongoDB keeps them unique without an index. |
-| `UseAzureTableStore(connectionString)` | Table `Route66Sagas`: saga name as partition key, saga key as row key | The entity's ETag | The table |
+| `UseAzureTableStorageStore(connectionString)` | Table `Route66Sagas`: saga name as partition key, saga key as row key | The entity's ETag | The table |
 
 ### Creating the schema
 
@@ -341,7 +342,7 @@ sagas.UseSqlServerStore(connectionString).EnsureCreated();
 
 ### Options
 
-Each `Use…Store` takes an optional `configure` callback to change the defaults:
+Each durable `Use…Store` takes an optional `configure` callback to change the defaults:
 
 ```csharp
 sagas.UseSqlServerStore(connectionString, sqlServer =>
@@ -389,7 +390,7 @@ Each store's guide covers its limits in detail. In short:
 
 A saga's state should stay small anyway: it is read and written on every step. Keep references to large data, not the data itself.
 
-SQL Server and PostgreSQL open connections per operation. MongoDB and Azure Tables use their respective clients. For driver dependencies see the [package list](../../README.md#installing).
+SQL Server and PostgreSQL accept connection strings, typed factories, or factories taking `IServiceProvider`. Each operation owns and disposes its connection. Return a fresh connection every time. With `UseMongoDbStore(database)`, the caller owns the supplied `IMongoDatabase` and its client. For a MongoDB connection string the provider owns one client. Azure Tables uses one `TableClient`. For driver dependencies see the [package list](../../README.md#installing).
 
 ### Writing a store
 
@@ -403,7 +404,7 @@ SQL Server and PostgreSQL open connections per operation. MongoDB and Azure Tabl
 | `DeleteAsync(name, key, version)` | Throw `SagaConflictException` unless the stored version is still `version` |
 | `FindWithUnsentMessagesAsync(changedBefore, maxCount)` | Return up to `maxCount` sagas that have unsent messages and were last changed before `changedBefore`, for the resender |
 
-Treat versions as opaque. After deleting a saga and creating another with the same name and key, an update or delete using the old version must fail. The in-memory store uses one counter across all keys. SQL Server, PostgreSQL and MongoDB start each new counter at a random 62-bit offset, so existing records and schemas need no migration. Azure Table Storage uses its own ETag.
+Providers can use `SagaVersion.NewCounter()` for an initial 64-bit counter. `PendingDeliveryFilter.MayMatch` conservatively selects candidates from JSON text, including legacy batches. The saga runtime checks the stored identity and ownership before sending. Treat versions as opaque. After deleting a saga and creating another with the same name and key, an update or delete using the old version must fail. The in-memory store uses one counter across all keys. SQL Server, PostgreSQL and MongoDB start each new counter at a random 62-bit offset, so existing records and schemas need no migration. Azure Table Storage uses its own ETag.
 
 A store may reformat JSON if the values read back the same. Deleting an already removed record is a conflict. A record with null state and pending messages must remain discoverable by `FindWithUnsentMessagesAsync`. Refresh the modification time on every successful write, even if the contents are unchanged, so the resender can defer failed deliveries.
 
@@ -417,9 +418,9 @@ The [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) explains how
 
 ## Configuration
 
-When `AddRoute66` was given configuration, `UseSagas` reads its `Sagas` section. A store's `Use…Store()`, without a connection string, reads its subsection of it. Saga definitions stay in code. See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for the rules.
+When `AddRoute66` was given configuration, `UseSagas` reads its `Sagas` section. The selected provider reads `Sagas:Store` when called without a connection string, database or factory. An options callback can override those values, including `EnsureCreated`. Explicit connection overloads use only code settings for the store. Saga definitions stay in code. See [Configuration](../../README.md#configuration-appsettingsjson-and-environment-variables) for the rules.
 
-For example, supply `Route66__Sagas__SqlServer__ConnectionString` through a private environment variable, pass `configuration.GetSection("Route66")` to `AddRoute66`, and select `sagas.UseSqlServerStore()` in code.
+For example, supply `Route66__Sagas__Store__ConnectionString` through a private environment variable, pass `configuration.GetSection("Route66")` to `AddRoute66`, and select `sagas.UseSqlServerStore()` in code.
 
 ```json
 {
@@ -427,7 +428,7 @@ For example, supply `Route66__Sagas__SqlServer__ConnectionString` through a priv
     "Sagas": {
       "UnsentMessageResendInterval": "00:00:30",
       "HandledMessageIdsToKeep": 100,
-      "SqlServer": { "Schema": "messaging", "TableName": "Sagas", "EnsureCreated": true }
+      "Store": { "Schema": "messaging", "TableName": "Sagas", "EnsureCreated": true }
     }
   }
 }
@@ -437,12 +438,13 @@ For example, supply `Route66__Sagas__SqlServer__ConnectionString` through a priv
 |---|---|
 | `UnsentMessageResendInterval` | `UnsentMessageResendInterval`, a `TimeSpan` |
 | `HandledMessageIdsToKeep` | `HandledMessageIdsToKeep` |
-| `SqlServer` | `UseSqlServerStore()`: `ConnectionString` (required), `Schema`, `TableName`, `EnsureCreated` |
-| `PostgreSql` | `UsePostgreSqlStore()`: `ConnectionString` (required), `Schema`, `TableName`, `EnsureCreated` |
-| `MongoDb` | `UseMongoDbStore()`: `ConnectionString` (required), `DatabaseName`, `CollectionName`, `EnsureCreated` |
-| `AzureTables` | `UseAzureTableStore()`: `ConnectionString` (required), `TableName`, `EnsureCreated` |
+| `Store` for SQL Server or PostgreSQL | `ConnectionString`, `Schema`, `TableName`, `EnsureCreated` |
+| `Store` for MongoDB | `ConnectionString`, `DatabaseName`, `CollectionName`, `EnsureCreated` |
+| `Store` for Azure Tables | `ConnectionString`, `TableName`, `EnsureCreated` |
 
-Each callback runs after its section is read, so code can change any of these. Only the section of the store you call is read; the others are ignored.
+### Migrating registration
+
+Move only the selected provider's settings from `Sagas:SqlServer`, `Sagas:PostgreSql`, `Sagas:MongoDb` or `Sagas:AzureTables` into `Sagas:Store`. Update environment keys too. Replace `UseAzureTableStore` with `UseAzureTableStorageStore`. Preserve the database, object names, application source, saga names and keys. The change requires no data migration. Remove any duplicate store selections, including earlier calls whose settings a later call used to replace.
 
 ## Logging
 

@@ -22,15 +22,15 @@ From the repository root with the .NET 10 SDK, run the runtime and in-memory sto
 dotnet test src/Late4dTrain.Route66.Sagas.Tests --filter 'FullyQualifiedName~.SagaTests.|FullyQualifiedName~.InMemorySaga|FullyQualifiedName~.SagaDirectOutboxTests.|FullyQualifiedName~.SagaUnsentMessageResenderTests.'
 ```
 
-To run all local tests, leave the four environment variables below **unset** and run the whole project. An empty value can still enable a fixture.
+To run every component test without requiring database settings, filter out the integration category. [Store ownership](SagaStoreOwnershipTests.cs) covers borrowed and owned stores, settings conflicts and mapping-only contributions. [Provider options](SagaProviderOptionsTests.cs) checks configuration snapshots, naming limits, connection cleanup and borrowed MongoDB clients.
 
 ```sh
-dotnet test src/Late4dTrain.Route66.Sagas.Tests
+dotnet test src/Late4dTrain.Route66.Sagas.Tests --configuration Release --filter "Category!=Integration"
 ```
 
 ## Test durable stores
 
-Set only the relevant environment variable privately and rerun the whole project. The [store fixtures](Fixtures/DurableSagaStateStoreFixtures.cs) skip providers whose variables are absent. Use disposable test infrastructure. The tests write data and create schema objects that can remain after the run.
+Set only the relevant environment variable privately and run `dotnet test src/Late4dTrain.Route66.Sagas.Tests --configuration Release`. An empty value can still enable a fixture. The [store fixtures](Fixtures/DurableSagaStateStoreFixtures.cs) skip providers whose variables are absent. Use disposable test infrastructure. The tests write data and create schema objects that can remain after the run.
 
 | Store | Environment variable | Resources used |
 |---|---|---|
@@ -39,7 +39,7 @@ Set only the relevant environment variable privately and rerun the whole project
 | [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md) | `ROUTE66_MONGODB_CONNECTION_STRING` | `route66_tests`, fresh databases, collections and indexes |
 | [Azure Table Storage or Azurite](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | `Route66SagasTests` and fresh tables |
 
-[Store contract tests](SagaStateStoreContractTests.cs) check that stale updates and deletes cannot affect a replacement saga under the same key. They also cover pending messages without live state, the cutoff for resending and the built-in stores' pending-delivery lookup by saga name and receipt, including older batches and cancellation. [Schema tests](SagaStoreSchemaTests.cs) call `EnsureCreatedAsync` twice to check that existing data survives. [MongoDB index tests](MongoDbSagaStoreIndexTests.cs) compare filters locally and use a real server to inspect the query plan.
+[Store contract tests](SagaStateStoreContractTests.cs) check that stale updates and deletes cannot affect a replacement saga under the same key. They also cover pending messages without live state, the cutoff for resending and the built-in stores' pending-delivery lookup by saga name and receipt, including older batches and cancellation. [SQL Server write tests](SqlServerSagaWriteTests.cs) cover suppressed row counts and quoted object names. [Schema tests](SagaStoreSchemaTests.cs) call `EnsureCreatedAsync` twice to check that existing data survives. [MongoDB index tests](MongoDbSagaStoreIndexTests.cs) compare filters locally and use a real server to inspect the query plan.
 
 ### Local containers
 

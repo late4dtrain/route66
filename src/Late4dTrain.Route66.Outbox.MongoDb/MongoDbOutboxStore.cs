@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
@@ -78,40 +79,90 @@ public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup, IDi
     public async Task<IOutboxTransaction?> BeginAsync(string owner, string id, CancellationToken token)
     {
         var key = Key(owner, id);
-        var receipt = new BsonDocument
+        var started = Stopwatch.StartNew();
+        var delay = 10;
+        while (true)
         {
-            ["_id"] = key,
-            ["reservationId"] = Guid.NewGuid().ToString("N"),
-            ["nextIndex"] = 0
-        };
-        var session = await _database.Client.StartSessionAsync(cancellationToken: token);
-        var transaction = new Transaction(this, session, receipt);
-        try
-        {
-            session.StartTransaction(Options);
-            await _receipts.InsertOneAsync(session, receipt, cancellationToken: token);
-            return transaction;
-        }
-        catch (MongoException exception) when (exception is
-            MongoWriteException { WriteError.Category: ServerErrorCategory.DuplicateKey } or
-            MongoWriteException { WriteError.Code: WriteConflict } or
-            MongoCommandException { Code: DuplicateKey or WriteConflict })
-        {
-            await transaction.DisposeAsync();
-            // An unrelated unique index or a concurrent writer that rolled back is not proof
-            // of delivery. Verify this specific receipt outside the failed transaction.
-            if (await IsCommittedAsync(owner, id, token))
+            token.ThrowIfCancellationRequested();
+            var receipt = new BsonDocument
             {
-                return null;
+                ["_id"] = key,
+                ["reservationId"] = Guid.NewGuid().ToString("N"),
+                ["nextIndex"] = 0
+            };
+            var session = await _database.Client.StartSessionAsync(cancellationToken: token);
+            var transaction = new Transaction(this, session, receipt);
+            try
+            {
+                session.StartTransaction(Options);
+                await _receipts.InsertOneAsync(session, receipt, cancellationToken: token);
+                return transaction;
             }
+            catch (MongoException exception) when (exception is
+                MongoWriteException { WriteError.Category: ServerErrorCategory.DuplicateKey } or
+                MongoWriteException { WriteError.Code: WriteConflict } or
+                MongoCommandException { Code: DuplicateKey or WriteConflict })
+            {
+                await transaction.DisposeAsync();
+                // A reservation can lose a race with a writer that later rolls back.
+                // Only a majority read of the exact committed receipt permits skipping.
+                if (await IsCommittedAsync(owner, id, token))
+                {
+                    return null;
+                }
 
-            throw;
+                if (started.Elapsed >= TimeSpan.FromSeconds(30))
+                {
+                    throw;
+                }
+
+                if (exception is MongoWriteException { WriteError.Category: ServerErrorCategory.DuplicateKey } or
+                    MongoCommandException { Code: DuplicateKey })
+                {
+                    // A commit may still be propagating. If the row vanished, only a primary
+                    // key conflict can result from concurrent cleanup of this receipt.
+                    var local = await _receipts.WithReadConcern(ReadConcern.Local)
+                        .Find(Filter.Eq("_id", key))
+                        .Project(Builders<BsonDocument>.Projection.Include("completedAt").Include("availableAt"))
+                        .FirstOrDefaultAsync(token);
+                    var canRetry = local is null
+                        ? IsReceiptKeyConflict(exception)
+                        : local.GetValue("completedAt", BsonNull.Value).IsBsonDateTime
+                            || local.GetValue("availableAt", BsonNull.Value).IsBsonDateTime;
+                    if (!canRetry)
+                    {
+                        throw;
+                    }
+                }
+
+                // No handler has run yet, and the previous session is already disposed.
+                await Task.Delay(delay, token);
+                delay = Math.Min(250, delay * 2);
+            }
+            catch
+            {
+                await transaction.DisposeAsync();
+                throw;
+            }
         }
-        catch
+    }
+
+    private static bool IsReceiptKeyConflict(MongoException exception)
+    {
+        (BsonDocument? details, string? message) = exception switch
         {
-            await transaction.DisposeAsync();
-            throw;
+            MongoWriteException write => (write.WriteError.Details, write.WriteError.Message),
+            MongoCommandException command => (command.Result, command.ErrorMessage),
+            _ => (null, null)
+        };
+        if (details?.GetValue("keyPattern", BsonNull.Value) is BsonDocument pattern)
+        {
+            return pattern.ElementCount == 1 && pattern.Contains("_id");
         }
+
+        // InsertOne can expose only errInfo and the server's E11000 text. Require
+        // the exact primary index marker so an unrelated unique index fails fast.
+        return message?.Contains(" index: _id_ dup key:", StringComparison.Ordinal) == true;
     }
 
     public async Task<OutboxBatch?> ClaimAsync(string owner, string? id, TimeSpan leaseDuration, CancellationToken token)
@@ -161,16 +212,17 @@ public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup, IDi
         var candidates = await _receipts.Find(expired)
             .Sort(Builders<BsonDocument>.Sort.Ascending("completedAt").Ascending("_id.id"))
             .Limit(Math.Min(maxCount, 10_000))
-            .Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("reservationId"))
             .ToListAsync(token);
         if (candidates.Count == 0)
         {
             return 0;
         }
 
-        // Recheck completion at delete time in case another cleaner removed a receipt
-        // and a new delivery has since reused the same key.
-        var result = await _receipts.DeleteManyAsync(expired & Filter.In("_id", candidates.Select(c => c["_id"])), token);
+        // A concurrent purge can remove the original receipt and a new transaction
+        // can commit under the same key before this delete. Fence by reservation too.
+        var result = await _receipts.DeleteManyAsync(expired & Filter.In("_id", candidates.Select(c => c["_id"]))
+            & Filter.In("reservationId", candidates.Select(c => c.GetValue("reservationId", BsonNull.Value))), token);
         return (int)result.DeletedCount;
     }
 

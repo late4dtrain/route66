@@ -4,22 +4,30 @@
 
 ## Usage
 
+```sh
+dotnet add package Late4dTrain.Route66.Sagas.AzureTableStorage
+```
+
+The package includes the saga registration layer and database driver. Move the selected provider settings and environment keys to `Route66:Sagas:Store`. Choose only one store per service collection. Keep existing object names to reuse stored data.
+
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
-sagas.UseAzureTableStore(connectionString, tables =>
+sagas.UseAzureTableStorageStore(connectionString, tables =>
 {
     tables.TableName = "DinnerSagas";
 }).EnsureCreated();
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseAzureTableStore()`. The `Route66:Sagas:AzureTables` section accepts these settings.
+For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseAzureTableStorageStore()`. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `ConnectionString` | Required | Connects `Azure.Data.Tables` to the storage account or Azurite |
 | `TableName` | `Route66Sagas` | Use 3 to 63 letters or digits, starting with a letter |
 | `EnsureCreated` | `false` | Creates the table if missing when the host starts |
+
+The previous method name was `UseAzureTableStore`. Change it to `UseAzureTableStorageStore`. This package saves state, pending sends and delivery history in one saga entity. It cannot enlist ordinary business writes. Route66 defers separate Azure Tables Inbox and Outbox providers pending a transactional API with explicit table, partition and batch limits.
 
 ## The table
 
@@ -34,7 +42,7 @@ Create the table before dispatch. Use `EnsureCreated()` with the Generic Host, c
 | `HasUnsentMessages` | Boolean written on every save so the resender can filter on it |
 | `Timestamp`, `ETag` | Service-managed last modification time and version |
 
-Every update replaces the entity. Additional properties added by hand disappear on the next save. Duplicate inserts, stale ETags and attempts to update or delete a missing entity raise `SagaConflictException`.
+Every update replaces the entity. Additional properties added by hand disappear on the next save. Duplicate inserts, empty, wildcard or stale ETags and attempts to update or delete a missing entity raise `SagaConflictException`.
 
 ## Limits
 

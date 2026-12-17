@@ -27,15 +27,15 @@ public static class SagaRoute66BuilderExtensions
         var options = new Route66SagaOptions(builder, section);
         if (section is not null)
         {
-            section.EnsureOnlyKnownSettings("UnsentMessageResendInterval", "HandledMessageIdsToKeep", "SqlServer", "PostgreSql", "MongoDb", "AzureTables");
+            section.EnsureOnlyKnownSettings("UnsentMessageResendInterval", "HandledMessageIdsToKeep", "Store");
             if (section.GetValue<TimeSpan?>("UnsentMessageResendInterval") is { } configuredResendInterval)
             {
-                options.UnsentMessageResendInterval = configuredResendInterval;
+                options.ConfiguredInterval = configuredResendInterval;
             }
 
             if (section.GetValue<int?>("HandledMessageIdsToKeep") is { } handledMessageIdsToKeep)
             {
-                options.HandledMessageIdsToKeep = handledMessageIdsToKeep;
+                options.ConfiguredHistorySize = handledMessageIdsToKeep;
             }
         }
 
@@ -55,10 +55,16 @@ public static class SagaRoute66BuilderExtensions
                 "The saga resend interval must be between 1 and 4,294,967,294 milliseconds.");
         }
 
+        // Snapshot explicit choices separately from defaults. A mapping-only contribution must work
+        // both before and after the call that supplies the store and settings.
+        var previous = builder.Services.Where(d => d.ServiceType == typeof(SharedSettings))
+            .Select(d => d.ImplementationInstance).OfType<SharedSettings>().SingleOrDefault();
+        var settings = new SharedSettings(previous, options);
+        builder.Services.Replace(ServiceDescriptor.Singleton(settings));
+
         // Resolve after all AddRoute66 calls so Named() and the final application source have taken effect.
-        var historySize = options.HandledMessageIdsToKeep;
         builder.Services.TryAddSingleton(serviceProvider => new SagaSettings(
-            historySize,
+            serviceProvider.GetRequiredService<SharedSettings>().HistorySize ?? Route66SagaOptions.DefaultHistorySize,
             serviceProvider.GetRequiredService<MessageEnvelopeFactory>().Source,
             serviceProvider.GetServices<RegisteredSaga>().Select(saga => saga.Name)));
 
@@ -68,7 +74,7 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetRequiredService<IRoute66Router>(),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<SagaUnsentMessageResender>() ?? (ILogger)NullLogger.Instance,
-            resendInterval,
+            serviceProvider.GetRequiredService<SharedSettings>().ResendInterval ?? Route66SagaOptions.DefaultResendInterval,
             serviceProvider.GetRequiredService<SagaSettings>()));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SagaUnsentMessageResendService>(serviceProvider => new SagaUnsentMessageResendService(
             serviceProvider.GetRequiredService<SagaUnsentMessageResender>(),
@@ -77,9 +83,15 @@ public static class SagaRoute66BuilderExtensions
 
         builder.AddRegistrationCheck(() =>
         {
-            if (builder.Services.All(serviceDescriptor => serviceDescriptor.ServiceType != typeof(ISagaStateStore)))
+            var stores = builder.Services.Where(d => !d.IsKeyedService && d.ServiceType == typeof(ISagaStateStore)).ToArray();
+            if (stores.Length == 0)
             {
                 throw new InvalidOperationException("Sagas need somewhere to keep their state: call UseInMemoryStore(), or a durable store's Use… method, inside UseSagas.");
+            }
+
+            if (stores.Length != 1 || stores[0].Lifetime != ServiceLifetime.Singleton)
+            {
+                throw new InvalidOperationException("Register exactly one singleton saga store.");
             }
 
             foreach (var check in options.RegistrationChecks)
@@ -87,5 +99,31 @@ public static class SagaRoute66BuilderExtensions
                 check();
             }
         });
+    }
+
+    private sealed class SharedSettings
+    {
+        public SharedSettings(SharedSettings? previous, Route66SagaOptions options)
+        {
+            _history = Merge(previous?._history, options.HistorySize, nameof(options.HandledMessageIdsToKeep));
+            _interval = Merge(previous?._interval, options.ResendInterval, nameof(options.UnsentMessageResendInterval));
+            HistorySize = _history ?? Merge(previous?.HistorySize, options.ConfiguredHistorySize, nameof(options.HandledMessageIdsToKeep));
+            ResendInterval = _interval ?? Merge(previous?.ResendInterval, options.ConfiguredInterval, nameof(options.UnsentMessageResendInterval));
+        }
+
+        private readonly int? _history;
+        private readonly TimeSpan? _interval;
+        public int? HistorySize { get; }
+        public TimeSpan? ResendInterval { get; }
+
+        private static T? Merge<T>(T? previous, T? value, string name) where T : struct
+        {
+            if (previous.HasValue && value.HasValue && !previous.Equals(value))
+            {
+                throw new InvalidOperationException($"Conflicting Sagas:{name} settings across UseSagas calls.");
+            }
+
+            return value ?? previous;
+        }
     }
 }

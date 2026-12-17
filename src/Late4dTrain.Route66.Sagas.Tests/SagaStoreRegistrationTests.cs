@@ -40,9 +40,9 @@ public class SagaStoreRegistrationTests
 
     [Theory]
     [AutoData]
-    public void UseAzureTableStore_MakesItTheSagaStore(SagaStoreRegistrationFixture fixture)
+    public void UseAzureTableStorageStore_MakesItTheSagaStore(SagaStoreRegistrationFixture fixture)
     {
-        this.When(_ => fixture.WhenChoosingTheStore(sagas => sagas.UseAzureTableStore("UseDevelopmentStorage=true")))
+        this.When(_ => fixture.WhenChoosingTheStore(sagas => sagas.UseAzureTableStorageStore("UseDevelopmentStorage=true")))
             .Then(_ => fixture.ThenTheSagaStoreShouldBeA<AzureTableSagaStateStore>())
             .BDDfy();
     }

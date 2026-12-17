@@ -29,6 +29,26 @@ public class Route66AzureServiceBusOptions
     // QueryTimeoutException. It is the query's time to live too, so it isn't answered after nobody is waiting.
     public TimeSpan QueryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
+    // Router factories and provisioning resolve later. Keep their configuration independent
+    // of options and route builders retained by the application.
+    internal Route66AzureServiceBusOptions Snapshot()
+    {
+        var snapshot = new Route66AzureServiceBusOptions
+        {
+            ConnectionString = ConnectionString,
+            Serializer = Serializer,
+            MaxConcurrentMessages = MaxConcurrentMessages,
+            AnswerQueue = AnswerQueue,
+            QueryTimeout = QueryTimeout
+        };
+        snapshot.CommandRoutes.AddRange(CommandRoutes);
+        snapshot.EventRoutes.AddRange(EventRoutes);
+        snapshot.QueryRoutes.AddRange(QueryRoutes);
+        snapshot.ReceiveRoutes.AddRange(ReceiveRoutes);
+        snapshot.HandlerRegistrations.AddRange(HandlerRegistrations);
+        return snapshot;
+    }
+
     public ServiceBusCommandRouteBuilder Send<TCommand>() where TCommand : ICommand
     {
         return new ServiceBusCommandRouteBuilder(typeof(TCommand), this);

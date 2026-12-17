@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Relational;
 using Microsoft.Data.SqlClient;
 
 namespace Late4dTrain.Route66.Sagas.SqlServer;
@@ -21,14 +22,14 @@ public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaO
     private const int SagaKeyLength = 250;
 
     private readonly SqlServerSagaStoreOptions _options;
-    private readonly string _connectionString;
+    private readonly Func<SqlConnection> _connectionFactory;
     private readonly string _table;
 
-    public SqlServerSagaStateStore(SqlServerSagaStoreOptions options)
+    public SqlServerSagaStateStore(SqlServerSagaStoreOptions options, Func<SqlConnection>? connectionFactory = null)
     {
-        _options = options;
-        _connectionString = options.ConnectionString;
-        _table = options.QualifiedTableName;
+        _options = options.Snapshot(connectionFactory is not null);
+        _connectionFactory = connectionFactory ?? (() => new SqlConnection(_options.ConnectionString));
+        _table = _options.QualifiedTableName;
     }
 
     // Creates the table and its index if they don't exist; run it as part of your database migrations. The primary key fits
@@ -36,6 +37,7 @@ public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaO
     // resender's search for unsent messages cheap.
     public static string GetCreateTableScript(SqlServerSagaStoreOptions options)
     {
+        options.ValidateNames("Sagas:Store");
         var table = options.QualifiedTableName;
         var tableName = options.TableName.Replace("]", "]]");
 
@@ -53,7 +55,7 @@ CREATE TABLE {table} (
     [UpdatedAt] DATETIME2 NOT NULL,
     CONSTRAINT [PK_{tableName}] PRIMARY KEY ([SagaName], [SagaKey])
 );
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{tableName.Replace("'", "''")}_Unsent' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{options.TableName.Replace("'", "''")}_Unsent' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
 CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;";
     }
 
@@ -241,13 +243,8 @@ WHERE [SagaName] = @SagaName AND CONVERT(VARBINARY(MAX), [SagaName]) = CONVERT(V
         }
     }
 
-    private async Task<SqlConnection> OpenAsync(CancellationToken cancellationToken)
-    {
-        var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        return connection;
-    }
+    private Task<SqlConnection> OpenAsync(CancellationToken cancellationToken) =>
+        ConnectionFactory.OpenAsync<SqlConnection>(_connectionFactory, cancellationToken);
 
     private static SqlCommand Command(SqlConnection connection, string sql, string sagaName, string sagaKey)
     {
@@ -273,7 +270,9 @@ WHERE [SagaName] = @SagaName AND CONVERT(VARBINARY(MAX), [SagaName]) = CONVERT(V
     // No row changed: the saga was updated or deleted by another message since it was loaded.
     private static async Task ExpectOneRowAsync(SqlCommand command, string sagaName, string sagaKey, CancellationToken cancellationToken)
     {
-        if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+        // SqlClient may report -1 under SET NOCOUNT ON. Read the actual write count in the same batch.
+        command.CommandText += "; SELECT @@ROWCOUNT;";
+        if (await command.ExecuteScalarAsync(cancellationToken) is not 1)
         {
             throw new SagaConflictException(sagaName, sagaKey);
         }

@@ -34,7 +34,10 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
             throw new ArgumentException($"{_feature} requires a command or event. {typeof(T).FullName} is neither.");
         }
 
-        _contracts.Add(typeof(T));
+        if (!_contracts.Add(typeof(T)))
+        {
+            throw new InvalidOperationException($"{_feature} already selects {typeof(T).FullName}.");
+        }
     }
 
     /// <summary>The caller keeps ownership of an existing instance.</summary>
@@ -83,6 +86,14 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
 
         _builder.AddExecutionPolicy<TPolicy>(_contracts, useBrokerCache, deferCommandActivation, "Use" + _feature);
         _builder.Services.Add(_registration);
+        _builder.AddRegistrationCheck(() =>
+        {
+            var stores = _builder.Services.Where(d => !d.IsKeyedService && d.ServiceType == typeof(TStore)).ToArray();
+            if (stores.Length != 1 || stores[0] != _registration)
+            {
+                throw new InvalidOperationException($"Use{_feature} requires exactly one selected singleton store.");
+            }
+        });
         return _store.Initialize;
     }
 }

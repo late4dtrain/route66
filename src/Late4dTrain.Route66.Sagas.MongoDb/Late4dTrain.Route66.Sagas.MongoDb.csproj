@@ -20,6 +20,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="..\Late4dTrain.Route66.Sagas\Late4dTrain.Route66.Sagas.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 

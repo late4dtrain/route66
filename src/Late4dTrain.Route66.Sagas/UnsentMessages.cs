@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -148,7 +149,7 @@ internal static class UnsentMessages
                 for (var i = 0; i < sendCount; i++)
                 {
                     var message = batch[i];
-                    var key = (message.Kind, message.Type);
+                    var key = (message.Kind, Type: ReplayName(message.Type));
                     if (!senders.TryGetValue(key, out var send))
                     {
                         send = senders.GetOrAdd(key, CreateSender(catalog, key));
@@ -227,6 +228,28 @@ internal static class UnsentMessages
 
     private static string StoredName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
 
+    // Type.FullName includes assembly versions inside closed generic arguments. A new assembly
+    // version must still find the registered route. Keep the stored name unchanged and use the
+    // same comparison key for replay and caching, retaining assembly names, culture and tokens.
+    private static string ReplayName(string name)
+    {
+        var start = name.IndexOf("[[", StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return name;
+        }
+
+        var end = name.LastIndexOf("]]", StringComparison.Ordinal);
+        if (end < start)
+        {
+            throw new JsonException("Invalid generic saga message type.");
+        }
+
+        var arguments = Regex.Replace(name.Substring(start, end - start),
+            @", Version=[0-9]{1,5}(\.[0-9]{1,5}){3}(?=, Culture=)", ", Version=0.0.0.0");
+        return name.Substring(0, start) + arguments + name.Substring(end);
+    }
+
     private static Replay CreateSender(IOutgoingRouteCatalog routes, (string Kind, string Type) message)
     {
         var (types, method) = message.Kind switch
@@ -235,7 +258,7 @@ internal static class UnsentMessages
             EventKind => (routes.EventTypes, nameof(PublishEvent)),
             _ => throw new JsonException("Unknown saga operation.")
         };
-        var type = types.SingleOrDefault(candidate => StoredName(candidate) == message.Type)
+        var type = types.SingleOrDefault(candidate => ReplayName(StoredName(candidate)) == message.Type)
             ?? throw new InvalidOperationException($"Missing {message.Kind} route for saved saga message.");
         return (Replay)typeof(UnsentMessages).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(type).CreateDelegate(typeof(Replay));

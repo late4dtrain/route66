@@ -16,7 +16,7 @@ public class SagaConfigurationTests
                     "Sagas": {
                       "UnsentMessageResendInterval": "00:00:05",
                       "HandledMessageIdsToKeep": 3,
-                      "SqlServer": {
+                      "Store": {
                         "ConnectionString": "Server=localhost;Database=route66;Integrated Security=true",
                         "Schema": "sagas",
                         "TableName": "Checkout",
@@ -37,9 +37,9 @@ public class SagaConfigurationTests
     [AutoData]
     public void UseSqlServerStore_FromConfigurationWithoutAConnectionString_FailsNamingTheSetting(SagaConfigurationFixture fixture)
     {
-        this.Given(_ => fixture.GivenAppSettings("""{ "Route66": { "Sagas": { "SqlServer": { "TableName": "Checkout" } } } }"""))
+        this.Given(_ => fixture.GivenAppSettings("""{ "Route66": { "Sagas": { "Store": { "TableName": "Checkout" } } } }"""))
             .When(_ => fixture.WhenAddingSagasWithTheSqlServerStoreFromConfiguration())
-            .Then(_ => fixture.ThenItShouldFailWith("Route66:Sagas:SqlServer:ConnectionString is required."))
+            .Then(_ => fixture.ThenItShouldFailWith("Route66:Sagas:Store:ConnectionString is required."))
             .BDDfy();
     }
 

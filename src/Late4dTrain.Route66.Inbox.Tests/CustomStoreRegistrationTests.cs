@@ -33,12 +33,51 @@ public class CustomStoreRegistrationTests
             .BDDfy();
     }
 
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void SelectionAndStoreMustRemainUnique(bool secondStore, Guid id)
+    {
+        var scenario = new Scenario();
+        this.Given(_ => scenario.GivenASource(id))
+            .When(_ => scenario.WhenRegisteringTwice(secondStore))
+            .Then(_ => scenario.ThenRegistrationFailed())
+            .BDDfy();
+    }
+
+    private sealed record Submit : Late4dTrain.Route66.Abstractions.Messages.ICommand;
+
     private sealed class Scenario
     {
         private readonly ServiceCollection _services = new();
         private IConfiguration _configuration = null!;
         private Exception? _failure;
         private bool _called;
+
+        private Uri _source = null!;
+
+        public void GivenASource(Guid id) => _source = new Uri($"urn:{id}");
+
+        public void WhenRegisteringTwice(bool secondStore) =>
+            _failure = Record.Exception(() => _services.AddRoute66(routes =>
+            {
+                routes.Source = _source;
+                routes.UseInbox(options =>
+                {
+                    options.UseInMemoryStore();
+                    options.For<Submit>();
+                    if (!secondStore)
+                    {
+                        options.For<Submit>();
+                    }
+                });
+                if (secondStore)
+                {
+                    routes.Services.AddSingleton<IInboxStore>(new InMemoryInboxStore());
+                }
+            }));
+
+        public void ThenRegistrationFailed() => _failure.ShouldBeOfType<InvalidOperationException>();
 
         public void GivenANullFactoryResult(bool inbox, Guid id)
         {

@@ -9,6 +9,22 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 public abstract class SagaStateStoreContractTests<TFixture> where TFixture : SagaStateStoreContractFixture
 {
     [SkippableTheory]
+    [InlineAutoData(false, "*")]
+    [InlineAutoData(true, "*")]
+    [InlineAutoData(false, "")]
+    [InlineAutoData(true, "")]
+    public void InvalidVersionsNeverBypassConcurrency(bool delete, string version, TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheSagaIsStoredWith("""{"Step":1}"""))
+            .When(_ => fixture.WhenWritingWithAnInvalidVersion(delete, version))
+            .Then(_ => fixture.ThenItShouldFailWithAConflict())
+            .And(_ => fixture.ThenTheStoredStateShouldStillBe("""{"Step":1}"""))
+            .BDDfy();
+    }
+
+    [SkippableTheory]
     [AutoData]
     public void FindAsync_WhenNothingIsStored_ReturnsNull(TFixture fixture)
     {

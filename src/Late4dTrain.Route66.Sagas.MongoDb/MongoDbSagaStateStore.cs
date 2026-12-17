@@ -18,17 +18,37 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
     // MongoDB's error code when a collection that already exists is created.
     private const int NamespaceExists = 48;
 
-    private readonly MongoClient _client;
+    private readonly MongoClient? _ownedClient;
     private readonly IMongoDatabase _database;
     private readonly string _collectionName;
     private readonly IMongoCollection<BsonDocument> _sagas;
 
-    public MongoDbSagaStateStore(MongoDbSagaStoreOptions options)
+    public MongoDbSagaStateStore(MongoDbSagaStoreOptions options, IMongoDatabase? database = null)
     {
-        _client = new MongoClient(options.ConnectionString);
-        _database = _client.GetDatabase(options.DatabaseName);
-        _collectionName = options.CollectionName;
-        _sagas = _database.GetCollection<BsonDocument>(options.CollectionName);
+        var settings = options.Snapshot(database?.DatabaseNamespace.DatabaseName, "Sagas:Store");
+        _collectionName = settings.CollectionName;
+        try
+        {
+            if (database is null)
+            {
+                _ownedClient = new MongoClient(settings.ConnectionString);
+                database = _ownedClient.GetDatabase(settings.DatabaseName);
+            }
+
+            // State and ownership checks must observe the primary. Preserve the caller's
+            // read and write concerns, but never report an unconfirmed insert as a save.
+            _database = database.WithReadPreference(ReadPreference.Primary);
+            _sagas = _database.GetCollection<BsonDocument>(_collectionName);
+            if (!_sagas.Settings.WriteConcern.IsAcknowledged)
+            {
+                throw new InvalidOperationException("The MongoDB saga store requires acknowledged writes.");
+            }
+        }
+        catch
+        {
+            _ownedClient?.Dispose();
+            throw;
+        }
     }
 
     // Creates the collection if it doesn't exist, and the partial index on updatedAt that keeps the resender's search for
@@ -175,7 +195,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
 
     public void Dispose()
     {
-        _client.Dispose();
+        _ownedClient?.Dispose();
     }
 
     // Both the unsent index's partial filter and the resender's query use this one condition: MongoDB only uses a partial
