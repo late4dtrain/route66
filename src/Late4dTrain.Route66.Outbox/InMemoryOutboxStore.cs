@@ -1,10 +1,13 @@
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Process-local test store. Does not enlist database writes or survive a restart.</summary>
-public sealed class InMemoryOutboxStore : IOutboxStore, ICommittedReceiptLookup
+public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxReceiptLookup, IReservationDomain
 {
+    object IReservationDomain.ReservationDomain => this;
+
     private readonly TimeProvider _clock;
     private readonly Dictionary<(string Owner, string Id), Entry> _rows = new();
 

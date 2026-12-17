@@ -94,7 +94,7 @@ For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [Ra
 
 Route66 resolves the event's subscribers in the attempt scope **before** opening the inbox transaction. This includes late registrations and applicable open generic handlers. Constructors can run on a duplicate, so keep side effects and session access in `HandleAsync`. An empty subscriber list or a list containing only saga adapters creates no inbox receipt.
 
-Even if the same type implements both `ICommand` and `IEvent`, Direct publish checks the event subscribers before opening a transaction. When only saga adapters remain, the built-in stores can [look up a receipt from a previous deployment](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts). Implement [`ICommittedReceiptLookup`](../Late4dTrain.Route66.Core/Receiving/ICommittedReceiptLookup.cs) on custom stores or forward it through a store decorator for the same protection.
+Even if the same type implements both `ICommand` and `IEvent`, Direct publish checks the event subscribers before opening a transaction. When only saga adapters remain, the built-in stores can [look up a receipt from a previous deployment](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts). Implement [`IInboxReceiptLookup`](../Late4dTrain.Route66.Inbox/IInboxStore.cs) on custom stores or forward it through a store decorator for the same protection.
 
 An event has one receipt for all ordinary subscribers. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 

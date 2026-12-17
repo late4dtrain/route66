@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System;
 using System.IO;
 using System.Linq;
@@ -110,9 +111,8 @@ public static class Route66ServiceCollectionExtensions
             var logger = serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<HandlerRunner>();
             var metrics = serviceProvider.GetRequiredService<Route66Metrics>();
             var policyFor = serviceProvider.GetRequiredService<Route66RouteRegistry.Snapshot>().PolicyFor;
-            return policyFor is null
-                ? new HandlerRunner(scopes, logger, metrics)
-                : new HandlerRunner(scopes, logger, metrics, policyFor, serviceProvider.GetService<TimeProvider>());
+            return new HandlerRunner(scopes, logger, metrics, policyFor, serviceProvider.GetService<TimeProvider>(),
+                serviceProvider.GetService<ExecutionPolicySelector>());
         });
         services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<Route66RouteRegistry.Snapshot>().BuildRouter(serviceProvider));
         services.AddSingleton<IRoute66Router>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());

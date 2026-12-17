@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
 namespace Late4dTrain.Route66.Diagnostics;
@@ -38,6 +39,13 @@ public sealed class Route66Metrics
 
     // Other Route66 packages create their own instruments on this meter, so they share its name and lifetime.
     public Meter Meter { get; }
+
+    /// <summary>Record a skipped delivery with a stable, low-cardinality reason.</summary>
+    public void RecordSkipped(Type contract, string reason)
+    {
+        SkippedMessages.Add(1, new TagList { { "route66.message.type", contract.FullName }, { "route66.skip_reason", reason } });
+        Activity.Current?.SetTag("route66.skip_reason", reason);
+    }
 
     internal Counter<long> SentMessages { get; }
     internal Histogram<double> OperationDuration { get; }

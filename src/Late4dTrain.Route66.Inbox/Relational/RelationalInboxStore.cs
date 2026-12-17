@@ -4,7 +4,7 @@ using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Inbox;
 
-internal sealed class RelationalInboxStore : IInboxStore, ICommittedReceiptLookup
+internal sealed class RelationalInboxStore : IInboxStore, IInboxReceiptLookup
 {
     private readonly Func<DbConnection> _factory;
     private readonly bool _postgres;

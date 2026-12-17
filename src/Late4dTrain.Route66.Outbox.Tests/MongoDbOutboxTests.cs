@@ -85,7 +85,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
         private Exception? _error;
         private IOutboxStore _store = null!;
         private IOutboxStore _other = null!;
-        private ICommittedReceiptLookup _lookup = null!;
+        private IOutboxReceiptLookup _lookup = null!;
         private OutboxBatch _abandoned = null!;
         private OutboxBatch _current = null!;
         private readonly List<int> _purged = new();
@@ -189,7 +189,7 @@ public class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture) : ICla
             _other = NewStore(_database);
             await _store.InitializeAsync(default);
             await _other.InitializeAsync(default);
-            _lookup = _other.ShouldBeAssignableTo<ICommittedReceiptLookup>();
+            _lookup = _other.ShouldBeAssignableTo<IOutboxReceiptLookup>();
             (await _lookup.IsCommittedAsync("orders", "one", default)).ShouldBeFalse();
             await using (var transaction = await _store.BeginAsync("orders", "one", default))
             {

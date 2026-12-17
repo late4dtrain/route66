@@ -5,8 +5,6 @@ namespace Late4dTrain.Route66.Outbox;
 
 internal sealed class OutboxSettings
 {
-    private readonly HashSet<Type> _contracts;
-    public bool AppliesTo(Type contract) => _contracts.Count == 0 || _contracts.Contains(contract);
     public bool EnsureCreated { get; }
     public TimeSpan PollInterval { get; }
     public TimeSpan RetryDelay { get; }
@@ -17,7 +15,6 @@ internal sealed class OutboxSettings
 
     public OutboxSettings(Route66OutboxOptions options)
     {
-        _contracts = new HashSet<Type>(options.Contracts);
         EnsureCreated = options.EnsureCreated;
         PollInterval = Positive(options.PollInterval, nameof(options.PollInterval));
         if (PollInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
@@ -71,39 +70,12 @@ public class ReceivedMessageProcessor
             return await RejectAsync(envelope, $"The content type \"{envelope.DataContentType}\" can't be read here; expected \"{_serializer.ContentType}\".", isQuery, cancellationToken);
         }
 
-        var metadata = isQuery ? null : new MessageMetadata(envelope);
-        var mode = isQuery ? ReceiptMode.None : _handlerRunner.ReceiptsFor(messageType);
-        var hasSaga = mode is ReceiptMode.InboxWithSaga or ReceiptMode.OutboxWithSaga;
-        // Only the resolved handler list can distinguish saga-only deliveries from
-        // mixed groups. Defer that check and reuse its result across local retries.
-        Task<bool>? cacheRead = null;
-        Func<Task<bool>>? checkSagaCache = null;
-        if (metadata is not null && _handledMessages is not null)
-        {
-            if (mode == ReceiptMode.None)
-            {
-                cacheRead = WasHandledAsync(metadata, messageType, cancellationToken);
-                if (await cacheRead)
-                {
-                    return ReceiveResult.Handled;
-                }
-            }
-            else if (hasSaga)
-            {
-                checkSagaCache = () => cacheRead ??= WasHandledAsync(metadata, messageType, cancellationToken);
-            }
-        }
-
-        // A saga duplicate only needs the envelope identity. Defer reading the
-        // body until the receipt check and read once across handler retries.
-        Task<object>? body = null;
-        Task<object> ReadAsync() => body ??= DeserializeAsync(envelope, messageType, cancellationToken);
-        if (metadata is null)
+        if (isQuery)
         {
             object query;
             try
             {
-                query = await ReadAsync();
+                query = await DeserializeAsync(envelope, messageType, cancellationToken);
             }
             catch (DeadLetterMessageException exception)
             {
@@ -113,20 +85,20 @@ public class ReceivedMessageProcessor
             return await AnswerAsync(query, messageType, envelope, cancellationToken);
         }
 
+        var metadata = new MessageMetadata(envelope);
+        var delivery = new BrokerDelivery(
+            () => DeserializeAsync(envelope, messageType, cancellationToken),
+            _handledMessages is null ? null : () => WasHandledAsync(metadata, messageType, cancellationToken));
         try
         {
-            if (!hasSaga)
-            {
-                await ReadAsync();
-            }
-            await _handlerRunner.RunAsync(messageType, ReadAsync, metadata, cancellationToken, checkSagaCache);
+            await _handlerRunner.RunAsync(messageType, delivery, metadata, cancellationToken);
         }
         catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
             return ReceiveResult.Rejected(exception.Message);
         }
 
-        if (cacheRead is not null && !await cacheRead)
+        if (delivery.ShouldRemember)
         {
             await RememberAsync(metadata, messageType, cancellationToken);
         }
@@ -248,8 +220,7 @@ public class ReceivedMessageProcessor
         }
 
         CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, metadata.MessageId);
-        _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
-        Activity.Current?.SetTag("route66.skip_reason", AlreadyHandled);
+        _metrics.RecordSkipped(messageType, AlreadyHandled);
         return true;
     }
 

@@ -31,7 +31,8 @@ public static class OutboxRoute66BuilderExtensions
         configure(options);
         var store = options.StoreRegistration ?? throw new InvalidOperationException("UseOutbox requires an outbox store.");
         var settings = new OutboxSettings(options);
-        HandlerReceipts.Register(services, options.Contracts, inbox: false);
+        services.AddScoped(provider => new HandlerOutbox(settings, provider.GetRequiredService<OutboxDispatcher>));
+        builder.AddExecutionPolicy<HandlerOutbox>(options.Contracts, useBrokerCache: true, deferCommandActivation: false, name: nameof(UseOutbox));
         services.AddSingleton(settings);
         services.Add(store);
         services.AddSingleton(provider => new OutboxDispatcher(
@@ -40,8 +41,6 @@ public static class OutboxRoute66BuilderExtensions
             provider.GetRequiredService<Route66Router>(),
             provider.GetRequiredService<MessageEnvelopeFactory>(),
             provider.GetService<ILoggerFactory>()?.CreateLogger<OutboxDispatcher>() ?? (ILogger)NullLogger.Instance));
-        services.AddScoped(provider => new HandlerOutbox(settings, provider.GetRequiredService<OutboxDispatcher>));
-        services.AddScoped<IHandlerOutbox>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddScoped<IOutboxSession>(provider => provider.GetRequiredService<HandlerOutbox>());
         services.AddSingleton<IHostedService>(provider => new OutboxWorker(
             provider.GetRequiredService<OutboxDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));

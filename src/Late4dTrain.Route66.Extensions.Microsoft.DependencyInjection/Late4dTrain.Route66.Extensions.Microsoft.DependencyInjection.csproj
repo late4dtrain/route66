@@ -23,8 +23,6 @@
     </ItemGroup>
 
     <ItemGroup>
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Outbox" />
     </ItemGroup>
 
 </Project>

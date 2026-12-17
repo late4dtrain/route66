@@ -201,7 +201,7 @@ public class Route66Builder
             HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(Services, queryType, resultType);
         }
 
-        HandlerReceipts.ConfigureSelection(Services);
+        ExecutionPolicyRegistration.Freeze(Services);
         Services.Replace(ServiceDescriptor.Singleton(new Route66RouteRegistry.Snapshot(_routes)));
     }
 

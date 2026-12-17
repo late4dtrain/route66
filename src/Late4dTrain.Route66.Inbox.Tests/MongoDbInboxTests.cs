@@ -157,7 +157,7 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
         await firstStore.InitializeAsync(token);
-        var lookup = Assert.IsAssignableFrom<ICommittedReceiptLookup>(secondStore);
+        var lookup = Assert.IsAssignableFrom<IInboxReceiptLookup>(secondStore);
         Assert.False(await lookup.IsCommittedAsync(owner, "same", token));
         Task<IInboxTransaction?> competing;
         await using (var first = await firstStore.BeginAsync(owner, "same", token))

@@ -26,15 +26,13 @@ public static class InboxRoute66BuilderExtensions
         configure(options);
         var store = options.StoreRegistration ?? throw new InvalidOperationException("UseInbox requires an inbox store.");
         var settings = new InboxSettings(options);
-        HandlerReceipts.Register(services, options.Contracts, inbox: true);
+        builder.AddExecutionPolicy<HandlerInbox>(options.Contracts, useBrokerCache: false, deferCommandActivation: true, name: nameof(UseInbox));
         services.AddSingleton(settings);
         services.Add(store);
         services.AddSingleton(provider => new InboxMaintenance(
             provider.GetRequiredService<IInboxStore>(), settings,
             provider.GetRequiredService<MessageEnvelopeFactory>(),
             provider.GetService<ILoggerFactory>()?.CreateLogger<InboxMaintenance>() ?? (ILogger)NullLogger.Instance));
-        services.AddScoped<HandlerInbox>();
-        services.AddScoped<IHandlerInbox>(provider => provider.GetRequiredService<HandlerInbox>());
         services.AddScoped<IInboxSession>(provider => provider.GetRequiredService<HandlerInbox>());
         services.AddSingleton<IHostedService>(provider => new InboxCleanupService(
             provider.GetRequiredService<InboxMaintenance>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));

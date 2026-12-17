@@ -1,10 +1,13 @@
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Inbox;
 
 /// <summary>Single-process receipts for tests. This store cannot enlist business writes or survive a restart.</summary>
-public sealed class InMemoryInboxStore : IInboxStore, ICommittedReceiptLookup
+public sealed class InMemoryInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain
 {
+    object IReservationDomain.ReservationDomain => this;
+
     private readonly TimeProvider _clock;
     private readonly Dictionary<(string Owner, string Id), Reservation> _entries = new();
 

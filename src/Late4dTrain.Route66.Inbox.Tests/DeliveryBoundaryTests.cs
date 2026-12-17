@@ -31,6 +31,19 @@ public class DeliveryBoundaryTests
 
     [Theory]
     [AutoData]
+    public void TwoStoreWrappersCannotWaitOnTheSameParent(Guid id)
+    {
+        using var scenario = new Scenario();
+        using var nested = new Scenario();
+        this.Given(_ => scenario.GivenAStore(true, false))
+            .And(_ => scenario.GivenAnotherProviderForTheSameStore(nested))
+            .When(_ => scenario.WhenSendingAsync(id, true))
+            .Then(_ => scenario.ThenReentryFailsBeforeWaiting())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
     public void CancellationOnAcquisitionPreventsInvocation(Guid id)
     {
         using var scenario = new Scenario();
@@ -74,7 +87,8 @@ public class DeliveryBoundaryTests
     {
         private readonly ServiceCollection _services = new();
         private readonly CancellationTokenSource _stop = new();
-        private readonly InMemoryOutboxStore _store = new();
+        private InMemoryOutboxStore _store = new();
+        private IRoute66Router? _nested;
         private ServiceProvider _provider = null!;
         private Exception? _error;
         private int _calls;
@@ -103,6 +117,13 @@ public class DeliveryBoundaryTests
                 }
             });
             _provider = _services.BuildServiceProvider(true);
+        }
+
+        public void GivenAnotherProviderForTheSameStore(Scenario nested)
+        {
+            nested._store = _store;
+            nested.GivenAStore(true, false);
+            _nested = nested.Router;
         }
 
         public void GivenACancellingSerializer(string response)
@@ -185,7 +206,7 @@ public class DeliveryBoundaryTests
         public async Task<int> HandleAsync(IQueryContext<Inspect> context, CancellationToken token)
         {
             using var sending = MessageScope.BeginSendingAs(new MessageMetadata(context.Query.Parent, "order", null));
-            await Router.SendAsync(new Submit(false), token);
+            await (_nested ?? Router).SendAsync(new Submit(false), token);
             return 0;
         }
 

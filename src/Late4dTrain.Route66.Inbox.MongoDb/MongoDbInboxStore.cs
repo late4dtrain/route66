@@ -6,7 +6,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Inbox.MongoDb;
 
 /// <summary>Transaction-backed receipts for a replica set or sharded cluster. The caller owns the client.</summary>
-public sealed class MongoDbInboxStore : IInboxStore, ICommittedReceiptLookup
+public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup
 {
     private const int DuplicateKey = 11000;
     private const int WriteConflict = 112;

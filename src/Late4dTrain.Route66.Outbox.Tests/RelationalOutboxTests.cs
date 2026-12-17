@@ -128,7 +128,7 @@ public class RelationalOutboxTests
         await store.InitializeAsync(default);
         var owner = Guid.NewGuid().ToString("N");
         var id = fixture.Incoming.MessageId;
-        ICommittedReceiptLookup lookup = other;
+        IOutboxReceiptLookup lookup = other;
         Assert.False(await lookup.IsCommittedAsync(owner, id, default));
         await CommitAsync(store, owner, id, "batch");
         Assert.True(await lookup.IsCommittedAsync(owner, id, default));

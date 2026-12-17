@@ -5,7 +5,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
 /// <summary>Transactional outbox for a MongoDB replica set or sharded cluster. The caller owns the database client.</summary>
-public sealed class MongoDbOutboxStore : IOutboxStore, ICommittedReceiptLookup
+public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup
 {
     private const int DuplicateKey = 11000;
     private const int WriteConflict = 112;

@@ -160,7 +160,7 @@ public class RelationalInboxTests
         var owner = provider.GetRequiredService<InboxMaintenance>().Owner;
         var other = Guid.NewGuid().ToString("N");
         var id = fixture.Incoming.MessageId;
-        var lookup = Assert.IsAssignableFrom<ICommittedReceiptLookup>(store);
+        var lookup = Assert.IsAssignableFrom<IInboxReceiptLookup>(store);
         Assert.False(await lookup.IsCommittedAsync(owner, id, default));
         await CommitAsync(store, owner, id);
         Assert.True(await lookup.IsCommittedAsync(owner, id, default));
