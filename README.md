@@ -867,7 +867,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `UseInMemoryStore()` | Process-local test and development data. No persistence across restarts, coordination across replicas or database enlistment. |
 | `UseSqlServerStore(…)` and `UsePostgreSqlStore(…)` | Use `ConnectionString`, `Schema` and `TableName`. A supplied connection factory must transfer a fresh connection each time. The store disposes it, including on failure. A DI-aware factory can resolve singleton dependencies. Inbox and Outbox accept `Func<DbConnection>`. Saga factories return `SqlConnection` or `NpgsqlConnection`. |
 | `UseMongoDbStore(…)` | Use `ConnectionString`, `DatabaseName` and `CollectionName`. With an existing `IMongoDatabase`, the caller owns its client. Connection-string registrations own a client per store. Inbox and Outbox need transactions on a replica set or sharded cluster. |
-| `UseAzureTableStorageStore(…)` | Sagas only. Configure `ConnectionString` and `TableName`. A single entity holds state, pending messages and history. Ordinary business mutations cannot join that write. |
+| `UseAzureTableStorageStore(…)` | Sagas only. **We don’t recommend Azure Table Storage for [large sagas](src/Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits).** Configure `ConnectionString` and `TableName`. A single entity holds state, pending messages and history. Ordinary business mutations cannot join that write. |
 | `UseStore(instance)` | The caller owns the store across provider lifetimes. |
 | `UseStore<TStore>()` and `UseStore(sp => new MyStore(...))` | Each provider owns and disposes its singleton. The factory must return a store. |
 
@@ -886,7 +886,7 @@ A custom store without `IReservationDomain` can wrap any other store. While an a
 ### Before the first delivery
 
 1. **Choose a stable application identity.** Give each receiving application a distinct `Source` and use the same value on all its replicas. Use consistent saga names, correlation keys and receipt selections.
-2. **Register outgoing routes.** Include each command and event that a handler can send, even if the application has no local subscribers. Keep routes and wire names available while sends are pending. A custom saga replay router must expose its registered contracts through `IOutgoingRouteCatalog`.
+2. **Register outgoing routes.** Include each command and event that a handler can send, even if the application has no local subscribers. [Saga steps](src/Late4dTrain.Route66.Sagas/README.md#consistency) check routes before buffering. Keep routes and wire names available while sends are pending. Custom routers used to buffer or replay saga messages must expose their registered contracts through `IOutgoingRouteCatalog`.
 3. **Provision storage.** Create business tables or collections separately. If the application cannot create schema objects, run the provider's setup script with an appropriate account. The [SQL Server Outbox script](src/Late4dTrain.Route66.Outbox.SqlServer/README.md#provisioning-and-recovery) creates the table and either missing filtered index. It preserves rows and existing named indexes.
 4. **Start recovery workers.** A running Generic Host starts the registered background services. With a bare service provider, call `await provider.EnsureSagaStoreCreatedAsync()` before dispatch to provision a durable saga store. Arrange for [pending saga sends](src/Late4dTrain.Route66.Sagas/README.md#consistency) and [Outbox batches](src/Late4dTrain.Route66.Outbox/README.md) to be retried.
 
@@ -1354,7 +1354,7 @@ Every message has three IDs, all set by Route66 rather than declared on the mess
 
 | A message sent | `correlationid` | `causationid` |
 |---|---|---|
-| While a handler runs | The handled message's correlation ID | The handled message's ID |
+| While a handler runs or through its message context | The handled message's correlation ID | The handled message's ID |
 | Inside `MessageScope.BeginConversation(id)` | `id` | None |
 | Anywhere else | Its own ID: it starts a new conversation | None |
 
@@ -1370,8 +1370,8 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
 ```
 
 - **How:** while a handler runs, its message is the current `MessageScope`, which flows through `await`. `MessageScope.Current` lets code that isn't a handler read the conversation, for example to add it to log entries.
-- **Where it doesn't flow:** the scope doesn't reach work started elsewhere, such as a background queue drained by a hosted service. Send through the handler's context instead, because the context restores the conversation itself.
-- **The context outlives the handler.** It holds the message's IDs and the router, both of which stay valid after `HandleAsync` returns and after the message's DI scope is disposed. So a handler can hand its context to a background task, and messages sent from there still continue the conversation. Anything else it resolved from the scope is disposed, so capture the context, not the scoped services. The two `CancelScheduled…` methods are the exception: they don't open the conversation, having nothing to send.
+- **Background work.** A hosted service draining an independent queue does not inherit the handler's `MessageScope`. While the service provider is alive, the built-in `MessageContext<T>` can restore correlation and causation for a later send. It cannot extend the handler's transaction or the lifetime of its scoped services.
+- **Transactional sends.** In an [Outbox handler](src/Late4dTrain.Route66.Outbox/README.md#transaction-boundary), await every `SendAsync` and `PublishAsync` before returning. A child task that inherited the Outbox capture gets `InvalidOperationException` if it sends through the same router after capture closes. An independent worker sends outside that transaction. To run work after commit, send a command from the handler and let the command's recipient do the work.
 - **Entry points:** to join a conversation that started outside the application, for example one named by an incoming HTTP header, begin it explicitly:
   ```csharp
   using (MessageScope.BeginConversation(correlationIdFromRequest))
@@ -1379,7 +1379,7 @@ public async Task HandleAsync(IMessageContext<MakeDinner> context, CancellationT
       await commandRouter.SendAsync(new MakeDinner(dinnerId));
   }
   ```
-- **Scheduled messages** join the conversation they were scheduled from, not the one current when they're delivered.
+- **Scheduled messages** join the conversation in which they were scheduled. The two `CancelScheduled…` methods send no message and open no conversation.
 - **Direct IDs:** direct messages get IDs too. They never leave the process, so outside it they appear only as the cause of the broker messages they lead to.
 
 ### Serialization
@@ -1538,7 +1538,7 @@ dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integra
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
-The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests, and runs all seven test projects without external services or Azure credentials. It uploads TRX results. To run the release tooling checks from the repository root, use Python 3.11 or later.
+The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all seven test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. It uploads TRX results even if the smoke test fails. To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
 python -B build/release.py check
@@ -1635,7 +1635,7 @@ For example, `rabbitmq` depends on `core`. After publishing `core/v1.0.0`, you c
 
 ### Verifying packages locally
 
-After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses synthetic versions, the local NuGet cache for third-party packages and a temporary feed. It checks package dependencies, symbols, READMEs and consumer builds, including driver isolation. It requires no release tag and publishes nothing.
+After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses synthetic versions, the local NuGet cache for third-party packages and a temporary feed. It checks package dependencies, symbols, READMEs and consumer builds, including driver isolation. It also runs a Direct application that sends a command, publishes an event and queries the result. The test checks that the application pulls in no optional Route66 features, broker clients, database drivers or hosting packages. It requires no release tag and publishes nothing.
 
 ```sh
 python -B build/smoke_packages.py

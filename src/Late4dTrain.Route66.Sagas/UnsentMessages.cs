@@ -48,6 +48,10 @@ internal static class UnsentMessages
     private delegate Task Replay(IRoute66Router router, UnsentMessage message, CancellationToken token);
     private static readonly ConditionalWeakTable<IOutgoingRouteCatalog, ConcurrentDictionary<(string Kind, string Type), Replay>> Senders = new();
 
+    public static IOutgoingRouteCatalog RoutesFor(IRoute66Router router) =>
+        router as IOutgoingRouteCatalog ?? throw new InvalidOperationException(
+            "A saga replay router must expose its registered contracts through IOutgoingRouteCatalog.");
+
     public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata) where TCommand : ICommand
     {
         return Create(CommandKind, command, metadata);
@@ -125,8 +129,7 @@ internal static class UnsentMessages
         MessageMetadata? recoveryInput = null)
     {
         using var independent = OutgoingCaptureScope.Suppress();
-        var catalog = router as IOutgoingRouteCatalog ?? throw new InvalidOperationException(
-            "A saga replay router must expose its registered contracts through IOutgoingRouteCatalog.");
+        var catalog = RoutesFor(router);
         var senders = Senders.GetOrCreateValue(catalog);
         while (stored.UnsentMessages is not null)
         {

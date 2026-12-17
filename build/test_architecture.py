@@ -5,6 +5,7 @@ import unittest
 from xml.etree import ElementTree
 
 import release
+import smoke_packages
 
 
 class PackageBoundaries(unittest.TestCase):
@@ -23,8 +24,18 @@ class PackageBoundaries(unittest.TestCase):
                         self.assertIn(name, self.projects)
                         self.assertEqual(project.component, self.projects[name].component)
 
+    def test_direct_only_needs_core_the_transport_and_registration(self):
+        optional = set(smoke_packages.DRIVERS.values()) | smoke_packages.BROKERS_AND_HOSTING
+        for name in smoke_packages.DIRECT_PACKAGES:
+            with self.subTest(project=name):
+                project = self.projects[name]
+                self.assertFalse(set(project.references) - smoke_packages.DIRECT_PACKAGES)
+                xml = ElementTree.parse(project.path)
+                packages = {p.attrib["Include"] for p in xml.findall(".//PackageReference")}
+                self.assertFalse(packages & optional)
+
     def test_feature_runtimes_only_reference_core(self):
-        drivers = {"Npgsql", "Microsoft.Data.SqlClient", "MongoDB.Driver", "Azure.Data.Tables"}
+        drivers = set(smoke_packages.DRIVERS.values())
         for feature in ("Inbox", "Outbox", "Sagas"):
             with self.subTest(feature=feature):
                 project = self.projects[release.PREFIX + feature]

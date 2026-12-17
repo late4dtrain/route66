@@ -1,4 +1,4 @@
-"""Pack every component locally and compile clean consumers. Run after restoring the solution."""
+"""Pack every component locally, compile clean consumers and run Direct after restoring the solution."""
 
 import json
 import subprocess
@@ -17,6 +17,57 @@ DRIVERS = {
     "AzureTableStorage": "Azure.Data.Tables",
 }
 FEATURES = ("Inbox", "Outbox", "Sagas")
+DIRECT_DI = release.PREFIX + "Direct.Extensions.Microsoft.DependencyInjection"
+DIRECT_PACKAGES = {
+    DIRECT_DI, release.PREFIX + "Direct", release.PREFIX + "Core",
+    release.PREFIX + "Extensions.Microsoft.DependencyInjection",
+}
+BROKERS_AND_HOSTING = {
+    "Azure.Messaging.ServiceBus", "RabbitMQ.Client",
+    "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Hosting.Abstractions",
+}
+DIRECT_PROGRAM = """using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
+services.AddSingleton<List<int>>();
+services.AddRoute66(routes => routes.UseDirect(direct =>
+{
+    direct.Receive<Add>().WithHandler<Handlers>();
+    direct.Receive<Added>().WithHandler<Handlers>();
+    direct.Receive<GetTotal>().WithHandler<Handlers>();
+}));
+
+await using var provider = services.BuildServiceProvider(validateScopes: true);
+var router = provider.GetRequiredService<IRoute66Router>();
+await router.SendAsync(new Add(42));
+var total = await router.QueryAsync<GetTotal, int>(new GetTotal());
+if (total != 42)
+    throw new InvalidOperationException($"Direct expected a total of 42, got {total}.");
+Console.WriteLine("Direct command, event and query passed.");
+
+public record Add(int Amount) : ICommand;
+public record Added(int Amount) : IEvent;
+public record GetTotal : IQuery<int>;
+
+public sealed class Handlers(List<int> amounts) : ICommandHandler<Add>, IEventHandler<Added>, IQueryHandler<GetTotal, int>
+{
+    public Task HandleAsync(IMessageContext<Add> context, CancellationToken token) =>
+        context.PublishAsync(new Added(context.Message.Amount), token);
+
+    public Task HandleAsync(IMessageContext<Added> context, CancellationToken token)
+    {
+        amounts.Add(context.Message.Amount);
+        return Task.CompletedTask;
+    }
+
+    public Task<int> HandleAsync(IQueryContext<GetTotal> context, CancellationToken token) =>
+        Task.FromResult(amounts.Sum());
+}
+"""
 
 
 def check_contents(feed, project, version):
@@ -33,6 +84,7 @@ def check_contents(feed, project, version):
 
 
 def consumers(projects):
+    yield "Direct", [DIRECT_DI], set()
     # The DI package is the entry point when a feature has separate runtime and registration packages.
     memory = []
     for feature in FEATURES:
@@ -50,11 +102,29 @@ def consumers(projects):
 def write_consumer(directory, references, versions):
     directory.mkdir()
     project = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
-    ET.SubElement(ET.SubElement(project, "PropertyGroup"), "TargetFramework").text = "net10.0"
+    properties = ET.SubElement(project, "PropertyGroup")
+    ET.SubElement(properties, "TargetFramework").text = "net10.0"
     items = ET.SubElement(project, "ItemGroup")
     for name in references:
         ET.SubElement(items, "PackageReference", Include=name, Version=f"[{versions[name]}]")
+    if directory.name == "Direct":
+        ET.SubElement(properties, "OutputType").text = "Exe"
+        ET.SubElement(properties, "ImplicitUsings").text = "enable"
+        # Reuse the concrete DI container version already restored for the Direct tests.
+        tests = release.PREFIX + "Direct.Tests"
+        container = "Microsoft.Extensions.DependencyInjection"
+        reference = ET.parse(release.SOURCE / tests / f"{tests}.csproj").find(
+            f'.//PackageReference[@Include="{container}"]')
+        if reference is None or not reference.get("Version"):
+            raise release.ReleaseError(f"Missing {container} version in {tests}.")
+        ET.SubElement(items, "PackageReference", Include=container, Version=reference.attrib["Version"])
+        (directory / "Program.cs").write_text(DIRECT_PROGRAM, encoding="utf-8")
+    else:
+        write_feature_consumer(directory)
     ET.ElementTree(project).write(directory / f"{directory.name}.csproj")
+
+
+def write_feature_consumer(directory):
     code = """
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -146,6 +216,14 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
     found = set(DRIVERS.values()) & actual
     if found != drivers:
         raise release.ReleaseError(f"{name} expected drivers {sorted(drivers)}, found {sorted(found)}.")
+    if name == "Direct":
+        # The project graph itself might have acquired an unwanted dependency.
+        packages = {pkg for pkg in actual if pkg.startswith(release.PREFIX)}
+        if packages != DIRECT_PACKAGES:
+            raise release.ReleaseError(f"Unexpected Route66 packages in Direct: {sorted(packages)}.")
+        optional = actual & BROKERS_AND_HOSTING
+        if optional:
+            raise release.ReleaseError(f"Direct pulled in optional dependencies: {sorted(optional)}.")
 
     # Resolve exactly the expected transitive packages at the synthetic versions. Sibling
     # providers must never appear, even through a mistakenly added project reference.
@@ -208,6 +286,7 @@ def smoke_test(root):
     for name, references, drivers in cases:
         assets = json.loads((root / name / "obj/project.assets.json").read_text(encoding="utf-8-sig"))
         check_consumer(name, references, drivers, assets["libraries"], projects, versions)
+    subprocess.run(["dotnet", root / "Direct/bin/Release/net10.0/Direct.dll"], cwd=root, check=True)
     print(f"Checked {len(projects)} packages, {len(components)} component versions and {len(cases)} consumers.")
 
 

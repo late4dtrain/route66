@@ -133,7 +133,7 @@ internal static class SagaRunner
             }
 
             var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
-            var sagaContext = new SagaContext<TState, TMessage>(context, sagaKey, state, isNew);
+            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew);
             cancellationToken.ThrowIfCancellationRequested();
             await step.HandleAsync(sagaContext, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
