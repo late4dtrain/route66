@@ -9,6 +9,7 @@ namespace Late4dTrain.Route66.Relational;
 
 internal sealed class ReceiptDialect
 {
+    public const string Count = "COUNT";
     public const int PayloadSize = 0;
     // PostgreSQL rounds numeric-to-bigint casts. Never advance a deadline to the next millisecond early.
     public const string Now = "CAST(FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) AS bigint)";
@@ -16,6 +17,7 @@ internal sealed class ReceiptDialect
     public string Table { get; }
     public string CompletedIndex { get; }
     public string PendingIndex { get; }
+    public string QuarantineIndex { get; }
     public string Resource { get; }
     public object ReservationDomain { get; }
     public object? DatabaseLocation { get; }
@@ -26,6 +28,7 @@ internal sealed class ReceiptDialect
         Table = Quote(schema, $"{path}:Schema") + "." + Quote(table, $"{path}:TableName");
         CompletedIndex = Quote(table + "_completed", $"{path}:TableName");
         PendingIndex = Quote(table + "_pending", $"{path}:TableName");
+        QuarantineIndex = Quote(table + "_parked", $"{path}:TableName");
         // Escape PostgreSQL E literals independently of standard_conforming_strings.
         Resource = (schema + "." + table).Replace("\\", "\\\\").Replace("'", "''");
         DatabaseLocation = Location(connectionString, path);

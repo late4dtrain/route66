@@ -49,6 +49,12 @@ Keep the same endpoint ID and physical binding for a saved event. [Deploy the co
 
 Enabling a named endpoint on a previously unnamed receiver changes the receipt key. Drain outstanding work under the old configuration or [explicitly reconcile receipts](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers) during a coordinated cutover. A retained retry still belongs to its original endpoint. Never reuse a retired ID for another consumer.
 
+## Observing the recovery worker
+
+Select `Worker("delivery-retries", "recovery")` and `Work("delayed-orders", "recovery")` in [Operations](../Late4dTrain.Route66.Operations/README.md). The [optional store query](RecoveryWorkProbe.cs) groups index fields for the configured owner without returning documents, acquiring leases or changing the retention clock. An unsupported query reports unavailable. Use one observation per shared owner across replicas.
+
+Due retries include pending rows ready for a claim and expired leases. Quarantines, live leases and expired completion markers have separate counts. An empty sweep advances the worker heartbeat. An actual replay attempt increments the local attempt counter, and confirmed completion or marker purge advances progress. A rejected renewal or final lease check records a lease loss.
+
 ## Recovery runbook
 
 Restrict these APIs to authorised operators. The runtime exposes metadata through the dispatcher. The store holds confidential payloads and headers. Restrict direct store access, configure encryption and backups, set an appropriate retention window and monitor storage growth. Quarantined work never expires automatically.
@@ -58,6 +64,8 @@ Restrict these APIs to authorised operators. The runtime exposes metadata throug
 3. For a missing route or handler, restore the binding, contract and subscriber on every replica before resuming. For an outage, verify the dependency and inspect already committed effects first. For conflicting, malformed or unreadable evidence, investigate the protected source data and reconcile externally. A damaged document appears as `invalid_record`. The receiver cannot use it to confirm a duplicate. Automatic replay of ambiguous work is disabled.
 4. For native dead letters, provision a dedicated [RabbitMQ queue](../Late4dTrain.Route66.RabbitMq/README.md#durable-retry-and-dead-letter-import) or enable the [Service Bus dead-letter subqueue](../Late4dTrain.Route66.AzureServiceBus/README.md#durable-retry-and-dead-letter-import). Explicitly import a bounded page from the original endpoint. A failed handoff leaves the source recoverable. Imported work requires an explicit resume.
 5. Resume one reviewed item with the previewed revision, a stable operation ID and a short, non-sensitive reason. Repeating an identical operation returns its original audit entry. A concurrent change, wrong owner or reused operation ID with changed arguments fails. A new budget preserves prior attempts, audit history and the original message ID.
+
+   Operator IDs, reasons and operation IDs must be well-formed Unicode without control characters. If the operator host clock lags a previous decision, the next retry budget starts no earlier than the previous budget. Synchronise clocks across all replicas.
 
 ```csharp
 var worker = provider.GetRequiredService<RecoveryDispatcher>();

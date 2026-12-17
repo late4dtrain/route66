@@ -1,10 +1,11 @@
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Process-local test store. Does not enlist database writes or survive a restart.</summary>
-public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
 {
     object IReservationDomain.ReservationDomain => this;
 
@@ -237,6 +238,52 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryS
             row.QuarantineRevision = null;
             row.Available = _clock.GetUtcNow();
             return Task.FromResult(true);
+        }
+    }
+
+    public Task<WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            var now = _clock.GetUtcNow();
+            long due = 0, retry = 0, leased = 0, expired = 0, quarantined = 0;
+            DateTimeOffset? oldest = null, oldestRetry = null, overdue = null, completed = null;
+            foreach (var pair in _rows)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = pair.Value;
+                if (pair.Key.Owner != owner || !row.Committed) continue;
+                if (row.Completed is { } time && now - time >= retention)
+                {
+                    expired++;
+                    if (completed is null || time < completed) completed = time;
+                }
+                if (row.Payload is null) continue;
+                if (row.DueAt <= now && (overdue is null || row.DueAt < overdue)) overdue = row.DueAt;
+                if (row.QuarantineRevision.HasValue) quarantined++;
+                else if (row.Lease is not null && row.Available > now) leased++;
+                else if (!row.Cancelling && row.Available <= now)
+                {
+                    due++;
+                    if (oldest is null || row.Available < oldest) oldest = row.Available;
+                    if (row.RecoveryData is null) continue;
+                    retry++;
+                    if (oldestRetry is null || row.Available < oldestRetry) oldestRetry = row.Available;
+                }
+            }
+            return Task.FromResult(new WorkSample
+            {
+                Due = due,
+                OldestDue = oldest,
+                EligibleRetries = retry,
+                OldestEligibleRetry = oldestRetry,
+                OldestOverdueSchedule = overdue,
+                Leased = leased,
+                Quarantined = quarantined,
+                Expired = expired,
+                OldestExpired = completed + retention
+            });
         }
     }
 

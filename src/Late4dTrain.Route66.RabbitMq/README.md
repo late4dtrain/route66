@@ -42,6 +42,10 @@ Call `UseRabbitMq` separately for each broker or virtual host. `Send`, `Publish`
 
 Returns a `Route66RabbitMqBuilder`, whose `EnsureCreated()` declares the queues, exchanges and bindings the routes use; see [Declaring queues, exchanges and bindings](#declaring-queues-exchanges-and-bindings).
 
+### Client factory
+
+Pass a configured `RabbitMQ.Client.ConnectionFactory` to `UseRabbitMq` to customise TLS and recovery. See [configure a client factory](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md#configure-a-client-factory) for ownership and cache scope.
+
 ### `Route66RabbitMqOptions`
 
 | Member | Default | What it does |
@@ -300,6 +304,14 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 - **What an answer looks like**, for anyone watching the broker: a CloudEvent whose `cloudEvents_type` is the query's type plus `.answered` or `.failed`, whose `cloudEvents_causationid` is the query's ID, with `delivery_mode` 1 and no `expiration`. A failed answer's body is a `QueryFailure`.
 - **Publishing failures** — A nack, a return or a closed channel surfaces to the caller. Route66 does not replay failed publishes during connection recovery.
 
+### Restrict query replies
+
+The opt-in reply policy rejects malformed Unicode in reply addresses. An invalid public error mapping falls back to the built-in failure code and message.
+
+Inside a receiving registration, set `broker.Replies = RabbitMqQueryReplies.Allow(directReplyTo: true)` from `Late4dTrain.Route66.RabbitMq` for Route66 callers. This accepts the broker's temporary `amq.rabbitmq.reply-to.` addresses with a nonempty suffix. To support named answer queues, pass an explicit exact list such as `queues: new[] { "kitchen-answers" }`. The receiver rejects any other reply destination before running a query handler or attempting a send. A rejected query cannot loop on the forbidden reply.
+
+With this policy the public error defaults to `route66.query_failed`. The optional `mapFailure` callback returns a `Late4dTrain.Route66.Querying.QueryFailure` with a public code and message. A null exception denotes an unreadable or unrecognised request. Keep customer data and exception text private. Omitting `Replies` preserves the existing behaviour.
+
 ## Declaring queues, exchanges and bindings
 
 ```csharp
@@ -424,6 +436,8 @@ The logs of one send can arrive out of order. The broker can hand a message to a
 
 ## Receiver supervision
 
+Resolve `IEnumerable<IReceiverProbe>` from `Late4dTrain.Route66.Receiving` for local lifecycle and in-flight observations without starting a consumer. `EndpointId` is the named subscriber or recovery ID. Assign a monitoring alias to unnamed receivers. `ActiveCallbacks` includes outstanding settlements. The `route66.endpoint` label on `route66.settlements` uses that ID when available and otherwise the queue name. Manual importers are also available through `IEnumerable<IDeadLetterImporter>`.
+
 Inspect each registered `RabbitMqReceiveLoop.Snapshot` for its queue name (`Endpoint`), `State`, `ChangedAtUtc` and bounded `Cause`. A receiver can be `Active` while its queue is idle. Starting, stopping and stopped states describe local lifecycle changes. A failed initial connection still fails startup.
 
 An unexpected consumer cancellation or channel shutdown moves the loop to `Recovering`. Route66 waits six seconds for the SDK to confirm a restored consumer. Otherwise it retires the old channel and attempts to subscribe once on a fresh channel with the same settings. Failures trigger up to five more attempts, starting at 250 ms and doubling through 4 seconds, plus up to 249 ms of jitter per wait. Check the queue, bindings and permissions if the loop reaches `Faulted`. After repairing the cause call `StartAsync` explicitly. A `RetirementFailed` cause means retirement was uncertain. Stop the process and verify the old consumer is gone before restarting.
@@ -448,7 +462,7 @@ The metrics use `messaging.system` set to `rabbitmq`. `route66.query.duration` m
 - **Connections** — DI caches up to two connections per URI, `Route66` for publishing and `Route66 (receiving)` for consuming. Both open on demand.
 - **When they open:** the publishing connection opens on the first send, so an application that only sends starts without a reachable broker. One that receives, or uses `EnsureCreated()`, opens its connection as the host starts, and the start fails if the broker can't be reached.
 - **Answers** to received queries go out on the *publishing* connection, so an application that only answers queries still holds both.
-- **Recovery:** RabbitMQ.Client's defaults apply, including automatic connection recovery.
+- **Recovery** — URI registrations retain RabbitMQ.Client defaults. Factory registrations retain the application's explicit recovery settings. With automatic recovery disabled, the next channel request replaces a closed connection. An interrupted publish still fails and is never automatically repeated.
 - **Channels:** each send opens its own channel and closes it afterwards, because channels can't be shared between threads. A failed send closes only its own channel; the connection stays open. Queries are the exception: they share the connection's query channel, where their answers come back.
 - **Disposal** — The container owns connections, query channels and receive loops. Use `await using` for a manually built provider with receive routes because `RabbitMqReceiveLoop` implements `IAsyncDisposable`.
 - **Startup failures** — If setting prefetch or starting a consumer fails or is cancelled, Route66 disposes that channel. A later start or query opens a new channel.
@@ -459,7 +473,6 @@ The metrics use `messaging.system` set to `rabbitmq`. `route66.query.duration` m
 
 - Broker-managed delayed redelivery. Use [durable retry](#durable-retry-and-dead-letter-import) to store delayed attempts in the application’s database.
 - Changing or deleting existing queues, exchanges or bindings
-- `ConnectionFactory` settings beyond the URI, such as client certificates or a custom recovery interval, when set up through `UseRabbitMq`. `RabbitMqConnection` itself takes a fully configured `ConnectionFactory`, so a transport built by hand can use any of them.
 - Per-message settings, such as priority, beyond a query's `expiration` and `reply_to`
 - Reusing channels across sends, for higher throughput
 

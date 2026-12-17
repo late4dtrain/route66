@@ -17,4 +17,6 @@ The default collection is `route66_recovery`. Use the optional second argument t
 
 Index scans read metadata by owner, status, availability and key. The worker loads the selected payload separately, compares the revision, then releases the database before invoking the handler. A pending record has a UTC due time. A leased record has an expiry and a new revision. Quarantined records remain until an operator intervenes. Cleanup removes only expired completed markers.
 
+The optional [work observation](../Late4dTrain.Route66.Recovery/README.md#observing-the-recovery-worker) filters by owner, status and availability. It streams only binary IDs, keys, statuses and times in batches of 256. Each ID must match the stored owner and key, just as it must in the worker scan. A damaged index cannot inflate another owner's backlog. Future retries and unexpired completion markers are excluded. Measure the query cost for the expected backlog before configuring a poll interval.
+
 Keep all replicas on the same store and synchronise their clocks. Restrict access to the stored documents, which contain original broker messages. Follow the [recovery runbook](../Late4dTrain.Route66.Recovery/README.md#recovery-runbook) for blocked endpoints, duplicate effects and replay.

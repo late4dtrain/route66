@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>operations</Route66Component>
+        <Description>Observe broker receivers, worker health and durable work using cached snapshots.</Description>
+        <PackageTags>route66;messaging;operations;monitoring</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Operations.Extensions.Microsoft.DependencyInjection" />
+        <InternalsVisibleTo Include="Late4dTrain.Route66.Operations.Tests" />
+        <ProjectReference Include="../Late4dTrain.Route66.Core/Late4dTrain.Route66.Core.csproj" />
+    </ItemGroup>
+</Project>

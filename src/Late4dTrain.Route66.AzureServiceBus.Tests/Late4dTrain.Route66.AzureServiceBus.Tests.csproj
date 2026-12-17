@@ -27,6 +27,7 @@
     <ItemGroup>
       <ProjectReference Include="..\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="../Late4dTrain.Route66.Operations.Recovery/Late4dTrain.Route66.Operations.Recovery.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 

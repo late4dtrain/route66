@@ -28,6 +28,7 @@ public class ReceivedMessageProcessor
     private readonly IReadOnlyDictionary<string, Type> _messageTypes;
     private readonly EventEndpoint? _endpoint;
     public string? Endpoint => _endpoint?.Name;
+    public QueryReplyPolicy? Replies { get; init; }
     private readonly HashSet<Type> _requiredEventTypes;
     private readonly IMessageSerializer _serializer;
     private readonly HandlerRunner _handlerRunner;
@@ -105,6 +106,11 @@ public class ReceivedMessageProcessor
     }
 
     internal bool RequiresHandler(Type contract) => _requiredEventTypes.Contains(contract);
+
+    /// <summary>Check the reply policy before dispatching queries and unknown contracts that can produce failure replies.</summary>
+    public bool RequiresReplyValidation(MessageEnvelope envelope) =>
+        Replies is not null && _endpoint is null &&
+        (!_messageTypes.TryGetValue(envelope.Type, out var type) || QueryTypes.TryGetResultType(type, out _));
 
     // Local handler retries finish before settlement. Permanent failures reject the delivery.
     // Ordinary command/event errors escape for broker redelivery and queries receive failure replies.
@@ -269,27 +275,31 @@ public class ReceivedMessageProcessor
         {
             var failure = exception is RejectedHandlerException ? exception.InnerException! : exception;
             CoreLog.QueryAnswerFailed(_logger, failure, queryType.FullName, envelope.Id);
-            return await RejectAsync(envelope, failure.Message, isQuery: true, cancellationToken,
-                failure.GetType().FullName ?? failure.GetType().Name);
+            return await RejectAsync(envelope, failure.Message, isQuery: true, cancellationToken, failure);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             CoreLog.QueryAnswerFailed(_logger, exception, queryType.FullName, envelope.Id);
-            var failedAnswer = await _answerFactory.CreateFailedAnswerAsync(
-                envelope, exception.GetType().FullName ?? exception.GetType().Name, exception.Message, _serializer, cancellationToken);
+            var failure = Replies?.PublicFailure(exception);
+            var failedAnswer = await _answerFactory.CreateFailedAnswerAsync(envelope,
+                failure?.ErrorType ?? exception.GetType().FullName ?? exception.GetType().Name,
+                failure?.Message ?? exception.Message, _serializer, cancellationToken);
 
             return ReceiveResult.Answered(failedAnswer);
         }
     }
 
     private async Task<ReceiveResult> RejectAsync(MessageEnvelope envelope, string reason, bool isQuery,
-        CancellationToken cancellationToken, string errorType = QueryAnswers.RejectedErrorType)
+        CancellationToken cancellationToken, Exception? failure = null)
     {
         if (!isQuery)
         {
             return ReceiveResult.Rejected(reason);
         }
 
+        var mapped = Replies?.PublicFailure(failure);
+        var errorType = mapped?.ErrorType ?? failure?.GetType().FullName ?? failure?.GetType().Name ?? QueryAnswers.RejectedErrorType;
+        reason = mapped?.Message ?? reason;
         try
         {
             var answer = await _answerFactory.CreateFailedAnswerAsync(envelope, errorType, reason, _serializer, cancellationToken);

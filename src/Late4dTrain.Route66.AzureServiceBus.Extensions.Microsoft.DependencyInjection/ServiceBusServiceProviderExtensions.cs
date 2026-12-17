@@ -20,7 +20,12 @@ public static class ServiceBusServiceProviderExtensions
 
         foreach (var entities in serviceProvider.GetServices<ServiceBusEntities>())
         {
-            var administrationClient = serviceProvider.GetRequiredService<ServiceBusAdministrationClientFactory>().Create(entities.ConnectionString);
+            cancellationToken.ThrowIfCancellationRequested();
+            var factory = serviceProvider.GetRequiredService<ServiceBusAdministrationClientFactory>();
+            var administrationClient = entities.CredentialFactory is null
+                ? factory.Create(entities.ConnectionString)
+                : factory.Create(entities.Namespace!, entities.CredentialFactory(serviceProvider) ??
+                    throw new InvalidOperationException("The administration credential factory returned null."));
             var creator = new ServiceBusEntityCreator(administrationClient, logger);
 
             foreach (var queueName in entities.QueueNames)

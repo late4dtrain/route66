@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Azure.Core;
 using Azure.Messaging.ServiceBus;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus;
@@ -25,12 +26,36 @@ public static class ServiceBusRoute66BuilderExtensions
 
     // Returns a builder for what else to do with the namespace, such as EnsureCreated().
     public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, string connectionString, Action<Route66AzureServiceBusOptions> configureOptions)
-    {
-        var options = new Route66AzureServiceBusOptions
-        {
-            ConnectionString = connectionString
-        };
+        => Register(builder, new Route66AzureServiceBusOptions { ConnectionString = connectionString }, configureOptions);
 
+    /// <summary>Use an application-owned credential for data-plane operations.</summary>
+    public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, string fullyQualifiedNamespace,
+        TokenCredential credential, Action<Route66AzureServiceBusOptions> configureOptions)
+    {
+        if (credential is null) throw new ArgumentNullException(nameof(credential));
+        return builder.UseAzureServiceBus(fullyQualifiedNamespace, _ => credential, configureOptions);
+    }
+
+    /// <summary>Resolve a credential once per provider and registration when constructing the data client.</summary>
+    public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, string fullyQualifiedNamespace,
+        Func<IServiceProvider, TokenCredential> credentialFactory, Action<Route66AzureServiceBusOptions> configureOptions)
+    {
+        if (string.IsNullOrWhiteSpace(fullyQualifiedNamespace) || fullyQualifiedNamespace.Length > 253 ||
+            !fullyQualifiedNamespace.Contains('.') || Uri.CheckHostName(fullyQualifiedNamespace) != UriHostNameType.Dns ||
+            fullyQualifiedNamespace.Split('.').Any(label => label.Length is 0 or > 63 || label[0] == '-' || label[^1] == '-' ||
+                label.Any(c => c is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '-'))))
+            throw new ArgumentException("Supply a fully qualified Service Bus namespace host.", nameof(fullyQualifiedNamespace));
+
+        return Register(builder, new Route66AzureServiceBusOptions
+        {
+            Namespace = fullyQualifiedNamespace,
+            Credential = credentialFactory ?? throw new ArgumentNullException(nameof(credentialFactory))
+        }, configureOptions);
+    }
+
+    private static Route66AzureServiceBusBuilder Register(Route66Builder builder, Route66AzureServiceBusOptions options,
+        Action<Route66AzureServiceBusOptions> configureOptions)
+    {
         configureOptions(options);
         options = options.Snapshot();
         builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, options.HandlerRegistrations));
@@ -187,7 +212,7 @@ public static class ServiceBusRoute66BuilderExtensions
             builder.AddCommandRoute(commandRoute.CommandType, serviceProvider =>
                 new ServiceBusCommandTransport(
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
-                        .CreateSender(options.ConnectionString, commandRoute.QueueName, commandRoute.CommandType.Name),
+                        .CreateSender(options, commandRoute.QueueName, commandRoute.CommandType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusCommandTransport>(),
@@ -201,7 +226,7 @@ public static class ServiceBusRoute66BuilderExtensions
                 ValidateSessionContracts(serviceProvider);
                 return new ServiceBusEventTransport(
                     serviceProvider.GetRequiredService<ServiceBusClientCache>()
-                        .CreateSender(options.ConnectionString, eventRoute.TopicName, eventRoute.EventType.Name),
+                        .CreateSender(options, eventRoute.TopicName, eventRoute.EventType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusEventTransport>(),
@@ -243,8 +268,8 @@ public static class ServiceBusRoute66BuilderExtensions
                 var metrics = serviceProvider.GetRequiredService<Route66Metrics>();
 
                 return new ServiceBusQueryTransport(
-                    clients.CreateSender(options.ConnectionString, queryRoute.QueueName, queryRoute.QueryType.Name),
-                    clients.GetAnswerReceiver(options.ConnectionString, options.AnswerQueue!, loggerFactory, metrics),
+                    clients.CreateSender(options, queryRoute.QueueName, queryRoute.QueryType.Name),
+                    clients.GetAnswerReceiver(options, options.AnswerQueue!, loggerFactory, metrics),
                     serviceProvider.GetEnvelopeFactoryFor(queryRoute.QueryType),
                     serializer,
                     options.QueryTimeout,
@@ -292,7 +317,7 @@ public static class ServiceBusRoute66BuilderExtensions
     // if the answer queue was declared in a separate AddRoute66 call on the same namespace.
     private static void ValidateSessionRoutes(Route66Builder builder, Route66AzureServiceBusOptions options)
     {
-        if (GetReceiveEndpoint(options.ConnectionString) is not { } broker) return;
+        if (GetReceiveEndpoint(options) is not { } broker) return;
         var routes = builder.Services.FirstOrDefault(s => s.ServiceType == typeof(SessionRoutes))?.ImplementationInstance as SessionRoutes;
         if (routes is null)
         {
@@ -340,8 +365,10 @@ public static class ServiceBusRoute66BuilderExtensions
     {
     }
 
-    private static (string Host, int Port)? GetReceiveEndpoint(string connectionString)
+    private static (string Host, int Port)? GetReceiveEndpoint(Route66AzureServiceBusOptions options)
     {
+        if (options.Namespace is not null) return (new Uri("sb://" + options.Namespace).IdnHost.ToUpperInvariant(), 5671);
+        var connectionString = options.ConnectionString;
         Uri? endpoint;
         try
         {
@@ -403,7 +430,7 @@ public static class ServiceBusRoute66BuilderExtensions
             builder.Services.AddSingleton(registered);
         }
 
-        var endpoint = GetReceiveEndpoint(options.ConnectionString);
+        var endpoint = GetReceiveEndpoint(options);
         var serializer = options.Serializer;
         var maxConcurrentMessages = options.MaxConcurrentMessages;
         // Service Bus entity names are case-insensitive. Keep the original spelling for the SDK and diagnostics.
@@ -451,7 +478,8 @@ public static class ServiceBusRoute66BuilderExtensions
                 sp.GetRequiredService<Route66Metrics>(),
                 sp.GetRequiredService<MessageEnvelopeFactory>(),
                 required,
-                name is null ? null : sp.GetEventEndpoint(name));
+                name is null ? null : sp.GetEventEndpoint(name))
+            { Replies = options.Replies };
 
             var durable = entity.FirstOrDefault(route => route.RecoveryEndpoint is not null);
             BrokerEndpoint Endpoint(IServiceProvider sp) => sp.GetServices<BrokerEndpoint>()
@@ -496,13 +524,17 @@ public static class ServiceBusRoute66BuilderExtensions
                         throw new InvalidOperationException("The dead-letter source already has a receiver.");
                     }
                     builder.Services.AddSingleton(sp => new ServiceBusDeadLetterImporter(
-                        sp.GetRequiredService<ServiceBusClientCache>().GetClient(options.ConnectionString),
+                        sp.GetRequiredService<ServiceBusClientCache>().GetClient(options),
                         first.QueueOrTopicName, first.SubscriptionName, Endpoint(sp), sp.GetRequiredService<IBrokerRecovery>(),
                         sp.GetRequiredService<Route66Metrics>(), first.UseSessions));
+                    builder.Services.AddSingleton<IDeadLetterImporter>(sp => sp.GetServices<ServiceBusDeadLetterImporter>()
+                        .Single(importer => importer.EndpointId == durable.RecoveryEndpoint));
                 }
             }
 
-            builder.Services.AddSingleton(sp =>
+            var path = first.SubscriptionName is null ? first.QueueOrTopicName :
+                $"{first.QueueOrTopicName}/Subscriptions/{first.SubscriptionName}";
+            builder.Services.AddRoute66Receiver(name ?? durable?.RecoveryEndpoint, path, sp =>
             {
                 ValidateSessionContracts(sp);
                 var clients = sp.GetRequiredService<ServiceBusClientCache>();
@@ -513,13 +545,13 @@ public static class ServiceBusRoute66BuilderExtensions
                 var handoff = selected is null ? null : sp.GetRequiredService<IBrokerRecovery>();
                 if (first.UseSessions)
                 {
-                    var sessions = clients.CreateEventSessionProcessor(options.ConnectionString, first.QueueOrTopicName,
+                    var sessions = clients.CreateEventSessionProcessor(options, first.QueueOrTopicName,
                         first.SubscriptionName, maxConcurrentMessages);
                     return new ServiceBusReceiveLoop(sessions, selected?.Processor ?? Processor(sp), selected, handoff,
                         logger, metrics, clock);
                 }
-                var processor = clients.CreateProcessor(options.ConnectionString, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages);
-                ServiceBusSender Answer(string queueName) => clients.GetAnswerSender(options.ConnectionString, queueName);
+                var processor = clients.CreateProcessor(options, first.QueueOrTopicName, first.SubscriptionName, maxConcurrentMessages);
+                ServiceBusSender Answer(string queueName) => clients.GetAnswerSender(options, queueName);
                 return selected is null
                     ? new ServiceBusReceiveLoop(processor, Processor(sp), logger, metrics, Answer, clock)
                     : new ServiceBusReceiveLoop(processor, selected, handoff!, logger, metrics, Answer, clock);

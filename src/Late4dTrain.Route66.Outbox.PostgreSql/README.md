@@ -86,10 +86,13 @@ The initial table includes the operation ledger, parent identity, pending child 
 
 The pending index covers immediate batches and scheduled rows through `available_at_ms`. The original UTC due time rounds up to a millisecond and stays fixed on retries. Cancellation or successful dispatch clears the child's payload and updates its parent in one transaction. Parent retention starts once the immediate batch and every child are terminal.
 
+Run provisioning under a deployment identity that can create the table and its indexes. Leave `EnsureCreated` off in the application after provisioning. The [backlog observation](../Late4dTrain.Route66.Outbox/README.md#monitoring-and-test-stores) only reads the configured owner's rows with schema access and `SELECT` permission on the outbox table. It uses the same database clock as claims. The regular dispatcher still needs its existing write permissions. Treat table access as sensitive because it can expose message bodies even though the aggregate returns only counts and timestamps.
+
 With [quarantine enabled](../Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume), a conditional update checks the current lease and cursor, saves `recovery_data` and sets `quarantine_revision` when the budget is spent. Quarantined rows have no availability time and remain outside the pending and cleanup indexes. A conditional resume restores eligibility. A recovered child keeps a payload-free audit row until retention.
 
 - To provision the outbox before startup, generate the SQL with `PostgreSqlOutboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Outbox.PostgreSql` namespace. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IOutboxStore` with schema permissions. Provision business tables separately.
 - Identifiers are quoted and checked before any connection opens. Each identifier, including the table name plus the derived `_completed` suffix, must fit 63 UTF-8 bytes.
+- The partial `<TableName>_parked` index covers owner and receipt IDs for quarantined rows. Provision it with the pending and completed indexes for backlog observations and operator paging.
 - PostgreSQL uses an advisory transaction lock during initialization. `ON CONFLICT DO NOTHING` waits for a competing reservation, and `FOR UPDATE SKIP LOCKED` avoids blocked rows during cleanup. A receipt suppresses a duplicate only once committed.
 - A pending batch also counts as committed. Ordered dispatch saves a cursor after each send. Lease and cursor checks fence stale workers, but a crash between sending and saving progress can repeat a message with its original ID. Cleanup never removes pending batches. Keep the hosted worker running and make consumers idempotent.
 

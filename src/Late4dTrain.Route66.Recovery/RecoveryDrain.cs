@@ -48,6 +48,7 @@ public sealed partial class RecoveryDispatcher
             token.ThrowIfCancellationRequested();
             if (Now.UtcDateTime.Ticks >= lease.Row.AvailableAt)
             {
+                Worker.LeaseLost();
                 Count("lease_lost");
                 continue;
             }
@@ -58,8 +59,9 @@ public sealed partial class RecoveryDispatcher
         var expired = await _store.ScanAsync(_owner, RecoveryScan.Expired, now, null, _policy.BatchSize, token);
         foreach (var row in expired)
         {
-            if (row.Owner == _owner && row.Status == RecoveryStatus.Completed && row.AvailableAt <= now)
-                await _store.TryPurgeAsync(_owner, row.Key, row.Revision, now, token);
+            if (row.Owner == _owner && row.Status == RecoveryStatus.Completed && row.AvailableAt <= now &&
+                await _store.TryPurgeAsync(_owner, row.Key, row.Revision, now, token))
+                Worker.Progress(Now, 1);
         }
         return claimed;
     }
@@ -126,6 +128,7 @@ public sealed partial class RecoveryDispatcher
             var renew = RenewAsync(claim, execution, heartbeat.Token);
             item.Attempts++;
             item.TotalAttempts++;
+            Worker.Attempt();
             Count("attempt");
             try
             {
@@ -181,9 +184,11 @@ public sealed partial class RecoveryDispatcher
         if (claim.Lost || now.UtcDateTime.Ticks >= claim.Row.AvailableAt ||
             !await _store.TryWriteAsync(item.Row(status, available), claim.Row.Revision, now.UtcDateTime.Ticks, token))
         {
+            Worker.LeaseLost();
             Count("lease_lost");
             return;
         }
+        if (status == RecoveryStatus.Completed) Worker.Progress(Now);
         Count(status switch
         {
             RecoveryStatus.Completed => "completed",

@@ -24,7 +24,8 @@ public class LogEventFixture
         ("RabbitMQ", 4000, 4999, new[] { typeof(RabbitMqReceiveLoop).Assembly, typeof(Route66RabbitMqBuilder).Assembly }),
         ("sagas", 5000, 5999, new[] { typeof(ISagaStateStore).Assembly, typeof(Route66SagaOptions).Assembly }),
         ("outbox", 6000, 6999, new[] { typeof(OutboxDispatcher).Assembly }),
-        ("inbox", 7000, 7999, new[] { typeof(InboxMaintenance).Assembly })
+        ("inbox", 7000, 7999, new[] { typeof(InboxMaintenance).Assembly }),
+        ("operations", 9000, 9999, new[] { typeof(OperationsRegistration).Assembly })
     };
 
     private List<LogEvent> _events = new();

@@ -21,6 +21,9 @@ RECOVERY = release.PREFIX + "Recovery"
 RECOVERY_BROKER = release.PREFIX + "RabbitMq.Extensions.Microsoft.DependencyInjection"
 SESSION_BROKER = release.PREFIX + "AzureServiceBus.Extensions.Microsoft.DependencyInjection"
 EF_ADAPTER = release.PREFIX + "Outbox.EntityFrameworkCore"
+OPERATIONS = release.PREFIX + "Operations"
+OPERATIONS_DI = OPERATIONS + ".Extensions.Microsoft.DependencyInjection"
+WEB = OPERATIONS + ".AspNetCore"
 EF_PROVIDERS = {
     "SqlServer": ("Microsoft.EntityFrameworkCore.SqlServer", "UseSqlServer"),
     "PostgreSql": ("Npgsql.EntityFrameworkCore.PostgreSQL", "UseNpgsql"),
@@ -80,7 +83,7 @@ public sealed class Handlers(List<int> amounts) : ICommandHandler<Add>, IEventHa
 
 def check_contents(feed, project, version):
     stem = project.name + "." + version
-    framework = "net10.0" if project.name == EF_ADAPTER else "netstandard2.1"
+    framework = "net10.0" if project.name in (EF_ADAPTER, WEB) else "netstandard2.1"
     with zipfile.ZipFile(feed / (stem + ".nupkg")) as package:
         if not package.read("README.md").strip() or f"lib/{framework}/{project.name}.dll" not in package.namelist():
             raise release.ReleaseError(f"Missing README or {framework} assembly in {stem}.")
@@ -107,6 +110,11 @@ def consumers(projects):
         yield feature, [entry], set()
     yield "Combined", memory, set()
     yield "Recovery.Runtime", [RECOVERY], set()
+    yield "Operations.Runtime", [OPERATIONS], set()
+    yield "Operations.Web", [WEB], set()
+    yield "Operations.Provider", [OPERATIONS_DI, release.PREFIX + "Outbox.PostgreSql"], {"Npgsql"}
+    yield "Operations.Host", [OPERATIONS_DI, WEB, OPERATIONS + ".Recovery",
+                              RECOVERY + ".PostgreSql", RECOVERY_BROKER], {"Npgsql"}
     for name, broker, provider in (("RabbitMq", RECOVERY_BROKER, "PostgreSql"), ("ServiceBus", SESSION_BROKER, "SqlServer")):
         yield "Events." + name, [broker, RECOVERY + "." + provider], {DRIVERS[provider]}
     yield "Recovery.RabbitMq", [RECOVERY_BROKER, *(
@@ -143,6 +151,8 @@ def write_consumer(directory, references, versions):
         ET.SubElement(properties, "ImplicitUsings").text = "enable"
         use_test_dependency(items, release.PREFIX + "Direct.Tests", "Microsoft.Extensions.DependencyInjection")
         (directory / "Program.cs").write_text(DIRECT_PROGRAM, encoding="utf-8")
+    elif directory.name.startswith("Operations."):
+        write_operations_consumer(directory)
     elif directory.name.startswith("Events."):
         write_event_consumer(directory)
     elif EF_ADAPTER in references:
@@ -152,6 +162,79 @@ def write_consumer(directory, references, versions):
     else:
         write_feature_consumer(directory)
     ET.ElementTree(project).write(directory / f"{directory.name}.csproj")
+
+
+def write_operations_consumer(directory):
+    code = "using Late4dTrain.Route66.Operations;\n"
+    if directory.name == "Operations.Runtime":
+        code += """
+public static class Consumer
+{
+    public static Observation Status(IOperationsMonitor monitor) => monitor.Get("board");
+}
+"""
+    elif directory.name == "Operations.Web":
+        code += """
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
+public static class Consumer
+{
+    public static void Inspect(IEndpointRouteBuilder app) => app.MapRoute66Management("operators");
+}
+"""
+    else:
+        code += """
+using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+using System;
+"""
+        if directory.name == "Operations.Host":
+            code += """
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
+using Late4dTrain.Route66.Operations.Recovery;
+using Late4dTrain.Route66.Recovery;
+using Late4dTrain.Route66.Abstractions.Messages;
+public sealed record Placed(int Quantity) : IEvent;
+public static class Consumer
+{
+    public static void Register(IServiceCollection services, string broker, string database)
+    {
+        services.AddRoute66(routes =>
+        {
+            routes.Source = new Uri("urn:orders");
+            routes.UseRabbitMq(broker, options => options.Receive<Placed>().Endpoint("board").DurableRetry("board").From("orders"));
+            routes.UseRecovery(options => options.UsePostgreSqlStore(database));
+        });
+        services.AddRoute66Operations("orders", o =>
+        {
+            o.Receiver("board", "board");
+            o.Worker("retries", "recovery");
+        });
+        services.AddSingleton<IManagedEndpoint>(sp =>
+            new RecoveryManagementEndpoint("orders", "board", sp.GetRequiredService<RecoveryDispatcher>(), "board"));
+        services.AddSingleton(sp => new Route66Management(sp.GetServices<IManagedEndpoint>(),
+            (_, _, _, _, _) => default, sp.GetRequiredService<IOperationsMonitor>()));
+    }
+    public static void Map(IEndpointRouteBuilder app) => app.MapRoute66Management("operators");
+}
+"""
+        else:
+            code += """
+public static class Consumer
+{
+    public static void Register(IServiceCollection services, string database)
+    {
+        services.AddRoute66(routes =>
+        {
+            routes.Source = new Uri("urn:orders");
+            routes.UseOutbox(options => options.UsePostgreSqlStore(database));
+        });
+        services.AddRoute66Operations("orders", o => o.Work("outgoing", "outbox"));
+    }
+}
+"""
+    (directory / "Consumer.cs").write_text(code, encoding="utf-8")
 
 
 def write_ef_consumer(directory, items):
@@ -450,8 +533,8 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
                         if broker in references}
     if brokers != expected_brokers:
         raise release.ReleaseError(f"{name} expected broker clients {sorted(expected_brokers)}, found {sorted(brokers)}.")
-    if name == "Recovery.Runtime" and actual & BROKERS_AND_HOSTING:
-        raise release.ReleaseError("The standalone recovery runtime must not require a host or broker client.")
+    if name in ("Recovery.Runtime", "Operations.Runtime") and actual & BROKERS_AND_HOSTING:
+        raise release.ReleaseError(f"{name} must not require a host or broker client.")
     if name == "Direct":
         # The project graph itself might have acquired an unwanted dependency.
         packages = {pkg for pkg in actual if pkg.startswith(release.PREFIX)}

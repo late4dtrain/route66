@@ -21,6 +21,7 @@ internal sealed class InboxCleanupService : BackgroundService
             try
             {
                 await _inbox.PurgeAsync(stoppingToken);
+                _inbox.Worker.Succeeded(_clock.GetUtcNow());
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -28,6 +29,7 @@ internal sealed class InboxCleanupService : BackgroundService
             }
             catch (Exception exception)
             {
+                _inbox.Worker.Failed(_clock.GetUtcNow());
                 InboxLog.PurgeFailed(_inbox.Logger, exception);
             }
 

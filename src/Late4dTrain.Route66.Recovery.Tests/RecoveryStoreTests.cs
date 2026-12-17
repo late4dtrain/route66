@@ -3,6 +3,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
@@ -19,6 +20,50 @@ namespace Late4dTrain.Route66.Recovery.Tests;
 
 public class RecoveryStoreTests
 {
+    [Theory]
+    [InlineAutoData("actor")]
+    [InlineAutoData("operation")]
+    [InlineAutoData("reason")]
+    public async Task DirectResumeCannotPersistAnAuditWithInvalidText(string field, Guid id)
+    {
+        await using var host = Build(new InMemoryRecoveryStore(), new Clock(), new Projection());
+        var worker = host.GetRequiredService<RecoveryDispatcher>();
+        var endpoint = host.GetRequiredService<BrokerEndpoint>();
+        var message = Input(id.ToString());
+        await worker.ImportAsync(endpoint, message, "import", message.Data);
+        var item = (await worker.ListQuarantinedAsync(endpoint.Id)).ShouldHaveSingleItem();
+        await Assert.ThrowsAsync<ArgumentException>(() => worker.ResumeEndpointAsync(endpoint.Id,
+            field == "actor" ? "\ud800" : "operator", item.Key, item.Revision,
+            field == "operation" ? "\ud800" : "repair", field == "reason" ? "\ud800" : "dependency repaired"));
+        (await worker.ListQuarantinedAsync(endpoint.Id)).ShouldHaveSingleItem().Audit.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task ResumeOnALaggingReplicaCannotInvalidateTheOriginalDelivery(Guid id)
+    {
+        var store = new InMemoryRecoveryStore();
+        var clock = new Clock();
+        var projection = new Projection { Error = null };
+        await using var first = Build(store, clock, projection);
+        var endpoint = first.GetRequiredService<BrokerEndpoint>();
+        var message = Input(id.ToString());
+        await first.GetRequiredService<RecoveryDispatcher>().ImportAsync(endpoint, message, "import", message.Data);
+
+        var replicaClock = new Clock();
+        replicaClock.Advance(-5);
+        await using var replica = Build(store, replicaClock, projection);
+        var worker = replica.GetRequiredService<RecoveryDispatcher>();
+        var item = (await worker.ListQuarantinedAsync(endpoint.Id)).ShouldHaveSingleItem();
+        var decision = await worker.ResumeEndpointAsync(endpoint.Id, "operator", item.Key, item.Revision, "repair", "restored");
+        var pending = (await worker.PreviewAsync(item.Key)).ShouldNotBeNull();
+        pending.BlockedReason.ShouldBeNull();
+        pending.Audit.ShouldHaveSingleItem().Revision.ShouldBe(decision.Revision);
+        replicaClock.Advance(6);
+        (await worker.DrainAsync()).ShouldBe(1);
+        projection.Seen.ShouldHaveSingleItem().ShouldBe(id + ":placed");
+    }
+
     [Theory]
     [AutoData]
     public Task InMemoryStorePreservesDeliveryAndFencesExpiredClaims(Guid id) => ExerciseAsync("memory", id);
@@ -156,6 +201,9 @@ public class RecoveryStoreTests
         private RecoveryDispatcher Worker => _host!.GetRequiredService<RecoveryDispatcher>();
         private BrokerEndpoint Endpoint => _host!.GetRequiredService<BrokerEndpoint>();
 
+        private async Task<WorkSample> SampleAsync() =>
+            (await _host!.GetRequiredService<IWorkProbe>().ReadAsync(_clock.GetUtcNow(), default)).ShouldNotBeNull();
+
         private IRecoveryStore Store()
         {
             if (variable == "memory") return _memory;
@@ -198,6 +246,9 @@ public class RecoveryStoreTests
         public async Task ThenOnlyTheFailedEndpointRetriesBeforeQuarantine()
         {
             _clock.Advance(1);
+            var due = await SampleAsync();
+            due.Due.ShouldBe(1);
+            due.OldestEligibleRetry.ShouldBe(_clock.GetUtcNow());
             var other = Build(_first, _clock, _projection, _consumer);
             await using (other)
             {
@@ -211,6 +262,7 @@ public class RecoveryStoreTests
             _projection.Scopes.Distinct().Count().ShouldBe(9);
             _quarantine = (await Worker.ListAsync()).ShouldHaveSingleItem();
             _quarantine.Status.ShouldBe(RecoveryStatus.Quarantined);
+            (await SampleAsync()).Quarantined.ShouldBe(1);
             _quarantine.Attempts.ShouldBe(2);
             _clock.Advance(60);
             (await Worker.DrainAsync()).ShouldBe(0);
@@ -235,7 +287,12 @@ public class RecoveryStoreTests
             (await Worker.ResumeAsync(key, revision, "repair", "restored")).Revision.ShouldBe(audit.Revision);
             await Assert.ThrowsAsync<InvalidOperationException>(() => Worker.ResumeAsync(key, marker.Revision, "other", "again"));
             _clock.Advance(5);
+            (await SampleAsync()).Expired.ShouldBe(1);
             await Worker.DrainAsync();
+            (await SampleAsync()).Expired.ShouldBe(0);
+            var worker = _host!.GetRequiredService<IWorkerProbe>().Read();
+            worker.Purged.ShouldBe(1);
+            worker.LastProgress.ShouldBe(_clock.GetUtcNow());
             (await Worker.PreviewAsync(key)).ShouldBeNull();
         }
 
@@ -251,6 +308,7 @@ public class RecoveryStoreTests
             results.Count(x => x).ShouldBe(1);
             var winner = results[0] ? "two" : "three";
             (await _second.TryWriteAsync(Row("renewed", now + 3), winner, now + 1, default)).ShouldBeTrue();
+            (await SampleAsync()).Leased.ShouldBe(1);
             (await _first.TryWriteAsync(Row("stale", now + 4), winner, now + 1, default)).ShouldBeFalse();
             (await _first.TryPurgeAsync(owner, "test", "renewed", now + 5, default)).ShouldBeFalse();
             var done = new RecoveryRow(owner, "test", "done", RecoveryStatus.Completed, now, "{}");

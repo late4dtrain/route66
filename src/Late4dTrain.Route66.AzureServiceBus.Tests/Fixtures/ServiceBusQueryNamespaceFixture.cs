@@ -25,10 +25,17 @@ public class ServiceBusQueryNamespaceFixture
     private Exception? _failure;
 
     public void GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates()
+        => GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates(false);
+
+    public void GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates(bool restricted)
     {
         var services = new ServiceCollection();
         services.AddTransient<IQueryHandler<GetDinner, DinnerView?>, GetDinnerHandler>();
-        Start(services, "https://late4dtrain.com/kitchen", serviceBus => serviceBus.Receive<GetDinner>().From(_queryQueueName));
+        Start(services, "https://late4dtrain.com/kitchen", serviceBus =>
+        {
+            if (restricted) serviceBus.Replies = ServiceBusQueryReplies.Allow([_answerQueueName]);
+            serviceBus.Receive<GetDinner>().From(_queryQueueName);
+        });
     }
 
     public void GivenAFrontOfHouseThatQueriesItWithAnAnswerQueueItCreates()

@@ -1,5 +1,6 @@
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Route66.Demo.Mixed.Api;
 using Route66.Demo.Mixed.Api.DataStores;
 using Route66.Demo.Mixed.Api.Handlers;
@@ -61,12 +62,25 @@ builder.Services.AddRoute66(route66 =>
     route66.UseSagas(sagas =>
     {
         sagas.UseInMemoryStore();
+        sagas.UnsentMessageResendInterval = TimeSpan.FromSeconds(5);
         sagas.Add<TableSaga, TableSagaState>()
             .Named(TableSaga.Name)
             .StartsWith<OrderTaken>(message => message.OrderId)
             .ContinuesWith<DrinksAreReady>(message => message.OrderId)
             .ContinuesWith<DinnerIsReady>(message => message.OrderId);
     });
+});
+
+builder.Services.AddRoute66Operations("restaurant", options =>
+{
+    options.UnnamedReceiver("bar", "front-of-house");
+    options.UnnamedReceiver("kitchen", "kitchen-events/Subscriptions/front-of-house");
+    options.Worker("saga-resender", "sagas");
+    options.Work("saga-pending", "sagas", dueWarning: TimeSpan.FromMinutes(1));
+    options.PollInterval = TimeSpan.FromSeconds(2);
+    options.ProbeTimeout = TimeSpan.FromSeconds(1);
+    options.RecoveryGrace = TimeSpan.FromSeconds(10);
+    options.StaleAfter = TimeSpan.FromSeconds(15);
 });
 
 var app = builder.Build();
@@ -85,5 +99,7 @@ app.Use(async (context, next) =>
 });
 
 app.MapControllers();
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = check => check.Tags.Contains("live") });
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
 
 app.Run();

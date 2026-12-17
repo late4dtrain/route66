@@ -13,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.MongoDb;
 // Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
 // message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
-public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, IDisposable
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, IDisposable
 {
     // MongoDB's error code when a collection that already exists is created.
     private const int NamespaceExists = 48;
@@ -211,6 +211,24 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         }
 
         return keys;
+    }
+
+    async Task<IReadOnlyList<SagaWorkRow>> ISagaWorkQuery.ReadWorkAsync(string sagaName, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit < 1) return Array.Empty<SagaWorkRow>();
+        var filter = Builders<BsonDocument>.Filter;
+        var match = filter.Eq("_id.sagaName", sagaName) & (HasPendingBatch | filter.Type("maintenanceTicks", BsonType.Int64));
+        var rows = await _sagas.Aggregate(new AggregateOptions { Collation = Collation.Simple }).Match(match)
+            .Limit(limit).Project<BsonDocument>(new BsonDocument
+            {
+                ["_id"] = 0,
+                ["handledMessageIds"] = 1,
+                ["updatedAt"] = 1,
+                ["pending"] = new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$unsentMessages"), "string" })
+            }).ToListAsync(token);
+        return rows.Select(row => new SagaWorkRow(StringOrNull(row, "handledMessageIds"),
+            row["pending"].AsBoolean ? row["updatedAt"].ToUniversalTime() : null)).ToList();
     }
 
     async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(

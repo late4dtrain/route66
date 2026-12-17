@@ -5,12 +5,20 @@ using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using RabbitMQ.Client;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
 public class Route66RabbitMqOptions
 {
     public string ConnectionString { get; set; } = string.Empty;
+    public QueryReplyPolicy? Replies { get; set; }
+    internal ConnectionFactory? Factory { get; set; }
+    internal object ClientKey => Factory is null ? ConnectionString : this;
+    internal (string Host, int Port, string VirtualHost)? FactoryEndpoint { get; private set; }
+
+    internal static (string Host, int Port, string VirtualHost) EndpointOf(ConnectionFactory factory)
+        => (factory.HostName.ToUpperInvariant(), factory.Endpoint.Port, factory.VirtualHost);
     public IMessageSerializer Serializer { get; set; } = new SystemTextJsonMessageSerializer();
     internal List<RabbitMqCommandRoute> CommandRoutes { get; } = new();
     internal List<RabbitMqEventRoute> EventRoutes { get; } = new();
@@ -30,6 +38,8 @@ public class Route66RabbitMqOptions
     // of options and route builders retained by the application.
     internal Route66RabbitMqOptions Snapshot()
     {
+        if (Factory is not null && !string.IsNullOrEmpty(ConnectionString))
+            throw new InvalidOperationException("Choose either a RabbitMQ factory or a connection string.");
         if (UnboundRecoveryRoutes > 0)
         {
             throw new InvalidOperationException("A DurableRetry route needs a source. Call From(...).");
@@ -38,6 +48,9 @@ public class Route66RabbitMqOptions
         var snapshot = new Route66RabbitMqOptions
         {
             ConnectionString = ConnectionString,
+            Factory = Factory,
+            FactoryEndpoint = Factory is null ? null : EndpointOf(Factory),
+            Replies = Replies,
             Serializer = Serializer,
             MaxConcurrentMessages = MaxConcurrentMessages,
             QueryTimeout = QueryTimeout

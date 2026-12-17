@@ -12,7 +12,7 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 
 // Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
 // in one row, so they are written together, with a version counter that every update and delete checks.
-public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
     private const int PrimaryKeyViolation = 2627;
@@ -229,6 +229,26 @@ WHERE {NamePredicate}
         }
 
         return keys;
+    }
+
+    async Task<IReadOnlyList<SagaWorkRow>> ISagaWorkQuery.ReadWorkAsync(string sagaName, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit < 1) return Array.Empty<SagaWorkRow>();
+        EnsureFitsTheColumns(sagaName, string.Empty);
+        await using var connection = await OpenAsync(token);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $@"SELECT TOP (@Count) [HandledMessageIds],
+    CASE WHEN [UnsentMessages] IS NOT NULL THEN [UpdatedAt] END
+FROM {_table} WHERE {NamePredicate} AND ([UnsentMessages] IS NOT NULL OR [MaintenanceTicks] IS NOT NULL)";
+        command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
+        command.Parameters.Add("@Count", SqlDbType.Int).Value = limit;
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var rows = new List<SagaWorkRow>();
+        while (await reader.ReadAsync(token))
+            rows.Add(new SagaWorkRow(reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : new DateTimeOffset(reader.GetDateTime(1), TimeSpan.Zero)));
+        return rows;
     }
 
     async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(

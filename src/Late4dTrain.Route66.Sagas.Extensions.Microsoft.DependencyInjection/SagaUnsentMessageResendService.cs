@@ -33,6 +33,7 @@ internal class SagaUnsentMessageResendService : BackgroundService
                 await _timeProvider.Delay(_resender.ResendAfter, stoppingToken);
                 await _resender.ResendAsync(stoppingToken);
                 await _operations.MaintainAsync(stoppingToken);
+                _operations.Worker.Succeeded(_timeProvider.GetUtcNow());
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -40,6 +41,7 @@ internal class SagaUnsentMessageResendService : BackgroundService
             }
             catch (Exception exception)
             {
+                _operations.Worker.Failed(_timeProvider.GetUtcNow());
                 SagaHostingLog.LookingForUnsentMessagesFailed(_logger, exception);
             }
         }

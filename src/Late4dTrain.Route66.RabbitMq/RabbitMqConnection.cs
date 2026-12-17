@@ -15,17 +15,21 @@ public class RabbitMqConnection : IAsyncDisposable, IDisposable
         publisherConfirmationTrackingEnabled: true);
 
     private readonly IConnectionFactory _connectionFactory;
+    private readonly Action? _validateEndpoint;
+    private readonly bool _automaticRecoveryEnabled;
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private IConnection? _connection;
 
     public RabbitMqConnection(ConnectionFactory connectionFactory)
-        : this((IConnectionFactory)connectionFactory)
+        : this(connectionFactory, null, connectionFactory.AutomaticRecoveryEnabled)
     {
     }
 
-    internal RabbitMqConnection(IConnectionFactory connectionFactory)
+    internal RabbitMqConnection(IConnectionFactory connectionFactory, Action? validateEndpoint = null, bool automaticRecoveryEnabled = true)
     {
         _connectionFactory = connectionFactory;
+        _validateEndpoint = validateEndpoint;
+        _automaticRecoveryEnabled = automaticRecoveryEnabled;
     }
 
     public async Task PublishAsync(
@@ -55,11 +59,17 @@ public class RabbitMqConnection : IAsyncDisposable, IDisposable
         await _connectionLock.WaitAsync();
         try
         {
-            if (_connection is not null)
+            if (_connection is { } connection)
             {
-                await _connection.CloseAsync();
-                await _connection.DisposeAsync();
                 _connection = null;
+                try
+                {
+                    if (_automaticRecoveryEnabled || connection.IsOpen) await connection.CloseAsync();
+                }
+                finally
+                {
+                    await connection.DisposeAsync();
+                }
             }
         }
         finally
@@ -76,15 +86,25 @@ public class RabbitMqConnection : IAsyncDisposable, IDisposable
 
     private async Task<IConnection> GetConnectionAsync(CancellationToken cancellationToken)
     {
-        if (_connection is not null)
+        if (_connection is { } current && (_automaticRecoveryEnabled || current.IsOpen))
         {
-            return _connection;
+            return current;
         }
 
         await _connectionLock.WaitAsync(cancellationToken);
         try
         {
-            return _connection ??= await _connectionFactory.CreateConnectionAsync(cancellationToken);
+            if (_connection is { } existing)
+            {
+                // Another caller may have replaced the connection while we waited. Never
+                // compete with SDK recovery or retry an in-flight publish on a new connection.
+                if (_automaticRecoveryEnabled || existing.IsOpen) return existing;
+                _connection = null;
+                await existing.DisposeAsync();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            _validateEndpoint?.Invoke();
+            return _connection = await _connectionFactory.CreateConnectionAsync(cancellationToken);
         }
         finally
         {

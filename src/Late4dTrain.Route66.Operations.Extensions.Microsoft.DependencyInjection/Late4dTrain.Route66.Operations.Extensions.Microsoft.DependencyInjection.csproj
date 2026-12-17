@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>operations</Route66Component>
+        <Description>Register Route66 background observation and independent liveness and readiness checks.</Description>
+        <PackageTags>route66;messaging;operations;monitoring</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Diagnostics" Version="8.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="8.0.0" />
+        <ProjectReference Include="../Late4dTrain.Route66.Operations/Late4dTrain.Route66.Operations.csproj" />
+    </ItemGroup>
+</Project>

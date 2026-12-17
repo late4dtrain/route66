@@ -95,4 +95,6 @@ Inject the scoped `IMongoDbInboxSession` and use its properties inside `HandleAs
 
 Cleanup uses the server clock and matches the original reservation when deleting expired receipts. This protects a new delivery that reused a key during a concurrent purge. Each pass removes up to `BatchSize` receipts, capped at 10,000 by this provider. The default worker retains receipts for seven days and removes up to 1,000 per pass with a one-minute delay between passes.
 
+The read-only expiry probe and cleanup both require scalar owner, receipt ID, reservation and completion fields. An array in any of those fields cannot count as another application's receipt or make a malformed row eligible for deletion. Inspect such rows separately before repairing them.
+
 See [configuration and manual cleanup](../Late4dTrain.Route66.Inbox/README.md#cleanup-and-monitoring) for tuning and [the test guide](../Late4dTrain.Route66.Inbox.Tests/README.md) for replica set integration tests.

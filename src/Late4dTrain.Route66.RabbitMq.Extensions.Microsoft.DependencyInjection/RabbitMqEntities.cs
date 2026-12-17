@@ -13,7 +13,7 @@ internal class RabbitMqEntities
 {
     public RabbitMqEntities(Route66RabbitMqOptions options, IReadOnlyDictionary<string, string> importQueues)
     {
-        ConnectionString = options.ConnectionString;
+        Registration = options;
 
         QueueNames = options.CommandRoutes.Select(route => route.QueueName)
             .Concat(options.QueryRoutes.Select(route => route.QueueName))
@@ -53,7 +53,7 @@ internal class RabbitMqEntities
             .ToList();
     }
 
-    public string ConnectionString { get; }
+    public Route66RabbitMqOptions Registration { get; }
     public IReadOnlyList<string> QueueNames { get; }
     public IReadOnlyDictionary<string, string> DeadLetterQueueNames { get; }
     public IReadOnlyList<string> ExchangeNames { get; }

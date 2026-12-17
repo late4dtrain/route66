@@ -10,7 +10,7 @@ using Late4dTrain.Route66.Receiving;
 namespace Late4dTrain.Route66.AzureServiceBus;
 
 /// <summary>Manually quarantine messages from this queue or subscription's native dead-letter subqueue.</summary>
-public sealed class ServiceBusDeadLetterImporter
+public sealed class ServiceBusDeadLetterImporter : IDeadLetterImporter
 {
     private readonly ServiceBusClient _client;
     private readonly string _queueOrTopic;
@@ -39,6 +39,7 @@ public sealed class ServiceBusDeadLetterImporter
     }
 
     public string EndpointId => _endpoint.Id;
+    IBrokerRecovery IDeadLetterImporter.Recovery => _recovery;
 
     /// <summary>Import at most 100 messages per call. Stop after two seconds without a delivery.</summary>
     public async Task<int> ImportAsync(int maximum, CancellationToken cancellationToken = default)

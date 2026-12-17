@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Azure.Core;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -8,9 +9,11 @@ namespace Late4dTrain.Route66.DependencyInjection;
 // receive from, every subscription it receives from, with the message types received there, and its answer queue.
 internal class ServiceBusEntities
 {
-    public ServiceBusEntities(Route66AzureServiceBusOptions options)
+    public ServiceBusEntities(Route66AzureServiceBusOptions options, Func<IServiceProvider, TokenCredential>? credentialFactory = null)
     {
         ConnectionString = options.ConnectionString;
+        Namespace = options.Namespace;
+        CredentialFactory = credentialFactory;
 
         QueueNames = options.CommandRoutes.Select(route => route.QueueName)
             .Concat(options.QueryRoutes.Select(route => route.QueueName))
@@ -42,6 +45,8 @@ internal class ServiceBusEntities
     }
 
     public string ConnectionString { get; }
+    public string? Namespace { get; }
+    public Func<IServiceProvider, TokenCredential>? CredentialFactory { get; }
     public IReadOnlyList<string> QueueNames { get; }
     public IReadOnlyDictionary<string, bool> ReceiverQueues { get; }
 

@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using System.Text.RegularExpressions;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Operations;
 using Late4dTrain.Route66.Outbox;
 using Late4dTrain.Route66.Recovery;
 using Late4dTrain.Route66.Sagas;
@@ -24,7 +25,9 @@ public class MetricInstrumentFixture
             routes.UseOutbox(options => options.UseInMemoryStore());
             routes.UseRecovery(options => options.UseInMemoryStoreForTests());
         });
+        services.AddRoute66Operations("inventory");
         using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IOperationsMonitor>();
         var metrics = provider.GetRequiredService<Route66Metrics>();
         using var meter = metrics.Meter;
         provider.GetRequiredService<OutboxDispatcher>();
@@ -63,7 +66,7 @@ public class MetricInstrumentFixture
     // such row is an instrument.
     public void ThenTheReadmeShouldListExactlyTheseInstruments()
     {
-        var documented = Regex.Matches(_readme, @"^\| `([a-z0-9_.]+)` \| (Counter|Histogram) \| `([^`]+)` \|", RegexOptions.Multiline)
+        var documented = Regex.Matches(_readme, @"^\| `([a-z0-9_.]+)` \| (Counter|Histogram|ObservableCounter|ObservableGauge) \| `([^`]+)` \|", RegexOptions.Multiline)
             .Select(row => (Name: row.Groups[1].Value, Type: row.Groups[2].Value, Unit: (string?)row.Groups[3].Value))
             .ToList();
 

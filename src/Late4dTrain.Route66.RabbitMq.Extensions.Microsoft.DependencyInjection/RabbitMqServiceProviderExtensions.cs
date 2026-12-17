@@ -19,7 +19,7 @@ public static class RabbitMqServiceProviderExtensions
 
         foreach (var entities in serviceProvider.GetServices<RabbitMqEntities>())
         {
-            var connection = serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(entities.ConnectionString);
+            var connection = serviceProvider.GetRequiredService<RabbitMqConnectionCache>().GetConnection(entities.Registration);
             var creator = new RabbitMqEntityCreator(connection, logger);
 
             foreach (var exchangeName in entities.ExchangeNames)

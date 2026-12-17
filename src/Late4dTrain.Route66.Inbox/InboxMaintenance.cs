@@ -1,20 +1,25 @@
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.Inbox;
 
 /// <summary>Initializes the optional receipt schema and removes expired receipts for this application.</summary>
-public sealed class InboxMaintenance
+public sealed class InboxMaintenance : IWorkProbe
 {
     private readonly SemaphoreSlim _initialize = new(1, 1);
     private volatile bool _ready;
 
-    internal InboxMaintenance(IInboxStore store, InboxSettings settings, MessageEnvelopeFactory factory, ILogger logger)
+    private readonly TimeProvider _clock;
+
+    internal InboxMaintenance(IInboxStore store, InboxSettings settings, MessageEnvelopeFactory factory, ILogger logger, TimeProvider clock)
     {
         Store = store;
         Settings = settings;
         Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         Logger = logger;
+        _clock = clock;
+        Worker = new WorkerProbe("inbox", settings.CleanupInterval);
         _ready = !settings.EnsureCreated;
     }
 
@@ -22,6 +27,14 @@ public sealed class InboxMaintenance
     internal string Owner { get; }
     internal InboxSettings Settings { get; }
     internal ILogger Logger { get; }
+    internal WorkerProbe Worker { get; }
+    string IWorkProbe.Kind => Worker.Kind;
+
+    async Task<WorkSample?> IWorkProbe.ReadAsync(DateTimeOffset now, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Store is IInboxWorkQuery query ? await query.ReadWorkAsync(Owner, Settings.Retention, token) : null;
+    }
 
     internal async Task EnsureReadyAsync(CancellationToken token)
     {
@@ -50,9 +63,11 @@ public sealed class InboxMaintenance
     {
         cancellationToken.ThrowIfCancellationRequested();
         await EnsureReadyAsync(cancellationToken);
+        Worker.Attempt();
         var count = await Store.PurgeAsync(Owner, Settings.Retention, Settings.BatchSize, cancellationToken);
         if (count > 0)
         {
+            Worker.Progress(_clock.GetUtcNow(), count);
             InboxLog.Purged(Logger, count);
         }
 

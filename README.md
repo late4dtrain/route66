@@ -15,6 +15,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Keep distinct workflow keys separate | [Choose a saga key format](src/Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) · [SQL Server exact keys](src/Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) |
 | Protect a required event subscription | [Require a handler](#require-an-event-handler-on-a-broker-receiver) · [Check broker destinations](build/broker-routes.md) · [Require a RabbitMQ route](src/Late4dTrain.Route66.RabbitMq/README.md#requiring-a-route) |
 | Retry a failed consumer or inspect dead letters | [Durable recovery](#durable-broker-recovery) · [Recovery runbook](src/Late4dTrain.Route66.Recovery/README.md#recovery-runbook) |
+| Monitor a subscriber and repair a quarantined item | [Operations](#monitoring-and-incident-response) · [Incident guide](docs/operations.md) |
 | Isolate subscribers or deploy an event version | [Named event endpoints](#named-event-endpoints) · [Contract upgrades and ordering](src/Late4dTrain.Route66.Core/README.md#event-contracts-and-metadata) · [Broker demos](demo/README.md#one-event-two-independent-subscribers) |
 | Skip redeliveries and commit application data | [Standalone durable inbox](src/Late4dTrain.Route66.Inbox/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Inbox.MongoDb/README.md) |
 | Commit application data and messages together | [Producer and handler outbox](src/Late4dTrain.Route66.Outbox/README.md) · [EF Core transactions](src/Late4dTrain.Route66.Outbox.EntityFrameworkCore/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) |
@@ -68,6 +69,10 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | [`Late4dTrain.Route66.Recovery.PostgreSql`](src/Late4dTrain.Route66.Recovery.PostgreSql/README.md) | PostgreSQL recovery store |
 | [`Late4dTrain.Route66.Recovery.SqlServer`](src/Late4dTrain.Route66.Recovery.SqlServer/README.md) | SQL Server recovery store |
 | [`Late4dTrain.Route66.Recovery.MongoDb`](src/Late4dTrain.Route66.Recovery.MongoDb/README.md) | MongoDB recovery store |
+| [`Late4dTrain.Route66.Operations`](src/Late4dTrain.Route66.Operations/README.md) | Cached health observations and in-process management contracts |
+| [`Late4dTrain.Route66.Operations.Extensions.Microsoft.DependencyInjection`](src/Late4dTrain.Route66.Operations.Extensions.Microsoft.DependencyInjection/README.md) | Polling, operational metrics and tagged health checks |
+| [`Late4dTrain.Route66.Operations.Recovery`](src/Late4dTrain.Route66.Operations.Recovery/README.md) | Conditional repair of quarantined broker deliveries |
+| [`Late4dTrain.Route66.Operations.AspNetCore`](src/Late4dTrain.Route66.Operations.AspNetCore/README.md) | Explicit, authorised ASP.NET Core management routes on .NET 10 |
 
 ### Package dependencies
 
@@ -103,6 +108,12 @@ flowchart TD
     RD --> R
     RD --> D
     R --> C
+    M["Operations"] --> C
+    MD["Operations DI and health checks"] --> M
+    MR["Operations.Recovery"] --> M
+    MR --> R
+    MA["Operations.AspNetCore"] --> M
+    MA --> FW["Microsoft.AspNetCore.App"]
     SP["Sagas.SqlServer / PostgreSql / MongoDb / AzureTableStorage"] --> SD["Sagas DI"]
     SP --> S["Sagas"]
     SD --> S
@@ -153,7 +164,7 @@ dotnet add package Late4dTrain.Route66.Outbox.PostgreSql
 
 For a library that defines messages or handlers, reference `Late4dTrain.Route66.Core`. To implement a custom store, reference the corresponding `Inbox`, `Outbox`, `Recovery` or `Sagas` base package. The feature DI packages provide `UseInbox`, `UseOutbox`, `UseRecovery` and `UseSagas`. Each durable provider supplies its own `Use…Store` extension, driver and schema setup.
 
-The optional EF Core adapter targets `net10.0`. All other libraries target `netstandard2.1`. The demos and tests use .NET 10. Check that the selected transport and persistence drivers support your application runtime. .NET Framework cannot load .NET Standard 2.1 libraries.
+The optional EF Core and Operations ASP.NET Core adapters target `net10.0`. All other libraries target `netstandard2.1`. The demos and tests use .NET 10. Check that the selected transport and persistence drivers support your application runtime. .NET Framework cannot load .NET Standard 2.1 libraries.
 
 **What they depend on:** the `Microsoft.Extensions.*` abstractions at 8.0.x, so an application on .NET 8 or later uses its own versions without being held back. Besides those:
 
@@ -190,9 +201,11 @@ And, where you need them:
 |---|---|
 | `Late4dTrain.Route66.Execution` | `IHandlerExecutionPolicy`, `HandlerAttempt<T>`, `DeliveryInfo`, `IDuplicateRecovery<T>` and `IOutgoingMessageCapture` |
 | `Late4dTrain.Route66.Messaging` | `DeliveryIdentity`, `MessageScope`, `ScheduledMessage`, `[MessageType]`, `MessageContext<>`, `MessageMetadata` |
-| `Late4dTrain.Route66.Querying` | `QueryTimeoutException`, `QueryFailedException`, `QueryFailure` |
-| `Late4dTrain.Route66.Receiving` | `IHandledMessageStore` |
-| `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, for the `ActivitySource` and `Meter` names |
+| `Late4dTrain.Route66.Querying` | `QueryTimeoutException`, `QueryFailedException`, `QueryFailure`, `QueryReplyPolicy` |
+| `Late4dTrain.Route66.Receiving` | `IHandledMessageStore`, `IReceiverProbe`, `IDeadLetterImporter` |
+| `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, `IWorkProbe`, `IWorkerProbe`, `WorkSample`, `WorkerSample` |
+| `Late4dTrain.Route66.Operations` | `IOperationsMonitor`, `Observation`, `OperationsOptions`, `Route66Management`, `ManagementAuthorization` |
+| `Late4dTrain.Route66.Operations.Recovery` | `RecoveryManagementEndpoint` |
 | `Late4dTrain.Route66.Sagas` | Lifecycle saga handlers, `ISagaContext<,>`, `ISagaStateStore`, `SagaMissingState`, `SagaSendRetryPolicy`, `SagaRecoveryOperations` |
 | `Late4dTrain.Route66.Inbox` | `IInboxSession`, `IInboxSessionAccessor`, `IInboxStore`, `IInboxTransaction`, `IInboxReceiptLookup`, `InboxMaintenance` |
 | `Late4dTrain.Route66.Inbox.MongoDb` | `IMongoDbInboxSession`, `MongoDbInboxStore` |
@@ -973,7 +986,7 @@ A custom store without `IReservationDomain` can wrap any other store. While an a
 
 1. **Choose a stable application identity.** Give each receiving application a distinct `Source` and use the same value on all its replicas. Use consistent saga names, correlation keys and receipt selections.
 2. **Register outgoing routes.** Include each command and event that a handler can send, even if the application has no local subscribers. [Saga steps](src/Late4dTrain.Route66.Sagas/README.md#consistency) check routes before buffering. Keep routes and wire names available while sends are pending. Custom routers used to buffer or replay saga messages must expose their registered contracts through `IOutgoingRouteCatalog`.
-3. **Provision storage.** Create business tables or collections separately. If the application cannot create schema objects, run the provider's setup script with an appropriate account. The [SQL Server Outbox script](src/Late4dTrain.Route66.Outbox.SqlServer/README.md#provisioning-and-recovery) creates the table and either missing filtered index. It preserves rows and existing named indexes.
+3. **Provision storage.** Create business tables or collections separately. If the application cannot create schema objects, run the provider's setup script with an appropriate account. The [SQL Server Outbox script](src/Late4dTrain.Route66.Outbox.SqlServer/README.md#provisioning-and-recovery) creates the table and any missing pending, completed and quarantine indexes. It preserves rows and existing named indexes.
 4. **Start recovery workers.** A running Generic Host starts the registered background services. With a bare service provider, call `await provider.EnsureSagaStoreCreatedAsync()` before dispatch to provision a durable saga store. Arrange for [pending saga sends](src/Late4dTrain.Route66.Sagas/README.md#consistency) and [Outbox batches](src/Late4dTrain.Route66.Outbox/README.md) to be retried.
 
 Custom stores can expose read-only receipt checks with `IInboxReceiptLookup` or `IOutboxReceiptLookup`. Forward the lookup through decorators. A committed Outbox batch counts as a receipt even while its outgoing messages await delivery.
@@ -1141,6 +1154,22 @@ services.AddRoute66(options =>
 
 ---
 
+## Monitoring and incident response
+
+Install [Operations DI](src/Late4dTrain.Route66.Operations.Extensions.Microsoft.DependencyInjection/README.md) in the host. Add it separately from `AddRoute66`. The example assumes a named receiver and the durable recovery worker are already configured.
+
+```csharp
+services.AddRoute66Operations("dinners", o =>
+{
+    o.Receiver("board", "order-board");
+    o.Receiver("notify", "notifications", required: false);
+    o.Worker("retries", "recovery");
+    o.Work("pending", "recovery", dueWarning: TimeSpan.FromMinutes(2));
+});
+```
+
+Filter health checks by `live` or `ready`. A quiet active receiver remains healthy. Readiness can change without changing intake. The registration maps no HTTP routes. Install [Operations.Recovery](src/Late4dTrain.Route66.Operations.Recovery/README.md) for in-process repair. Expose [management endpoints](src/Late4dTrain.Route66.Operations.AspNetCore/README.md) only in an authenticated host. See the [dashboard, alerts and incident procedures](docs/operations.md).
+
 ## Logging
 
 Route66 logs through `Microsoft.Extensions.Logging`, the same `ILogger` the rest of .NET uses. Its logs go wherever your application's go: the console, Serilog, NLog, Seq, Application Insights or OpenTelemetry. There's nothing to set up. Route66 uses the `ILoggerFactory` that `AddLogging` registers, and the Generic Host and ASP.NET Core call `AddLogging` for you. Without it, Route66 logs nothing.
@@ -1273,6 +1302,8 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 7003 | `InboxPurged` | Debug | `Inbox.InboxMaintenance` | Cleanup removed expired receipts |
 | 7004 | `InboxPurgeFailed` | Error | `Inbox.InboxMaintenance` | Cleanup failed and will retry at the next interval |
 | 7005 | `InboxTransactionCleanupFailed` | Error | `Inbox.InboxMaintenance` | Disposing the inbox transaction failed |
+| 9001 | `ObservationUnavailable` | Warning | `OperationsPoller` | A named probe stopped returning fresh observations |
+| 9002 | `ObservationRestored` | Information | `OperationsPoller` | A previously unavailable observation is available again |
 
 Saga steps log under `Sagas.SagaRunner`. Filter by `SagaName` to follow a specific saga.
 
@@ -1358,8 +1389,30 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`, `inbox_duplicate`, `filtered` or `stale`) | [Duplicates](#messages-delivered-more-than-once), endpoint exclusions and stale projection versions. Recovery can still retry pending saga sends. |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled`, `not_running` or `instance_changed`) | Messages a saga skipped |
+| `route66.observation.available` | ObservableGauge | `1` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | One if the current reading is usable. Minimum across replicas detects a missing reporter. |
+| `route66.observation.stale` | ObservableGauge | `1` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | One after expiry. Use maximum to detect an expired sample. |
+| `route66.observation.age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Time since the last successful observation. Use maximum. |
+| `route66.receiver.active` | ObservableGauge | `1` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | One for an active local subscription. Sum across replicas. |
+| `route66.receiver.callbacks` | ObservableGauge | `{callback}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Active callbacks. Sum across replicas. |
+| `route66.worker.last_success_age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Seconds since a completed sweep, including empty sweeps. Use maximum by role. |
+| `route66.worker.last_progress_age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Seconds since useful work. Compare with eligible work before alerting. |
+| `route66.worker.attempts` | ObservableCounter | `{attempt}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Worker attempts since startup. Sum rates per replica. |
+| `route66.worker.lease_losses` | ObservableCounter | `{lease}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Lease losses since startup. Sum rates per replica. |
+| `route66.receipts.purged` | ObservableCounter | `{receipt}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Completed purges since startup, in receipts. Sum rates per replica. |
+| `route66.work.due` | ObservableGauge | `{item}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Eligible items. Future schedules are excluded. |
+| `route66.work.oldest_due_age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Age of the oldest eligible item. |
+| `route66.work.quarantined` | ObservableGauge | `{item}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Items awaiting intervention. |
+| `route66.work.leased` | ObservableGauge | `{item}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Items under lease. |
+| `route66.work.eligible_retries` | ObservableGauge | `{item}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Retries eligible now. |
+| `route66.work.oldest_retry_age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Age from the oldest eligible retry time. |
+| `route66.work.oldest_overdue_schedule_age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Age from the original scheduled due time. |
+| `route66.receipts.expired` | ObservableGauge | `{receipt}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Receipts awaiting cleanup. |
+| `route66.receipts.oldest_expired_age` | ObservableGauge | `s` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Seconds since the oldest eligible receipt expired. |
+| `route66.work.estimated` | ObservableGauge | `1` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | One for a bounded estimate. |
+| `route66.broker.backlog` | ObservableGauge | `{message}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Native queue or subscription backlog from a host monitor. |
+| `route66.broker.dead_letters` | ObservableGauge | `{message}` | [Operations dimensions](src/Late4dTrain.Route66.Operations/README.md#measurement-contract) | Native dead-letter depth from a host monitor. |
 
-- **Processing and settlement** — Use `route66.settlements` to distinguish the processing result (`handled`, `rejected` or `failed`) from the local settlement outcome (`succeeded`, `failed` or `cancelled`). The endpoint is the configured queue or subscription path. RabbitMQ operations are `ack`, `requeue` and `reject`. Service Bus operations are `complete`, `abandon` and `dead_letter`. A local failure can leave the broker outcome uncertain. Route66 propagates the exception without making a second settlement attempt.
+- **Processing and settlement** — Use `route66.settlements` to distinguish the processing result (`handled`, `rejected` or `failed`) from the local settlement outcome (`succeeded`, `failed` or `cancelled`). Prefer the configured logical endpoint ID. Unnamed receivers use the configured queue or subscription path. RabbitMQ operations are `ack`, `requeue` and `reject`. Service Bus operations are `complete`, `abandon` and `dead_letter`. A local failure can leave the broker outcome uncertain. Route66 propagates the exception without making a second settlement attempt.
 - **Failure diagnosis** — The process span records the same result, operation and outcome. A failed settlement sets `error.type` on that span and the process duration metric to the settlement exception type. The span keeps an earlier processing error under `route66.processing.error.type`. After successful settlement, `error.type` still indicates a rejection (`route66.rejected`) or a processing exception. An idle receiver can be healthy. Inspect [RabbitMQ supervision](src/Late4dTrain.Route66.RabbitMq/README.md#receiver-supervision) and [Service Bus lifecycle](src/Late4dTrain.Route66.AzureServiceBus/README.md#receiver-lifecycle) independently of message counts.
 - **Buckets:** the histograms advise the bucket boundaries the conventions recommend, from 5 ms to 10 s.
 - **One meter per service provider:** where `AddMetrics()` registered an `IMeterFactory`, Route66 creates its meter through it, so separate service providers in one process keep their measurements apart. The Generic Host and ASP.NET Core call `AddMetrics()` for you.
@@ -1642,7 +1695,7 @@ For a terminal step, assert that the record disappears after the last message is
 
 ## Running the tests
 
-From the repository root, use the .NET 10 SDK. The solution includes the libraries, all nine test projects and the demos.
+From the repository root, use the .NET 10 SDK. The solution includes the libraries, all ten test projects and the demos.
 
 ```sh
 dotnet build src/Route66.slnx --configuration Release
@@ -1650,7 +1703,7 @@ dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integra
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
-The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all nine test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. It uploads TRX results even if the smoke test fails. To run the release tooling checks from the repository root, use Python 3.11 or later.
+The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all ten test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. It uploads TRX results even if the smoke test fails. To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
 python -B build/release.py check
@@ -1672,6 +1725,7 @@ For a focused run, each test project has its own guide.
 | [Outbox](src/Late4dTrain.Route66.Outbox.Tests/README.md) | Transaction rollback, duplicate receipts, leased dispatch and recovery after restart |
 | [EF Core outbox](src/Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests/README.md) | Explicit transaction checks, EF writes, whole-transaction retries and duplicate producer reservations |
 | [Incoming recovery](src/Late4dTrain.Route66.Recovery.Tests/README.md) | Handoff, endpoint replay, store restarts, lease fencing, quarantine, resume and retention |
+| [Operations](src/Late4dTrain.Route66.Operations.Tests/README.md) | Health transitions, bounded polling, alert data, authorisation, HTTP limits and durable resume after restart |
 
 For the full suite, supply the variables below privately in the test process environment. Use isolated test resources. Fixtures create entities and write data, and some store tests leave schema objects behind. Run the unfiltered command and check executed, failed and skipped counts. Missing provider settings can skip integration cases.
 
@@ -1730,8 +1784,11 @@ git push origin core/v1.0.0
 | `recovery-sqlserver` | `Late4dTrain.Route66.Recovery.SqlServer` | `recovery`, `core` |
 | `recovery-postgresql` | `Late4dTrain.Route66.Recovery.PostgreSql` | `recovery`, `core` |
 | `recovery-mongodb` | `Late4dTrain.Route66.Recovery.MongoDb` | `recovery`, `core` |
+| `operations` | `Late4dTrain.Route66.Operations`, `.Operations.Extensions.Microsoft.DependencyInjection` | `core` |
+| `operations-recovery` | `Late4dTrain.Route66.Operations.Recovery` | `operations`, `recovery`, `core` |
+| `operations-aspnetcore` | `Late4dTrain.Route66.Operations.AspNetCore` | `operations`, `core` |
 
-The 31 packages form 22 independently versioned components. The table includes transitive component dependencies. [Release planning](build/release.py) reads each project's `Route66Component` and `ProjectReference` entries. It validates the package and component graphs and checks for changes to dependencies, including linked sources and shared build metadata. A shared SQL helper change can affect several providers.
+The 35 packages form 25 independently versioned components. The table includes transitive component dependencies. [Release planning](build/release.py) reads each project's `Route66Component` and `ProjectReference` entries. It validates the package and component graphs and checks for changes to dependencies, including linked sources and shared build metadata. A shared SQL helper change can affect several providers.
 
 Publish `core` first, then the transports and features, and finally the providers for those features. Wait for each dependency to be available on the feed before tagging its dependants. Each runtime and its DI package share a component version. A prerelease uses the same tag format, for example `core/v1.0.0-beta.1`.
 

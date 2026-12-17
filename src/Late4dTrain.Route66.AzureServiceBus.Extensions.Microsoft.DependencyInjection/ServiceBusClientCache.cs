@@ -9,24 +9,27 @@ using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// One ServiceBusClient (one AMQP connection) per connection string, owned by the container, with the senders answers go
-// out through and the receivers answers come back to. Disposing a client also cleans up the senders created from it.
+// One provider-owned client and reply cache per data-plane registration. Plain connection strings
+// retain value-based sharing. Distinct credentials and client configuration never share cached replies.
 internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
 {
-    private readonly Dictionary<string, ServiceBusClient> _clients = new();
-    private readonly Dictionary<(string ConnectionString, string QueueName), ServiceBusSender> _answerSenders = new();
-    private readonly Dictionary<(string ConnectionString, string QueueName), ServiceBusAnswerReceiver> _answerReceivers = new();
+    private readonly IServiceProvider _provider;
+    private readonly Dictionary<object, ServiceBusClient> _clients = new();
+    private readonly Dictionary<(object Client, string QueueName), ServiceBusSender> _answerSenders = new();
+    private readonly Dictionary<(object Client, string QueueName), ServiceBusAnswerReceiver> _answerReceivers = new();
 
-    public ServiceBusSender CreateSender(string connectionString, string queueOrTopicName, string identifier)
+    public ServiceBusClientCache(IServiceProvider provider) => _provider = provider;
+
+    public ServiceBusSender CreateSender(Route66AzureServiceBusOptions registration, string queueOrTopicName, string identifier)
     {
-        return GetClient(connectionString).CreateSender(queueOrTopicName, new ServiceBusSenderOptions
+        return GetClient(registration).CreateSender(queueOrTopicName, new ServiceBusSenderOptions
         {
             Identifier = identifier
         });
     }
 
     // subscriptionName is null for a queue. The processor settles messages itself, so it doesn't complete them automatically.
-    public ServiceBusProcessor CreateProcessor(string connectionString, string queueOrTopicName, string? subscriptionName, int maxConcurrentMessages)
+    public ServiceBusProcessor CreateProcessor(Route66AzureServiceBusOptions registration, string queueOrTopicName, string? subscriptionName, int maxConcurrentMessages)
     {
         var processorOptions = new ServiceBusProcessorOptions
         {
@@ -34,7 +37,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
             MaxConcurrentCalls = maxConcurrentMessages
         };
 
-        var client = GetClient(connectionString);
+        var client = GetClient(registration);
 
         return subscriptionName is null
             ? client.CreateProcessor(queueOrTopicName, processorOptions)
@@ -42,7 +45,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
     }
 
     // Session IDs are chosen by event publishers. Each session has exactly one active handler.
-    public ServiceBusSessionProcessor CreateEventSessionProcessor(string connectionString, string queueOrTopicName,
+    public ServiceBusSessionProcessor CreateEventSessionProcessor(Route66AzureServiceBusOptions registration, string queueOrTopicName,
         string? subscriptionName, int maxConcurrentMessages)
     {
         var options = new ServiceBusSessionProcessorOptions
@@ -53,21 +56,21 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
             MaxConcurrentCallsPerSession = 1,
             MaxAutoLockRenewalDuration = TimeSpan.FromMinutes(5)
         };
-        var client = GetClient(connectionString);
+        var client = GetClient(registration);
         return subscriptionName is null
             ? client.CreateSessionProcessor(queueOrTopicName, options)
             : client.CreateSessionProcessor(queueOrTopicName, subscriptionName, options);
     }
 
     // One per answer queue, shared by every answer sent there.
-    public ServiceBusSender GetAnswerSender(string connectionString, string queueName)
+    public ServiceBusSender GetAnswerSender(Route66AzureServiceBusOptions registration, string queueName)
     {
         lock (_answerSenders)
         {
-            if (!_answerSenders.TryGetValue((connectionString, queueName), out var sender))
+            if (!_answerSenders.TryGetValue((registration.ClientKey, queueName), out var sender))
             {
-                sender = CreateSender(connectionString, queueName, "answers");
-                _answerSenders.Add((connectionString, queueName), sender);
+                sender = CreateSender(registration, queueName, "answers");
+                _answerSenders.Add((registration.ClientKey, queueName), sender);
             }
 
             return sender;
@@ -75,14 +78,14 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
     }
 
     // One per answer queue, receiving a session of its own, shared by every query route that names the queue.
-    public ServiceBusAnswerReceiver GetAnswerReceiver(string connectionString, string queueName, ILoggerFactory? loggerFactory, Route66Metrics metrics)
+    public ServiceBusAnswerReceiver GetAnswerReceiver(Route66AzureServiceBusOptions registration, string queueName, ILoggerFactory? loggerFactory, Route66Metrics metrics)
     {
         lock (_answerReceivers)
         {
-            if (!_answerReceivers.TryGetValue((connectionString, queueName), out var answerReceiver))
+            if (!_answerReceivers.TryGetValue((registration.ClientKey, queueName), out var answerReceiver))
             {
                 var sessionId = Guid.NewGuid().ToString("N");
-                var processor = GetClient(connectionString).CreateSessionProcessor(queueName, new ServiceBusSessionProcessorOptions
+                var processor = GetClient(registration).CreateSessionProcessor(queueName, new ServiceBusSessionProcessorOptions
                 {
                     ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete,
                     MaxConcurrentSessions = 1,
@@ -94,7 +97,7 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
                     sessionId,
                     new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics),
                     loggerFactory?.CreateLogger<ServiceBusAnswerReceiver>());
-                _answerReceivers.Add((connectionString, queueName), answerReceiver);
+                _answerReceivers.Add((registration.ClientKey, queueName), answerReceiver);
             }
 
             return answerReceiver;
@@ -135,14 +138,19 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
         }
     }
 
-    internal ServiceBusClient GetClient(string connectionString)
+    internal ServiceBusClient GetClient(Route66AzureServiceBusOptions registration)
     {
         lock (_clients)
         {
-            if (!_clients.TryGetValue(connectionString, out var client))
+            if (!_clients.TryGetValue(registration.ClientKey, out var client))
             {
-                client = new ServiceBusClient(connectionString);
-                _clients.Add(connectionString, client);
+                var options = new ServiceBusClientOptions();
+                registration.ConfigureClient?.Invoke(options);
+                client = registration.Credential is null
+                    ? new ServiceBusClient(registration.ConnectionString, options)
+                    : new ServiceBusClient(registration.Namespace!, registration.Credential(_provider) ??
+                        throw new InvalidOperationException("The Service Bus credential factory returned null."), options);
+                _clients.Add(registration.ClientKey, client);
             }
 
             return client;

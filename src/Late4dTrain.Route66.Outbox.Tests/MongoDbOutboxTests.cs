@@ -23,6 +23,11 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
 
     [SkippableTheory]
     [AutoData]
+    public Task TwoReplicasReadTheSameDueWorkWithoutClaimingIt(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () => scenario.CreateWorkFixture().Run());
+
+    [SkippableTheory]
+    [AutoData]
     public Task SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations(DatabaseFixture scenario) =>
         WithDatabaseAsync(scenario, () => scenario.CreateContractFixture().Run());
 
@@ -39,6 +44,18 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
                 .And(_ => recovery.AndOnlyTheFailedMessageAndItsTailRunAgain())
                 .And(_ => recovery.AndStaleFailuresCannotRewriteANewerLeaseOrCheckpoint())
                 .And(_ => recovery.AndCorruptRecoveryDataCannotHideOrReleaseOtherQuarantines())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
+    public Task AnArrayOwnerCannotBeObservedClaimedOrPurgedAsAnIndividualOwner(bool pending, DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAnArrayOwner(pending))
+                .When(_ => scenario.WhenAWorkerLooksForAnIndividualOwner())
+                .Then(_ => scenario.ThenNoWorkOrReceiptsBelongToThatOwner())
                 .BDDfy();
         });
 
@@ -129,13 +146,52 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
 
         private readonly Guid _revision = Guid.NewGuid();
 
+        private Diagnostics.WorkSample _snapshot = null!;
+        private OutboxBatch? _claimed;
+
+        public async Task GivenAnArrayOwner(bool pending)
+        {
+            _store = NewStore(_database);
+            await _store.InitializeAsync(default);
+            var collection = _database.GetCollection<BsonDocument>(Collection);
+            var row = new BsonDocument
+            {
+                ["_id"] = new BsonDocument { ["owner"] = new BsonArray { "orders", "billing" }, ["id"] = "foreign" },
+                ["reservationId"] = Guid.NewGuid().ToString("N"),
+                ["outstanding"] = pending ? 1 : 0,
+                ["nextIndex"] = 0
+            };
+            if (pending)
+            {
+                row["payload"] = "batch";
+                row["availableAt"] = DateTime.UnixEpoch;
+            }
+            else row["completedAt"] = DateTime.UnixEpoch;
+            await collection.InsertOneAsync(row);
+        }
+
+        public async Task WhenAWorkerLooksForAnIndividualOwner()
+        {
+            _snapshot = await ((IOutboxWorkQuery)_store).ReadWorkAsync("orders", TimeSpan.Zero, default);
+            _claimed = await _store.ClaimAsync("orders", null, Lease, default);
+            _purged.Add(await _store.PurgeAsync("orders", TimeSpan.Zero, 1, default));
+        }
+
+        public void ThenNoWorkOrReceiptsBelongToThatOwner()
+        {
+            _snapshot.Due.ShouldBe(0);
+            _snapshot.Expired.ShouldBe(0);
+            _claimed.ShouldBeNull();
+            _purged.ShouldHaveSingleItem().ShouldBe(0);
+        }
+
         public async Task GivenInconsistentRecoveryDocuments()
         {
             _store = NewStore(_database);
             await _store.InitializeAsync(default);
             var collection = _database.GetCollection<BsonDocument>(Collection);
             var update = Builders<BsonDocument>.Update;
-            foreach (var id in new[] { "deferred", "broken", "inconsistent", "valid", "ready" })
+            foreach (var id in new[] { "deferred", "broken", "inconsistent", "valid", "ready", "stale" })
             {
                 await CommitAsync(_store, "orders", id, "batch");
                 var filter = Builders<BsonDocument>.Filter.Eq("_id.id", id);
@@ -155,20 +211,34 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
                 {
                     await collection.UpdateOneAsync(filter, update.Set("quarantineRevision", _revision.ToString("N")));
                 }
+                if (id == "stale")
+                {
+                    // A quarantine can contain contradictory old fields. Neither a worker nor cleanup may own it.
+                    await collection.UpdateOneAsync(filter, update.Set("quarantineRevision", _revision.ToString("N")).Set("leaseId", "stale")
+                        .Set("availableAt", DateTime.UtcNow.AddHours(1)).Set("completedAt", DateTime.UnixEpoch).Set("outstanding", 0));
+                }
             }
         }
 
         public async Task ThenOnlyValidRecoveryDocumentsCanBeClaimedOrResumed()
         {
             var store = (IOutboxRecoveryStore)_store;
+            var work = await ((IOutboxWorkQuery)store).ReadWorkAsync("orders", TimeSpan.Zero, default);
+            work.Quarantined.ShouldBe(4);
+            work.Due.ShouldBe(1);
+            work.Leased.ShouldBe(0);
+            work.Expired.ShouldBe(0);
+            work.OldestExpired.ShouldBeNull();
+            (await store.PurgeAsync("orders", TimeSpan.Zero, 10, default)).ShouldBe(0);
             (await store.ClaimAsync("orders", "deferred", Lease, default)).ShouldBeNull();
             (await store.ClaimAsync("orders", null, Lease, default)).ShouldNotBeNull().Id.ShouldBe("ready");
             (await store.ClaimAsync("orders", null, Lease, default)).ShouldBeNull();
             var page = await store.ListQuarantinedAsync("orders", null, 10, default);
-            page.Select(row => row.Id).ShouldBe(new[] { "broken", "inconsistent", "valid" });
+            page.Select(row => row.Id).ShouldBe(new[] { "broken", "inconsistent", "stale", "valid" });
             page[0].RecoveryData.ShouldBeNull();
             page[1].RecoveryData.ShouldBeNull();
-            page[2].RecoveryData.ShouldBe("valid");
+            page[2].RecoveryData.ShouldBeNull();
+            page[3].RecoveryData.ShouldBe("valid");
             (await store.TryResumeAsync("orders", "broken", _revision, "replacement", default)).ShouldBeFalse();
         }
 
@@ -344,6 +414,7 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
         private OutboxRecoveryFixture? _recovery;
 
         internal OutboxRecoveryFixture CreateRecoveryFixture() => _recovery = new OutboxRecoveryFixture(() => NewStore(_database));
+        internal OutboxWorkFixture CreateWorkFixture() => new(() => NewStore(_database));
 
         internal SavedContractFixture CreateContractFixture() => new(() => NewStore(_database));
 
