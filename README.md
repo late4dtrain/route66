@@ -15,6 +15,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Keep distinct workflow keys separate | [Choose a saga key format](src/Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) · [SQL Server exact keys](src/Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) |
 | Protect a required event subscription | [Require a handler](#require-an-event-handler-on-a-broker-receiver) · [Check broker destinations](build/broker-routes.md) · [Require a RabbitMQ route](src/Late4dTrain.Route66.RabbitMq/README.md#requiring-a-route) |
 | Retry a failed consumer or inspect dead letters | [Durable recovery](#durable-broker-recovery) · [Recovery runbook](src/Late4dTrain.Route66.Recovery/README.md#recovery-runbook) |
+| Isolate subscribers or deploy an event version | [Named event endpoints](#named-event-endpoints) · [Contract upgrades and ordering](src/Late4dTrain.Route66.Core/README.md#event-contracts-and-metadata) · [Broker demos](demo/README.md#one-event-two-independent-subscribers) |
 | Skip redeliveries and commit application data | [Standalone durable inbox](src/Late4dTrain.Route66.Inbox/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Inbox.MongoDb/README.md) |
 | Commit application data and messages together | [Producer and handler outbox](src/Late4dTrain.Route66.Outbox/README.md) · [EF Core transactions](src/Late4dTrain.Route66.Outbox.EntityFrameworkCore/README.md) · [MongoDB sessions](src/Late4dTrain.Route66.Outbox.MongoDb/README.md) |
 | Run a complete application | [Demo setup and project guides](demo/README.md), including a [mixed workflow](demo/mixed/README.md) using all three transports |
@@ -76,9 +77,9 @@ Arrows point to dependencies. `DI` abbreviates `Extensions.Microsoft.DependencyI
 flowchart TD
     TDI["Direct DI"] --> T["Direct"]
     BDI["Broker DI"] --> B["AzureServiceBus or RabbitMq"]
-    TDI --> D["Shared DI"]
+    TDI --> D["Shared DI and endpoint registration"]
     BDI --> D
-    TDI --> C["Core"]
+    TDI --> C["Core dispatch, event metadata and contract selection"]
     BDI --> C
     T --> C
     B --> C
@@ -298,13 +299,13 @@ services.AddRoute66(route66 =>
 
 Broker receives use `WithHandler` before their source methods: `serviceBus.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().From("orders")`, or `rabbitMq.Receive<CreateDinner>().WithHandler<CreateDinnerHandler>().From("orders")`. Broker receives declare incoming messages; their outgoing routes use `Send`, `Publish`, and `Query` with explicit destinations.
 
-All transports use the application's shared handler collection. Grouping a declaration under one transport makes configuration clear, but does not restrict that handler to arrivals from that transport. A repeated automatic registration of the same typed handler is added once; distinct command/query handlers still fail the exactly-one check.
+Direct and unnamed receivers use the application's shared handler collection. Choosing a transport alone leaves a handler in that collection. Use [named event endpoints](#named-event-endpoints) to isolate independent subscribers. Automatic registration adds the same typed handler once per group. Distinct command or query handlers still fail the exactly-one check.
 
 ### 1. Add handlers to the DI container
 
 For custom lifetimes, factories, decorators, or configuration-only receive routes, register handlers directly in DI. Register command and query handlers before calling `AddRoute66`, which checks that each has exactly one once its configuration has finished, so the order of the `Use…` calls inside it doesn't matter. Event handlers are resolved when the event is published, so they can be registered at any point.
 
-Each dispatch attempt resolves its handlers in a fresh DI scope. All subscribers to an event share one `IMessageContext` and the same scoped dependencies, such as a `DbContext`, for that attempt.
+Each dispatch attempt resolves its handlers in a fresh DI scope. Subscribers in one event group share one `IMessageContext` and scoped dependencies such as a `DbContext`. Direct and unnamed broker routes use the global group. Each [named event endpoint](#named-event-endpoints) uses its own keyed group.
 
 **What counts as a handler.** The check looks for registrations whose service type is exactly the closed handler interface, so a few otherwise reasonable registrations don't count:
 
@@ -671,11 +672,48 @@ services.AddRoute66(options =>
 
 An application handles broker messages with the same handler interfaces it uses for Direct messages. The receive route selects the queue or subscription; event handlers registered for that message run when a copy arrives.
 
-- **Handlers:** a received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. A received event goes to all of its `IEventHandler`s. A received query needs exactly one `IQueryHandler`, and its answer goes back to the application that asked; see [Queries over brokers](#queries-over-brokers).
+- A received command needs exactly one `ICommandHandler`, checked during `AddRoute66`. An event goes to all `IEventHandler` instances in its selected group. A query needs exactly one `IQueryHandler`, and its answer goes back to the application that asked. See [Queries over brokers](#queries-over-brokers).
 - **Same handler path** — Brokered messages and Direct dispatch share the handler pipeline. Each attempt has its own DI scope and context. The message’s `id`, `correlationid` and `causationid` come from the CloudEvent and preserve the conversation across the broker.
 - **Type names:** each message's CloudEvents `type` picks the .NET type, using the same naming rules as sending (see [Naming message types](#naming-message-types)). A queue only accepts the types configured to be received from it.
 - **Hosting:** a hosted service starts receiving when the host starts and stops when it stops, after the messages being handled have finished. Run the application on the .NET Generic Host (or ASP.NET Core) to receive.
 - **Concurrency:** each queue or subscription handles one message at a time unless `MaxConcurrentMessages` is raised on the transport's options.
+
+### Named event endpoints
+
+Use separate queues or subscriptions when two effects need independent retries in one host. In this example a database outage delays the order board while the notification handler continues. The board uses a PostgreSQL inbox and recovery store. The notification handler is responsible for making its own effect idempotent.
+
+```csharp
+services.AddRoute66(routes =>
+{
+    routes.Source = new Uri("urn:restaurant:api");
+    routes.UseRecovery(o => o.UsePostgreSqlStore(database));
+    routes.UseInbox(o =>
+    {
+        o.For<DinnerIsReady>("order-board");
+        o.UsePostgreSqlStore(database);
+    });
+    routes.EventContract<DinnerIsReady>("order-board", c =>
+    {
+        c.Alias("dinner.ready.v1");
+        c.StrictIdentity = true;
+        c.Validate(e => e.DinnerId != Guid.Empty);
+    });
+    routes.UseRecoverability<DinnerIsReady>("order-board", p => p.MaxRetries = 1);
+    routes.UseRabbitMq(broker, bus =>
+    {
+        bus.Receive<DinnerIsReady>().Endpoint("order-board").WithHandler<BoardHandler>()
+            .RequireHandler().DurableRetry("order-board").From("board").BoundTo("dinners", "ready");
+        bus.Receive<DinnerIsReady>().Endpoint("notifications").WithHandler<NotifyHandler>()
+            .RequireHandler().From("notifications").BoundTo("dinners", "ready");
+    });
+});
+```
+
+Provision both stores and broker bindings before starting the application. Use the same case-sensitive name across replicas. One name selects one physical event receiver, even across transports. A named group can contain several handlers and event types. Group members retry together in registration order. The cache, [ordinary receipts](src/Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers), duplicate recovery and [saga mappings](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#join-a-named-event-endpoint) all select the same group. One outgoing route per operation and contract still applies.
+
+For a rollout, deploy [readers and conversion rules](src/Late4dTrain.Route66.Core/README.md#event-contracts-and-metadata) first. Check the [broker manifest](build/broker-routes.md), then enable writers. Drain unnamed work or explicitly reconcile each receipt before switching to a named endpoint. A shared historical receipt cannot prove which independent consumers completed. Preserve the original producer source and ID, consumer source, recovery ID and physical binding for retained retries. See [outbox mappings](src/Late4dTrain.Route66.Outbox/README.md#replay-a-retired-contract) and [saga upgrades](src/Late4dTrain.Route66.Sagas/README.md#upgrade-saved-messages-and-deadlines) for saved work.
+
+Use [Service Bus event sessions](src/Late4dTrain.Route66.AzureServiceBus/README.md#event-sessions) or [RabbitMQ partitions](src/Late4dTrain.Route66.RabbitMq/README.md#named-event-subscribers) for per-key delivery. Protect the [projection sequence](src/Late4dTrain.Route66.Inbox/README.md#apply-versions-in-order) inside its transaction. The [broker demos](demo/README.md#one-event-two-independent-subscribers) exercise a delayed order board and independent notifications.
 
 ### Require an event handler on a broker receiver
 
@@ -687,7 +725,7 @@ serviceBus.Receive<DinnerIsReady>().RequireHandler().WithHandler<OrderBoardProje
 rabbitMq.Receive<DinnerIsReady>().RequireHandler().From("order-board-events");
 ```
 
-Each transport checks all its required registrations before starting its first receiver. Manually started loops perform the same check. This checks the final provider without creating a handler. An absent registration raises `RequiredHandlerUnavailableException`. A keyed-only registration does not satisfy the requirement. Declarations for the same event on the same endpoint must agree.
+Each transport checks all its required registrations before starting its first receiver. Manually started loops perform the same check. This checks the final provider without creating a handler. An absent registration raises `RequiredHandlerUnavailableException`. An unnamed route checks unkeyed services. Named routes require the exact endpoint key. Declarations for the same event on the same endpoint must agree.
 
 If DI cannot supply the required handlers during delivery, Route66 pauses that receiver and returns fresh work to the broker. Repair the registration before restarting. The fault bypasses local handler retries. A committed duplicate can still recover pending sends. Optional events retain their existing behaviour, including acknowledgement with no local subscribers. Monitor `route66.unhandled_events` to detect unexpected gaps. Direct dispatch is unchanged.
 
@@ -768,7 +806,7 @@ services.AddRoute66(options =>
 ```
 
 **For deliveries that use the cache**
-- After all handlers succeed, Route66 remembers the producer's CloudEvents `source` and `id` together in the registered `IDistributedCache` for the given time. Different producers can reuse the same ID. Messages without a source share the empty source.
+- After all handlers succeed, Route66 remembers the producer's CloudEvents `source` and `id` together in the registered `IDistributedCache` for the given time. Named endpoints include their own name in this key. Different producers can reuse the same ID. Messages without a source share the empty source unless strict identity rejects them.
 - A cache hit skips handler callbacks and can still trigger recovery of saved saga messages. Route66 logs the hit (event 1003) and counts it in `route66.skipped_messages`. Handlers and logs still see the original message ID.
 - **Failed handlers:** a message whose handler failed isn't remembered, so its redelivery runs the handlers again.
 
@@ -961,7 +999,7 @@ For PostgreSQL select [`inbox.UsePostgreSqlStore(ordersConnection)`](src/Late4dT
 
 Route66 resolves event subscribers in the handler scope before opening the inbox transaction. An empty list creates no receipt. A committed receipt skips handler callbacks on redelivery while allowing [recovery of pending saga sends](#messages-delivered-more-than-once). A failure or cancellation before commit rolls back enlisted writes and releases the receipt for retry.
 
-Use the same `Source` on all replicas and a distinct one per receiving application. The inbox identifies broker deliveries by producer source and message ID, and Direct deliveries by message ID. Keep receipts beyond the longest expected redelivery window. Cleanup defaults to one batch of 1,000 receipts per minute per host after seven days of retention.
+Use the same `Source` on all replicas and a distinct one per receiving application. The inbox identifies broker deliveries by producer source and message ID, scoped to the endpoint when named. Direct deliveries use the message ID. Keep receipts beyond the longest expected redelivery window. Cleanup defaults to one batch of 1,000 receipts per minute per host after seven days of retention.
 
 **Sends are immediate.** A rollback cannot undo a publish, HTTP call or write outside the transaction. Use the outbox when outgoing messages need to survive a failure. Both features can run in one application with disjoint `For<T>()` selections. Omitting filters selects all ordinary commands and events. Queries and saga-only deliveries do not reserve ordinary receipts.
 
@@ -1317,7 +1355,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.saga.recovery` | Counter | `{operation}` | `route66.outcome` | Deferred, quarantined or resumed sends, executed deadlines and lost leases |
 | `route66.saga.retry_age` | Histogram | `s` | None | Elapsed time since the first failed saga send |
 | `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
-| `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled` or `inbox_duplicate`) | [Duplicates](#messages-delivered-more-than-once) detected by the broker cache or inbox. Recovery can still retry pending saga sends. |
+| `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`, `inbox_duplicate`, `filtered` or `stale`) | [Duplicates](#messages-delivered-more-than-once), endpoint exclusions and stale projection versions. Recovery can still retry pending saga sends. |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled`, `not_running` or `instance_changed`) | Messages a saga skipped |
 
@@ -1343,7 +1381,10 @@ Broker transports send every message as a [CloudEvents 1.0](https://github.com/c
 | `id` | A new GUID for every send | `cloudEvents_id` and `MessageId` | `cloudEvents_id` and `message_id` |
 | `source` | `Source`, see below | `cloudEvents_source` | `cloudEvents_source` |
 | `type` | The message type name, see below | `cloudEvents_type` | `cloudEvents_type` and `type` |
-| `time` | When the message was sent, in UTC | `cloudEvents_time`, an AMQP timestamp | `cloudEvents_time`, an RFC 3339 string; also `timestamp`, in whole seconds |
+| `time` | Supplied occurrence time or the original send time. Omitted when unknown on replay | `cloudEvents_time`, an AMQP timestamp | `cloudEvents_time`, an RFC 3339 string and `timestamp` in whole seconds |
+| `subject`, `dataschema` | Optional subject and schema identifier | `cloudEvents_subject`, `cloudEvents_dataschema` | Same headers |
+| `streamkey`, `sequence` | A stream and its positive version | `cloudEvents_streamkey`, `cloudEvents_sequence` and optional `SessionId` | `cloudEvents_streamkey`, `cloudEvents_sequence` |
+| [Extensions](src/Late4dTrain.Route66.Core/README.md#event-contracts-and-metadata) | Bounded string fields, allowlisted per endpoint | `cloudEvents_<name>` | Same headers |
 | `datacontenttype` | The serializer's `ContentType`, e.g. `application/json` | `ContentType` | `content_type` |
 | `correlationid` | The conversation's correlation ID; see [Correlation and causation](#correlation-and-causation) | `cloudEvents_correlationid` and `CorrelationId` | `cloudEvents_correlationid` and `correlation_id` |
 | `causationid` | The id of the message being handled when this one was sent; left out otherwise | `cloudEvents_causationid` | `cloudEvents_causationid` |

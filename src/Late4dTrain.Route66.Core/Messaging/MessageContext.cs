@@ -13,7 +13,7 @@ internal interface IDeliveryContext
 // Transports create one per message they dispatch. Each send goes through the router, so it reaches whichever transport
 // routes that message type, inside this message's scope, so it continues the conversation even where the scope didn't
 // flow, such as work the handler handed to a background queue.
-public class MessageContext<TMessage> : IMessageContext<TMessage>, IDeliveryContext
+public class MessageContext<TMessage> : IMessageContext<TMessage>, IDeliveryContext, IMessageMetadataContext
 {
     private readonly MessageMetadata _metadata;
     private readonly IRoute66Router _router;

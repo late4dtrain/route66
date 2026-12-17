@@ -11,6 +11,7 @@
         <PackageReference Include="AutoFixture.Xunit2" Version="4.18.1" />
         <PackageReference Include="coverlet.collector" Version="6.0.4"/>
         <Compile Include="..\Testing\MessageAssertions.cs" Link="Fixtures\MessageAssertions.cs" />
+        <EmbeddedResource Include="Fixtures\Snapshots\phase3-pending.json" />
         <PackageReference Include="Shouldly" Version="4.3.0" />
         <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.12" />
         <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.12" />

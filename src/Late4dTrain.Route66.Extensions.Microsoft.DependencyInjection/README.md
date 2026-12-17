@@ -69,6 +69,18 @@ Each `AddRoute66` call rechecks the required command and query handlers and sele
 - Each received command or query needs exactly one handler. Event subscribers share one scope per attempt and run in registration order. Handlers are shared across transports within the container. Registering one under a broker receive does not limit it to that broker.
 - `IRoute66Router`, `ICommandRouter`, `IEventRouter` and `IQueryRouter` resolve to the same singleton. `HandlerRunner`, `MessageEnvelopeFactory` and `Route66Metrics` are singletons. A transport factory runs when the router is first resolved. Use the host or async disposal to release broker resources.
 
+## Named event registration
+
+Call `Receive<Placed>().Endpoint("board").WithHandler<Projection>().RequireHandler().From(...)` on a broker receiver. The group key is the exact endpoint name. Register an explicit factory with `WithHandler<Projection>(sp => new Projection(sp.GetRequiredService<Store>()))` or register `services.AddKeyedScoped<IEventHandler<Placed>, Projection>("board")` for an explicit lifetime. A keyed factory can also construct a decorator around another handler. Use only one registration for each intended callback. Configuration-only receive routes use `Endpoint` plus matching keyed DI registrations.
+
+Use one physical receiver per independent copy. One receiver can accept multiple events under the same name. Every replica needs the same explicit `Source`, endpoint names and bindings. A name cannot cross queues, subscriptions or transports. Commands, queries and unnamed routes retain unkeyed resolution. A required event checks availability on the final provider without activating a handler. Registration order within the group is callback order.
+
+Local policy selection starts with `routes.UseRecoverability<Placed>("board", configure)`, then `routes.UseRecoverability("board", configure)`, the application contract override and finally the application default. Transaction selection is exclusive. Select `options.For<Placed>("board")` or `options.ForEndpoint("board")` inside the chosen store registration. Overlapping transaction owners fail registration. Use [explicit saga membership](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#join-a-named-event-endpoint) for workflow callbacks.
+
+Use `routes.ObserveEvent<Placed, ValidateOrder>("board")` for a scoped `IEventObserver<Placed>`. Its `BeforeAsync(context, token)` runs once inside each fresh group attempt before the first handler. It can validate business rules or record telemetry. It receives no continuation or settlement handle. Exceptions and cancellation use the handler policy. The observer does not change which handlers own independent transactions.
+
+Custom receive adapters call `builder.RegisterEndpoint(name, types)` once per physical receiver, then pass `sp.GetEventEndpoint(name)` to the final `ReceivedMessageProcessor` constructor. Use the same logical name for the recovery binding. A manually constructed `EventEndpoint` still inherits the application-wide or type-specific transaction policy. Duplicate recovery runs only for participants keyed to that endpoint. The runtime derives the scoped identity from the trusted receiver and original producer tuple. See [event contracts](../Late4dTrain.Route66.Core/README.md#event-contracts-and-metadata) and the [broker demos](../../demo/README.md#one-event-two-independent-subscribers).
+
 ## Read settings and resolve message names
 
 Pass `builder.Configuration.GetSection("Route66")` as the first argument to `AddRoute66` before the registration callback. The [configuration reference](../../README.md#configuration-appsettingsjson-and-environment-variables) lists the transport subsections and override rules.

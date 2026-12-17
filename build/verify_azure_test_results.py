@@ -25,6 +25,9 @@ if not options.azurite:
         "ExpiredLock_FailsCompletionAfterTheCallbackReturns",
     )
 if options.integration:
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqEndpointBrokerTests"] = (
+        "NamedSubscribersReceiveIndependentCopiesAcrossVersions",
+    )
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqRecoveryBrokerTests"] = (
         "DeadLettersAreImportedOnlyAfterDurableHandoff",
         "TransientEventIsAcknowledgedThenRetriedByAFreshWorkerWithoutRepublishing",
@@ -33,12 +36,16 @@ if options.integration:
         "ArrayFieldsCannotBlockScansOrAllowClaimsOrPurges",
     )
     if not options.azurite:
+        scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusEndpointNamespaceTests"] = (
+            "NamedSessionSubscribersReceiveOnlyMatchingVersionsInOrder",
+        )
         scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusRecoveryNamespaceTests"] = (
             "DeadLettersAreImportedOnlyAfterDurableHandoff",
         )
     for provider in ("AzureTable", "MongoDb", "PostgreSql"):
         scenarios[f"Late4dTrain.Route66.Sagas.Tests.{provider}SagaStateStoreTests"] = (
             "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
+            "Replay_PreservesIdentityWhenThePublishingClassIsRenamed",
         )
     scenarios["Late4dTrain.Route66.Sagas.Tests.AzureTableSagaStateStoreTests"] += (
         "ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity",
@@ -58,6 +65,7 @@ if options.integration:
         "ScheduledHandlerWork_FencesExpiredLeasesAndCannotBeCancelledAfterDeferral",
         "IncompleteReceiptsCannotBeClaimedOrPurged",
         "InvalidRecoveryFieldsDoNotBlockHealthyClaimsOrQuarantinePages",
+        "SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations",
         "QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
     )
     scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqProducerBrokerTests"] = (
@@ -82,6 +90,7 @@ if options.integration:
 if options.sql_server:
     scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaStateStoreTests"] = (
         "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
+        "Replay_PreservesIdentityWhenThePublishingClassIsRenamed",
     )
     scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaIdentityTests"] = (
         "ExactKeysSeparateNamesAndKeysAfterRepeatedCreation",
@@ -97,7 +106,11 @@ if options.sql_server:
 # Both engines use the same test methods with the variable name as the theory argument.
 # Use only the name's prefix since xUnit truncates long argument values in display names.
 relational = ("RelationalInboxTests", "RelationalOutboxTests", "RelationalProducerTests", "EntityFrameworkProducerTests")
+scenarios["Late4dTrain.Route66.Inbox.Tests.RelationalInboxTests"] = (
+    "IndependentEndpointsDeferGapsWithoutRepeatingProjectionEffects",
+)
 scenarios["Late4dTrain.Route66.Outbox.Tests.RelationalProducerTests"] = (
+    "SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations",
     "BorrowedTransactionsLeaveCommitAndRollbackToTheCaller",
     "InactiveOrUnrelatedTransactionsCannotReserveAnOperation",
     "OwnedOperationsReserveOnceAndRetainSchedulesUntilCancellation",

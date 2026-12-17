@@ -54,6 +54,10 @@ Finish route declarations and set concurrency and timeout options inside `UseAzu
 - `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches a client per connection string. A hosted service starts and stops one processor per queue or topic subscription in each namespace. `MaxConcurrentMessages` defaults to 1 per processor. When running without a host, call `EnsureServiceBusEntitiesCreatedAsync()` on the provider if you opted in to creation, then start and stop the resolved `ServiceBusReceiveLoop` instances. Dispose the provider asynchronously.
 
+### Named subscribers
+
+Set `Endpoint("order-board")` before `From` and add the event handlers with `WithHandler<T>()`, a scoped factory or keyed DI registrations using that exact name. Set an explicit application `Source`. For configuration, use the receive entry's `Endpoint` setting. Separate queues or subscriptions can consume the same event without sharing a callback group or receipt. See [named event subscribers](../Late4dTrain.Route66.AzureServiceBus/README.md#named-event-subscribers) and [event sessions](../Late4dTrain.Route66.AzureServiceBus/README.md#event-sessions).
+
 ### Durable retry
 
 Use the [durable receiver example](../Late4dTrain.Route66.AzureServiceBus/README.md#durable-retry-and-dead-letter-import) to register a recovery store, a stable application source and `Receive<T>().DurableRetry(...).From(...)`. In configuration set `RecoveryEndpoint` on each command and event in the queue or subscription. Set `ImportDeadLetters` to `true` for manual import from the native dead-letter subqueue. Use identical settings on each receive entry for that endpoint. The container exposes one `ServiceBusDeadLetterImporter` per enabled import source. Resolve the collection by endpoint ID. Import never runs automatically.

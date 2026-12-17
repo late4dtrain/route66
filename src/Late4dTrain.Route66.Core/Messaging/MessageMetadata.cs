@@ -7,7 +7,15 @@ public class MessageMetadata
     private DeliveryIdentity? _identity;
 
     public MessageMetadata(string messageId, string correlationId, string? causationId)
+        : this(messageId, correlationId, causationId, null) { }
+
+    /// <summary>Restore an outgoing message without inventing an occurrence time for older snapshots.</summary>
+    public static MessageMetadata FromSnapshot(string messageId, string correlationId, string? causationId, EventMetadata? eventMetadata) =>
+        new(messageId, correlationId, causationId, eventMetadata);
+
+    private MessageMetadata(string messageId, string correlationId, string? causationId, EventMetadata? eventMetadata)
     {
+        Event = eventMetadata ?? new EventMetadata();
         MessageId = messageId;
         CorrelationId = correlationId;
         CausationId = causationId;
@@ -17,16 +25,26 @@ public class MessageMetadata
     public string CorrelationId { get; }
     public string? CausationId { get; }
 
-    internal MessageMetadata(MessageEnvelope envelope, bool canDefer = false)
-        : this(envelope.Id, envelope.CorrelationId, envelope.CausationId)
+    public string? Endpoint { get; }
+    public string? Source => _source;
+    public string? WireType { get; }
+    public EventMetadata Event { get; init; }
+    internal IReadOnlyDictionary<string, string>? Propagated { get; }
+
+    internal MessageMetadata(MessageEnvelope envelope, bool canDefer = false, string? endpoint = null,
+        EventMetadata? approved = null, IReadOnlyDictionary<string, string>? propagated = null)
+        : this(envelope.Id, envelope.CorrelationId, envelope.CausationId, approved ?? envelope.Event.Select(Array.Empty<string>()))
     {
+        Endpoint = endpoint;
+        WireType = envelope.Type;
+        Propagated = propagated;
         _source = envelope.Source ?? string.Empty;
         CanDefer = canDefer;
     }
 
     public bool IsBrokerDelivery => _source is not null;
     internal bool CanDefer { get; }
-    public DeliveryIdentity Identity => _identity ??= new DeliveryIdentity(_source, MessageId);
+    public DeliveryIdentity Identity => _identity ??= new DeliveryIdentity(_source, MessageId, Endpoint);
 
     // For a message about to be sent. Inside a handler it continues the handled message's conversation and names that
     // message as its cause. Outside, it joins a conversation begun with MessageScope.BeginConversation, or starts its
@@ -41,6 +59,8 @@ public class MessageMetadata
 
         var messageId = Guid.NewGuid().ToString();
 
-        return new MessageMetadata(messageId, scope?.CorrelationId ?? messageId, scope?.MessageId);
+        var context = MessageScope.PendingEvent?.Inherit(scope?.Propagated)
+            ?? new EventMetadata(DateTimeOffset.UtcNow, extensions: scope?.Propagated);
+        return new MessageMetadata(messageId, scope?.CorrelationId ?? messageId, scope?.MessageId, context);
     }
 }

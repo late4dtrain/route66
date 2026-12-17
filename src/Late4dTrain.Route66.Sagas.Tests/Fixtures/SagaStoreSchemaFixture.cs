@@ -60,7 +60,7 @@ public abstract class SagaStoreSchemaFixture
     public void ThenTheSagaShouldStillBeThere()
     {
         var saved = _store!.FindAsync(SagaName, _sagaKey).GetAwaiter().GetResult().ShouldNotBeNull();
-        SagaHistory.Read(saved).BelongsTo("urn:shop").ShouldBeTrue();
+        SagaHistory.Read(saved).BelongsTo(new SagaSettings(100, "urn:shop", [SagaName]), SagaName).ShouldBeTrue();
         PendingDeliveryFilter.MayMatch(saved.UnsentMessages, "order").ShouldBeTrue();
     }
 }

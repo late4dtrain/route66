@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Sagas;
 
@@ -37,6 +38,12 @@ internal interface ISagaDeadlineWriter
 
 internal sealed class SagaDeadline
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Version { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Kind { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EventMetadata? Event { get; set; }
     public string Name { get; set; } = string.Empty;
     public string InstanceId { get; set; } = string.Empty;
     public string Generation { get; set; } = string.Empty;
@@ -60,15 +67,15 @@ internal sealed class SagaDeadlineHandler
 {
     private readonly Func<string> _getSagaName;
 
-    public SagaDeadlineHandler(Func<string> getSagaName, string contract,
-        Func<SagaDeadline, string, CancellationToken, Task> invoke)
+    public SagaDeadlineHandler(Func<string> getSagaName, Type contract,
+        Func<SagaDeadline, string, Func<JsonElement, object?>?, CancellationToken, Task> invoke)
     {
         _getSagaName = getSagaName;
-        Contract = UnsentMessages.ReplayName(contract);
+        Contract = contract;
         Invoke = invoke;
     }
 
     public string SagaName => _getSagaName();
-    public string Contract { get; }
-    public Func<SagaDeadline, string, CancellationToken, Task> Invoke { get; }
+    public Type Contract { get; }
+    public Func<SagaDeadline, string, Func<JsonElement, object?>?, CancellationToken, Task> Invoke { get; }
 }

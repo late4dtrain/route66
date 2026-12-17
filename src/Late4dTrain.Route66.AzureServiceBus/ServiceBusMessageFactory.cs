@@ -23,7 +23,11 @@ internal static class ServiceBusMessageFactory
         properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Source] = envelope.Source;
         properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Type] = envelope.Type;
         // A DateTime goes out as an AMQP timestamp, the binding's native type for time; a DateTimeOffset wouldn't.
-        properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time] = envelope.Time.UtcDateTime;
+        if (envelope.Event.OccurredAt is { } time)
+        {
+            properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time] = time.UtcDateTime;
+        }
+        AmqpCloudEventReader.AddMetadata(envelope, (name, value) => properties[name] = value);
         properties[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CorrelationId] = envelope.CorrelationId;
 
         if (envelope.CausationId is not null)

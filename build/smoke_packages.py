@@ -19,6 +19,7 @@ DRIVERS = {
 FEATURES = ("Inbox", "Outbox", "Sagas", "Recovery")
 RECOVERY = release.PREFIX + "Recovery"
 RECOVERY_BROKER = release.PREFIX + "RabbitMq.Extensions.Microsoft.DependencyInjection"
+SESSION_BROKER = release.PREFIX + "AzureServiceBus.Extensions.Microsoft.DependencyInjection"
 EF_ADAPTER = release.PREFIX + "Outbox.EntityFrameworkCore"
 EF_PROVIDERS = {
     "SqlServer": ("Microsoft.EntityFrameworkCore.SqlServer", "UseSqlServer"),
@@ -106,6 +107,8 @@ def consumers(projects):
         yield feature, [entry], set()
     yield "Combined", memory, set()
     yield "Recovery.Runtime", [RECOVERY], set()
+    for name, broker, provider in (("RabbitMq", RECOVERY_BROKER, "PostgreSql"), ("ServiceBus", SESSION_BROKER, "SqlServer")):
+        yield "Events." + name, [broker, RECOVERY + "." + provider], {DRIVERS[provider]}
     yield "Recovery.RabbitMq", [RECOVERY_BROKER, *(
         release.PREFIX + feature + ".PostgreSql" for feature in FEATURES
     )], {DRIVERS["PostgreSql"]}
@@ -140,6 +143,8 @@ def write_consumer(directory, references, versions):
         ET.SubElement(properties, "ImplicitUsings").text = "enable"
         use_test_dependency(items, release.PREFIX + "Direct.Tests", "Microsoft.Extensions.DependencyInjection")
         (directory / "Program.cs").write_text(DIRECT_PROGRAM, encoding="utf-8")
+    elif directory.name.startswith("Events."):
+        write_event_consumer(directory)
     elif EF_ADAPTER in references:
         write_ef_consumer(directory, items)
     elif directory.name == "Recovery" or directory.name.startswith("Recovery."):
@@ -188,6 +193,59 @@ public static class Orders
     }}
 """
     (directory / "Consumer.cs").write_text(code + "}\n", encoding="utf-8")
+
+
+def write_event_consumer(directory):
+    code = """
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Messaging;
+
+public record Ready(int Quantity) : IEvent;
+
+public sealed class Board : IEventHandler<Ready>, IEventObserver<Ready>
+{
+    public Task BeforeAsync(IMessageContext<Ready> context, CancellationToken token) => Task.CompletedTask;
+    public Task HandleAsync(IMessageContext<Ready> context, CancellationToken token)
+    {
+        MessageMetadata metadata = ((IMessageMetadataContext)context).Metadata;
+        return Task.CompletedTask;
+    }
+    public static void Configure(Route66Builder routes, string broker, string database)
+    {
+        routes.Source = new Uri("urn:board");
+        routes.EventContract<Ready>("board", c =>
+        {
+            c.Alias("ready.v1");
+            c.Subject("orders");
+            c.Extension("tenant", propagate: true);
+            c.StrictIdentity = true;
+            c.Validate(e => e.Quantity > 0);
+        });
+        routes.ObserveEvent<Ready, Board>("board");
+        routes.UseRecoverability<Ready>("board", p => p.MaxRetries = 1);
+"""
+    if directory.name == "Events.ServiceBus":
+        code += """
+        routes.UseRecovery(o => o.UseSqlServerStore(database));
+        routes.UseAzureServiceBus(broker, bus =>
+        {
+            bus.Publish<Ready>().UseSessions().To("orders");
+            bus.Receive<Ready>().Endpoint("board").UseSessions().WithHandler<Board>()
+                .RequireHandler().DurableRetry("board").From("orders", "board");
+        });
+"""
+    else:
+        code += """
+        routes.UseRecovery(o => o.UsePostgreSqlStore(database));
+        routes.UseRabbitMq(broker, bus => bus.Receive<Ready>().Endpoint("board")
+            .WithHandler<Board>(_ => new Board()).RequireHandler().DurableRetry("board").From("board"));
+"""
+    (directory / "Consumer.cs").write_text(code + "    }\n}\n", encoding="utf-8")
 
 
 def write_recovery_consumer(directory):
@@ -240,22 +298,24 @@ public static class Consumer
         routes.UseRecovery(options => options.UsePostgreSqlStore(database));
         routes.UseRabbitMq(broker, rabbit =>
         {
-            rabbit.Receive<Placed>().WithHandler<Projection>().RequireHandler()
+            rabbit.Receive<Placed>().Endpoint("orders").WithHandler<Projection>().RequireHandler()
                 .DurableRetry("orders", "orders.dead").From("orders");
-            rabbit.Receive<Paid>().WithHandler<Projection>().RequireHandler()
+            rabbit.Receive<Paid>().Endpoint("orders").WithHandler<Projection>().RequireHandler()
                 .DurableRetry("orders", "orders.dead").From("orders");
         });
-        routes.UseInbox(options => { options.For<Placed>(); options.UsePostgreSqlStore(database); });
+        routes.UseInbox(options => { options.For<Placed>("orders"); options.UsePostgreSqlStore(database); });
         routes.UseOutbox(options =>
         {
-            options.For<Paid>();
+            options.For<Paid>("orders");
+            options.MapSavedEvent<Paid>("paid.v1");
             options.MaxDeliveryAttempts = 3;
             options.UsePostgreSqlStore(database);
         });
         routes.UseSagas(options =>
         {
             options.UsePostgreSqlStore(database);
-            options.Add<Workflow, State>().StartsWith<Placed>(m => m.Id).ContinuesWith<Paid>(m => m.Id)
+            options.Add<Workflow, State>().Named("workflow").Endpoint("orders")
+                .StartsWith<Placed>(m => m.Id).ContinuesWith<Paid>(m => m.Id)
                 .WhenMissing(SagaMissingState.Defer).RetainCompletion(TimeSpan.FromDays(1));
         });
     }
@@ -385,7 +445,9 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
     if EF_ADAPTER in references and "Microsoft.EntityFrameworkCore.Relational" not in ef:
         raise release.ReleaseError(f"Missing EF Core Relational in {name}.")
     brokers = actual & {"RabbitMQ.Client", "Azure.Messaging.ServiceBus"}
-    expected_brokers = {"RabbitMQ.Client"} if RECOVERY_BROKER in references else set()
+    expected_brokers = {client for broker, client in ((RECOVERY_BROKER, "RabbitMQ.Client"),
+                                                     (SESSION_BROKER, "Azure.Messaging.ServiceBus"))
+                        if broker in references}
     if brokers != expected_brokers:
         raise release.ReleaseError(f"{name} expected broker clients {sorted(expected_brokers)}, found {sorted(brokers)}.")
     if name == "Recovery.Runtime" and actual & BROKERS_AND_HOSTING:

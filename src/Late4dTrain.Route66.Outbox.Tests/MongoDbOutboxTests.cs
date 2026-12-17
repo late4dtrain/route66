@@ -23,6 +23,11 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
 
     [SkippableTheory]
     [AutoData]
+    public Task SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () => scenario.CreateContractFixture().Run());
+
+    [SkippableTheory]
+    [AutoData]
     public Task QuarantineAndResumePreserveTheFailedCursorAndScheduledChild(DatabaseFixture scenario) =>
         WithDatabaseAsync(scenario, () =>
         {
@@ -339,6 +344,8 @@ public partial class MongoDbOutboxTests(MongoDbOutboxTests.ClientFixture fixture
         private OutboxRecoveryFixture? _recovery;
 
         internal OutboxRecoveryFixture CreateRecoveryFixture() => _recovery = new OutboxRecoveryFixture(() => NewStore(_database));
+
+        internal SavedContractFixture CreateContractFixture() => new(() => NewStore(_database));
 
         public ValueTask DisposeAsync() => _recovery?.DisposeAsync() ?? _provider?.DisposeAsync() ?? default;
     }

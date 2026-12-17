@@ -32,6 +32,7 @@
       <ProjectReference Include="../Late4dTrain.Route66.Inbox.SqlServer/Late4dTrain.Route66.Inbox.SqlServer.csproj" />
       <ProjectReference Include="../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection.csproj" />
+      <ProjectReference Include="../Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Inbox\Late4dTrain.Route66.Inbox.csproj" />
       <ProjectReference Include="../Late4dTrain.Route66.Outbox.MongoDb/Late4dTrain.Route66.Outbox.MongoDb.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Inbox.MongoDb\Late4dTrain.Route66.Inbox.MongoDb.csproj" />
@@ -43,6 +44,7 @@
 
     <ItemGroup>
         <Using Include="Xunit"/>
+        <EmbeddedResource Include="Fixtures/Phase3Delivery.json" LogicalName="Phase3Delivery.json" />
     </ItemGroup>
 
 </Project>

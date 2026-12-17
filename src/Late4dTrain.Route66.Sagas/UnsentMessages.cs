@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -31,8 +30,12 @@ internal class UnsentMessage
 
     public string Kind { get; set; } = string.Empty;
 
-    // The message's .NET type: full name and assembly name, without a version, so an upgrade can still read it.
+    // Version 1 stores the wire name. A missing version identifies the original CLR snapshot.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Version { get; set; }
     public string Type { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EventMetadata? Event { get; set; }
 
     public JsonElement Message { get; set; }
     public string MessageId { get; set; } = string.Empty;
@@ -45,21 +48,23 @@ internal static class UnsentMessages
     private const string CommandKind = "command";
     private const string EventKind = "event";
 
-    private delegate Task Replay(IRoute66Router router, UnsentMessage message, CancellationToken token);
-    private static readonly ConditionalWeakTable<IOutgoingRouteCatalog, ConcurrentDictionary<(string Kind, string Type), Replay>> Senders = new();
+    private delegate Task Replay(IRoute66Router router, UnsentMessage message, Func<JsonElement, object?>? convert, CancellationToken token);
+    private static readonly ConditionalWeakTable<IOutgoingRouteCatalog, ConcurrentDictionary<(string Kind, Type Type), Replay>> Senders = new();
 
     public static IOutgoingRouteCatalog RoutesFor(IRoute66Router router) =>
         router as IOutgoingRouteCatalog ?? throw new InvalidOperationException(
             "A saga replay router must expose its registered contracts through IOutgoingRouteCatalog.");
 
-    public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata, string inputReceipt) where TCommand : ICommand
+    public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata, string inputReceipt,
+        string? wireName = null) where TCommand : ICommand
     {
-        return Create(CommandKind, command, metadata, inputReceipt);
+        return Create(CommandKind, command, metadata, inputReceipt, wireName);
     }
 
-    public static UnsentMessage Event<TEvent>(TEvent @event, MessageMetadata metadata, string inputReceipt) where TEvent : IEvent
+    public static UnsentMessage Event<TEvent>(TEvent @event, MessageMetadata metadata, string inputReceipt,
+        string? wireName = null) where TEvent : IEvent
     {
-        return Create(EventKind, @event, metadata, inputReceipt);
+        return Create(EventKind, @event, metadata, inputReceipt, wireName);
     }
 
     private static string? Serialize(IReadOnlyList<UnsentMessage> messages)
@@ -86,7 +91,15 @@ internal static class UnsentMessages
 
     internal static List<UnsentMessage> Read(string messages)
     {
-        var batch = JsonSerializer.Deserialize<List<UnsentMessage>>(messages);
+        List<UnsentMessage>? batch;
+        try
+        {
+            batch = JsonSerializer.Deserialize<List<UnsentMessage>>(messages);
+        }
+        catch (ArgumentException error)
+        {
+            throw new JsonException("Invalid saga batch encoding or event metadata.", error);
+        }
         if (batch is null || batch.Count == 0)
         {
             throw new JsonException("Invalid saga outbox batch.");
@@ -104,7 +117,7 @@ internal static class UnsentMessages
     // must not cause the prefix to be published again on every retry.
     private static void Validate(UnsentMessage? message)
     {
-        if (message is null || string.IsNullOrWhiteSpace(message.InputReceipt)
+        if (message is null || message.Version is not (0 or 1) || string.IsNullOrWhiteSpace(message.InputReceipt)
             || string.IsNullOrWhiteSpace(message.MessageId) || string.IsNullOrWhiteSpace(message.CorrelationId)
             || message.Kind is not (CommandKind or EventKind) || string.IsNullOrWhiteSpace(message.Type)
             || message.Message.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
@@ -127,14 +140,15 @@ internal static class UnsentMessages
         StoredSagaState stored,
         CancellationToken cancellationToken,
         string? recoveryReceipt = null,
-        SagaSettings? settings = null)
+        SagaSettings? settings = null,
+        (SagaHistory History, List<UnsentMessage> Messages)? snapshot = null)
     {
         using var independent = OutgoingCaptureScope.Suppress();
         var catalog = RoutesFor(router);
+        var contracts = settings?.Contracts ?? new SagaContracts();
         var senders = Senders.GetOrCreateValue(catalog);
-        var history = SagaHistory.Read(stored);
         var clock = settings?.Clock ?? TimeProvider.System;
-        var batch = Read(stored.UnsentMessages!);
+        var (history, batch) = snapshot ?? (SagaHistory.Read(stored), Read(stored.UnsentMessages!));
         while (batch.Count != 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -175,12 +189,9 @@ internal static class UnsentMessages
             {
                 using (delivery)
                 {
-                    var key = (head.Kind, Type: ReplayName(head.Type));
-                    if (!senders.TryGetValue(key, out var send))
-                    {
-                        send = senders.GetOrAdd(key, CreateSender(catalog, key));
-                    }
-                    await send(router, head, cancellationToken);
+                    var (type, convert) = contracts.Resolve(head, catalog);
+                    var send = senders.GetOrAdd((head.Kind, type), CreateSender);
+                    await send(router, head, convert, cancellationToken);
                 }
             }
             catch (Exception error) when (!cancellationToken.IsCancellationRequested)
@@ -246,7 +257,7 @@ internal static class UnsentMessages
                 }
                 var current = SagaHistory.Read(latest);
                 var pending = Read(latest.UnsentMessages);
-                if (current.Owner != history.Owner || current.InstanceId != delivery.InstanceId ||
+                if (current.Owner != history.Owner || current.Endpoint != history.Endpoint || current.InstanceId != delivery.InstanceId ||
                     pending[0].MessageId != head.MessageId || pending[0].InputReceipt != head.InputReceipt ||
                     current.Failure?.Attempts != history.Failure?.Attempts)
                 {
@@ -260,7 +271,8 @@ internal static class UnsentMessages
         }
     }
 
-    private static UnsentMessage Create<TMessage>(string kind, TMessage message, MessageMetadata metadata, string inputReceipt)
+    private static UnsentMessage Create<TMessage>(string kind, TMessage message, MessageMetadata metadata, string inputReceipt,
+        string? wireName)
     {
         var messageType = typeof(TMessage);
 
@@ -268,7 +280,9 @@ internal static class UnsentMessages
         {
             InputReceipt = inputReceipt,
             Kind = kind,
-            Type = StoredName(messageType),
+            Version = 1,
+            Type = wireName ?? new MessageTypeNames().Get(messageType),
+            Event = metadata.Event,
             Message = JsonSerializer.SerializeToElement(message, messageType),
             MessageId = metadata.MessageId,
             CorrelationId = metadata.CorrelationId,
@@ -302,33 +316,33 @@ internal static class UnsentMessages
         return name.Substring(0, start) + arguments + name.Substring(end);
     }
 
-    private static Replay CreateSender(IOutgoingRouteCatalog routes, (string Kind, string Type) message)
+    private static Replay CreateSender((string Kind, Type Type) message)
     {
-        var (types, method) = message.Kind switch
+        var method = message.Kind switch
         {
-            CommandKind => (routes.CommandTypes, nameof(SendCommand)),
-            EventKind => (routes.EventTypes, nameof(PublishEvent)),
+            CommandKind => nameof(SendCommand),
+            EventKind => nameof(PublishEvent),
             _ => throw new JsonException("Unknown saga operation.")
         };
-        var type = types.SingleOrDefault(candidate => ReplayName(StoredName(candidate)) == message.Type)
-            ?? throw new InvalidOperationException($"Missing {message.Kind} route for saved saga message.");
         return (Replay)typeof(UnsentMessages).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(type).CreateDelegate(typeof(Replay));
+            .MakeGenericMethod(message.Type).CreateDelegate(typeof(Replay));
     }
 
-    private static async Task SendCommand<TCommand>(IRoute66Router router, UnsentMessage unsent, CancellationToken cancellationToken) where TCommand : ICommand
+    private static async Task SendCommand<TCommand>(IRoute66Router router, UnsentMessage unsent,
+        Func<JsonElement, object?>? convert, CancellationToken cancellationToken) where TCommand : ICommand
     {
-        var command = unsent.Message.Deserialize<TCommand>()!;
-        using (MessageScope.BeginSendingAs(new MessageMetadata(unsent.MessageId, unsent.CorrelationId, unsent.CausationId)))
+        var command = SagaContracts.Materialize<TCommand>(unsent.Message, convert, cancellationToken);
+        using (MessageScope.BeginSendingAs(MessageMetadata.FromSnapshot(unsent.MessageId, unsent.CorrelationId, unsent.CausationId, unsent.Event)))
         {
             await router.SendAsync(command, cancellationToken);
         }
     }
 
-    private static async Task PublishEvent<TEvent>(IRoute66Router router, UnsentMessage unsent, CancellationToken cancellationToken) where TEvent : IEvent
+    private static async Task PublishEvent<TEvent>(IRoute66Router router, UnsentMessage unsent,
+        Func<JsonElement, object?>? convert, CancellationToken cancellationToken) where TEvent : IEvent
     {
-        var @event = unsent.Message.Deserialize<TEvent>()!;
-        using (MessageScope.BeginSendingAs(new MessageMetadata(unsent.MessageId, unsent.CorrelationId, unsent.CausationId)))
+        var @event = SagaContracts.Materialize<TEvent>(unsent.Message, convert, cancellationToken);
+        using (MessageScope.BeginSendingAs(MessageMetadata.FromSnapshot(unsent.MessageId, unsent.CorrelationId, unsent.CausationId, unsent.Event)))
         {
             await router.PublishAsync(@event, cancellationToken);
         }

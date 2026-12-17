@@ -6,7 +6,7 @@ For registration, hosted maintenance and the in-memory store, reference [the DI 
 
 For durable storage, choose the [SQL Server](../Late4dTrain.Route66.Outbox.SqlServer/README.md), [PostgreSQL](../Late4dTrain.Route66.Outbox.PostgreSql/README.md) or [MongoDB](../Late4dTrain.Route66.Outbox.MongoDb/README.md) provider. The in-memory store is for tests.
 
-The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
+The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a [disjoint handler selection](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers). Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
 
 ## Producers in APIs and jobs
 
@@ -14,9 +14,9 @@ Use a producer when an application write and its messages must succeed together 
 
 | Mode | Incoming work | Explicit producer operations |
 | --- | --- | --- |
-| Default | All ordinary handlers, or those selected by `For<T>()` | Disabled |
+| Default | All ordinary handlers, or the selected contracts and endpoints | Disabled |
 | `EnableProducers = true` | Same selection as the default | Enabled |
-| `ProducerOnly = true` | No incoming policy. Combining this mode with `For<T>()` fails registration. | Enabled |
+| `ProducerOnly = true` | No incoming policy. Combining this mode with a handler selection fails registration. | Enabled |
 
 All modes register one store, dispatcher and hosted worker. Keep the host running or call [`DrainAsync`](#recovery-and-duplicates) regularly. Code sending through a router outside an enrolled callback still goes directly to the transport.
 
@@ -207,8 +207,8 @@ To send to a broker, replace the outgoing Direct event route with a [Service Bus
 
 ## Transaction boundary
 
-1. `For<T>()` selects the **incoming** handler contract. Repeat it for more types. Omitting it covers all ordinary commands and events. Register `UseOutbox` once for a service collection and select one store.
-2. Route66 reserves a receipt for this application and incoming delivery. A committed receipt skips the ordinary handlers on redelivery. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source and message ID. Direct uses the message ID. A new Direct send normally creates a new ID.
+1. `For<T>()` selects the **incoming** handler contract across all receivers. Use `For<T>("notifications")` for one event on one named receiver or `ForEndpoint("notifications")` for its entire group. Omitting all selections covers all ordinary commands and events. Register `UseOutbox` once for a service collection and select one store.
+2. Route66 reserves a receipt for this application and incoming delivery. A committed receipt skips the ordinary handlers on redelivery. Set a stable `Source` shared by replicas and distinct across applications. Broker receipts use the producer source, message ID and any assigned endpoint name. Direct uses the message ID. A new Direct send normally creates a new ID.
 3. Inject `IOutboxSession` into a scoped or transient handler and read its properties inside `HandleAsync`. Assign the supplied transaction to **every** database command. Independently opened connections, external APIs, files and other databases are outside this transaction. Never commit or dispose the session yourself.
 4. Await `SendAsync` and `PublishAsync` through the context or an injected Route66 router. Each call validates its route and takes a JSON snapshot with its own ID, correlation and causation. It completes when buffered. The handler must await all its work. Router queries, scheduling and cancellation happen immediately. Use the scoped `IOutboxScheduler` for transactional schedules.
 5. Before commit, a handler error, serialization error or cancellation rolls back the reservation and enlisted writes. A [handler retry](../../README.md#handler-retries-and-recoverability) starts with a fresh transaction and empty buffer. Event subscribers run in registration order. An exception in a later subscriber rolls back all ordinary subscribers' enlisted writes.
@@ -228,7 +228,7 @@ If you remove the last ordinary subscriber or decorator, built-in outbox stores 
 
 ## Recovery and duplicates
 
-Dispatching a command or event outside the `For<T>()` selection does not resolve the outbox store. The hosted worker resolves the store independently to recover previously committed work.
+Dispatching a command or event outside the handler selection does not resolve the outbox store. The hosted worker resolves the store independently to recover previously committed work.
 
 `UseOutbox` registers a hosted worker. Keep the host running for automatic sweeps. A manually built provider can call `await provider.GetRequiredService<OutboxDispatcher>().DrainAsync(token)` repeatedly. It returns the number of batches claimed, including deferred failures. The worker also removes expired **completed** receipts. Pending batches remain until delivered. No handler instance, open transaction or in-memory timer is required to resume pending work in a durable store.
 
@@ -236,7 +236,28 @@ Replicas use leases and conditional updates. Each confirmed message advances the
 
 Route66 serializes each captured message and checks that the registered contract can read the snapshot before commit. It reads the snapshot again at dispatch. Keep constructors and JSON converters free of side effects. Invalid snapshots fail inside the callback so the transaction owner can roll back.
 
-Use equivalent routes, type names and serializer settings on every replica. The outbox stores the mapped contract name and operation and only resolves registered outgoing routes. Keep those names stable with `[MessageType]`. Pending work follows the current route. Drain before removing or changing routes or changing `Source`. A broken route or unreadable payload remains pending and is deferred, letting other batches proceed.
+Use equivalent routes, type names and serializer settings on every replica. The outbox stores the mapped contract name and operation and only resolves registered outgoing routes. Keep those names stable with `[MessageType]`. Pending work follows the current route. Drain before changing `Source`. For a retired contract, drain or install an explicit mapping before removing the old route.
+
+### Replay a retired contract
+
+Register the replacement outgoing route and map its predecessor inside `UseOutbox`. This example assumes `OrderPlaced` takes an integer order ID, `IssueReceipt` still accepts the old JSON shape and the operator has configured a stable source.
+
+```csharp
+routes.UseOutbox(options =>
+{
+    options.UsePostgreSqlStore(database);
+    options.MaxDeliveryAttempts = 5;
+    options.MapSavedEvent<OrderPlaced>("shop.order.v1",
+        body => new OrderPlaced(body.GetProperty("Number").GetInt32()));
+    options.MapSavedCommand<IssueReceipt>("shop.receipt.v1");
+});
+```
+
+Mappings apply to ordinary batches, producer messages and schedules. Each operation and retired wire name has one destination. The dispatcher checks that the destination is registered and that the retired name is no longer active for that operation. Incoming aliases have no effect on saved sends. Use the overload without a converter only if the new type can read the saved JSON with the configured `SerializerOptions`.
+
+Keep converters pure and deterministic. Each delivery attempt reads the original snapshot and converts it once. A missing route or failed conversion leaves the cursor at that message. A configured retry budget can [quarantine it](#quarantine-and-resume). Install the corrected mapping on every replica, reconcile any prior effect, then resume. The saved payload and producer ledger stay intact.
+
+The outgoing ID, correlation, causation, subject, schema, selected extensions, stream key, sequence and occurrence survive a retry. The writer's explicit `occurredAt` overrides the time in `MessageScope.BeginEvent(...)`. Older snapshots without an occurrence keep it unknown even if the creation time and scheduled due time are available. The replacement route emits its current type name. Check the retained schema identifier remains appropriate for that contract before mapping.
 
 ### Quarantine and resume
 
@@ -264,7 +285,7 @@ If the recovery metadata is unreadable or disagrees with the stored receipt ID o
 #### Operator procedure
 
 1. Restrict `OutboxRecovery` to authorised operators. Use `ListAsync` to page quarantines for the configured application. Pass the last ID as `afterId` for the next page. The page size is 1–500. `PreviewAsync` returns the last failure and resume history while the record is retained. The preview omits the payload, exception and credentials. A historical failure with `Quarantined == false` may already have completed.
-2. Inspect the receipt ID, zero-based cursor, message ID, due time, digest, failure reason and attempts. For `route`, restore the original wire name and route. For `invalid_snapshot`, verify the envelope and reader. For `send`, check the serializer, destination and consumers. For `checkpoint`, reconcile the downstream effect by message ID before resuming. For `budget_expired`, verify that service has recovered. Keep the stored payload intact.
+2. Inspect the receipt ID, zero-based cursor, message ID, due time, digest, failure reason and attempts. For `route`, restore the original wire name and route or [map the retired contract](#replay-a-retired-contract). For `invalid_snapshot`, verify the envelope, reader and converter. For `send`, check the serializer, destination and consumers. For `checkpoint`, reconcile the downstream effect by message ID before resuming. For `budget_expired`, verify that service has recovered. Keep the stored payload intact.
 3. Record a new operation ID and a brief, non-sensitive reason in your incident record. Reuse that ID, revision and reason if the resume response is lost. Never use a new revision without reviewing the new failure.
 
 ```csharp

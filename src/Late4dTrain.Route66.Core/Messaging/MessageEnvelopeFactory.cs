@@ -49,13 +49,14 @@ public class MessageEnvelopeFactory
             metadata.MessageId,
             Source,
             TypeNames.Get(typeof(TMessage)),
-            DateTimeOffset.UtcNow,
+            metadata.Event.OccurredAt ?? DateTimeOffset.UtcNow,
             serializer.ContentType,
             metadata.CorrelationId,
             metadata.CausationId,
             Encoding.UTF8.GetBytes(data),
             activity?.Id,
-            activity?.TraceStateString);
+            activity?.TraceStateString)
+        { Event = metadata.Event };
     }
 
     // The answer to a query received from a broker, for the application that sent it: in the query's conversation,

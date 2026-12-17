@@ -58,6 +58,10 @@ Finish route declarations and set concurrency and timeout options inside `UseRab
 - `WithHandler` adds a transient service under the closed handler interface. A matching unkeyed typed registration keeps its lifetime. Omit `WithHandler` when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches separate publishing and receiving connections per URI and one query channel per URI. A hosted service starts and stops one consumer per queue on each broker and virtual host. Without a host, call `EnsureRabbitMqEntitiesCreatedAsync()` on the provider if you opted in, then start and stop the resolved `RabbitMqReceiveLoop` instances. Dispose the provider asynchronously.
 
+### Named subscribers
+
+Set `Endpoint("order-board")` before `From` and add the event handlers with `WithHandler<T>()`, a scoped factory or keyed DI registrations using that exact name. Set an explicit application `Source`. For configuration, use the receive entry's `Endpoint` setting. Separate queues or subscriptions can consume the same event without sharing a callback group or receipt. See [named event subscribers](../Late4dTrain.Route66.RabbitMq/README.md#named-event-subscribers) and [stream ordering](../Late4dTrain.Route66.RabbitMq/README.md#ordering-a-stream).
+
 ### Durable retry
 
 Use the [durable receiver example](../Late4dTrain.Route66.RabbitMq/README.md#durable-retry-and-dead-letter-import) to register a recovery store, a stable application source and `Receive<T>().DurableRetry(...).From(...)`. In configuration set `RecoveryEndpoint` on each command and event in the queue. Set `DeadLetterQueue` to an optional dedicated queue for manual import. Use identical settings on each receive entry for that endpoint. The container exposes one `RabbitMqDeadLetterImporter` per enabled import source. Resolve the collection by endpoint ID. Import never runs automatically.

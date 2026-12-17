@@ -17,7 +17,8 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
     // The dead-letter reason Route66 gives a message it rejects; the description says why.
     public const string RejectedDeadLetterReason = "Route66.Rejected";
 
-    private readonly ServiceBusProcessor _processor;
+    private readonly ServiceBusProcessor? _processor;
+    private readonly ServiceBusSessionProcessor? _sessions;
     private readonly ReceivedMessageProcessor _messages;
     private readonly BrokerEndpoint? _endpoint;
     private readonly IBrokerRecovery? _handoff;
@@ -76,12 +77,29 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _snapshot = new ReceiverSnapshot(EntityPath, ReceiverState.Stopped, _clock.GetUtcNow(), ReceiverCause.None);
         (_destinationName, _subscriptionName) = ServiceBusTelemetry.SplitEntityPath(processor.EntityPath);
-        _processor.ProcessMessageAsync += OnDeliveryAsync;
+        _processor.ProcessMessageAsync += args => OnDeliveryAsync(new Delivery(args));
         _processor.ProcessErrorAsync += HandleErrorAsync;
     }
 
+    internal ServiceBusReceiveLoop(ServiceBusSessionProcessor sessions, ReceivedMessageProcessor messages,
+        BrokerEndpoint? endpoint, IBrokerRecovery? recovery, ILogger logger, Route66Metrics metrics, TimeProvider clock)
+    {
+        _sessions = sessions;
+        _messages = messages;
+        _endpoint = endpoint;
+        _handoff = recovery;
+        _logger = logger;
+        _metrics = metrics;
+        _clock = clock;
+        _snapshot = new ReceiverSnapshot(EntityPath, ReceiverState.Stopped, _clock.GetUtcNow(), ReceiverCause.None);
+        (_destinationName, _subscriptionName) = ServiceBusTelemetry.SplitEntityPath(EntityPath);
+        sessions.ProcessMessageAsync += args => OnDeliveryAsync(new Delivery(args));
+        sessions.ProcessErrorAsync += HandleErrorAsync;
+    }
+
     // "{queue}" or "{topic}/Subscriptions/{subscription}".
-    internal string EntityPath => _processor.EntityPath;
+    internal string EntityPath => _processor?.EntityPath ?? _sessions!.EntityPath;
+    internal bool UsesSessions => _sessions is not null;
 
     public ReceiverSnapshot Snapshot => _snapshot;
 
@@ -123,7 +141,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             try
             {
                 ValidateHandlers();
-                await _processor.StartProcessingAsync(cancellationToken);
+                await (_processor?.StartProcessingAsync(cancellationToken) ?? _sessions!.StartProcessingAsync(cancellationToken));
             }
             catch (Exception exception)
             {
@@ -187,7 +205,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             {
                 return;
             }
-            await _processor.StopProcessingAsync(token);
+            await (_processor?.StopProcessingAsync(token) ?? _sessions!.StopProcessingAsync(token));
             lock (_state)
             {
                 if (cause == ReceiverCause.None)
@@ -236,7 +254,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
                 _disposed = true;
                 Transition(ReceiverState.Stopping);
             }
-            await _processor.DisposeAsync();
+            await (_processor?.DisposeAsync() ?? _sessions!.DisposeAsync());
             Transition(ReceiverState.Stopped);
         }
         catch
@@ -250,7 +268,32 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         }
     }
 
-    private Task OnDeliveryAsync(ProcessMessageEventArgs args)
+    // The SDK uses unrelated classes for ordinary and session callbacks. Keep settlement on
+    // the original callback so the session lock and the processor's settlement state stay valid.
+    private readonly struct Delivery
+    {
+        private readonly ProcessMessageEventArgs? _ordinary;
+        private readonly ProcessSessionMessageEventArgs? _session;
+
+        public Delivery(ProcessMessageEventArgs args) : this() => _ordinary = args;
+        public Delivery(ProcessSessionMessageEventArgs args) : this() => _session = args;
+        public ServiceBusReceivedMessage Message => _ordinary?.Message ?? _session!.Message;
+        public CancellationToken CancellationToken => _ordinary?.CancellationToken ?? _session!.CancellationToken;
+
+        public ValueTask CompleteAsync() => new(_ordinary is not null
+            ? _ordinary.CompleteMessageAsync(Message, CancellationToken)
+            : _session!.CompleteMessageAsync(Message, CancellationToken));
+
+        public ValueTask AbandonAsync() => new(_ordinary is not null
+            ? _ordinary.AbandonMessageAsync(Message, cancellationToken: CancellationToken)
+            : _session!.AbandonMessageAsync(Message, cancellationToken: CancellationToken));
+
+        public ValueTask RejectAsync(string? reason) => new(_ordinary is not null
+            ? _ordinary.DeadLetterMessageAsync(Message, RejectedDeadLetterReason, reason, CancellationToken)
+            : _session!.DeadLetterMessageAsync(Message, RejectedDeadLetterReason, reason, CancellationToken));
+    }
+
+    private Task OnDeliveryAsync(Delivery args)
     {
         // A failed or cancelled stop can leave the SDK running while the loop is faulted.
         // Restrict admission to a live generation, including callbacks during SDK startup.
@@ -261,15 +304,19 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
         // DI disables auto-completion. A late delivery stays unsettled until its lock is
         // released or expires. If a manual processor would complete it, fail the callback.
-        return _processor.AutoCompleteMessages
+        return (_processor?.AutoCompleteMessages ?? _sessions!.AutoCompleteMessages)
             ? Task.FromException(new InvalidOperationException("Disable AutoCompleteMessages when the Route66 receiver owns settlement."))
             : Task.CompletedTask;
     }
 
-    internal async Task HandleAsync(ProcessMessageEventArgs args)
+    internal Task HandleAsync(ProcessMessageEventArgs args) => HandleAsync(new Delivery(args));
+
+    internal Task HandleAsync(ProcessSessionMessageEventArgs args) => HandleAsync(new Delivery(args));
+
+    private async Task HandleAsync(Delivery args)
     {
         var message = args.Message;
-        var envelope = ServiceBusMessageReader.TryRead(message, out var unreadableReason);
+        var envelope = ServiceBusMessageReader.TryRead(message, out var unreadableReason, UsesSessions);
         using var telemetry = MessageProcessTelemetry.Start(_metrics, ServiceBusTelemetry.MessagingSystem, _destinationName, _subscriptionName, envelope);
         // DeliveryCount throws if the incoming AMQP header omits the count.
         if (message.GetRawAmqpMessage().Header.DeliveryCount.HasValue)
@@ -297,7 +344,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
                 catch (Exception exception) when (!result.IsHandled)
                 {
                     // A failed reply must not turn a permanent rejection into a retry.
-                    ServiceBusLog.RejectionReplyFailed(_logger, exception, message.MessageId, _processor.EntityPath);
+                    ServiceBusLog.RejectionReplyFailed(_logger, exception, message.MessageId, EntityPath);
                 }
             }
         }
@@ -314,9 +361,8 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             try
             {
                 telemetry.Failed(exception);
-                ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, _processor.EntityPath);
-                await telemetry.SettleAsync(EntityPath, "abandon",
-                    () => new ValueTask(args.AbandonMessageAsync(message, cancellationToken: args.CancellationToken)));
+                ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, EntityPath);
+                await telemetry.SettleAsync(EntityPath, "abandon", args.AbandonAsync);
             }
             finally
             {
@@ -327,15 +373,13 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
         if (result.IsHandled)
         {
-            await telemetry.SettleAsync(EntityPath, "complete",
-                () => new ValueTask(args.CompleteMessageAsync(message, args.CancellationToken)));
+            await telemetry.SettleAsync(EntityPath, "complete", args.CompleteAsync);
             return;
         }
 
         telemetry.Rejected(result.RejectionReason!);
-        await telemetry.SettleAsync(EntityPath, "dead_letter",
-            () => new ValueTask(args.DeadLetterMessageAsync(message, RejectedDeadLetterReason, result.RejectionReason, args.CancellationToken)));
-        ServiceBusLog.MessageDeadLettered(_logger, message.MessageId, _processor.EntityPath, result.RejectionReason);
+        await telemetry.SettleAsync(EntityPath, "dead_letter", () => args.RejectAsync(result.RejectionReason));
+        ServiceBusLog.MessageDeadLettered(_logger, message.MessageId, EntityPath, result.RejectionReason);
     }
 
     // A query without a ReplyTo has nowhere to send its answer. A rejected message may be a query too: if it has a
@@ -347,7 +391,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         {
             if (result.IsHandled)
             {
-                ServiceBusLog.AnswerNotSent(_logger, query.MessageId, _processor.EntityPath);
+                ServiceBusLog.AnswerNotSent(_logger, query.MessageId, EntityPath);
             }
 
             return;
@@ -365,7 +409,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             }
 
             await sender.SendMessageAsync(answerMessage, cancellationToken);
-            ServiceBusLog.AnswerSent(_logger, answer.CausationId!, _processor.EntityPath, query.ReplyTo, query.ReplyToSessionId);
+            ServiceBusLog.AnswerSent(_logger, answer.CausationId!, EntityPath, query.ReplyTo, query.ReplyToSessionId);
         });
     }
 
@@ -375,7 +419,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         // has actually stopped can be restarted by the caller.
         lock (_state)
         {
-            if (Snapshot.State == ReceiverState.Active && !_processor.IsProcessing)
+            if (Snapshot.State == ReceiverState.Active && !(_processor?.IsProcessing ?? _sessions!.IsProcessing))
             {
                 Transition(ReceiverState.Faulted, ReceiverCause.ReceiveFailed);
             }

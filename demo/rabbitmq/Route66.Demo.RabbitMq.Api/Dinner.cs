@@ -7,7 +7,9 @@ public sealed record DinnerView(
     string Dish,
     string Status,
     DateTimeOffset OrderedAt,
-    DateTimeOffset? ReadyAt);
+    DateTimeOffset? ReadyAt,
+    long BoardVersion = 0,
+    bool Notified = false);
 
 // A query answered directly, here, beside the messages going over RabbitMQ.
 public sealed record GetDinner(Guid DinnerId) : IQuery<DinnerView?>;

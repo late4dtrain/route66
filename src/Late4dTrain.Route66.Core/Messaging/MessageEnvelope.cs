@@ -23,6 +23,7 @@ public class MessageEnvelope
         Source = source;
         Type = type;
         Time = time;
+        Event = new EventMetadata(time);
         DataContentType = dataContentType;
         CorrelationId = correlationId;
         CausationId = causationId;
@@ -33,6 +34,7 @@ public class MessageEnvelope
 
     // Unique for every send, so consumers and broker duplicate detection can recognise a redelivery.
     public string Id { get; }
+    public bool UsedNativeMessageId { get; init; }
 
     // The application that sent the message, as a URI-reference.
     public string Source { get; }
@@ -41,6 +43,7 @@ public class MessageEnvelope
     public string Type { get; }
 
     public DateTimeOffset Time { get; }
+    public EventMetadata Event { get; init; }
     public string DataContentType { get; }
     public string CorrelationId { get; }
 

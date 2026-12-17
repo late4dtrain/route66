@@ -14,6 +14,7 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
     private readonly Route66Builder _builder;
     private readonly string _feature;
     private readonly HashSet<Type> _contracts = new();
+    private readonly HashSet<(string Name, Type? Type)> _endpoints = new();
     private readonly HandlerStoreBuilder _store = new();
     private ServiceDescriptor? _registration;
 
@@ -25,6 +26,20 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
     }
 
     public IConfiguration? StoreConfiguration { get; }
+
+    /// <summary>Select only this event at one named receiver.</summary>
+    public void For<T>(string endpoint) where T : IEvent => SelectEndpoint(endpoint, typeof(T));
+
+    /// <summary>Select every event on this receiver without selecting other receivers or Direct.</summary>
+    public void ForEndpoint(string endpoint) => SelectEndpoint(endpoint, null);
+
+    private void SelectEndpoint(string endpoint, Type? type)
+    {
+        _builder.RequireEndpoint(endpoint, type);
+        if (_endpoints.Any(x => x.Name == endpoint && (x.Type is null || type is null || x.Type == type)))
+            throw new InvalidOperationException($"Overlapping selections for '{endpoint}'.");
+        _endpoints.Add((endpoint, type));
+    }
 
     /// <summary>Omit this call to select all ordinary commands and events.</summary>
     public void For<T>() where T : IMessage
@@ -78,13 +93,13 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
 
     protected bool Register<TPolicy>(bool useBrokerCache, bool deferCommandActivation, bool probePreviousOwnership)
         where TPolicy : class, IHandlerExecutionPolicy
-        => RegisterStore(() => _builder.AddExecutionPolicy<TPolicy>(_contracts, useBrokerCache,
+        => RegisterStore(() => _builder.AddExecutionPolicy<TPolicy>(_contracts, _endpoints, useBrokerCache,
             deferCommandActivation, "Use" + _feature, probePreviousOwnership));
 
     /// <summary>Register the store without an incoming execution policy.</summary>
     protected bool RegisterStoreOnly()
     {
-        if (_contracts.Count != 0)
+        if (_contracts.Count != 0 || _endpoints.Count != 0)
         {
             throw new InvalidOperationException($"Cannot select handler contracts when registering only the {_feature} store.");
         }

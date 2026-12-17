@@ -30,6 +30,8 @@ public sealed class DeliveryInfo
     public Type Contract { get; }
     public HandlerOperation Operation { get; }
     public MessageMetadata Metadata { get; }
+    public string? Endpoint => Metadata.Endpoint;
+    internal Diagnostics.Route66Metrics? Metrics { get; set; }
     public static DeliveryInfo? Current => MessageScope.Current?.Delivery;
 
     /// <summary>

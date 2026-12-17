@@ -43,6 +43,15 @@ public class RelationalProducerTests
     [SkippableTheory]
     [InlineAutoData(RelationalOutboxFixture.PostgreSql)]
     [InlineAutoData(RelationalOutboxFixture.SqlServer)]
+    public async Task SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations(string variable, Guid id)
+    {
+        await using var scenario = new Scenario(variable, id);
+        new SavedContractFixture(scenario.Open).Run();
+    }
+
+    [SkippableTheory]
+    [InlineAutoData(RelationalOutboxFixture.PostgreSql)]
+    [InlineAutoData(RelationalOutboxFixture.SqlServer)]
     public async Task QuarantineAndResumePreserveTheFailedCursorAndScheduledChild(string variable, Guid id)
     {
         await using var scenario = new Scenario(variable, id);

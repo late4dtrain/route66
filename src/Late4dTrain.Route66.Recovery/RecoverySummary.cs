@@ -90,6 +90,7 @@ internal sealed class SavedDelivery
     public byte[]? UnreadableBody { get; set; }
     public string? Reference { get; set; }
     public string BodyDigest { get; set; } = null!;
+    public string? MetadataDigest { get; set; }
     public DateTimeOffset FirstFailure { get; set; }
     public DateTimeOffset BudgetStart { get; set; }
     public string ErrorCode { get; set; } = null!;
@@ -122,9 +123,21 @@ internal sealed class SavedDelivery
         {
             if (Envelope is null) return Hash("unreadable:v1", Consumer, EndpointId, Binding, Reference!, BodyDigest);
             var key = KeyFor(Consumer, EndpointId, Envelope);
-            return Conflict ? Hash("conflict:v1", key, Binding, Envelope.Type, Envelope.DataContentType,
-                Envelope.CorrelationId, Envelope.CausationId, BodyDigest) : key;
+            if (!Conflict) return key;
+            var conflict = Hash("conflict:v1", key, Binding, Envelope.Type, Envelope.DataContentType,
+                Envelope.CorrelationId, Envelope.CausationId, BodyDigest);
+            return MetadataDigest is null ? conflict : Hash("conflict:v2", conflict, MetadataDigest);
         }
+    }
+
+    internal static string? MetadataHash(MessageEnvelope input)
+    {
+        var metadata = input.Event;
+        if (metadata.Subject is null && metadata.Schema is null && metadata.StreamKey is null && metadata.Extensions.Count == 0)
+            return null;
+        return Hash("attributes:v1", metadata.Subject, metadata.Schema, metadata.StreamKey,
+            metadata.Sequence?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            JsonSerializer.Serialize(metadata.Extensions.OrderBy(x => x.Key, StringComparer.Ordinal)));
     }
 
     // Time and trace headers may be supplied afresh by the transport on redelivery.
@@ -132,7 +145,8 @@ internal sealed class SavedDelivery
         Envelope is { } saved && Binding == endpoint.Binding && EndpointId == endpoint.Id &&
         saved.Id == input.Id && saved.Source == input.Source && saved.Type == input.Type &&
         saved.CorrelationId == input.CorrelationId && saved.CausationId == input.CausationId &&
-        saved.DataContentType == input.DataContentType && BodyDigest == Digest(input.Data);
+        saved.DataContentType == input.DataContentType && BodyDigest == Digest(input.Data) &&
+        MetadataDigest == MetadataHash(endpoint.Processor.ForStorage(input));
 
     internal RecoveryRow Row(RecoveryStatus status, long availableAt, string? revision = null) =>
         new(DeliveryIdentity.ConsumerKey(Consumer), Key, revision ?? Guid.NewGuid().ToString("N"), status,
@@ -161,7 +175,8 @@ internal sealed class SavedDelivery
             item.Interruptions is < 0 or int.MaxValue || item.Fence is < 0 or long.MaxValue ||
             string.IsNullOrEmpty(item.ErrorCode) || item.ErrorCode.Length > 64 || item.BodyDigest?.Length != 64 ||
             (item.Envelope is null && (string.IsNullOrWhiteSpace(item.Reference) || item.UnreadableBody is null)) ||
-            (item.Envelope is { } message && !HasRequiredMetadata(message)) ||
+            (item.Envelope is { } message && (!HasRequiredMetadata(message) || message.Event is null ||
+                row.Status != RecoveryStatus.Completed && item.MetadataDigest != MetadataHash(message))) ||
             DeliveryIdentity.ConsumerKey(item.Consumer) != row.Owner || item.Key != row.Key ||
             (row.Status != RecoveryStatus.Completed &&
                 item.BodyDigest != Digest(item.Envelope?.Data ?? item.UnreadableBody ?? throw new JsonException("Missing payload."))))

@@ -1,4 +1,5 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Messaging;
 using Route66.Demo.RabbitMq.Contracts;
 
 namespace Route66.Demo.RabbitMq.Kitchen.Handlers;
@@ -14,7 +15,10 @@ public sealed class OrderDinnerHandler(ILogger<OrderDinnerHandler> logger) : ICo
         logger.LogInformation("Cooking {Dish} for {Guests}; ready in {CookingTime}.", context.Message.Dish,
             context.Message.Guests, CookingTime);
 
-        await context.SchedulePublishAsync(new DinnerIsReady(context.Message.DinnerId, context.Message.Dish),
-            CookingTime, cancellationToken);
+        var ready = new DinnerIsReady(context.Message.DinnerId, context.Message.Dish);
+        var stream = ready.DinnerId.ToString("N");
+        using var attributes = MessageScope.BeginEvent(new EventMetadata(
+            subject: "dinners/" + stream, streamKey: stream, sequence: ready.Version));
+        await context.SchedulePublishAsync(ready, CookingTime, cancellationToken);
     }
 }

@@ -43,6 +43,12 @@ For Service Bus, use the [queue or subscription example](../Late4dTrain.Route66.
 5. A permanent replay failure, exhausted budget or missing endpoint parks the record. A worker checks its current attempt limit before replay, including after a configuration change. For an event, replay requires a subscriber unless a duplicate check confirms earlier success. Losing the last subscriber parks the original payload with `handler_missing` even when the live receiver accepts optional events.
 6. Success discards the original body and trace headers and retains an identity and digest marker until expiry. A later redelivery after expiry may run again.
 
+### Changing event contracts and filters
+
+Keep the same endpoint ID and physical binding for a saved event. [Deploy the converter](../Late4dTrain.Route66.Core/README.md#event-contracts-and-metadata) before withdrawing the old contract. Replay uses the saved producer tuple, original bytes, wire name and approved metadata. The recovery span links to the original trace when available. A changed subject, schema, sequence or approved extension under an existing identity is a conflict. When a new filter excludes a previously deferred event the worker checks for committed work first. Without confirmation it keeps the payload in quarantine as `filter_changed`. Restore the filter and reconcile effects before resuming.
+
+Enabling a named endpoint on a previously unnamed receiver changes the receipt key. Drain outstanding work under the old configuration or [explicitly reconcile receipts](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers) during a coordinated cutover. A retained retry still belongs to its original endpoint. Never reuse a retired ID for another consumer.
+
 ## Recovery runbook
 
 Restrict these APIs to authorised operators. The runtime exposes metadata through the dispatcher. The store holds confidential payloads and headers. Restrict direct store access, configure encryption and backups, set an appropriate retention window and monitor storage growth. Quarantined work never expires automatically.

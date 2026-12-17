@@ -140,6 +140,16 @@ public sealed class MessageProcessTelemetry : IDisposable
         _metrics.ProcessDuration.Record(Durations.SecondsSince(_startedAt), tags);
     }
 
+    internal static Activity? StartReplay(MessageEnvelope envelope)
+    {
+        var source = Route66Telemetry.ActivitySource;
+        if (!source.HasListeners()) return null;
+        var links = ActivityContext.TryParse(envelope.TraceParent, envelope.TraceState, isRemote: true, out var original)
+            ? new[] { new ActivityLink(original) } : null;
+        return source.StartActivity("replay", ActivityKind.Consumer, Activity.Current?.Context ?? default,
+            new TagList { { MessagingTags.MessageId, envelope.Id }, { MessagingTags.CloudEventType, envelope.Type } }, links);
+    }
+
     private static Activity? StartActivity(string destinationName, TagList tags, MessageEnvelope? envelope)
     {
         var source = Route66Telemetry.ActivitySource;

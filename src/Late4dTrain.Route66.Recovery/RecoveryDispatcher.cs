@@ -143,6 +143,7 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
             throw new InvalidOperationException("The delivery exceeds the recovery body limit.");
         }
         var now = Now;
+        if (envelope is not null) envelope = endpoint.Processor.ForStorage(envelope);
         // Row serialization copies the body synchronously before yielding to any store operation.
         return new SavedDelivery
         {
@@ -151,6 +152,7 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
             Binding = endpoint.Binding,
             Consumer = _consumer,
             Envelope = envelope,
+            MetadataDigest = envelope is null ? null : SavedDelivery.MetadataHash(envelope),
             BodyDigest = SavedDelivery.Digest(body),
             UnreadableBody = envelope is null ? body.ToArray() : null,
             FirstFailure = now,
@@ -216,7 +218,7 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
         try
         {
             var item = SavedDelivery.Read(row);
-            return new RecoverySummary(row, item, Blocked(item));
+            return new RecoverySummary(row, item, row.Status == RecoveryStatus.Completed ? null : Blocked(item));
         }
         catch (JsonException)
         {

@@ -53,7 +53,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
             try
             {
                 history = SagaHistory.Read(stored);
-                if (!history.BelongsTo(_settings.Source)
+                if (!history.BelongsTo(_settings, name)
                     || !UnsentMessages.MatchesDelivery(stored.UnsentMessages, receipt))
                 {
                     continue;
