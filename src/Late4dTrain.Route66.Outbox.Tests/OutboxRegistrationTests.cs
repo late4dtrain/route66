@@ -1,3 +1,4 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -6,30 +7,31 @@ using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Outbox.Tests;
 
 public class OutboxRegistrationTests
 {
-    [Fact]
-    public void RequiresOneStoreAndOneRegistration()
+    [Theory]
+    [AutoData]
+    public void RequiresOneStoreAndOneRegistration(RegistrationFixture fixture)
     {
-        var services = new ServiceCollection();
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseOutbox(_ => { })));
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseOutbox(o =>
-        {
-            o.UseInMemoryStore();
-            o.UseInMemoryStore();
-        })));
-        services.AddRoute66(r => r.UseOutbox(o => o.UseInMemoryStore()));
-        Assert.Throws<InvalidOperationException>(() => services.AddRoute66(r => r.UseOutbox(o => o.UseInMemoryStore())));
+        this.Given(_ => fixture.GivenAMissingAndADuplicateStore())
+            .When(_ => fixture.WhenRegisteringAValidOutboxTwice())
+            .Then(_ => fixture.ThenOnlyTheFirstValidRegistrationSucceeds())
+            .BDDfy();
     }
 
-    [Fact]
-    public void QueriesCannotBeEnrolled()
+    [Theory]
+    [AutoData]
+    public void QueriesCannotBeEnrolled(RegistrationFixture fixture)
     {
-        Assert.Throws<ArgumentException>(() => new ServiceCollection().AddRoute66(r =>
-            r.UseOutbox(o => o.For<Inquiry>())));
+        this.Given(_ => fixture.GivenAQuery())
+            .When(_ => fixture.WhenEnrollingItInTheOutbox())
+            .Then(_ => fixture.ThenRegistrationIsRejected())
+            .BDDfy();
     }
 
     [Theory]
@@ -50,107 +52,235 @@ public class OutboxRegistrationTests
         Assert.Equal(key, error.ParamName);
     }
 
-    [Fact]
-    public async Task ConfigurationAppliesBeforeCodeAndRegisteringWithoutAHostRequiresNoDatabase()
+    [Theory]
+    [AutoData]
+    public void ConfigurationAppliesBeforeCodeAndRegisteringWithoutAHostRequiresNoDatabase(RegistrationFixture fixture)
     {
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        this.Given(_ => fixture.GivenOutboxConfiguration())
+            .When(_ => fixture.WhenCodeOverridesTheBatchSize())
+            .Then(_ => fixture.ThenSettingsAreAvailableWithoutADatabaseOrHost())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task WorkerRecoversOnlyItsOwnBatchesAfterRestartAndPreservesTheOriginalMessageId(RecoveryFixture fixture)
+    {
+        await using (fixture)
         {
-            ["Outbox:PollInterval"] = "00:00:12",
-            ["Outbox:BatchSize"] = "20",
-            ["Outbox:EnsureCreated"] = "true"
-        }).Build();
-        var services = new ServiceCollection();
-        services.AddRoute66(configuration, r => r.UseOutbox(o =>
+            this.Given(_ => fixture.GivenAFailedPublicationBeforeShutdown())
+                .When(_ => fixture.WhenADifferentOwnerAndAReplicaRestart())
+                .Then(_ => fixture.ThenOnlyTheReplicaDeliversTheOriginalMessage())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task ACorruptBatchIsDeferredWithoutBlockingValidMessagesOrLoadingUnregisteredTypes(RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenACorruptBatchAndAFailedPublication())
+                .When(_ => fixture.WhenDrainingAfterTheTransportRecovers())
+                .Then(_ => fixture.ThenOnlyTheCorruptBatchNeedsAnotherRetry())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task CancellationAfterCommitLeavesTheBatchForRecoveryWithoutReplayingTheHandler(RecoveryFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenCancellationDuringPublication())
+                .When(_ => fixture.WhenTheCommandIsCommittedAndRedelivered())
+                .Then(_ => fixture.ThenOnlyThePublicationIsRetried())
+                .BDDfy();
+        }
+    }
+
+    public sealed class RegistrationFixture
+    {
+        private readonly ServiceCollection _services = new();
+        private IConfiguration _configuration = null!;
+        private Action<Route66OutboxOptions> _enroll = null!;
+        private Exception? _missingStore;
+        private Exception? _duplicateStore;
+        private Exception? _registrationError;
+
+        public void GivenAMissingAndADuplicateStore()
+        {
+            _missingStore = Record.Exception(() => _services.AddRoute66(r => r.UseOutbox(_ => { })));
+            _duplicateStore = Record.Exception(() => _services.AddRoute66(r => r.UseOutbox(o =>
+            {
+                o.UseInMemoryStore();
+                o.UseInMemoryStore();
+            })));
+        }
+
+        public void WhenRegisteringAValidOutboxTwice()
+        {
+            _services.AddRoute66(r => r.UseOutbox(o => o.UseInMemoryStore()));
+            _registrationError = Record.Exception(() => _services.AddRoute66(r => r.UseOutbox(o => o.UseInMemoryStore())));
+        }
+
+        public void ThenOnlyTheFirstValidRegistrationSucceeds()
+        {
+            _missingStore.ShouldBeOfType<InvalidOperationException>();
+            _duplicateStore.ShouldBeOfType<InvalidOperationException>();
+            _registrationError.ShouldBeOfType<InvalidOperationException>();
+        }
+
+        public void GivenAQuery() => _enroll = o => o.For<Inquiry>();
+
+        public void WhenEnrollingItInTheOutbox() =>
+            _registrationError = Record.Exception(() => _services.AddRoute66(r => r.UseOutbox(_enroll)));
+
+        public void ThenRegistrationIsRejected() => _registrationError.ShouldBeOfType<ArgumentException>();
+
+        public void GivenOutboxConfiguration() =>
+            _configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Outbox:PollInterval"] = "00:00:12",
+                ["Outbox:BatchSize"] = "20",
+                ["Outbox:EnsureCreated"] = "true"
+            }).Build();
+
+        public void WhenCodeOverridesTheBatchSize() => _services.AddRoute66(_configuration, r => r.UseOutbox(o =>
         {
             o.UsePostgreSql(() => throw new InvalidOperationException("Unexpected connection"));
             o.BatchSize = 5;
         }));
-        await using var provider = services.BuildServiceProvider(validateScopes: true);
-        var settings = provider.GetRequiredService<OutboxSettings>();
-        Assert.Equal(TimeSpan.FromSeconds(12), settings.PollInterval);
-        Assert.Equal(5, settings.BatchSize);
-        Assert.True(settings.EnsureCreated);
-        await using var scope = provider.CreateAsyncScope();
-        var session = scope.ServiceProvider.GetRequiredService<IOutboxSession>();
-        Assert.Throws<InvalidOperationException>(() => session.Transaction);
+
+        public async Task ThenSettingsAreAvailableWithoutADatabaseOrHost()
+        {
+            await using var provider = _services.BuildServiceProvider(validateScopes: true);
+            var settings = provider.GetRequiredService<OutboxSettings>();
+            settings.PollInterval.ShouldBe(TimeSpan.FromSeconds(12));
+            settings.BatchSize.ShouldBe(5);
+            settings.EnsureCreated.ShouldBeTrue();
+            await using var scope = provider.CreateAsyncScope();
+            var session = scope.ServiceProvider.GetRequiredService<IOutboxSession>();
+            Record.Exception(() => session.Connection).ShouldBeOfType<InvalidOperationException>()
+                .Message.ShouldStartWith("No active IOutboxSession.", Case.Sensitive);
+            Record.Exception(() => session.Transaction).ShouldBeOfType<InvalidOperationException>()
+                .Message.ShouldStartWith("No active IOutboxSession.", Case.Sensitive);
+        }
     }
 
-    [Fact]
-    public async Task WorkerRecoversOnlyItsOwnBatchesAfterRestartAndPreservesTheOriginalMessageId()
+    public sealed class RecoveryFixture : IAsyncDisposable
     {
-        var clock = new TestClock();
-        var store = new InMemoryOutboxStore(clock);
-        var first = new Probe { Fail = true };
-        await using (var app = Build(store, first))
+        private readonly TestClock _clock = new();
+        private readonly InMemoryOutboxStore _store;
+        private readonly Probe _probe = new();
+        private readonly Probe _replica = new();
+        private readonly CancellationTokenSource _cancellation = new();
+        private ServiceProvider? _app;
+        private int _drained;
+
+        public RecoveryFixture() => _store = new InMemoryOutboxStore(_clock);
+
+        public async Task GivenAFailedPublicationBeforeShutdown()
         {
+            _probe.Fail = true;
+            await using var app = Build(_store, _probe);
             await app.GetRequiredService<ICommandRouter>().SendAsync(new Submit());
-            Assert.Single(first.Sent);
+            _probe.Sent.ShouldHaveSingleItem();
         }
 
-        clock.Advance();
-        await using var other = Build(store, new Probe(), "urn:unrelated");
-        Assert.Equal(0, await other.GetRequiredService<OutboxDispatcher>().DrainAsync());
-        var next = new Probe();
-        await using var replica = Build(store, next);
-        var worker = replica.GetServices<IHostedService>().OfType<OutboxWorker>().Single();
-        await worker.StartAsync(default);
-        try
+        public async Task WhenADifferentOwnerAndAReplicaRestart()
         {
-            await next.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            _clock.Advance();
+            await using var other = Build(_store, new Probe(), "urn:unrelated");
+            _drained = await other.GetRequiredService<OutboxDispatcher>().DrainAsync();
+            _app = Build(_store, _replica);
+            var worker = _app.GetServices<IHostedService>().OfType<OutboxWorker>().Single();
+            await worker.StartAsync(default);
+            try
+            {
+                await _replica.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                await worker.StopAsync(default);
+            }
         }
-        finally
+
+        public void ThenOnlyTheReplicaDeliversTheOriginalMessage()
         {
-            await worker.StopAsync(default);
+            _drained.ShouldBe(0);
+            _replica.Sent.ShouldBe(_probe.Sent);
+            _replica.Calls.ShouldBe(0);
         }
 
-        Assert.Equal(first.Sent, next.Sent);
-        Assert.Equal(0, next.Calls);
-    }
-
-    [Fact]
-    public async Task ACorruptBatchIsDeferredWithoutBlockingValidMessagesOrLoadingUnregisteredTypes()
-    {
-        var clock = new TestClock();
-        var store = new InMemoryOutboxStore(clock);
-        var probe = new Probe { Fail = true };
-        await using var app = Build(store, probe);
-        var dispatcher = app.GetRequiredService<OutboxDispatcher>();
-        await using (var bad = await store.BeginAsync(dispatcher.Owner, "broken", default))
+        public async Task GivenACorruptBatchAndAFailedPublication()
         {
-            await bad!.CommitAsync("not json", default);
+            _probe.Fail = true;
+            _app = Build(_store, _probe);
+            var dispatcher = _app.GetRequiredService<OutboxDispatcher>();
+            await using (var bad = await _store.BeginAsync(dispatcher.Owner, "broken", default))
+            {
+                await bad!.CommitAsync("not json", default);
+            }
+
+            await _app.GetRequiredService<ICommandRouter>().SendAsync(new Submit());
         }
 
-        await app.GetRequiredService<ICommandRouter>().SendAsync(new Submit());
-        clock.Advance();
-        probe.Fail = false;
-        Assert.Equal(2, await dispatcher.DrainAsync());
-        Assert.Equal(0, await dispatcher.DrainAsync());
-        Assert.Equal(2, probe.Sent.Count);
-        Assert.Equal(probe.Sent[0], probe.Sent[1]);
-        clock.Advance();
-        Assert.Equal(1, await dispatcher.DrainAsync());
-    }
+        public async Task WhenDrainingAfterTheTransportRecovers()
+        {
+            _clock.Advance();
+            _probe.Fail = false;
+            _drained = await _app!.GetRequiredService<OutboxDispatcher>().DrainAsync();
+        }
 
-    [Fact]
-    public async Task CancellationAfterCommitLeavesTheBatchForRecoveryWithoutReplayingTheHandler()
-    {
-        var clock = new TestClock();
-        var store = new InMemoryOutboxStore(clock);
-        using var cancel = new CancellationTokenSource();
-        var probe = new Probe { Cancel = cancel };
-        await using var app = Build(store, probe);
-        var router = app.GetRequiredService<ICommandRouter>();
-        using var identity = MessageScope.BeginSendingAs(new MessageMetadata("one", "tracking", null));
-        await router.SendAsync(new Submit(), cancel.Token);
-        Assert.True(cancel.IsCancellationRequested);
-        Assert.Single(probe.Sent);
-        probe.Cancel = null;
-        clock.Advance();
-        Assert.Equal(1, await app.GetRequiredService<OutboxDispatcher>().DrainAsync());
-        await router.SendAsync(new Submit());
-        Assert.Equal(1, probe.Calls);
-        Assert.Equal(2, probe.Sent.Count);
-        Assert.Equal(probe.Sent[0], probe.Sent[1]);
+        public async Task ThenOnlyTheCorruptBatchNeedsAnotherRetry()
+        {
+            var dispatcher = _app!.GetRequiredService<OutboxDispatcher>();
+            _drained.ShouldBe(2);
+            (await dispatcher.DrainAsync()).ShouldBe(0);
+            _probe.Sent.Count.ShouldBe(2);
+            _probe.Sent[1].ShouldBe(_probe.Sent[0]);
+            _clock.Advance();
+            (await dispatcher.DrainAsync()).ShouldBe(1);
+        }
+
+        public void GivenCancellationDuringPublication()
+        {
+            _probe.Cancel = _cancellation;
+            _app = Build(_store, _probe);
+        }
+
+        public async Task WhenTheCommandIsCommittedAndRedelivered()
+        {
+            var router = _app!.GetRequiredService<ICommandRouter>();
+            using var identity = MessageScope.BeginSendingAs(new MessageMetadata("one", "tracking", null));
+            await router.SendAsync(new Submit(), _cancellation.Token);
+            _cancellation.IsCancellationRequested.ShouldBeTrue();
+            _probe.Sent.ShouldHaveSingleItem();
+            _probe.Cancel = null;
+            _clock.Advance();
+            _drained = await _app!.GetRequiredService<OutboxDispatcher>().DrainAsync();
+            await router.SendAsync(new Submit());
+        }
+
+        public void ThenOnlyThePublicationIsRetried()
+        {
+            _drained.ShouldBe(1);
+            _probe.Calls.ShouldBe(1);
+            _probe.Sent.Count.ShouldBe(2);
+            _probe.Sent[1].ShouldBe(_probe.Sent[0]);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cancellation.Dispose();
+            if (_app is not null)
+            {
+                await _app.DisposeAsync();
+            }
+        }
     }
 
     private static ServiceProvider Build(IOutboxStore store, Probe probe, string source = "urn:orders")

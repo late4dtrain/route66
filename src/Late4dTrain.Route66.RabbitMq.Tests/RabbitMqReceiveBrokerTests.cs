@@ -4,6 +4,7 @@ using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests;
 
+[Trait("Category", "Integration")]
 public class RabbitMqReceiveBrokerTests
 {
     [RabbitMqBrokerTheory]

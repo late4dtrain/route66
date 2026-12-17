@@ -1,11 +1,11 @@
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -93,82 +93,87 @@ public class ServiceBusEntityCreationFixture
 
     public void ThenEveryQueueSentToOrReceivedFromShouldBeCreated()
     {
-        _namespace.Queues.Should().BeEquivalentTo("make-dinner", "charge-card");
-        _namespace.Created.Should().Contain(new[] { "queue make-dinner", "queue charge-card" });
+        _namespace.Queues.ShouldBe(new[] { "make-dinner", "charge-card" }, ignoreOrder: true);
+        _namespace.Created.ShouldContain("queue make-dinner");
+        _namespace.Created.ShouldContain("queue charge-card");
     }
 
     public void ThenEveryTopicPublishedToOrReceivedFromShouldBeCreated()
     {
-        _namespace.Topics.Should().BeEquivalentTo("dinner-events", "booking-events");
-        _namespace.Created.Should().Contain(new[] { "topic dinner-events", "topic booking-events" });
+        _namespace.Topics.ShouldBe(new[] { "dinner-events", "booking-events" }, ignoreOrder: true);
+        _namespace.Created.ShouldContain("topic dinner-events");
+        _namespace.Created.ShouldContain("topic booking-events");
     }
 
     public void ThenEachSubscriptionShouldSelectOnlyTheTypesReceivedFromIt()
     {
-        _namespace.Subscriptions.Keys.Should().BeEquivalentTo(new[] { ("dinner-events", "kitchen"), ("booking-events", "kitchen") });
-        SelectedTypes("dinner-events", "kitchen").Should().BeEquivalentTo(DinnerIsReadyType, DinnerCancelledType);
-        SelectedTypes("booking-events", "kitchen").Should().BeEquivalentTo("com.late4dtrain.table_booked");
-        _namespace.Subscriptions.Values.SelectMany(rules => rules).Should().NotContain(rule => rule.Name == RuleProperties.DefaultRuleName);
+        _namespace.Subscriptions.Keys.ShouldBe(new[] { ("dinner-events", "kitchen"), ("booking-events", "kitchen") }, ignoreOrder: true);
+        SelectedTypes("dinner-events", "kitchen").ShouldBe(new[] { DinnerIsReadyType, DinnerCancelledType }, ignoreOrder: true);
+        SelectedTypes("booking-events", "kitchen").ShouldBe(new[] { "com.late4dtrain.table_booked" }, ignoreOrder: true);
+        _namespace.Subscriptions.Values.SelectMany(rules => rules).ShouldNotContain(rule => rule.Name == RuleProperties.DefaultRuleName);
     }
 
     public void ThenTheAdministrationClientShouldUseTheConnectionString()
     {
-        _administrationClients.ConnectionStrings.Should().AllBe(ConnectionString).And.NotBeEmpty();
+        _administrationClients.ConnectionStrings.ShouldNotBeEmpty();
+        _administrationClients.ConnectionStrings.ShouldAllBe(value => value == ConnectionString);
     }
 
     public void ThenNothingShouldBeCreated()
     {
-        _namespace.Created.Should().BeEmpty();
+        _namespace.Created.ShouldBeEmpty();
     }
 
     public void ThenTheDefaultRulesShouldBeKept()
     {
-        _namespace.Subscriptions.Values.Should().AllSatisfy(rules =>
-            rules.Should().ContainSingle().Which.Filter.Should().BeOfType<TrueRuleFilter>());
+        foreach (var rules in _namespace.Subscriptions.Values)
+        {
+            rules.ShouldHaveSingleItem().Filter.ShouldBeOfType<TrueRuleFilter>();
+        }
     }
 
     public void ThenOnlyARuleForDinnerCancelledShouldBeAdded()
     {
-        _namespace.Created.Should().Equal($"rule {DinnerCancelledType} on dinner-events/kitchen");
-        SelectedTypes("dinner-events", "kitchen").Should().BeEquivalentTo(DinnerIsReadyType, DinnerCancelledType);
+        _namespace.Created.ShouldBe(new[] { $"rule {DinnerCancelledType} on dinner-events/kitchen" });
+        SelectedTypes("dinner-events", "kitchen").ShouldBe(new[] { DinnerIsReadyType, DinnerCancelledType }, ignoreOrder: true);
     }
 
     public void ThenTheKitchenSubscriptionShouldKeepOnlyItsOwnRule()
     {
-        _namespace.Subscriptions[("dinner-events", "kitchen")].Should().ContainSingle().Which.Name.Should().Be("europe");
+        _namespace.Subscriptions[("dinner-events", "kitchen")].ShouldHaveSingleItem().Name.ShouldBe("europe");
     }
 
     public void ThenTheCreationShouldRunBeforeAnyOtherHostedService()
     {
         var hostedServices = _serviceProvider!.GetServices<IHostedService>().ToList();
 
-        hostedServices.First().Should().BeOfType<ServiceBusEntityCreationHostedService>();
-        hostedServices.OfType<ServiceBusEntityCreationHostedService>().Should().ContainSingle();
-        hostedServices.OfType<ServiceBusReceiveHostedService>().Should().ContainSingle();
+        hostedServices.First().ShouldBeOfType<ServiceBusEntityCreationHostedService>();
+        hostedServices.OfType<ServiceBusEntityCreationHostedService>().ShouldHaveSingleItem();
+        hostedServices.OfType<ServiceBusReceiveHostedService>().ShouldHaveSingleItem();
     }
 
     public void ThenNoCreationShouldBeRegistered()
     {
-        _serviceProvider!.GetServices<IHostedService>().OfType<ServiceBusEntityCreationHostedService>().Should().BeEmpty();
+        _serviceProvider!.GetServices<IHostedService>().OfType<ServiceBusEntityCreationHostedService>().ShouldBeEmpty();
     }
 
     public void ThenTheRuleNameShouldBe(string expected)
     {
-        _ruleName.Should().Be(expected);
+        _ruleName.ShouldBe(expected);
     }
 
     public void ThenTheRuleNameShouldBeAValidRuleNameEndingWithAHash(string expectedKeptEnd)
     {
-        _ruleName.Length.Should().BeLessThanOrEqualTo(50);
-        _ruleName.Should().MatchRegex("^[A-Za-z0-9][A-Za-z0-9._-]*-[0-9a-f]{8}$");
-        _ruleName.Should().EndWith($"{expectedKeptEnd}-{_ruleName.Substring(_ruleName.Length - 8)}");
+        _ruleName.Length.ShouldBeLessThanOrEqualTo(50);
+        _ruleName.ShouldMatch("^[A-Za-z0-9][A-Za-z0-9._-]*-[0-9a-f]{8}$");
+        _ruleName.ShouldEndWith($"{expectedKeptEnd}-{_ruleName.Substring(_ruleName.Length - 8)}", Case.Sensitive);
     }
 
     public void ThenTwoLongTypeNamesThatEndTheSameShouldGetDifferentRuleNames()
     {
         var sharedEnd = new string('x', 60);
 
-        ServiceBusEntityCreator.GetRuleName("first." + sharedEnd).Should().NotBe(ServiceBusEntityCreator.GetRuleName("second." + sharedEnd));
+        ServiceBusEntityCreator.GetRuleName("first." + sharedEnd).ShouldNotBe(ServiceBusEntityCreator.GetRuleName("second." + sharedEnd));
     }
 
     private void AddApplication(Action<Route66AzureServiceBusBuilder> configureBuilder)
@@ -195,10 +200,10 @@ public class ServiceBusEntityCreationFixture
     {
         return _namespace.Subscriptions[(topicName, subscriptionName)].Select(rule =>
         {
-            rule.Action.Should().BeNull();
-            var filter = rule.Filter.Should().BeOfType<CorrelationRuleFilter>().Subject;
-            filter.ApplicationProperties.Should().ContainSingle().Which.Key.Should().Be("cloudEvents_type");
-            rule.Name.Should().Be((string)filter.ApplicationProperties["cloudEvents_type"]);
+            rule.Action.ShouldBeNull();
+            var filter = rule.Filter.ShouldBeOfType<CorrelationRuleFilter>();
+            filter.ApplicationProperties.ShouldHaveSingleItem().Key.ShouldBe("cloudEvents_type");
+            rule.Name.ShouldBe((string)filter.ApplicationProperties["cloudEvents_type"]);
 
             return (string)filter.ApplicationProperties["cloudEvents_type"];
         });

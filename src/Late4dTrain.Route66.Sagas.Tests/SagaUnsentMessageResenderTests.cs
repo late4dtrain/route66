@@ -1,4 +1,4 @@
-using FluentAssertions;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -6,67 +6,51 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaUnsentMessageResenderTests
 {
-    [Fact]
-    public async Task TwoFullPagesOfFailuresCannotBlockALaterSagaAndAreRetriedWithTheirOriginalIds()
+    [Theory]
+    [AutoData]
+    public async Task TwoFullPagesOfFailuresCannotBlockALaterSagaAndAreRetriedWithTheirOriginalIds(ResenderFixture fixture)
     {
-        await using var fixture = new Fixture { FailFirst = 200 };
-        await fixture.SeedAsync(201);
-        var original = await fixture.Store.FindAsync("test", "000");
-
-        (await fixture.SweepAsync()).Should().Be(100);
-        (await fixture.SweepAsync()).Should().Be(100);
-        (await fixture.SweepAsync()).Should().Be(1);
-
-        fixture.Attempts.Should().Equal(Enumerable.Range(0, 201).Select(i => $"message-{i}"));
-        (await fixture.Store.FindAsync("test", "200"))!.UnsentMessages.Should().BeNull();
-        var deferred = await fixture.Store.FindAsync("test", "000");
-        deferred!.State.Should().Be(original!.State);
-        deferred.HandledMessageIds.Should().Be(original.HandledMessageIds);
-        deferred.UnsentMessages.Should().Be(original.UnsentMessages);
-
-        fixture.FailFirst = 0;
-        (await fixture.SweepAsync()).Should().Be(100);
-        (await fixture.SweepAsync()).Should().Be(100);
-        fixture.Attempts.Skip(201).Should().Equal(Enumerable.Range(0, 200).Select(i => $"message-{i}"));
-        (await fixture.Store.FindAsync("test", "000"))!.UnsentMessages.Should().BeNull();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenTwoPagesOfFailuresAndOneLaterSaga())
+                .When(_ => fixture.WhenSweepingThreePages())
+                .Then(_ => fixture.ThenTheLaterSagaIsSentAndTheFailuresAreUnchanged())
+                .And(_ => fixture.AndRetriesPreserveTheOriginalIds())
+                .BDDfy();
+        }
     }
 
-    [Fact]
-    public async Task AFullPageDoesNotDelayTheNextPassWhenThereAreNoMoreOldMessages()
+    [Theory]
+    [AutoData]
+    public async Task AFullPageDoesNotDelayTheNextPassWhenThereAreNoMoreOldMessages(ResenderFixture fixture)
     {
-        await using var fixture = new Fixture { FailFirst = 100 };
-        await fixture.SeedAsync(100);
-
-        (await fixture.SweepAsync()).Should().Be(100);
-        fixture.FailFirst = 0;
-        (await fixture.SweepAsync()).Should().Be(100);
-        (await fixture.SweepAsync()).Should().Be(0);
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenOneFullPageOfFailures())
+                .When(_ => fixture.WhenSweepingOnePage())
+                .Then(_ => fixture.ThenTheNextSweepImmediatelyRetriesTheFailures())
+                .BDDfy();
+        }
     }
 
-    [Fact]
-    public async Task AFailedSendCannotOverwriteAConcurrentChangeToStateOrTheOutbox()
+    [Theory]
+    [AutoData]
+    public async Task AFailedSendCannotOverwriteAConcurrentChangeToStateOrTheOutbox(ResenderFixture fixture)
     {
-        await using var fixture = new Fixture { FailFirst = 1 };
-        await fixture.SeedAsync(100);
-        var original = await fixture.Store.FindAsync("test", "000");
-        var replacement = new SagaRecord(null, UnsentMessages.Append(original!.UnsentMessages, [Message(101)]), """["new"]""");
-        fixture.BeforeFailure = () => fixture.Store.UpdateAsync("test", "000", replacement, original.Version);
-
-        (await fixture.SweepAsync()).Should().Be(100);
-
-        var latest = await fixture.Store.FindAsync("test", "000");
-        latest!.State.Should().BeNull();
-        latest.UnsentMessages.Should().Be(replacement.UnsentMessages);
-        latest.HandledMessageIds.Should().Be(replacement.HandledMessageIds);
-        fixture.FailFirst = 0;
-        (await fixture.SweepAsync()).Should().Be(1);
-        fixture.Attempts.TakeLast(2).Should().Equal("message-0", "message-101");
-        (await fixture.Store.FindAsync("test", "000")).Should().BeNull();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAConcurrentChangeDuringFailure())
+                .When(_ => fixture.WhenSweepingOnePage())
+                .Then(_ => fixture.ThenTheReplacementIsPreservedAndBothMessagesAreSentOnRetry())
+                .BDDfy();
+        }
     }
 
     [Theory]
@@ -74,35 +58,33 @@ public class SagaUnsentMessageResenderTests
     [InlineData(false)]
     public async Task APageThatCannotBeReadOrRefreshedReleasesTheCutoffAfterAnOutage(bool failReads)
     {
-        await using var fixture = new Fixture { FailFirst = 200 };
+        await using var fixture = new ResenderFixture { FailFirst = 200 };
         await fixture.SeedAsync(200);
-        (await fixture.SweepAsync()).Should().Be(100);
+        (await fixture.SweepAsync()).ShouldBe(100);
 
         fixture.Store.FailReads = failReads;
         fixture.Store.FailWrites = !failReads;
-        (await fixture.SweepAsync()).Should().Be(100);
+        (await fixture.SweepAsync()).ShouldBe(100);
 
         fixture.Store.FailReads = fixture.Store.FailWrites = false;
         fixture.FailFirst = 0;
-        (await fixture.SweepAsync()).Should().Be(100);
-        (await fixture.Store.FindAsync("test", "000"))!.UnsentMessages.Should().BeNull();
-        (await fixture.SweepAsync()).Should().Be(100);
-        (await fixture.SweepAsync()).Should().Be(0);
+        (await fixture.SweepAsync()).ShouldBe(100);
+        (await fixture.Store.FindAsync("test", "000"))!.UnsentMessages.ShouldBeNull();
+        (await fixture.SweepAsync()).ShouldBe(100);
+        (await fixture.SweepAsync()).ShouldBe(0);
     }
 
-    [Fact]
-    public async Task CancellationDuringFailureHandlingLeavesTheOriginalRecordAndStopsTheSweep()
+    [Theory]
+    [AutoData]
+    public async Task CancellationDuringFailureHandlingLeavesTheOriginalRecordAndStopsTheSweep(ResenderFixture fixture)
     {
-        await using var fixture = new Fixture { FailFirst = 100 };
-        await fixture.SeedAsync(100);
-        using var cancellation = new CancellationTokenSource();
-        var original = await fixture.Store.FindAsync("test", "000");
-        fixture.Store.BeforeUpdate = cancellation.Cancel;
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.SweepAsync(cancellation.Token));
-
-        fixture.Attempts.Should().Equal("message-0");
-        (await fixture.Store.FindAsync("test", "000")).Should().BeEquivalentTo(original);
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenOneFullPageOfFailures())
+                .When(_ => fixture.WhenTheSweepIsCancelledWhileDeferringTheFirstRecord())
+                .Then(_ => fixture.ThenTheOriginalRecordRemainsAndNoOtherMessageIsAttempted())
+                .BDDfy();
+        }
     }
 
     public sealed record Notice(int Index) : IEvent;
@@ -110,16 +92,21 @@ public class SagaUnsentMessageResenderTests
     private static UnsentMessage Message(int index) =>
         UnsentMessages.Event(new Notice(index), new MessageMetadata($"message-{index}", "conversation", "start"));
 
-    private sealed class Fixture : IEventHandler<Notice>, IAsyncDisposable
+    public sealed class ResenderFixture : IEventHandler<Notice>, IAsyncDisposable
     {
         private readonly ServiceProvider _provider;
         private readonly SagaUnsentMessageResender _resender;
-        public KeyOrderedStore Store { get; } = new();
-        public int FailFirst { get; set; }
-        public Func<Task>? BeforeFailure { get; set; }
-        public List<string> Attempts { get; } = new();
+        internal KeyOrderedStore Store { get; } = new();
+        internal int FailFirst { get; set; }
+        private Func<Task>? BeforeFailure { get; set; }
+        private List<string> Attempts { get; } = new();
 
-        public Fixture()
+        private StoredSagaState? _original;
+        private SagaRecord _replacement = null!;
+        private readonly List<int> _sweeps = new();
+        private Exception? _error;
+
+        public ResenderFixture()
         {
             var services = new ServiceCollection();
             services.AddSingleton<IEventHandler<Notice>>(this);
@@ -127,6 +114,94 @@ public class SagaUnsentMessageResenderTests
             _provider = services.BuildServiceProvider();
             _resender = new SagaUnsentMessageResender(Store, _provider.GetRequiredService<IRoute66Router>(), Store,
                 NullLogger.Instance, TimeSpan.FromSeconds(30), new SagaSettings(100, "tests", ["test"]));
+        }
+
+        public async Task GivenTwoPagesOfFailuresAndOneLaterSaga()
+        {
+            FailFirst = 200;
+            await SeedAsync(201);
+            _original = await Store.FindAsync("test", "000");
+        }
+
+        public async Task GivenOneFullPageOfFailures()
+        {
+            FailFirst = 100;
+            await SeedAsync(100);
+        }
+
+        public async Task GivenAConcurrentChangeDuringFailure()
+        {
+            FailFirst = 1;
+            await SeedAsync(100);
+            var original = await Store.FindAsync("test", "000");
+            _replacement = new SagaRecord(null, UnsentMessages.Append(original!.UnsentMessages, [Message(101)]), """["new"]""");
+            BeforeFailure = () => Store.UpdateAsync("test", "000", _replacement, original.Version);
+        }
+
+        public async Task WhenSweepingOnePage() => _sweeps.Add(await SweepAsync());
+
+        public async Task WhenSweepingThreePages()
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                await WhenSweepingOnePage();
+            }
+        }
+
+        public async Task WhenTheSweepIsCancelledWhileDeferringTheFirstRecord()
+        {
+            using var cancellation = new CancellationTokenSource();
+            _original = await Store.FindAsync("test", "000");
+            Store.BeforeUpdate = cancellation.Cancel;
+            _error = await Record.ExceptionAsync(() => SweepAsync(cancellation.Token));
+        }
+
+        public async Task ThenTheLaterSagaIsSentAndTheFailuresAreUnchanged()
+        {
+            _sweeps.ShouldBe(new[] { 100, 100, 1 });
+            Attempts.ShouldBe(Enumerable.Range(0, 201).Select(i => $"message-{i}"));
+            (await Store.FindAsync("test", "200"))!.UnsentMessages.ShouldBeNull();
+            var deferred = await Store.FindAsync("test", "000");
+            deferred!.State.ShouldBe(_original!.State);
+            deferred.HandledMessageIds.ShouldBe(_original.HandledMessageIds);
+            deferred.UnsentMessages.ShouldBe(_original.UnsentMessages);
+        }
+
+        public async Task AndRetriesPreserveTheOriginalIds()
+        {
+            FailFirst = 0;
+            (await SweepAsync()).ShouldBe(100);
+            (await SweepAsync()).ShouldBe(100);
+            Attempts.Skip(201).ShouldBe(Enumerable.Range(0, 200).Select(i => $"message-{i}"));
+            (await Store.FindAsync("test", "000"))!.UnsentMessages.ShouldBeNull();
+        }
+
+        public async Task ThenTheNextSweepImmediatelyRetriesTheFailures()
+        {
+            _sweeps.ShouldHaveSingleItem().ShouldBe(100);
+            FailFirst = 0;
+            (await SweepAsync()).ShouldBe(100);
+            (await SweepAsync()).ShouldBe(0);
+        }
+
+        public async Task ThenTheReplacementIsPreservedAndBothMessagesAreSentOnRetry()
+        {
+            _sweeps.ShouldHaveSingleItem().ShouldBe(100);
+            var latest = await Store.FindAsync("test", "000");
+            latest!.State.ShouldBeNull();
+            latest.UnsentMessages.ShouldBe(_replacement.UnsentMessages);
+            latest.HandledMessageIds.ShouldBe(_replacement.HandledMessageIds);
+            FailFirst = 0;
+            (await SweepAsync()).ShouldBe(1);
+            Attempts.TakeLast(2).ShouldBe(new[] { "message-0", "message-101" });
+            (await Store.FindAsync("test", "000")).ShouldBeNull();
+        }
+
+        public async Task ThenTheOriginalRecordRemainsAndNoOtherMessageIsAttempted()
+        {
+            _error.ShouldBeAssignableTo<OperationCanceledException>();
+            Attempts.ShouldBe(new[] { "message-0" });
+            (await Store.FindAsync("test", "000")).ShouldBeEquivalentTo(_original);
         }
 
         public async Task SeedAsync(int count)
@@ -163,7 +238,7 @@ public class SagaUnsentMessageResenderTests
     }
 
     // Use the in-memory store's real version checks, with the key ordering of Azure Tables and a manual clock.
-    private sealed class KeyOrderedStore : TimeProvider, ISagaStateStore
+    internal sealed class KeyOrderedStore : TimeProvider, ISagaStateStore
     {
         private readonly InMemorySagaStateStore _inner = new();
         private readonly SortedDictionary<string, DateTimeOffset> _pending = new(StringComparer.Ordinal);

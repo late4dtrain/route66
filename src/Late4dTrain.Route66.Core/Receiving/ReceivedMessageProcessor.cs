@@ -94,8 +94,8 @@ public class ReceivedMessageProcessor
             }
         }
 
-        // A saga duplicate only needs the envelope identity. Defer reading its
-        // body until the group is known, and read once across handler retries.
+        // A saga duplicate only needs the envelope identity. Defer reading the
+        // body until the receipt check and read once across handler retries.
         Task<object>? body = null;
         Task<object> ReadAsync() => body ??= DeserializeAsync(envelope, messageType, cancellationToken);
         if (metadata is null)
@@ -152,6 +152,8 @@ public class ReceivedMessageProcessor
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.");
         }
 
+        // A serializer can return a valid message even after cancellation.
+        token.ThrowIfCancellationRequested();
         return message;
     }
 

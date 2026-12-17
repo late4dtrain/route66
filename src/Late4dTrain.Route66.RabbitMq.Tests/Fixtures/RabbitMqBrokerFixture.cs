@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -10,6 +9,7 @@ using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -121,10 +121,10 @@ public class RabbitMqBrokerFixture
         var received = DispatchAndReceive();
         var makeDinner = _makeDinner!;
 
-        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(makeDinner);
-        received.BasicProperties.DeliveryMode.Should().Be(DeliveryModes.Persistent);
+        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).ShouldBe(makeDinner);
+        received.BasicProperties.DeliveryMode.ShouldBe(DeliveryModes.Persistent);
         ThenItShouldBeACloudEventStartingItsOwnConversation(received, "com.late4dtrain.dinner.make.v1");
-        received.BasicProperties.Headers.Should().NotContainKey("cloudEvents_causationid");
+        received.BasicProperties.Headers.ShouldNotBeNull().ShouldNotContainKey("cloudEvents_causationid");
     }
 
     public void ThenTheBoundQueueShouldReceiveTheEvent()
@@ -132,7 +132,7 @@ public class RabbitMqBrokerFixture
         var received = DispatchAndReceive();
         var dinnerIsReady = _dinnerIsReady!;
 
-        JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(dinnerIsReady);
+        JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span)).ShouldBe(dinnerIsReady);
         ThenItShouldBeACloudEventStartingItsOwnConversation(received, typeof(DinnerIsReady).FullName!);
     }
 
@@ -142,10 +142,10 @@ public class RabbitMqBrokerFixture
         var makeDinner = _makeDinner!;
         var handledCommand = _serviceProvider!.GetRequiredService<HandledMessageRecorder>();
 
-        JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span))!.DinnerId.Should().Be(makeDinner.DinnerId);
-        handledCommand.MessageId.Should().NotBeNullOrEmpty();
+        JsonSerializer.Deserialize<DinnerIsReady>(Encoding.UTF8.GetString(received.Body.Span))!.DinnerId.ShouldBe(makeDinner.DinnerId);
+        handledCommand.MessageId.ShouldNotBeNullOrEmpty();
         ThenItShouldBeACloudEvent(received, typeof(DinnerIsReady).FullName!, handledCommand.CorrelationId!);
-        HeaderOf(received, "cloudEvents_causationid").Should().Be(handledCommand.MessageId);
+        HeaderOf(received, "cloudEvents_causationid").ShouldBe(handledCommand.MessageId);
     }
 
     public void ThenTheQueueShouldReceiveTheCommandOnlyOnceTheDelayHasPassed()
@@ -155,23 +155,19 @@ public class RabbitMqBrokerFixture
         var makeDinner = _makeDinner!;
 
         // The router takes the delay from just before the send, so allow for the time the send itself took.
-        sinceScheduling.Elapsed.Should().BeGreaterThan(ScheduleDelay - TimeSpan.FromMilliseconds(250));
-        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).Should().Be(makeDinner);
-        received.BasicProperties.Headers.Should().ContainKey("x-opt-delivery-time").WhoseValue.Should().BeOfType<long>();
-        _scheduled!.Id.Should().Be(received.BasicProperties.MessageId);
+        sinceScheduling.Elapsed.ShouldBeGreaterThan(ScheduleDelay - TimeSpan.FromMilliseconds(250));
+        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(received.Body.Span)).ShouldBe(makeDinner);
+        received.BasicProperties.Headers!["x-opt-delivery-time"].ShouldBeOfType<long>();
+        _scheduled!.Id.ShouldBe(received.BasicProperties.MessageId);
         ThenItShouldBeACloudEventStartingItsOwnConversation(received, "com.late4dtrain.dinner.make.v1");
     }
 
     public void ThenSendingShouldFailBecauseNoQueueReceivedTheCommand()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowAsync<PublishException>()
-            .GetAwaiter()
-            .GetResult()
-            .Which.IsReturn.Should().BeTrue();
+            .ShouldThrowAsync<PublishException>().GetAwaiter().GetResult().IsReturn.ShouldBeTrue();
     }
 
     public void ThenRoute66ShouldShutDownCleanly()
@@ -183,7 +179,7 @@ public class RabbitMqBrokerFixture
             await _testConnection!.CloseAsync();
         };
 
-        shutDown.Should().NotThrowAsync().GetAwaiter().GetResult();
+        shutDown.ShouldNotThrowAsync().GetAwaiter().GetResult();
     }
 
     private void OpenTestChannel()
@@ -224,8 +220,8 @@ public class RabbitMqBrokerFixture
     // message is there straight away. A delayed one is polled for, up to waitUpTo.
     private BasicGetResult DispatchAndReceive(TimeSpan? waitUpTo = null)
     {
-        _dispatchAction.Should().NotBeNull();
-        _dispatchAction!.Should().NotThrowAsync().GetAwaiter().GetResult();
+        _dispatchAction.ShouldNotBeNull();
+        _dispatchAction!.ShouldNotThrowAsync().GetAwaiter().GetResult();
 
         var waited = Stopwatch.StartNew();
         var received = _testChannel!.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult();
@@ -235,7 +231,7 @@ public class RabbitMqBrokerFixture
             received = _testChannel.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult();
         }
 
-        received.Should().NotBeNull();
+        received.ShouldNotBeNull();
 
         return received!;
     }
@@ -250,21 +246,22 @@ public class RabbitMqBrokerFixture
     {
         var properties = received.BasicProperties;
 
-        HeaderOf(received, "cloudEvents_specversion").Should().Be("1.0");
-        HeaderOf(received, "cloudEvents_id").Should().Be(properties.MessageId).And.NotBeNullOrEmpty();
-        HeaderOf(received, "cloudEvents_source").Should().Be(Source);
-        HeaderOf(received, "cloudEvents_type").Should().Be(type);
-        DateTimeOffset.Parse(HeaderOf(received, "cloudEvents_time")).Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
-        HeaderOf(received, "cloudEvents_correlationid").Should().Be(correlationId);
-        properties.CorrelationId.Should().Be(correlationId);
-        properties.Type.Should().Be(type);
-        properties.ContentType.Should().Be("application/json");
+        HeaderOf(received, "cloudEvents_specversion").ShouldBe("1.0");
+        HeaderOf(received, "cloudEvents_id").ShouldNotBeNullOrEmpty();
+        HeaderOf(received, "cloudEvents_id").ShouldBe(properties.MessageId);
+        HeaderOf(received, "cloudEvents_source").ShouldBe(Source);
+        HeaderOf(received, "cloudEvents_type").ShouldBe(type);
+        DateTimeOffset.Parse(HeaderOf(received, "cloudEvents_time")).ShouldBe(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+        HeaderOf(received, "cloudEvents_correlationid").ShouldBe(correlationId);
+        properties.CorrelationId.ShouldBe(correlationId);
+        properties.Type.ShouldBe(type);
+        properties.ContentType.ShouldBe("application/json");
     }
 
     // RabbitMQ delivers string header values as UTF-8 bytes.
     private static string HeaderOf(BasicGetResult received, string name)
     {
-        received.BasicProperties.Headers.Should().ContainKey(name);
+        received.BasicProperties.Headers.ShouldNotBeNull().ShouldContainKey(name);
 
         return Encoding.UTF8.GetString((byte[])received.BasicProperties.Headers![name]!);
     }

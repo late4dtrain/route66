@@ -39,18 +39,22 @@ public class InMemorySagaStoreSchemaTests : SagaStoreSchemaTests<InMemorySagaSto
 {
 }
 
+[Trait("Category", "Integration")]
 public class SqlServerSagaStoreSchemaTests : SagaStoreSchemaTests<SqlServerSagaStoreSchemaFixture>
 {
 }
 
+[Trait("Category", "Integration")]
 public class PostgreSqlSagaStoreSchemaTests : SagaStoreSchemaTests<PostgreSqlSagaStoreSchemaFixture>
 {
 }
 
+[Trait("Category", "Integration")]
 public class MongoDbSagaStoreSchemaTests : SagaStoreSchemaTests<MongoDbSagaStoreSchemaFixture>
 {
 }
 
+[Trait("Category", "Integration")]
 public class AzureTableSagaStoreSchemaTests : SagaStoreSchemaTests<AzureTableSagaStoreSchemaFixture>
 {
 }

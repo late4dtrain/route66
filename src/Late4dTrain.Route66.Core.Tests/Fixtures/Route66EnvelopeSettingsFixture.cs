@@ -1,9 +1,9 @@
 using System.Reflection;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -53,25 +53,25 @@ public class Route66EnvelopeSettingsFixture
 
     public void ThenTheSourceShouldBe(string expectedSource)
     {
-        _envelopeFactory.Should().NotBeNull();
+        _envelopeFactory.ShouldNotBeNull();
 
-        _envelopeFactory!.Source.Should().Be(expectedSource);
+        _envelopeFactory!.Source.ShouldBe(expectedSource);
     }
 
     public void ThenTheSourceShouldBeTheEntryAssemblyName()
     {
-        _envelopeFactory.Should().NotBeNull();
+        _envelopeFactory.ShouldNotBeNull();
         var entryAssemblyName = Assembly.GetEntryAssembly()?.GetName().Name;
 
-        entryAssemblyName.Should().NotBeNullOrEmpty();
-        _envelopeFactory!.Source.Should().Be(entryAssemblyName);
+        entryAssemblyName.ShouldNotBeNullOrEmpty();
+        _envelopeFactory!.Source.ShouldBe(entryAssemblyName);
     }
 
     public void ThenAnUnnamedMessageShouldBeNamed(string expectedName)
     {
-        _envelopeFactory.Should().NotBeNull();
+        _envelopeFactory.ShouldNotBeNull();
 
-        _envelopeFactory!.TypeNames.Get(typeof(DinnerIsReady)).Should().Be(expectedName);
+        _envelopeFactory!.TypeNames.Get(typeof(DinnerIsReady)).ShouldBe(expectedName);
     }
 
     public sealed record DinnerIsReady(Guid DinnerId) : IEvent;

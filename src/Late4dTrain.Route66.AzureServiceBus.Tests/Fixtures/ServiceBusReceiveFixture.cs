@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Azure.Core.Amqp;
 using Azure.Messaging.ServiceBus;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -11,6 +10,7 @@ using Late4dTrain.Route66.Recoverability;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -91,19 +91,19 @@ public class ServiceBusReceiveFixture
 
     public void ThenEachAttemptShouldHaveTheIncomingId(int attempts)
     {
-        _attemptIds.Should().Equal(Enumerable.Repeat(_sentMessageId!, attempts));
+        _attemptIds.ShouldBe(Enumerable.Repeat(_sentMessageId!, attempts));
     }
 
     public void ThenTheDeadLetterShouldIncludeTheFailure(string message)
     {
-        _receiver.DeadLetterReason.Should().Be(ServiceBusReceiveLoop.RejectedDeadLetterReason);
-        _receiver.DeadLetterDescription.Should().Contain(message);
+        _receiver.DeadLetterReason.ShouldBe(ServiceBusReceiveLoop.RejectedDeadLetterReason);
+        _receiver.DeadLetterDescription.ShouldNotBeNull().ShouldContain(message, Case.Sensitive);
     }
 
     public void ThenItsHandlerShouldHaveRunOnceAndBothDeliveriesBeCompleted()
     {
-        _handled.Should().ContainSingle();
-        _receiver.Settlements.Should().Equal("completed", "completed");
+        _handled.ShouldHaveSingleItem();
+        _receiver.Settlements.ShouldBe(new[] { "completed", "completed" });
     }
 
     public void GivenReceiveRoutesForAQueueAndATopicSubscription()
@@ -192,37 +192,37 @@ public class ServiceBusReceiveFixture
 
     public void ThenTheHandlerShouldHaveRunInTheSendersConversation()
     {
-        var handled = _handled.Should().ContainSingle().Subject;
+        var handled = _handled.ShouldHaveSingleItem();
 
-        handled.MessageId.Should().Be(_sentMessageId);
-        handled.CorrelationId.Should().Be("senders-conversation");
-        handled.CausationId.Should().Be("senders-message-id");
+        handled.MessageId.ShouldBe(_sentMessageId);
+        handled.CorrelationId.ShouldBe("senders-conversation");
+        handled.CausationId.ShouldBe("senders-message-id");
     }
 
     public void ThenTheMessageShouldBe(string settlement)
     {
-        _receiver.Settlements.Should().Equal(settlement);
+        _receiver.Settlements.ShouldBe(new[] { settlement });
     }
 
     public void ThenItShouldBeDeadLetteredBecause(string description)
     {
-        _receiver.DeadLetterReason.Should().Be("Route66.Rejected");
-        _receiver.DeadLetterDescription.Should().Be(description);
+        _receiver.DeadLetterReason.ShouldBe("Route66.Rejected");
+        _receiver.DeadLetterDescription.ShouldBe(description);
     }
 
     public void ThenThereShouldBeTwoReceiveLoopsAndOneHostedService()
     {
         var serviceProvider = _serviceProvider!;
 
-        serviceProvider.GetServices<ServiceBusReceiveLoop>().Should().HaveCount(2);
-        serviceProvider.GetServices<IHostedService>().Should().ContainSingle();
+        serviceProvider.GetServices<ServiceBusReceiveLoop>().Count().ShouldBe(2);
+        serviceProvider.GetServices<IHostedService>().ShouldHaveSingleItem();
     }
 
     public void ThenRegistrationShouldFailBecauseTheCommandHasNoHandler()
     {
-        _registerAction.Should().NotBeNull();
+        _registerAction.ShouldNotBeNull();
 
-        _registerAction!.Should().Throw<InvalidOperationException>().WithMessage($"No command handler registered for command type {typeof(MakeDinner).FullName}");
+        _registerAction!.ShouldThrow<InvalidOperationException>().Message.ShouldBe($"No command handler registered for command type {typeof(MakeDinner).FullName}");
     }
 
     private void Deliver(ServiceBusReceivedMessage message)

@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
@@ -14,6 +13,7 @@ using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -47,7 +47,7 @@ public class ReceivedMessageProcessorFixture
 
     public void ThenNoReplyShouldBeAttached()
     {
-        _result!.Answer.Should().BeNull();
+        _result!.Answer.ShouldBeNull();
     }
 
     private void SetUpProcessor(IMessageSerializer serializer)
@@ -120,92 +120,95 @@ public class ReceivedMessageProcessorFixture
 
     public void ThenItShouldBeHandled()
     {
-        _result.Should().NotBeNull();
+        _result.ShouldNotBeNull();
 
-        _result!.IsHandled.Should().BeTrue();
-        _result.RejectionReason.Should().BeNull();
+        _result!.IsHandled.ShouldBeTrue();
+        _result.RejectionReason.ShouldBeNull();
     }
 
     public void ThenItShouldBeRejectedBecause(string reason)
     {
-        _result.Should().NotBeNull();
+        _result.ShouldNotBeNull();
 
-        _result!.IsHandled.Should().BeFalse();
-        _result.RejectionReason.Should().Be(reason);
+        _result!.IsHandled.ShouldBeFalse();
+        _result.RejectionReason.ShouldBe(reason);
     }
 
     public void ThenItShouldBeRejectedBecauseItsDataCantBeRead()
     {
-        _result.Should().NotBeNull();
+        _result.ShouldNotBeNull();
 
-        _result!.IsHandled.Should().BeFalse();
-        _result.RejectionReason.Should().StartWith($"The data couldn't be read as {typeof(PlaceOrder).FullName}:");
+        _result!.IsHandled.ShouldBeFalse();
+        _result.RejectionReason.ShouldStartWith($"The data couldn't be read as {typeof(PlaceOrder).FullName}:", Case.Sensitive);
     }
 
     public void ThenThePlaceOrderHandlerShouldHaveRunWithTheIdsItArrivedWith()
     {
-        var handled = _handled.Should().ContainSingle().Subject;
+        var handled = _handled.ShouldHaveSingleItem();
 
-        handled.Handler.Should().Be(nameof(PlaceOrderHandler));
-        handled.Message.Should().Be(new PlaceOrder(Guid.Parse("4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"), false));
-        handled.MessageId.Should().Be("received-id");
-        handled.CorrelationId.Should().Be("conversation-id");
-        handled.CausationId.Should().Be("cause-id");
+        handled.Handler.ShouldBe(nameof(PlaceOrderHandler));
+        handled.Message.ShouldBe(new PlaceOrder(Guid.Parse("4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"), false));
+        handled.MessageId.ShouldBe("received-id");
+        handled.CorrelationId.ShouldBe("conversation-id");
+        handled.CausationId.ShouldBe("cause-id");
     }
 
     public void ThenBothOrderPlacedHandlersShouldHaveRun()
     {
-        _handled.Select(handled => handled.Handler).Should().BeEquivalentTo(nameof(OrderPlacedEmailHandler), nameof(OrderPlacedStockHandler));
+        _handled.Select(handled => handled.Handler).ShouldBe(new[] { nameof(OrderPlacedEmailHandler), nameof(OrderPlacedStockHandler) }, ignoreOrder: true);
     }
 
     public void ThenBothSubscribersShouldReceiveTheOnlineOrder()
     {
-        _handled.Select(item => item.Handler).Should().Equal(nameof(OrderPlacedEmailHandler), nameof(OrderPlacedStockHandler));
-        _handled.Should().AllSatisfy(item => item.Message.Should().BeOfType<OnlineOrderPlaced>());
-        _cache.Entries.Should().ContainSingle();
+        _handled.Select(item => item.Handler).ShouldBe(new[] { nameof(OrderPlacedEmailHandler), nameof(OrderPlacedStockHandler) });
+        foreach (var item in _handled)
+        {
+            item.Message.ShouldBeOfType<OnlineOrderPlaced>();
+        }
+        _cache.Entries.ShouldHaveSingleItem();
     }
 
     public void ThenTheCommandHandlerShouldReceiveTheOnlineOrder()
     {
-        var handled = _handled.Should().ContainSingle().Subject;
-        handled.Handler.Should().Be(nameof(PlaceOrderHandler));
-        handled.Message.Should().BeOfType<PlaceOnlineOrder>();
+        var handled = _handled.ShouldHaveSingleItem();
+        handled.Handler.ShouldBe(nameof(PlaceOrderHandler));
+        handled.Message.ShouldBeOfType<PlaceOnlineOrder>();
     }
 
     public void ThenTheQueryShouldReturnTheOnlineOrderId()
     {
         var answer = _result!.Answer!;
-        answer.Type.Should().Be("com.late4dtrain.order.get.v1.answered");
-        JsonSerializer.Deserialize<Guid>(answer.Data.Span).Should().Be(Guid.Parse("4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"));
+        answer.Type.ShouldBe("com.late4dtrain.order.get.v1.answered");
+        JsonSerializer.Deserialize<Guid>(answer.Data.Span).ShouldBe(Guid.Parse("4f7e1a52-2a6b-4bb7-9a83-0d0b8d1c2f10"));
     }
 
     public void ThenItShouldBeRejectedWithoutRememberingIt(string operation)
     {
-        _result!.IsHandled.Should().BeFalse();
-        _result.RejectionReason.Should().Contain("serializer returned");
-        _cache.Entries.Should().BeEmpty();
+        _result!.IsHandled.ShouldBeFalse();
+        _result.RejectionReason.ShouldNotBeNull().ShouldContain("serializer returned", Case.Sensitive);
+        _cache.Entries.ShouldBeEmpty();
         if (operation == "get")
         {
             var answer = _result.Answer!;
-            answer.Type.Should().Be("com.late4dtrain.order.get.v1.failed");
-            JsonSerializer.Deserialize<QueryFailure>(answer.Data.Span)!.ErrorType.Should().Be(QueryAnswers.RejectedErrorType);
+            answer.Type.ShouldBe("com.late4dtrain.order.get.v1.failed");
+            JsonSerializer.Deserialize<QueryFailure>(answer.Data.Span)!.ErrorType.ShouldBe(QueryAnswers.RejectedErrorType);
         }
         else
         {
-            _result.Answer.Should().BeNull();
+            _result.Answer.ShouldBeNull();
         }
     }
 
     public void ThenNoHandlerShouldHaveRun()
     {
-        _handled.Should().BeEmpty();
+        _handled.ShouldBeEmpty();
     }
 
     public void ThenProcessingShouldThrowTheHandlersException()
     {
-        _processAction.Should().NotBeNull();
+        _processAction.ShouldNotBeNull();
 
-        _processAction!.Should().ThrowAsync<InvalidOperationException>().WithMessage("Out of stock.").GetAwaiter().GetResult();
+        _processAction!.ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldBe("Out of stock.");
     }
 
     private ReceiveResult Process(MessageEnvelope envelope)

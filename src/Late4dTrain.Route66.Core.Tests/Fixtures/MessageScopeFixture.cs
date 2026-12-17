@@ -1,5 +1,5 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Messaging;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -41,31 +41,31 @@ public class MessageScopeFixture
 
     public void ThenTheInnerMessageShouldBeCurrentWhileItsHandlerRuns()
     {
-        _currentWhileInnerHandlerRuns.Should().Be("inner");
+        _currentWhileInnerHandlerRuns.ShouldBe("inner");
     }
 
     public void ThenTheOuterMessageShouldBeCurrentAgainAfterwards()
     {
-        _currentAfterInnerHandler.Should().Be("outer");
+        _currentAfterInnerHandler.ShouldBe("outer");
     }
 
     public void ThenNoScopeShouldBeCurrentOnceBothHandlersFinish()
     {
-        _currentAfterOuterHandler.Should().BeNull();
+        _currentAfterOuterHandler.ShouldBeNull();
     }
 
     public void ThenTheScopeShouldHaveTheCorrelationIdButNoMessageId()
     {
-        _currentInConversation.Should().NotBeNull();
+        _currentInConversation.ShouldNotBeNull();
 
-        _currentInConversation!.CorrelationId.Should().Be("conversation-from-request");
-        _currentInConversation.MessageId.Should().BeNull();
+        _currentInConversation!.CorrelationId.ShouldBe("conversation-from-request");
+        _currentInConversation.MessageId.ShouldBeNull();
     }
 
     public void ThenBeginningShouldFailBecauseTheCorrelationIdIsEmpty()
     {
-        _beginAction.Should().NotBeNull();
+        _beginAction.ShouldNotBeNull();
 
-        _beginAction!.Should().Throw<ArgumentException>().WithMessage("A correlation id can't be empty.*");
+        _beginAction!.ShouldThrow<ArgumentException>().Message.ShouldStartWith("A correlation id can't be empty.");
     }
 }

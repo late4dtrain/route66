@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Core.Tests.Fixtures;
 
@@ -48,20 +48,21 @@ public class CloudEventTracingFixture
 
     public void ThenTheEnvelopeShouldCarryTheSpansTraceContext()
     {
-        _envelope!.TraceParent.Should().Be(_span!.Id).And.StartWith("00-");
-        _envelope.TraceState.Should().Be("route66=test");
+        _envelope!.TraceParent.ShouldBe(_span!.Id);
+        _envelope!.TraceParent.ShouldStartWith("00-", Case.Sensitive);
+        _envelope.TraceState.ShouldBe("route66=test");
     }
 
     public void ThenTheEnvelopeShouldCarryNoTraceContext()
     {
-        _envelope!.TraceParent.Should().BeNull();
-        _envelope.TraceState.Should().BeNull();
+        _envelope!.TraceParent.ShouldBeNull();
+        _envelope.TraceState.ShouldBeNull();
     }
 
     public void ThenTheTraceContextShouldBeRead()
     {
-        _envelope!.TraceParent.Should().Be("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
-        _envelope.TraceState.Should().Be("route66=test");
+        _envelope!.TraceParent.ShouldBe("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+        _envelope.TraceState.ShouldBe("route66=test");
     }
 
     public sealed record MakeDinner(Guid DinnerId) : ICommand;

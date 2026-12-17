@@ -1,4 +1,5 @@
 using System.Reflection;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -10,6 +11,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests;
 
@@ -18,6 +21,9 @@ public class RabbitMqChannelLifecycleTests : IDisposable
     private readonly ServiceProvider _provider;
     private readonly ReceivedMessageProcessor _messages;
     private readonly Recorder _recorder = new();
+    private string _noticeQueue = null!;
+    private ushort _workers;
+    private Exception? _error;
 
     public RabbitMqChannelLifecycleTests()
     {
@@ -31,58 +37,113 @@ public class RabbitMqChannelLifecycleTests : IDisposable
 
     public void Dispose() => _provider.Dispose();
 
-    [Fact]
-    public void ZeroConcurrencyIsRejectedInCode()
+    [Theory]
+    [InlineAutoData((ushort)0)]
+    public void ZeroConcurrencyIsRejectedInCode(ushort workers, string queue)
     {
-        var error = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddRoute66(routes =>
-            routes.UseRabbitMq("unused", broker =>
-            {
-                broker.MaxConcurrentMessages = 0;
-                broker.Receive<Notice>().From("notices");
-            })));
-
-        Assert.Contains(nameof(Route66RabbitMqOptions.MaxConcurrentMessages), error.Message);
+        this.Given(_ => GivenANoticeQueueWithWorkers(queue, workers))
+            .When(_ => WhenRegisteringTheReceiverInCode())
+            .Then(_ => ThenTheErrorShouldNameTheConcurrencySetting())
+            .BDDfy();
     }
 
-    [Fact]
-    public void ZeroConcurrencyIsRejectedInConfiguration()
+    [Theory]
+    [InlineAutoData((ushort)0)]
+    public void ZeroConcurrencyIsRejectedInConfiguration(ushort workers, string queue)
     {
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["RabbitMq:ConnectionString"] = "unused",
-            ["RabbitMq:MaxConcurrentMessages"] = "0"
-        }).Build();
-
-        var error = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddRoute66(configuration,
-            routes => routes.UseRabbitMq(broker => broker.Receive<Notice>().From("notices"))));
-
-        Assert.Contains(nameof(Route66RabbitMqOptions.MaxConcurrentMessages), error.Message);
+        this.Given(_ => GivenANoticeQueueWithWorkers(queue, workers))
+            .When(_ => WhenRegisteringTheReceiverFromConfiguration())
+            .Then(_ => ThenTheErrorShouldNameTheConcurrencySetting())
+            .BDDfy();
     }
 
-    [Fact]
-    public void ZeroConcurrencyIsRejectedByTheLoop()
+    [Theory]
+    [InlineAutoData((ushort)0)]
+    public void ZeroConcurrencyIsRejectedByTheLoop(ushort workers, string queue)
     {
-        using var connection = Connect();
-        Assert.Throws<ArgumentOutOfRangeException>("maxConcurrentMessages",
-            () => new RabbitMqReceiveLoop(connection, "notices", 0, _messages, NullLogger.Instance));
+        this.Given(_ => GivenANoticeQueueWithWorkers(queue, workers))
+            .When(_ => WhenConstructingTheReceiveLoop())
+            .Then(_ => ThenTheLoopShouldRejectTheWorkerCount())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task OneWorkerProcessesAndAcknowledgesADelivery()
+    [Theory]
+    [AutoData]
+    public async Task OneWorkerProcessesAndAcknowledgesADelivery(string messageId, ulong deliveryTag)
     {
         var channel = new TestChannel();
         await using var connection = Connect(channel);
         await using var loop = new RabbitMqReceiveLoop(connection, "notices", 1, _messages, NullLogger.Instance);
-        await loop.StartAsync();
-        Assert.Equal((ushort)1, channel.Concurrency);
-        Assert.Equal((ushort)1, channel.Prefetch);
 
-        await DeliverAsync(channel);
+        this.Given(_ => GivenASingleWorkerIsListening(loop))
+            .When(_ => WhenANoticeArrives(channel, messageId, deliveryTag))
+            .Then(_ => ThenTheChannelShouldUseOneWorkerAndOnePrefetch(channel))
+            .And(_ => ThenTheNoticeShouldBeProcessedAndAcknowledged(channel, messageId, deliveryTag))
+            .And(_ => ThenStoppingTheLoopShouldDisposeTheChannelOnce(loop, channel))
+            .BDDfy();
+    }
 
-        Assert.Equal("first", _recorder.MessageId);
-        Assert.Equal(17UL, channel.Acknowledged);
+    private void GivenANoticeQueueWithWorkers(string queue, ushort workers)
+    {
+        _noticeQueue = queue;
+        _workers = workers;
+    }
+
+    private void WhenRegisteringTheReceiverInCode()
+    {
+        _error = Record.Exception(() => new ServiceCollection().AddRoute66(routes =>
+            routes.UseRabbitMq("unused", broker =>
+            {
+                broker.MaxConcurrentMessages = _workers;
+                broker.Receive<Notice>().From(_noticeQueue);
+            })));
+    }
+
+    private void WhenRegisteringTheReceiverFromConfiguration()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RabbitMq:ConnectionString"] = "unused",
+            ["RabbitMq:MaxConcurrentMessages"] = _workers.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        }).Build();
+
+        _error = Record.Exception(() => new ServiceCollection().AddRoute66(configuration,
+            routes => routes.UseRabbitMq(broker => broker.Receive<Notice>().From(_noticeQueue))));
+    }
+
+    private void WhenConstructingTheReceiveLoop()
+    {
+        using var connection = Connect();
+        _error = Record.Exception(() => new RabbitMqReceiveLoop(connection, _noticeQueue, _workers, _messages, NullLogger.Instance));
+    }
+
+    private void ThenTheErrorShouldNameTheConcurrencySetting() =>
+        _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain(nameof(Route66RabbitMqOptions.MaxConcurrentMessages), Case.Sensitive);
+
+    private void ThenTheLoopShouldRejectTheWorkerCount() =>
+        _error.ShouldBeOfType<ArgumentOutOfRangeException>().ParamName.ShouldBe("maxConcurrentMessages");
+
+    private static Task GivenASingleWorkerIsListening(RabbitMqReceiveLoop loop) => loop.StartAsync();
+
+    private static Task WhenANoticeArrives(TestChannel channel, string messageId, ulong deliveryTag) =>
+        DeliverAsync(channel, messageId: messageId, deliveryTag: deliveryTag);
+
+    private static void ThenTheChannelShouldUseOneWorkerAndOnePrefetch(TestChannel channel)
+    {
+        channel.Concurrency.ShouldBe((ushort)1);
+        channel.Prefetch.ShouldBe((ushort)1);
+    }
+
+    private void ThenTheNoticeShouldBeProcessedAndAcknowledged(TestChannel channel, string messageId, ulong deliveryTag)
+    {
+        _recorder.MessageId.ShouldBe(messageId);
+        channel.Acknowledged.ShouldBe(deliveryTag);
+    }
+
+    private static async Task ThenStoppingTheLoopShouldDisposeTheChannelOnce(RabbitMqReceiveLoop loop, TestChannel channel)
+    {
         await loop.StopAsync();
-        Assert.Equal(1, channel.Disposals);
+        channel.Disposals.ShouldBe(1);
     }
 
     [Theory]
@@ -204,15 +265,16 @@ public class RabbitMqChannelLifecycleTests : IDisposable
         Assert.False(_recorder.Token.IsCancellationRequested);
     }
 
-    private static Task DeliverAsync(TestChannel channel, CancellationToken cancellationToken = default)
+    private static Task DeliverAsync(TestChannel channel, CancellationToken cancellationToken = default,
+        string messageId = "first", ulong deliveryTag = 17)
     {
         var properties = new BasicProperties
         {
-            MessageId = "first",
+            MessageId = messageId,
             ContentType = "application/json",
             Headers = new Dictionary<string, object?> { ["cloudEvents_type"] = "notice" }
         };
-        return channel.Consumer!.HandleBasicDeliverAsync("tag", 17, false, "", "notices", properties,
+        return channel.Consumer!.HandleBasicDeliverAsync("tag", deliveryTag, false, "", "notices", properties,
             "{}"u8.ToArray(), cancellationToken);
     }
 

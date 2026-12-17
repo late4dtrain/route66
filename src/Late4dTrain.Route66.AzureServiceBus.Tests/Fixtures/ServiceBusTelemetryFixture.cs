@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Azure.Messaging.ServiceBus;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
@@ -10,6 +9,7 @@ using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
+using Shouldly;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
@@ -99,28 +99,25 @@ public class ServiceBusTelemetryFixture
         var send = Span("send make-dinner");
         var schedule = Span("schedule make-dinner");
 
-        send.Kind.Should().Be(ActivityKind.Producer);
-        send.TagObjects.Should().Contain(new Dictionary<string, object?>
-        {
-            ["messaging.system"] = "servicebus",
-            ["messaging.operation.name"] = "send",
-            ["messaging.operation.type"] = "send",
-            ["messaging.destination.name"] = "make-dinner",
-            ["messaging.message.id"] = sent.MessageId,
-            ["messaging.message.conversation_id"] = sent.CorrelationId,
-            ["cloudevents.event_id"] = sent.MessageId,
-            ["cloudevents.event_type"] = typeof(MakeDinner).FullName,
-            ["cloudevents.event_source"] = "https://late4dtrain.com/route66-tests",
-            ["cloudevents.event_spec_version"] = "1.0"
-        });
-        schedule.Kind.Should().Be(ActivityKind.Producer);
-        schedule.GetTagItem("messaging.operation.name").Should().Be("schedule");
+        send.Kind.ShouldBe(ActivityKind.Producer);
+        send.GetTagItem("messaging.system").ShouldBe("servicebus");
+        send.GetTagItem("messaging.operation.name").ShouldBe("send");
+        send.GetTagItem("messaging.operation.type").ShouldBe("send");
+        send.GetTagItem("messaging.destination.name").ShouldBe("make-dinner");
+        send.GetTagItem("messaging.message.id").ShouldBe(sent.MessageId);
+        send.GetTagItem("messaging.message.conversation_id").ShouldBe(sent.CorrelationId);
+        send.GetTagItem("cloudevents.event_id").ShouldBe(sent.MessageId);
+        send.GetTagItem("cloudevents.event_type").ShouldBe(typeof(MakeDinner).FullName);
+        send.GetTagItem("cloudevents.event_source").ShouldBe("https://late4dtrain.com/route66-tests");
+        send.GetTagItem("cloudevents.event_spec_version").ShouldBe("1.0");
+        schedule.Kind.ShouldBe(ActivityKind.Producer);
+        schedule.GetTagItem("messaging.operation.name").ShouldBe("schedule");
     }
 
     public void ThenTheSentMessageShouldCarryTheSendSpansTraceContext()
     {
         _queueSender.SentMessages.Single().ApplicationProperties
-            .Should().Contain("cloudEvents_traceparent", Span("send make-dinner").Id);
+            .ShouldContainKeyAndValue("cloudEvents_traceparent", Span("send make-dinner").Id);
     }
 
     public void ThenTheSendsShouldBeCountedAndTimedPerOperation()
@@ -132,13 +129,16 @@ public class ServiceBusTelemetryFixture
         _commandTransport.ScheduleSendAsync(new MakeDinner(Guid.NewGuid()), DateTimeOffset.UtcNow.AddHours(1)).GetAwaiter().GetResult();
 
         sentMessages.GetMeasurementSnapshot().Select(measurement => (measurement.Value, measurement.Tags["messaging.operation.name"]))
-            .Should().Equal((1L, "send"), (1L, "schedule"));
-        durations.GetMeasurementSnapshot().Should().HaveCount(2).And.AllSatisfy(measurement => measurement.Tags.Should().Contain(new Dictionary<string, object?>
+            .ShouldBe(new (long, object?)[] { (1L, "send"), (1L, "schedule") });
+        var measurements = durations.GetMeasurementSnapshot();
+        measurements.Count().ShouldBe(2);
+        foreach (var measurement in measurements)
         {
-            ["messaging.system"] = "servicebus",
-            ["messaging.operation.type"] = "send",
-            ["messaging.destination.name"] = "make-dinner"
-        }).And.NotContainKey("error.type"));
+            measurement.Tags.ShouldContainKeyAndValue("messaging.system", "servicebus");
+            measurement.Tags.ShouldContainKeyAndValue("messaging.operation.type", "send");
+            measurement.Tags.ShouldContainKeyAndValue("messaging.destination.name", "make-dinner");
+            measurement.Tags.ShouldNotContainKey("error.type");
+        }
     }
 
     public void ThenTheProcessSpanShouldBeTheChildOfThePublishSpanForTheTopicAndSubscription()
@@ -146,18 +146,18 @@ public class ServiceBusTelemetryFixture
         var publish = Span("send dinner-events");
         var process = Span("process dinner-events");
 
-        process.Kind.Should().Be(ActivityKind.Consumer);
-        process.ParentSpanId.Should().Be(publish.SpanId);
-        process.TagObjects.Should().Contain(new Dictionary<string, object?>
-        {
-            ["messaging.system"] = "servicebus",
-            ["messaging.operation.name"] = "process",
-            ["messaging.destination.name"] = "dinner-events",
-            ["messaging.destination.subscription.name"] = "kitchen",
-            ["messaging.message.id"] = publish.GetTagItem("messaging.message.id"),
-            ["messaging.servicebus.message.delivery_count"] = 1
-        });
-        Span("handle DinnerIsReady").ParentSpanId.Should().Be(process.SpanId);
+        process.Kind.ShouldBe(ActivityKind.Consumer);
+        process.ParentSpanId.ShouldBe(publish.SpanId);
+        process.GetTagItem("messaging.system").ShouldBe("servicebus");
+        process.GetTagItem("messaging.operation.name").ShouldBe("process");
+        process.GetTagItem("messaging.destination.name").ShouldBe("dinner-events");
+        process.GetTagItem("messaging.destination.subscription.name").ShouldBe("kitchen");
+        var messageId = _topicSender.SentMessages.ShouldHaveSingleItem().MessageId;
+        messageId.ShouldNotBeNullOrEmpty();
+        publish.GetTagItem("messaging.message.id").ShouldBe(messageId);
+        process.GetTagItem("messaging.message.id").ShouldBe(messageId);
+        process.GetTagItem("messaging.servicebus.message.delivery_count").ShouldBe(1);
+        Span("handle DinnerIsReady").ParentSpanId.ShouldBe(process.SpanId);
     }
 
     public void ThenTheProcessingShouldBeCountedAndTimedForTheSubscription()
@@ -166,18 +166,18 @@ public class ServiceBusTelemetryFixture
         var durations = new MetricCollector<double>(MeterFactory, Route66Telemetry.MeterName, "messaging.process.duration");
         Deliver("dinner-events/Subscriptions/kitchen", AsReceived(_topicSender.SentMessages.Single()));
 
-        consumed.GetMeasurementSnapshot().Should().ContainSingle().Which.Tags.Should().Contain("messaging.destination.subscription.name", "kitchen");
-        durations.GetMeasurementSnapshot().Should().ContainSingle().Which.Tags.Should().NotContainKey("error.type");
+        consumed.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("messaging.destination.subscription.name", "kitchen");
+        durations.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldNotContainKey("error.type");
     }
 
     public void ThenTheProcessSpanShouldBeTheAmbientSpansChildLinkedToTheSendSpan()
     {
         // The ambient span's trace, not the sender's: the sender's span is only linked.
         var send = Span("send make-dinner");
-        var process = RecordedSpans.In(_ambientTraceId).Should().ContainSingle(span => span.DisplayName == "process make-dinner").Subject;
+        var process = RecordedSpans.In(_ambientTraceId).Where(span => span.DisplayName == "process make-dinner").ShouldHaveSingleItem();
 
-        process.ParentSpanId.Should().Be(_ambientSpanId);
-        process.Links.Should().ContainSingle().Which.Context.SpanId.Should().Be(send.SpanId);
+        process.ParentSpanId.ShouldBe(_ambientSpanId);
+        process.Links.ShouldHaveSingleItem().Context.SpanId.ShouldBe(send.SpanId);
     }
 
     public void ThenTheRejectionShouldBeAnErrorOnTheProcessSpanAndTheMetric()
@@ -190,17 +190,17 @@ public class ServiceBusTelemetryFixture
         }
 
         var process = Span("process make-dinner");
-        process.Status.Should().Be(ActivityStatusCode.Error);
-        process.StatusDescription.Should().Be(_receiver.DeadLetterDescription);
-        process.GetTagItem("error.type").Should().Be("route66.rejected");
-        durations.GetMeasurementSnapshot().Should().ContainSingle().Which.Tags.Should().Contain("error.type", "route66.rejected");
+        process.Status.ShouldBe(ActivityStatusCode.Error);
+        process.StatusDescription.ShouldBe(_receiver.DeadLetterDescription);
+        process.GetTagItem("error.type").ShouldBe("route66.rejected");
+        durations.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags.ShouldContainKeyAndValue("error.type", "route66.rejected");
     }
 
     private IMeterFactory MeterFactory => _serviceProvider!.GetRequiredService<IMeterFactory>();
 
     private Activity Span(string name)
     {
-        return RecordedSpans.In(_traceId).Should().ContainSingle(span => span.DisplayName == name).Subject;
+        return RecordedSpans.In(_traceId).Where(span => span.DisplayName == name).ShouldHaveSingleItem();
     }
 
     private void Deliver(string entityPath, ServiceBusReceivedMessage message)

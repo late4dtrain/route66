@@ -4,6 +4,7 @@ using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 
+[Trait("Category", "Integration")]
 public class ServiceBusNamespaceTests
 {
     [ServiceBusNamespaceTheory]

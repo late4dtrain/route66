@@ -1,8 +1,8 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -82,7 +82,7 @@ public class RabbitMqRegistrationFixture
 
     public void ThenTheConfigureCallbackShouldHaveRunOnce()
     {
-        _configureCallCount.Should().Be(1);
+        _configureCallCount.ShouldBe(1);
     }
 
     public void ThenCommandsAndEventsShouldShareOneRouter()
@@ -91,7 +91,7 @@ public class RabbitMqRegistrationFixture
         var commandRouter = serviceProvider.GetRequiredService<ICommandRouter>();
         var eventRouter = serviceProvider.GetRequiredService<IEventRouter>();
 
-        eventRouter.Should().BeSameAs(commandRouter);
+        eventRouter.ShouldBeSameAs(commandRouter);
     }
 
     public void ThenBuildingTheRouterShouldFailBecauseBothEventsAreNamedTheSame()
@@ -99,8 +99,7 @@ public class RabbitMqRegistrationFixture
         var serviceProvider = _serviceProvider!;
         var resolveRouter = () => serviceProvider.GetRequiredService<IEventRouter>();
 
-        resolveRouter.Should().Throw<InvalidOperationException>()
-            .WithMessage("Message types *Orders+Created and *Invoices+Created are both named \"com.late4dtrain.created\"*");
+        resolveRouter.ShouldThrow<InvalidOperationException>().Message.ShouldMatchMessage("Message types *Orders+Created and *Invoices+Created are both named \"com.late4dtrain.created\"*");
     }
 
     public void ThenTheRouterShouldBuild()
@@ -108,31 +107,23 @@ public class RabbitMqRegistrationFixture
         var serviceProvider = _serviceProvider!;
         var resolveRouter = () => serviceProvider.GetRequiredService<IEventRouter>();
 
-        resolveRouter.Should().NotThrow();
+        resolveRouter.ShouldNotThrow();
     }
 
     public void ThenSendingShouldFailWithRouteNotFound()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for command type*")
-            .GetAwaiter()
-            .GetResult();
+            .ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldStartWith("No route found for command type");
     }
 
     public void ThenPublishingShouldFailWithRouteNotFound()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("No route found for event type*")
-            .GetAwaiter()
-            .GetResult();
+            .ShouldThrowAsync<InvalidOperationException>().GetAwaiter().GetResult().Message.ShouldStartWith("No route found for event type");
     }
 
     public sealed record MakeDinner(Guid DinnerId) : ICommand;

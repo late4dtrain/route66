@@ -1,7 +1,10 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using TestStack.BDDfy;
 using static Late4dTrain.Route66.Sagas.Tests.Fixtures.SagaRegistrationFixture;
 
 namespace Late4dTrain.Route66.Sagas.Tests;
@@ -40,38 +43,24 @@ public class SagaDefinitionRegistrationTests
         Assert.Single(services, descriptor => descriptor.ServiceType == typeof(IEventHandler<GuestSeated>));
     }
 
-    [Fact]
-    public void Named_RejectsANameUsedByAnotherDefinitionInTheSameCall()
+    [Theory]
+    [AutoData]
+    public void Named_RejectsANameUsedByAnotherDefinitionInTheSameCall(DefinitionFixture fixture)
     {
-        var services = new ServiceCollection();
-        var error = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(routes => routes.UseSagas(sagas =>
-        {
-            sagas.UseInMemoryStore();
-            sagas.Add<TableSaga, TableState>().Named("tables").StartsWith<GuestSeated>(message => message.TableNumber);
-            sagas.Add<GuestCountSaga, TableState>().StartsWith<GuestSeated>(message => message.TableNumber).Named("tables");
-        })));
-
-        Assert.Contains("saga name 'tables'", error.Message);
-        Assert.Contains(nameof(TableSaga), error.Message);
-        Assert.Contains(nameof(GuestCountSaga), error.Message);
+        this.Given(_ => fixture.GivenTwoDefinitionsWithTheSameName())
+            .When(_ => fixture.WhenBothAreRegisteredInOneCall())
+            .Then(_ => fixture.ThenTheErrorIdentifiesBothSagas())
+            .BDDfy();
     }
 
-    [Fact]
-    public void Named_RejectsTheDefaultNameOfAnEarlierDefinition()
+    [Theory]
+    [AutoData]
+    public void Named_RejectsTheDefaultNameOfAnEarlierDefinition(DefinitionFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(routes => routes.UseSagas(sagas =>
-        {
-            sagas.UseInMemoryStore();
-            sagas.Add<TableSaga, TableState>().StartsWith<GuestSeated>(message => message.TableNumber);
-        }));
-
-        var error = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(routes => routes.UseSagas(sagas =>
-            sagas.Add<GuestCountSaga, TableState>()
-                .StartsWith<GuestSeated>(message => message.TableNumber)
-                .Named(typeof(TableSaga).FullName!))));
-
-        Assert.Contains($"saga name '{typeof(TableSaga).FullName}'", error.Message);
+        this.Given(_ => fixture.GivenATableSagaWithItsDefaultName())
+            .When(_ => fixture.WhenAnotherSagaClaimsThatName())
+            .Then(_ => fixture.ThenTheDefaultNameIsReportedAsTaken())
+            .BDDfy();
     }
 
     [Theory]
@@ -95,50 +84,130 @@ public class SagaDefinitionRegistrationTests
         Assert.Contains(nameof(SeatGuest), error.Message);
     }
 
-    [Fact]
-    public void AddRoute66_RejectsASecondCommandHandlerForAnEarlierSagaWithoutADirectRoute()
+    [Theory]
+    [AutoData]
+    public void AddRoute66_RejectsASecondCommandHandlerForAnEarlierSagaWithoutADirectRoute(DefinitionFixture fixture)
     {
-        var services = new ServiceCollection();
-        services.AddRoute66(routes => routes.UseSagas(sagas =>
-        {
-            sagas.UseInMemoryStore();
-            sagas.Add<SeatingSaga, TableState>().StartsWith<SeatGuest>(message => message.TableNumber);
-        }));
-
-        var error = Assert.Throws<InvalidOperationException>(() => services.AddRoute66(routes =>
-            routes.Services.AddTransient<ICommandHandler<SeatGuest>, SeatGuestHandler>()));
-
-        Assert.Contains("Multiple command handlers", error.Message);
+        this.Given(_ => fixture.GivenACommandSagaWithoutADirectRoute())
+            .When(_ => fixture.WhenAnotherHandlerIsRegisteredForItsCommand())
+            .Then(_ => fixture.ThenTheCommandIsReportedAsAmbiguous())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task AddRoute66_AllowsDifferentStateTypesAndFinalNamesToHandleTheSameEvent()
+    [Theory]
+    [AutoData]
+    public async Task AddRoute66_AllowsDifferentStateTypesAndFinalNamesToHandleTheSameEvent(DefinitionFixture fixture)
     {
-        var services = new ServiceCollection();
-        var projection = new GuestProjection();
-        services.AddSingleton<IEventHandler<GuestSeated>>(projection);
-        services.AddRoute66(routes =>
+        await using (fixture)
         {
-            routes.UseDirect(direct => direct.Publish<GuestSeated>());
-            routes.UseSagas(sagas =>
+            this.Given(_ => fixture.GivenTwoStateTypesWithDistinctFinalNames())
+                .When(_ => fixture.WhenAGuestIsSeated())
+                .Then(_ => fixture.ThenBothSagasAndTheProjectionHandleTheEvent())
+                .BDDfy();
+        }
+    }
+
+    public sealed class DefinitionFixture : IAsyncDisposable
+    {
+        private readonly ServiceCollection _services = new();
+        private readonly GuestProjection _projection = new();
+        private Action<Route66SagaOptions> _configure = null!;
+        private Exception? _error;
+        private ServiceProvider _provider = null!;
+
+        public void GivenTwoDefinitionsWithTheSameName()
+        {
+            _configure = sagas =>
             {
                 sagas.UseInMemoryStore();
-                sagas.Add<GuestCountSaga, TableState>().Named("tables").StartsWith<GuestSeated>(message => message.TableNumber);
+                sagas.Add<TableSaga, TableState>().Named("tables").StartsWith<GuestSeated>(message => message.TableNumber);
+                sagas.Add<GuestCountSaga, TableState>().StartsWith<GuestSeated>(message => message.TableNumber).Named("tables");
+            };
+        }
+
+        public void WhenBothAreRegisteredInOneCall() =>
+            _error = Record.Exception(() => _services.AddRoute66(routes => routes.UseSagas(_configure)));
+
+        public void ThenTheErrorIdentifiesBothSagas()
+        {
+            var message = _error.ShouldBeOfType<InvalidOperationException>().Message;
+            message.ShouldContain("saga name 'tables'", Case.Sensitive);
+            message.ShouldContain(nameof(TableSaga), Case.Sensitive);
+            message.ShouldContain(nameof(GuestCountSaga), Case.Sensitive);
+        }
+
+        public void GivenATableSagaWithItsDefaultName()
+        {
+            _services.AddRoute66(routes => routes.UseSagas(sagas =>
+            {
+                sagas.UseInMemoryStore();
+                sagas.Add<TableSaga, TableState>().StartsWith<GuestSeated>(message => message.TableNumber);
+            }));
+        }
+
+        public void WhenAnotherSagaClaimsThatName()
+        {
+            _error = Record.Exception(() => _services.AddRoute66(routes => routes.UseSagas(sagas =>
+                sagas.Add<GuestCountSaga, TableState>()
+                    .StartsWith<GuestSeated>(message => message.TableNumber)
+                    .Named(typeof(TableSaga).FullName!))));
+        }
+
+        public void ThenTheDefaultNameIsReportedAsTaken() =>
+            _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain($"saga name '{typeof(TableSaga).FullName}'", Case.Sensitive);
+
+        public void GivenACommandSagaWithoutADirectRoute()
+        {
+            _services.AddRoute66(routes => routes.UseSagas(sagas =>
+            {
+                sagas.UseInMemoryStore();
+                sagas.Add<SeatingSaga, TableState>().StartsWith<SeatGuest>(message => message.TableNumber);
+            }));
+        }
+
+        public void WhenAnotherHandlerIsRegisteredForItsCommand()
+        {
+            _error = Record.Exception(() => _services.AddRoute66(routes =>
+                routes.Services.AddTransient<ICommandHandler<SeatGuest>, SeatGuestHandler>()));
+        }
+
+        public void ThenTheCommandIsReportedAsAmbiguous() =>
+            _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("Multiple command handlers", Case.Sensitive);
+
+        public void GivenTwoStateTypesWithDistinctFinalNames()
+        {
+            _services.AddSingleton<IEventHandler<GuestSeated>>(_projection);
+            _services.AddRoute66(routes =>
+            {
+                routes.UseDirect(direct => direct.Publish<GuestSeated>());
+                routes.UseSagas(sagas =>
+                {
+                    sagas.UseInMemoryStore();
+                    sagas.Add<GuestCountSaga, TableState>().Named("tables").StartsWith<GuestSeated>(message => message.TableNumber);
+                });
             });
-        });
-        services.AddRoute66(routes => routes.UseSagas(sagas =>
-            sagas.Add<GuestCountSaga, OtherState>()
-                .Named("tables")
-                .StartsWith<GuestSeated>(message => message.TableNumber)
-                .Named("guests")));
+            _services.AddRoute66(routes => routes.UseSagas(sagas =>
+                sagas.Add<GuestCountSaga, OtherState>()
+                    .Named("tables")
+                    .StartsWith<GuestSeated>(message => message.TableNumber)
+                    .Named("guests")));
+        }
 
-        await using var provider = services.BuildServiceProvider();
-        await provider.GetRequiredService<IEventRouter>().PublishAsync(new GuestSeated(7));
+        public async Task WhenAGuestIsSeated()
+        {
+            _provider = _services.BuildServiceProvider();
+            await _provider.GetRequiredService<IEventRouter>().PublishAsync(new GuestSeated(7));
+        }
 
-        var store = provider.GetRequiredService<ISagaStateStore>();
-        Assert.NotNull((await store.FindAsync("tables", "7"))?.State);
-        Assert.NotNull((await store.FindAsync("guests", "7"))?.State);
-        Assert.Equal(1, projection.Count);
+        public async Task ThenBothSagasAndTheProjectionHandleTheEvent()
+        {
+            var store = _provider.GetRequiredService<ISagaStateStore>();
+            (await store.FindAsync("tables", "7")).ShouldNotBeNull().State.ShouldNotBeNull();
+            (await store.FindAsync("guests", "7")).ShouldNotBeNull().State.ShouldNotBeNull();
+            _projection.Count.ShouldBe(1);
+        }
+
+        public ValueTask DisposeAsync() => _provider?.DisposeAsync() ?? default;
     }
 
     public sealed class OtherState { }

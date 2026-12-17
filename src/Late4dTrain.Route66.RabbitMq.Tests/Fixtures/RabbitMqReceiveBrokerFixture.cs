@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -10,6 +9,7 @@ using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -147,16 +147,16 @@ public class RabbitMqReceiveBrokerFixture
     {
         WaitUntil(() => _handled.Commands.Count >= 1);
 
-        var command = _handled.Commands.Should().ContainSingle().Subject;
-        command.CorrelationId.Should().Be(command.MessageId);
-        command.CausationId.Should().BeNull();
+        var command = _handled.Commands.ShouldHaveSingleItem();
+        command.CorrelationId.ShouldBe(command.MessageId);
+        command.CausationId.ShouldBeNull();
     }
 
     public void ThenTheQueueShouldBeEmptyOnceReceivingStops()
     {
         StopApplication();
 
-        _testChannel!.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult().Should().BeNull();
+        _testChannel!.BasicGetAsync(_queueName, autoAck: true).GetAwaiter().GetResult().ShouldBeNull();
         CloseTestChannel();
     }
 
@@ -166,11 +166,11 @@ public class RabbitMqReceiveBrokerFixture
         StopApplication();
         CloseTestChannel();
 
-        var command = _handled.Commands.Should().ContainSingle().Subject;
-        var @event = _handled.Events.Should().ContainSingle().Subject;
-        command.CorrelationId.Should().Be("conversation-from-request");
-        @event.CorrelationId.Should().Be("conversation-from-request");
-        @event.CausationId.Should().Be(command.MessageId);
+        var command = _handled.Commands.ShouldHaveSingleItem();
+        var @event = _handled.Events.ShouldHaveSingleItem();
+        command.CorrelationId.ShouldBe("conversation-from-request");
+        @event.CorrelationId.ShouldBe("conversation-from-request");
+        @event.CausationId.ShouldBe(command.MessageId);
     }
 
     public void ThenItShouldBeHandledOnTheSecondDelivery()
@@ -179,20 +179,20 @@ public class RabbitMqReceiveBrokerFixture
         StopApplication();
         CloseTestChannel();
 
-        _handled.Attempts.Should().Be(2);
-        _handled.Commands.Should().ContainSingle();
+        _handled.Attempts.ShouldBe(2);
+        _handled.Commands.ShouldHaveSingleItem();
     }
 
     public void ThenItShouldEndUpInTheDeadLetterQueueUnhandled()
     {
-        WaitForDeadLetter().BasicProperties.MessageId.Should().Be("unknown-message");
-        _handled.Attempts.Should().Be(0);
+        WaitForDeadLetter().BasicProperties.MessageId.ShouldBe("unknown-message");
+        _handled.Attempts.ShouldBe(0);
     }
 
     public void ThenItShouldEndUpInTheDeadLetterQueueAfterOneDelivery()
     {
         WaitForDeadLetter();
-        _handled.Attempts.Should().Be(1);
+        _handled.Attempts.ShouldBe(1);
     }
 
     public void ThenItShouldBeDeadLetteredAfterTheAllowedRetries()
@@ -203,8 +203,8 @@ public class RabbitMqReceiveBrokerFixture
     public void ThenItShouldBeDeadLetteredAfterAttempts(int attempts)
     {
         WaitForDeadLetter();
-        _handled.Attempts.Should().Be(attempts);
-        _handled.Commands.Should().BeEmpty();
+        _handled.Attempts.ShouldBe(attempts);
+        _handled.Commands.ShouldBeEmpty();
     }
 
     private BasicGetResult WaitForDeadLetter()
@@ -226,7 +226,7 @@ public class RabbitMqReceiveBrokerFixture
             CloseTestChannel();
         }
 
-        deadLettered.Should().NotBeNull();
+        deadLettered.ShouldNotBeNull();
         return deadLettered!;
     }
 

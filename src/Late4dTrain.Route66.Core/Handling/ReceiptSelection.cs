@@ -13,6 +13,13 @@ internal interface IHandlerReceiptLookup
     Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token);
 }
 
+// Check a delivery that still has ordinary subscribers. Unlike the saga-only
+// lookup, a store without a read-only probe may briefly reserve and roll back.
+internal interface IHandlerReceiptProbe : IHandlerReceiptLookup
+{
+    Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token);
+}
+
 // Registered in saga mapping order. Recovery has no incoming payload, so it
 // cannot run the handler or reevaluate a decorator's validation or key mapping.
 internal interface ISagaMessageRecovery<TMessage>

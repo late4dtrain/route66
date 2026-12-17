@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
@@ -9,6 +8,7 @@ using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -104,42 +104,34 @@ public class RabbitMqTransportFixture
 
     public void ThenTheConfiguredSerializerShouldReceiveTheCommand()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowExactlyAsync<MessageInterceptedException>()
-            .GetAwaiter()
-            .GetResult()
-            .Which.InterceptedMessage.Should().BeSameAs(_makeDinner);
+            .ShouldThrowAsync<MessageInterceptedException>().GetAwaiter().GetResult().ShouldBeOfType<MessageInterceptedException>().InterceptedMessage.ShouldBeSameAs(_makeDinner);
     }
 
     public void ThenTheConfiguredSerializerShouldReceiveTheEvent()
     {
-        _dispatchAction.Should().NotBeNull();
+        _dispatchAction.ShouldNotBeNull();
 
         _dispatchAction!
-            .Should()
-            .ThrowExactlyAsync<MessageInterceptedException>()
-            .GetAwaiter()
-            .GetResult()
-            .Which.InterceptedMessage.Should().BeSameAs(_dinnerIsReady);
+            .ShouldThrowAsync<MessageInterceptedException>().GetAwaiter().GetResult().ShouldBeOfType<MessageInterceptedException>().InterceptedMessage.ShouldBeSameAs(_dinnerIsReady);
     }
 
     public void ThenTheBodyShouldBeTheCommandAndTheContentTypeItsMediaType()
     {
-        _properties.Should().NotBeNull();
+        _properties.ShouldNotBeNull();
 
-        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(_envelope!.Data.Span)).Should().Be(_makeDinner);
-        _properties!.ContentType.Should().Be("application/json");
+        JsonSerializer.Deserialize<MakeDinner>(Encoding.UTF8.GetString(_envelope!.Data.Span)).ShouldBe(_makeDinner);
+        _properties!.ContentType.ShouldBe("application/json");
     }
 
     public void ThenTheCloudEventAttributesShouldBePrefixedHeaders()
     {
-        _properties.Should().NotBeNull();
+        _properties.ShouldNotBeNull();
         var envelope = _envelope!;
 
-        _properties!.Headers.Should().BeEquivalentTo(new Dictionary<string, object?>
+        _properties!.Headers.ShouldBe(new Dictionary<string, object?>
         {
             ["cloudEvents_specversion"] = "1.0",
             ["cloudEvents_id"] = envelope.Id,
@@ -148,44 +140,41 @@ public class RabbitMqTransportFixture
             ["cloudEvents_time"] = envelope.Time.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
             // Sent outside any handler, so it starts its own conversation.
             ["cloudEvents_correlationid"] = envelope.Id
-        });
+        }, ignoreOrder: true);
     }
 
     public void ThenTheNativePropertiesShouldMatchTheEnvelope()
     {
-        _properties.Should().NotBeNull();
+        _properties.ShouldNotBeNull();
         var properties = _properties!;
         var envelope = _envelope!;
 
-        properties.MessageId.Should().Be(envelope.Id);
-        properties.CorrelationId.Should().Be(envelope.Id);
-        properties.Type.Should().Be("com.late4dtrain.dinner.make.v1");
-        properties.Timestamp.UnixTime.Should().Be(envelope.Time.ToUnixTimeSeconds());
-        properties.Persistent.Should().BeTrue();
+        properties.MessageId.ShouldBe(envelope.Id);
+        properties.CorrelationId.ShouldBe(envelope.Id);
+        properties.Type.ShouldBe("com.late4dtrain.dinner.make.v1");
+        properties.Timestamp.UnixTime.ShouldBe(envelope.Time.ToUnixTimeSeconds());
+        properties.Persistent.ShouldBeTrue();
     }
 
     public void ThenNeitherShouldHaveBeenCancelled()
     {
-        _cancellationResults.Should().Equal(false, false);
+        _cancellationResults.ShouldBe(new[] { false, false });
     }
 
     public void ThenTheDeliveryTimeHeaderShouldBeTomorrowEveningAsALong()
     {
-        _properties.Should().NotBeNull();
+        _properties.ShouldNotBeNull();
 
-        _properties!.Headers.Should().ContainKey("x-opt-delivery-time")
-            .WhoseValue.Should().BeOfType<long>().Which.Should().Be(TomorrowEvening.ToUnixTimeMilliseconds());
+        _properties!.Headers!["x-opt-delivery-time"].ShouldBeOfType<long>().ShouldBe(TomorrowEvening.ToUnixTimeMilliseconds());
     }
 
     public void ThenItShouldContinueTheHandledMessagesConversation()
     {
-        _properties.Should().NotBeNull();
+        _properties.ShouldNotBeNull();
 
-        _properties!.Headers.Should().ContainKey("cloudEvents_causationid")
-            .WhoseValue.Should().Be(HandledMessageId);
-        _properties.Headers.Should().ContainKey("cloudEvents_correlationid")
-            .WhoseValue.Should().Be(ConversationId);
-        _properties.CorrelationId.Should().Be(ConversationId);
+        _properties!.Headers!["cloudEvents_causationid"].ShouldBe(HandledMessageId);
+        _properties.Headers!["cloudEvents_correlationid"].ShouldBe(ConversationId);
+        _properties.CorrelationId.ShouldBe(ConversationId);
     }
 
     [MessageType("com.late4dtrain.dinner.make.v1")]

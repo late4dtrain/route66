@@ -1,4 +1,5 @@
 using System.Reflection;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -9,176 +10,100 @@ using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using Shouldly;
+using TestStack.BDDfy;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
 
+[Trait("Category", "Integration")]
 public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClassFixture<MongoDbInboxTests.ClientFixture>
 {
     private const string Variable = "ROUTE66_INBOX_MONGODB_CONNECTION_STRING";
     private const string Receipts = "incoming";
 
-    [SkippableFact]
-    public Task FailedHandler_RollsBackTheOrderAndReceiptButLeavesInlineNotificationsVisible() => WithDatabaseAsync(async orders =>
-    {
-        await using var provider = orders.Build();
-        orders.AfterPublish = () => throw new IOException("Rollback requested");
-
-        await Assert.ThrowsAsync<IOException>(() => DeliverAsync(provider));
-
-        Assert.Empty(await orders.ReadAsync());
-        Assert.Equal(0, await orders.ReceiptCountAsync());
-        Assert.Equal(42, Assert.Single(orders.Notifications));
-
-        orders.AfterPublish = null;
-        await DeliverAsync(provider);
-        await DeliverAsync(provider);
-        Assert.Equal(2, orders.Attempts);
-        Assert.Equal(2, Assert.Single(await orders.ReadAsync())["attempt"].AsInt32);
-        Assert.Equal(1, await orders.ReceiptCountAsync());
-        Assert.Equal(new[] { 42, 42 }, orders.Notifications);
-    });
-
-    [SkippableFact]
-    public Task CancellationAfterTheInsert_AbortsTheTransactionEvenWhenTheHandlerReturns() => WithDatabaseAsync(async orders =>
-    {
-        await using var provider = orders.Build(retry: true);
-        using var stopping = new CancellationTokenSource();
-        orders.AfterPublish = stopping.Cancel;
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DeliverAsync(provider, token: stopping.Token));
-
-        Assert.Equal(1, orders.Attempts);
-        Assert.Empty(await orders.ReadAsync());
-        Assert.Equal(0, await orders.ReceiptCountAsync());
-        orders.AfterPublish = null;
-        await DeliverAsync(provider);
-        Assert.Equal(2, Assert.Single(await orders.ReadAsync())["attempt"].AsInt32);
-        Assert.Equal(1, await orders.ReceiptCountAsync());
-    });
-
-    [SkippableFact]
-    public Task LocalRetry_EnlistsTheNewAttemptAndCommitsOnlyItsWrite() => WithDatabaseAsync(async orders =>
-    {
-        await using var provider = orders.Build(retry: true);
-        orders.AfterPublish = () =>
+    [SkippableTheory]
+    [AutoData]
+    public Task FailedHandler_RollsBackTheOrderAndReceiptButLeavesInlineNotificationsVisible(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
         {
-            if (orders.Attempts == 1)
-            {
-                throw new IOException("Retry this delivery");
-            }
-        };
-
-        await DeliverAsync(provider);
-        await DeliverAsync(provider);
-
-        Assert.Equal(2, orders.Attempts);
-        Assert.Equal(2, Assert.Single(await orders.ReadAsync())["attempt"].AsInt32);
-        Assert.Equal(1, await orders.ReceiptCountAsync());
-        Assert.Equal(new[] { 42, 42 }, orders.Notifications);
-    });
-
-    [SkippableFact]
-    public Task AReceipt_SurvivesRestartAndIsScopedToTheReceivingApplication() => WithDatabaseAsync(async orders =>
-    {
-        await using (var first = orders.Build())
-        {
-            await DeliverAsync(first);
-        }
-
-        await using var restarted = orders.Build();
-        await DeliverAsync(restarted);
-        Assert.Equal(1, orders.Attempts);
-        Assert.Equal(42, Assert.Single(await orders.ReadAsync())["_id"].AsInt32);
-
-        await using var other = orders.Build(source: "urn:billing");
-        await DeliverAsync(other, orderId: 43);
-        await DeliverAsync(other, orderId: 43);
-        Assert.Equal(2, orders.Attempts);
-        Assert.Equal(new[] { 42, 43 }, orders.Notifications);
-        Assert.Equal(2, await orders.ReceiptCountAsync());
-    });
-
-    [SkippableFact]
-    public Task AnUnrelatedUniqueKeyFailure_IsNotMistakenForAnInboxDuplicate() => WithDatabaseAsync(async orders =>
-    {
-        await using var provider = orders.Build();
-        await DeliverAsync(provider);
-
-        var error = await Assert.ThrowsAsync<MongoWriteException>(() => DeliverAsync(provider, id: "order-2"));
-
-        Assert.Equal(ServerErrorCategory.DuplicateKey, error.WriteError.Category);
-        Assert.Equal(1, await orders.ReceiptCountAsync());
-        Assert.Single(await orders.ReadAsync());
-        await DeliverAsync(provider, id: "order-2", orderId: 43);
-        Assert.Equal(new[] { 42, 43 }, orders.Notifications);
-        Assert.Equal(2, await orders.ReceiptCountAsync());
-    });
-
-    [SkippableFact]
-    public Task PurgingTheConflictingReceiptBeforeVerification_AllowsAFreshReservation() => WithDatabaseAsync(async orders =>
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var token = timeout.Token;
-        var store = new MongoDbInboxStore(orders.Database, Receipts);
-        await store.InitializeAsync(token);
-        await using (var first = await store.BeginAsync("owner", "same", token))
-        {
-            Assert.NotNull(first);
-            await first.CommitAsync(token);
-        }
-
-        // The real insert loses to the existing _id. Run cleanup before the
-        // store can check whether the conflicting receipt is still present.
-        var purged = 0;
-        var database = ReceiptInterceptor.Wrap(orders.Database, onDuplicate: async () =>
-        {
-            purged += await store.PurgeAsync("owner", TimeSpan.Zero, 1, token);
+            this.Given(_ => scenario.GivenTheHandlerFailsAfterPublishing())
+                .When(_ => scenario.WhenTheDeliveryFailsAndIsRetried())
+                .Then(_ => scenario.ThenOnlyTheSecondAttemptCommits())
+                .BDDfy();
         });
-        var replica = new MongoDbInboxStore(database, Receipts);
-        await using (var fresh = await replica.BeginAsync("owner", "same", token))
-        {
-            Assert.Equal(1, purged);
-            Assert.NotNull(fresh);
-            await fresh.CommitAsync(token);
-        }
 
-        Assert.Null(await store.BeginAsync("owner", "same", token));
-        Assert.Equal(1, await orders.ReceiptCountAsync());
-    });
-
-    [SkippableFact]
-    public Task AUniqueIndexOnTheInboxItself_DoesNotStartWaitingForAnUnrelatedKey() => WithDatabaseAsync(async orders =>
-    {
-        var store = new MongoDbInboxStore(orders.Database, Receipts);
-        await store.InitializeAsync(default);
-        await orders.Database.GetCollection<BsonDocument>(Receipts).Indexes.CreateOneAsync(
-            new CreateIndexModel<BsonDocument>(Builders<BsonDocument>.IndexKeys.Ascending("_id.owner"),
-                new CreateIndexOptions { Unique = true }));
-        await using (var first = await store.BeginAsync("owner", "first", default))
+    [SkippableTheory]
+    [AutoData]
+    public Task CancellationAfterTheInsert_AbortsTheTransactionEvenWhenTheHandlerReturns(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
         {
-            Assert.NotNull(first);
-            await first.CommitAsync(default);
-        }
-
-        var conflicts = 0;
-        var database = ReceiptInterceptor.Wrap(orders.Database, onDuplicate: () =>
-        {
-            conflicts++;
-            return Task.CompletedTask;
+            this.Given(_ => scenario.GivenCancellationAfterPublishing())
+                .When(_ => scenario.WhenTheOrderIsCancelledAndRedelivered())
+                .Then(_ => scenario.ThenOnlyTheSecondAttemptCommits())
+                .BDDfy();
         });
-        var replica = new MongoDbInboxStore(database, Receipts);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var error = await Assert.ThrowsAsync<MongoWriteException>(() => replica.BeginAsync("owner", "other", timeout.Token));
-        Assert.Equal(ServerErrorCategory.DuplicateKey, error.WriteError.Category);
-        Assert.Equal(1, conflicts);
-        Assert.Equal(1, await orders.ReceiptCountAsync());
-    });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task LocalRetry_EnlistsTheNewAttemptAndCommitsOnlyItsWrite(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenTheFirstAttemptFailsWithLocalRetriesEnabled())
+                .When(_ => scenario.WhenTheOrderIsDeliveredTwice())
+                .Then(_ => scenario.ThenOnlyTheSecondAttemptCommits())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task AReceipt_SurvivesRestartAndIsScopedToTheReceivingApplication(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAnOrderWasProcessedBeforeShutdown())
+                .When(_ => scenario.WhenTheDeliveryIsRepeatedAfterRestartAndInAnotherApplication())
+                .Then(_ => scenario.ThenEachApplicationHandlesTheDeliveryOnce())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task AnUnrelatedUniqueKeyFailure_IsNotMistakenForAnInboxDuplicate(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAnExistingOrder())
+                .When(_ => scenario.WhenAnotherMessageReusesTheOrderKey())
+                .Then(_ => scenario.ThenTheErrorIsReportedAndTheMessageCanBeCorrected())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task PurgingTheConflictingReceiptBeforeVerification_AllowsAFreshReservation(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenTheConflictingReceiptExpiresBeforeVerification())
+                .When(_ => scenario.WhenAnotherReplicaReservesTheSameMessage())
+                .Then(_ => scenario.ThenOnlyTheFreshReceiptIsCommitted())
+                .BDDfy();
+        });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task AUniqueIndexOnTheInboxItself_DoesNotStartWaitingForAnUnrelatedKey(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenAUniqueIndexOnTheReceiptOwner())
+                .When(_ => scenario.WhenTheReplicaReservesADifferentMessageForTheOwner())
+                .Then(_ => scenario.ThenTheConflictIsReportedWithoutRetrying())
+                .BDDfy();
+        });
 
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task ALocallyVisibleReceipt_RequiresMajorityConfirmationOrCancellation(bool cancel) => WithDatabaseAsync(async orders =>
+    public Task ALocallyVisibleReceipt_RequiresMajorityConfirmationOrCancellation(bool cancel) => WithDatabaseAsync(async db =>
     {
+        var orders = new Orders(db);
         var store = new MongoDbInboxStore(orders.Database, Receipts);
         await store.InitializeAsync(default);
         await using (var first = await store.BeginAsync("owner", "same", default))
@@ -221,8 +146,9 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task ConcurrentReservation_RequiresProofOfCommitBeforeSkipping(bool commit) => WithDatabaseAsync(async orders =>
+    public Task ConcurrentReservation_RequiresProofOfCommitBeforeSkipping(bool commit) => WithDatabaseAsync(async db =>
     {
+        var orders = new Orders(db);
         await using var provider = orders.Build();
         await using var replica = orders.Build();
         var firstStore = provider.GetRequiredService<IInboxStore>();
@@ -265,27 +191,248 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         Assert.Equal(1, await orders.ReceiptCountAsync());
     });
 
-    [SkippableFact]
-    public Task Purge_RespectsRetentionBatchSizeAndApplicationOwnership() => WithDatabaseAsync(async orders =>
+    [SkippableTheory]
+    [AutoData]
+    public Task Purge_RespectsRetentionBatchSizeAndApplicationOwnership(DatabaseFixture scenario) =>
+        WithDatabaseAsync(scenario, () =>
+        {
+            this.Given(_ => scenario.GivenReceiptsForTwoApplications())
+                .When(_ => scenario.WhenOneApplicationPurgesWithRetentionAndPageLimits())
+                .Then(_ => scenario.ThenOnlyTheOtherApplicationStillSkipsTheMessage())
+                .BDDfy();
+        });
+
+    public sealed class DatabaseFixture : IAsyncDisposable
     {
-        await using var provider = orders.Build();
-        await using var other = orders.Build(source: "urn:billing");
-        await DeliverAsync(provider);
-        await DeliverAsync(provider, id: "order-2", orderId: 43);
-        await DeliverAsync(other, orderId: 44);
+        private Orders _orders = null!;
+        private ServiceProvider _provider = null!;
+        private readonly CancellationTokenSource _stopping = new();
+        private MongoDbInboxStore _store = null!;
+        private MongoDbInboxStore _replica = null!;
+        private int _conflicts;
+        private int _purged;
+        private Exception? _failure;
+        private readonly List<int> _pageSizes = new();
 
-        var owner = provider.GetRequiredService<InboxMaintenance>().Owner;
-        var store = provider.GetRequiredService<IInboxStore>();
-        Assert.Equal(0, await store.PurgeAsync(owner, TimeSpan.FromHours(1), 10, default));
-        Assert.Equal(1, await store.PurgeAsync(owner, TimeSpan.Zero, 1, default));
-        Assert.Equal(1, await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));
-        Assert.Equal(0, await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));
-        Assert.Equal(1, await orders.ReceiptCountAsync());
+        internal void UseDatabase(IMongoDatabase database) => _orders = new Orders(database);
 
-        await DeliverAsync(other, orderId: 44);
-        await DeliverAsync(provider, orderId: 45);
-        Assert.Equal(new[] { 42, 43, 44, 45 }, orders.Notifications);
-    });
+        public async ValueTask DisposeAsync()
+        {
+            _stopping.Dispose();
+            if (_provider is not null)
+            {
+                await _provider.DisposeAsync();
+            }
+        }
+
+        public void GivenTheHandlerFailsAfterPublishing()
+        {
+            _provider = _orders.Build();
+            _orders.AfterPublish = () => throw new IOException("Rollback requested");
+        }
+
+        public async Task WhenTheDeliveryFailsAndIsRetried()
+        {
+            (await Record.ExceptionAsync(() => DeliverAsync(_provider))).ShouldBeOfType<IOException>();
+            await ThenTheWriteAndReceiptAreRolledBack();
+            _orders.Notifications.ShouldHaveSingleItem().ShouldBe(42);
+
+            _orders.AfterPublish = null;
+            await WhenTheOrderIsDeliveredTwice();
+        }
+
+        public void GivenCancellationAfterPublishing()
+        {
+            _provider = _orders.Build(retry: true);
+            _orders.AfterPublish = _stopping.Cancel;
+        }
+
+        public async Task WhenTheOrderIsCancelledAndRedelivered()
+        {
+            await Should.ThrowAsync<OperationCanceledException>(() => DeliverAsync(_provider, token: _stopping.Token));
+            _orders.Attempts.ShouldBe(1);
+            await ThenTheWriteAndReceiptAreRolledBack();
+
+            _orders.AfterPublish = null;
+            await DeliverAsync(_provider);
+        }
+
+        private async Task ThenTheWriteAndReceiptAreRolledBack()
+        {
+            (await _orders.ReadAsync()).ShouldBeEmpty();
+            (await _orders.ReceiptCountAsync()).ShouldBe(0);
+        }
+
+        public void GivenTheFirstAttemptFailsWithLocalRetriesEnabled()
+        {
+            _provider = _orders.Build(retry: true);
+            _orders.AfterPublish = () =>
+            {
+                if (_orders.Attempts == 1)
+                {
+                    throw new IOException("Retry this delivery");
+                }
+            };
+        }
+
+        public async Task WhenTheOrderIsDeliveredTwice()
+        {
+            await DeliverAsync(_provider);
+            await DeliverAsync(_provider);
+        }
+
+        public async Task ThenOnlyTheSecondAttemptCommits()
+        {
+            _orders.Attempts.ShouldBe(2);
+            (await _orders.ReadAsync()).ShouldHaveSingleItem()["attempt"].AsInt32.ShouldBe(2);
+            (await _orders.ReceiptCountAsync()).ShouldBe(1);
+            _orders.Notifications.ShouldBe(new[] { 42, 42 });
+        }
+
+        public async Task GivenAnOrderWasProcessedBeforeShutdown()
+        {
+            await using var first = _orders.Build();
+            await DeliverAsync(first);
+        }
+
+        public async Task WhenTheDeliveryIsRepeatedAfterRestartAndInAnotherApplication()
+        {
+            _provider = _orders.Build();
+            await DeliverAsync(_provider);
+            _orders.Attempts.ShouldBe(1);
+            (await _orders.ReadAsync()).ShouldHaveSingleItem()["_id"].AsInt32.ShouldBe(42);
+
+            await using var other = _orders.Build(source: "urn:billing");
+            await DeliverAsync(other, orderId: 43);
+            await DeliverAsync(other, orderId: 43);
+        }
+
+        public async Task ThenEachApplicationHandlesTheDeliveryOnce()
+        {
+            _orders.Attempts.ShouldBe(2);
+            await ThenBothOrdersHaveReceipts();
+        }
+
+        public async Task GivenAnExistingOrder()
+        {
+            _provider = _orders.Build();
+            await DeliverAsync(_provider);
+        }
+
+        public async Task WhenAnotherMessageReusesTheOrderKey()
+        {
+            _failure = await Record.ExceptionAsync(() => DeliverAsync(_provider, id: "order-2"));
+        }
+
+        public async Task ThenTheErrorIsReportedAndTheMessageCanBeCorrected()
+        {
+            _failure.ShouldBeOfType<MongoWriteException>().WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
+            (await _orders.ReceiptCountAsync()).ShouldBe(1);
+            (await _orders.ReadAsync()).ShouldHaveSingleItem();
+            await DeliverAsync(_provider, id: "order-2", orderId: 43);
+            await ThenBothOrdersHaveReceipts();
+        }
+
+        private async Task ThenBothOrdersHaveReceipts()
+        {
+            _orders.Notifications.ShouldBe(new[] { 42, 43 });
+            (await _orders.ReceiptCountAsync()).ShouldBe(2);
+        }
+
+        private async Task CommitFirstReceiptAsync()
+        {
+            await using var first = await _store.BeginAsync("owner", "first", _stopping.Token);
+            await first.ShouldNotBeNull().CommitAsync(_stopping.Token);
+        }
+
+        public async Task GivenTheConflictingReceiptExpiresBeforeVerification()
+        {
+            _stopping.CancelAfter(TimeSpan.FromSeconds(10));
+            _store = new MongoDbInboxStore(_orders.Database, Receipts);
+            await _store.InitializeAsync(_stopping.Token);
+            await CommitFirstReceiptAsync();
+
+            // Run cleanup after a real duplicate insert, before the store checks the receipt.
+            var database = ReceiptInterceptor.Wrap(_orders.Database, onDuplicate: async () =>
+            {
+                _purged += await _store.PurgeAsync("owner", TimeSpan.Zero, 1, _stopping.Token);
+            });
+            _replica = new MongoDbInboxStore(database, Receipts);
+        }
+
+        public async Task WhenAnotherReplicaReservesTheSameMessage()
+        {
+            await using var fresh = await _replica.BeginAsync("owner", "first", _stopping.Token);
+            _purged.ShouldBe(1);
+            await fresh.ShouldNotBeNull().CommitAsync(_stopping.Token);
+        }
+
+        public async Task ThenOnlyTheFreshReceiptIsCommitted()
+        {
+            (await _store.BeginAsync("owner", "first", _stopping.Token)).ShouldBeNull();
+            (await _orders.ReceiptCountAsync()).ShouldBe(1);
+        }
+
+        public async Task GivenAUniqueIndexOnTheReceiptOwner()
+        {
+            _store = new MongoDbInboxStore(_orders.Database, Receipts);
+            await _store.InitializeAsync(default);
+            await _orders.Database.GetCollection<BsonDocument>(Receipts).Indexes.CreateOneAsync(
+                new CreateIndexModel<BsonDocument>(Builders<BsonDocument>.IndexKeys.Ascending("_id.owner"),
+                    new CreateIndexOptions { Unique = true }));
+            await CommitFirstReceiptAsync();
+
+            var database = ReceiptInterceptor.Wrap(_orders.Database, onDuplicate: () =>
+            {
+                _conflicts++;
+                return Task.CompletedTask;
+            });
+            _replica = new MongoDbInboxStore(database, Receipts);
+        }
+
+        public async Task WhenTheReplicaReservesADifferentMessageForTheOwner()
+        {
+            _stopping.CancelAfter(TimeSpan.FromSeconds(10));
+            _failure = await Record.ExceptionAsync(() => _replica.BeginAsync("owner", "other", _stopping.Token));
+        }
+
+        public async Task ThenTheConflictIsReportedWithoutRetrying()
+        {
+            _failure.ShouldBeOfType<MongoWriteException>().WriteError.Category.ShouldBe(ServerErrorCategory.DuplicateKey);
+            _conflicts.ShouldBe(1);
+            (await _orders.ReceiptCountAsync()).ShouldBe(1);
+        }
+
+        public async Task GivenReceiptsForTwoApplications()
+        {
+            _provider = _orders.Build();
+            await using var other = _orders.Build(source: "urn:billing");
+            await DeliverAsync(_provider);
+            await DeliverAsync(_provider, id: "order-2", orderId: 43);
+            await DeliverAsync(other, orderId: 44);
+        }
+
+        public async Task WhenOneApplicationPurgesWithRetentionAndPageLimits()
+        {
+            var owner = _provider.GetRequiredService<InboxMaintenance>().Owner;
+            var store = _provider.GetRequiredService<IInboxStore>();
+            _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.FromHours(1), 10, default));
+            _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.Zero, 1, default));
+            _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));
+            _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));
+        }
+
+        public async Task ThenOnlyTheOtherApplicationStillSkipsTheMessage()
+        {
+            _pageSizes.ShouldBe(new[] { 0, 1, 1, 0 });
+            (await _orders.ReceiptCountAsync()).ShouldBe(1);
+
+            await using var other = _orders.Build(source: "urn:billing");
+            await DeliverAsync(other, orderId: 44);
+            await DeliverAsync(_provider, orderId: 45);
+            _orders.Notifications.ShouldBe(new[] { 42, 43, 44, 45 });
+        }
+    }
 
     public sealed class ClientFixture : IDisposable
     {
@@ -301,7 +448,17 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         }
     }
 
-    private Task WithDatabaseAsync(Func<Orders, Task> test)
+    private Task WithDatabaseAsync(DatabaseFixture scenario, Action test) =>
+        WithDatabaseAsync(async database =>
+        {
+            await using (scenario)
+            {
+                scenario.UseDatabase(database);
+                test();
+            }
+        });
+
+    private Task WithDatabaseAsync(Func<IMongoDatabase, Task> test)
     {
         Skip.If(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)),
             $"Set {Variable} to run MongoDB inbox tests against a replica set.");
@@ -314,7 +471,7 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
             try
             {
                 await database.CreateCollectionAsync("orders");
-                await test(new Orders(database));
+                await test(database);
             }
             finally
             {
@@ -436,7 +593,7 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
     {
         public async Task HandleAsync(IMessageContext<PlaceOrder> context, CancellationToken token)
         {
-            Assert.True(inbox.Session.IsInTransaction);
+            inbox.Session.IsInTransaction.ShouldBeTrue();
             var order = new BsonDocument { ["_id"] = context.Message.Id, ["attempt"] = ++orders.Attempts };
             await inbox.Database.GetCollection<BsonDocument>("orders").InsertOneAsync(inbox.Session, order, cancellationToken: token);
             await context.PublishAsync(new Placed(context.Message.Id), token);

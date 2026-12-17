@@ -1,4 +1,3 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -6,6 +5,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Outbox.Tests;
 
@@ -33,7 +33,7 @@ public class DecoratedSagaOutboxTests
         _recorder.AbortOrdinary = false;
         await DeliverAsync(services, useEvent);
 
-        _recorder.Deliveries.Select(d => d.Text).Should().Equal("saga", "before", "after");
+        _recorder.Deliveries.Select(d => d.Text).ShouldBe(new[] { "saga", "before", "after" });
     }
 
     [Theory]
@@ -49,14 +49,14 @@ public class DecoratedSagaOutboxTests
 
         var failed = Assert.Single(_recorder.Deliveries);
         Assert.Equal("saga", failed.Text);
-        (await store.FindAsync("orders", "one"))!.UnsentMessages.Should().Contain(failed.Id);
+        (await store.FindAsync("orders", "one"))!.UnsentMessages!.ShouldContain(failed.Id, Case.Sensitive);
         Assert.Equal(0, await services.GetRequiredService<OutboxDispatcher>().DrainAsync());
         Assert.Single(_recorder.Deliveries);
 
         _recorder.FailSagaSend = false;
         await Assert.ThrowsAsync<OrdinaryHandlerException>(() => DeliverAsync(services, useEvent));
 
-        _recorder.Deliveries.Should().Equal(failed, failed);
+        _recorder.Deliveries.ShouldBe(new[] { failed, failed });
         Assert.Null((await store.FindAsync("orders", "one"))!.UnsentMessages);
     }
 
@@ -72,14 +72,14 @@ public class DecoratedSagaOutboxTests
 
         await DeliverAsync(services, useEvent);
 
-        _recorder.Deliveries.Select(d => d.Text).Should().Equal("saga", "before", "after");
+        _recorder.Deliveries.Select(d => d.Text).ShouldBe(new[] { "saga", "before", "after" });
         var failed = _recorder.Deliveries[0];
-        (await store.FindAsync("orders", "one"))!.UnsentMessages.Should().Contain(failed.Id);
+        (await store.FindAsync("orders", "one"))!.UnsentMessages!.ShouldContain(failed.Id, Case.Sensitive);
 
         _recorder.FailSagaSend = false;
         await DeliverAsync(services, useEvent);
 
-        _recorder.Deliveries.Select(d => d.Text).Should().Equal("saga", "before", "after", "saga");
+        _recorder.Deliveries.Select(d => d.Text).ShouldBe(new[] { "saga", "before", "after", "saga" });
         Assert.Equal(failed, _recorder.Deliveries[^1]);
         Assert.Null((await store.FindAsync("orders", "one"))!.UnsentMessages);
     }

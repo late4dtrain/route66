@@ -1,18 +1,14 @@
-using System.Diagnostics.Metrics;
-using System.Threading.Channels;
-using FluentAssertions;
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
-using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Core.Tests.Fixtures;
 using Late4dTrain.Route66.DependencyInjection;
-using Late4dTrain.Route66.Diagnostics;
-using Late4dTrain.Route66.Handling;
-using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Recoverability;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Diagnostics.Metrics.Testing;
-using Microsoft.Extensions.Logging.Testing;
+using Shouldly;
+using TestStack.BDDfy;
+using static Late4dTrain.Route66.Core.Tests.Fixtures.RecoverabilityPolicyFixture;
 
 namespace Late4dTrain.Route66.Core.Tests;
 
@@ -32,41 +28,31 @@ public class RecoverabilityPolicyTests
     public void DefaultBackoffVariesAroundTheCappedExponentialDelay(int retry, double sample, int milliseconds)
     {
         var policy = new RecoverabilityPolicy(new RecoverabilityOptions());
-        Assert.Equal(3, policy.MaxRetries);
-        Assert.Equal(RetryExhaustionAction.DeadLetter, policy.OnExhaustion);
-        Assert.Equal(TimeSpan.FromMilliseconds(milliseconds), policy.DelayFor(retry, sample));
+        policy.MaxRetries.ShouldBe(3);
+        policy.OnExhaustion.ShouldBe(RetryExhaustionAction.DeadLetter);
+        policy.DelayFor(retry, sample).ShouldBe(TimeSpan.FromMilliseconds(milliseconds));
     }
 
-    [Fact]
-    public void ZeroDelayAndHugeMultipliersCannotOverflow()
+    [Theory]
+    [AutoData]
+    public void ZeroDelayAndHugeMultipliersCannotOverflow(RecoverabilityPolicyFixture fixture)
     {
-        var options = new RecoverabilityOptions { InitialDelay = TimeSpan.Zero, BackoffMultiplier = double.MaxValue };
-        var immediate = new RecoverabilityPolicy(options);
-        options.InitialDelay = TimeSpan.FromMilliseconds(1);
-        options.JitterRatio = 0;
-        var capped = new RecoverabilityPolicy(options);
-
-        Assert.Equal(TimeSpan.Zero, immediate.DelayFor(int.MaxValue));
-        Assert.Equal(options.InitialDelay, capped.DelayFor(1));
-        Assert.Equal(options.MaxDelay, capped.DelayFor(2));
-        Assert.Equal(options.MaxDelay, capped.DelayFor(int.MaxValue));
+        this.Given(_ => fixture.GivenAnExtremeMultiplierWithZeroAndPositiveDelays())
+            .When(_ => fixture.WhenCalculatingBoundaryDelays())
+            .Then(_ => fixture.ThenZeroRemainsImmediate())
+            .And(_ => fixture.AndThePositiveDelayStopsAtTheCap())
+            .BDDfy();
     }
 
-    [Fact]
-    public void JitterStaysWithinBoundsEvenAtTheMaximum()
+    [Theory]
+    [AutoData]
+    public void JitterStaysWithinBoundsEvenAtTheMaximum(RecoverabilityPolicyFixture fixture)
     {
-        var policy = new RecoverabilityPolicy(new RecoverabilityOptions
-        {
-            InitialDelay = TimeSpan.FromSeconds(1),
-            MaxDelay = TimeSpan.FromSeconds(2),
-            JitterRatio = 0.5
-        });
-
-        for (var i = 0; i < 100; i++)
-        {
-            Assert.InRange(policy.DelayFor(1).TotalMilliseconds, 500, 1500);
-            Assert.InRange(policy.DelayFor(20).TotalMilliseconds, 1000, 2000);
-        }
+        this.Given(_ => fixture.GivenFiftyPercentJitterWithATwoSecondCap())
+            .When(_ => fixture.WhenSamplingInitialAndCappedDelays())
+            .Then(_ => fixture.ThenTheInitialSamplesStayWithinTheJitterRange())
+            .And(_ => fixture.AndTheCappedSamplesNeverExceedTheMaximum())
+            .BDDfy();
     }
 
     [Theory]
@@ -88,117 +74,65 @@ public class RecoverabilityPolicyTests
             [$"Recoverability:{setting}"] = value
         }).Build();
 
-        var error = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddRoute66(config));
-        Assert.Equal(setting, error.ParamName);
+        var error = Record.Exception(() => new ServiceCollection().AddRoute66(config));
+        error.ShouldBeOfType<ArgumentOutOfRangeException>().ParamName.ShouldBe(setting);
     }
 
-    [Fact]
-    public void InvalidContractOverrideFailsDuringRegistration()
+    [Theory]
+    [AutoData]
+    public void InvalidContractOverrideFailsDuringRegistration(RecoverabilityPolicyFixture fixture)
     {
-        var error = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddRoute66(routes =>
-            routes.UseRecoverability<Work>(options => options.JitterRatio = double.PositiveInfinity)));
-        Assert.Equal("JitterRatio", error.ParamName);
+        this.Given(_ => fixture.GivenAnInfiniteJitterOverride())
+            .When(_ => fixture.WhenRegisteringTheWorkPolicy())
+            .Then(_ => fixture.ThenRegistrationRejectsTheJitterRatio())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ConfiguredBackoffUsesTheRegisteredClockAndStopsAtTheCap()
+    [Theory]
+    [AutoData]
+    public void ConfiguredBackoffUsesTheRegisteredClockAndStopsAtTheCap(RecoverabilityPolicyFixture fixture)
     {
-        var clock = new Clock();
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Recoverability:InitialDelay"] = "00:00:00.010",
-            ["Recoverability:MaxDelay"] = "00:00:00.070",
-            ["Recoverability:BackoffMultiplier"] = "3",
-            ["Recoverability:JitterRatio"] = "0",
-            ["Recoverability:MaxRetries"] = "1"
-        }).Build();
-        var handler = new Handler { Failures = 4 };
-        var services = Services(handler, clock);
-        services.AddRoute66(config, routes => routes.UseRecoverability(options => options.MaxRetries = 4));
-        await using var provider = services.BuildServiceProvider();
-        using var retries = new MetricCollector<long>(provider.GetRequiredService<IMeterFactory>(),
-            Route66Telemetry.MeterName, "route66.handler.retries");
-
-        var task = Dispatch(provider);
-        foreach (var expected in new[] { 10, 30, 70, 70 })
-        {
-            var delay = await clock.NextAsync();
-            Assert.Equal(TimeSpan.FromMilliseconds(expected), delay.Duration);
-            Assert.False(task.IsCompleted);
-            delay.Elapse();
-        }
-
-        await task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(5, handler.Calls);
-        retries.GetMeasurementSnapshot().Should().HaveCount(4).And.AllSatisfy(measurement =>
-        {
-            measurement.Value.Should().Be(1);
-            measurement.Tags.Should().Contain("route66.message.type", typeof(Work).FullName)
-                .And.Contain("error.type", typeof(IOException).FullName);
-        });
+        this.Given(_ => fixture.GivenFourFailuresAndAnOverriddenRetryLimit())
+            .When(_ => fixture.WhenAdvancingTheClockThroughFourRetries())
+            .Then(_ => fixture.ThenDispatchWaitedForTheConfiguredCappedDelays())
+            .And(_ => fixture.AndTheHandlerWasCalled(5))
+            .And(_ => fixture.AndEachRetryReportedTheContractAndFailure())
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task CancelDuringBackoffStopsBeforeTheNextAttempt()
+    [Theory]
+    [AutoData]
+    public void CancelDuringBackoffStopsBeforeTheNextAttempt(RecoverabilityPolicyFixture fixture)
     {
-        var handler = new Handler { Failures = 5 };
-        var clock = new Clock();
-        var services = Services(handler, clock);
-        services.AddRoute66(routes => routes.UseRecoverability());
-        await using var provider = services.BuildServiceProvider();
-        using var retries = new MetricCollector<long>(provider.GetRequiredService<IMeterFactory>(),
-            Route66Telemetry.MeterName, "route66.handler.retries");
-        using var stop = new CancellationTokenSource();
-
-        var task = Dispatch(provider, stop.Token);
-        var delay = await clock.NextAsync();
-        Assert.InRange(delay.Duration.TotalMilliseconds, 80, 120);
-        stop.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Single(provider.GetRequiredService<FakeLogger<HandlerRunner>>().Collector.GetSnapshot(), log => log.Id.Id == 1010);
-        Assert.Empty(retries.GetMeasurementSnapshot());
-        Assert.Equal(1, handler.Calls);
+        this.Given(_ => fixture.GivenAHandlerThatKeepsFailing())
+            .When(_ => fixture.WhenCancellingDuringTheFirstBackoff())
+            .Then(_ => fixture.ThenTheDispatchWasCancelledDuringTheDefaultDelay())
+            .And(_ => fixture.AndOneScheduledRetryWasLoggedWithoutAnAttempt())
+            .And(_ => fixture.AndTheHandlerWasCalled(1))
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ConcurrentDispatchesHaveIndependentRetryBudgets()
+    [Theory]
+    [AutoData]
+    public void ConcurrentDispatchesHaveIndependentRetryBudgets(RecoverabilityPolicyFixture fixture)
     {
-        var clock = new Clock();
-        var handler = new Handler { Failures = 2 };
-        var services = Services(handler, clock);
-        services.AddRoute66(routes => routes.UseRecoverability(options =>
-        {
-            options.MaxRetries = 1;
-            options.JitterRatio = 0;
-        }));
-        await using var provider = services.BuildServiceProvider();
-
-        var first = Dispatch(provider);
-        var second = Dispatch(provider);
-        var wait1 = await clock.NextAsync();
-        var wait2 = await clock.NextAsync();
-        Assert.Equal(TimeSpan.FromMilliseconds(100), wait1.Duration);
-        Assert.Equal(wait1.Duration, wait2.Duration);
-        wait2.Elapse();
-        wait1.Elapse();
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(4, handler.Calls);
+        this.Given(_ => fixture.GivenEachDispatchHasOneRetry())
+            .When(_ => fixture.WhenTwoDispatchesRetryInReverseOrder())
+            .Then(_ => fixture.ThenEachDispatchWaitedForItsOwnFirstDelay())
+            .And(_ => fixture.AndTheHandlerWasCalled(4))
+            .BDDfy();
     }
 
-    [Fact]
-    public async Task ThrowingClassifierPreservesTheHandlerExceptionAndStops()
+    [Theory]
+    [AutoData]
+    public void ThrowingClassifierPreservesTheHandlerExceptionAndStops(RecoverabilityPolicyFixture fixture)
     {
-        var handler = new Handler { Failures = 3 };
-        var services = Services(handler, new Clock());
-        services.AddRoute66(routes => routes.UseRecoverability(options =>
-            options.ShouldRetry = _ => throw new InvalidOperationException("classifier")));
-        await using var provider = services.BuildServiceProvider();
-
-        await Assert.ThrowsAsync<IOException>(() => Dispatch(provider));
-        Assert.Equal(1, handler.Calls);
-        var logs = provider.GetRequiredService<FakeLogger<HandlerRunner>>().Collector.GetSnapshot();
-        Assert.Single(logs, entry => entry.Id.Id == 1012);
-        Assert.Single(logs, entry => entry.Id.Id == 1011);
+        this.Given(_ => fixture.GivenAClassifierThatThrows())
+            .When(_ => fixture.WhenDispatchingFailingWork())
+            .Then(_ => fixture.ThenTheOriginalHandlerErrorEscapes())
+            .And(_ => fixture.AndTheHandlerWasCalled(1))
+            .And(_ => fixture.AndBothRecoveryFailuresWereLogged())
+            .BDDfy();
     }
 
     [Theory]
@@ -212,81 +146,16 @@ public class RecoverabilityPolicyTests
         services.AddRoute66(routes => routes.UseRecoverability(options => options.InitialDelay = TimeSpan.Zero));
         await using var provider = services.BuildServiceProvider();
 
+        var error = await Record.ExceptionAsync(() => Dispatch(provider));
         if (reject)
         {
-            await Assert.ThrowsAsync<DeadLetterMessageException>(() => Dispatch(provider));
+            error.ShouldBeOfType<DeadLetterMessageException>();
         }
         else
         {
-            await Assert.ThrowsAsync<IOException>(() => Dispatch(provider));
+            error.ShouldBeOfType<IOException>();
         }
 
-        Assert.Equal(1, calls.Calls);
-    }
-
-    private static ServiceCollection Services(Handler handler, Clock clock)
-    {
-        var services = new ServiceCollection();
-        services.AddMetrics();
-        services.AddSingleton<TimeProvider>(clock);
-        services.AddSingleton<ICommandHandler<Work>>(handler);
-        var logger = new FakeLogger<HandlerRunner>();
-        services.AddSingleton(logger);
-        services.AddSingleton<Microsoft.Extensions.Logging.ILoggerFactory>(new LoggerFactory(logger));
-        return services;
-    }
-
-    private static Task Dispatch(IServiceProvider provider, CancellationToken token = default)
-        => provider.GetRequiredService<HandlerRunner>().RunCommandHandlerAsync(new Work(), MessageMetadata.ForNewMessage(), token);
-
-    public sealed record Work : ICommand;
-
-    private sealed class Handler : ICommandHandler<Work>
-    {
-        public int Calls;
-        public int Failures { get; init; }
-
-        public Task HandleAsync(IMessageContext<Work> context, CancellationToken token)
-        {
-            if (Interlocked.Increment(ref Calls) <= Failures)
-            {
-                throw new IOException("Temporary failure.");
-            }
-
-            return Task.CompletedTask;
-        }
-    }
-
-    private sealed class FaultyScope(Handler handler, bool reject) : ICommandHandler<Work>, IAsyncDisposable
-    {
-        public Task HandleAsync(IMessageContext<Work> context, CancellationToken token)
-        {
-            handler.Calls++;
-            return reject ? throw new DeadLetterMessageException("rejected") : Task.CompletedTask;
-        }
-
-        public ValueTask DisposeAsync() => throw new IOException("cleanup");
-    }
-
-    private sealed class LoggerFactory(FakeLogger<HandlerRunner> logger) : Microsoft.Extensions.Logging.ILoggerFactory
-    {
-        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => logger;
-        public void AddProvider(Microsoft.Extensions.Logging.ILoggerProvider provider) { }
-        public void Dispose() { }
-    }
-
-    private sealed class Clock : TimeProvider
-    {
-        private readonly Channel<(TimeSpan Duration, Action Elapse)> _delays = Channel.CreateUnbounded<(TimeSpan, Action)>();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _delays.Writer.TryWrite((dueTime, () => callback(state)));
-            return timer;
-        }
-
-        public Task<(TimeSpan Duration, Action Elapse)> NextAsync()
-            => _delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        calls.Calls.ShouldBe(1);
     }
 }

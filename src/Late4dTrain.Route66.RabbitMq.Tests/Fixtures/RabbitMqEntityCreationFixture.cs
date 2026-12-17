@@ -1,9 +1,9 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
@@ -34,45 +34,47 @@ public class RabbitMqEntityCreationFixture
     {
         var hostedServices = _serviceProvider!.GetServices<IHostedService>().ToList();
 
-        hostedServices.First().Should().BeOfType<RabbitMqEntityCreationHostedService>();
-        hostedServices.OfType<RabbitMqEntityCreationHostedService>().Should().ContainSingle();
-        hostedServices.OfType<RabbitMqReceiveHostedService>().Should().ContainSingle();
+        hostedServices.First().ShouldBeOfType<RabbitMqEntityCreationHostedService>();
+        hostedServices.OfType<RabbitMqEntityCreationHostedService>().ShouldHaveSingleItem();
+        hostedServices.OfType<RabbitMqReceiveHostedService>().ShouldHaveSingleItem();
     }
 
     public void ThenEveryQueueSentToOrReceivedFromShouldBeDeclared()
     {
-        Entities.QueueNames.Should().BeEquivalentTo(
-            "make-dinner", "charge-card", "kitchen-dinner-events", "kitchen-table-events", "kitchen-menu-events", "kitchen-oven-events");
+        Entities.QueueNames.ShouldBe(new[]
+        {
+            "make-dinner", "charge-card", "kitchen-dinner-events", "kitchen-table-events", "kitchen-menu-events", "kitchen-oven-events"
+        }, ignoreOrder: true);
     }
 
     public void ThenEveryExchangePublishedOrBoundToShouldBeDeclared()
     {
-        Entities.ExchangeNames.Should().BeEquivalentTo("dinner-events", "table-events", "menu-events");
+        Entities.ExchangeNames.ShouldBe(new[] { "dinner-events", "table-events", "menu-events" }, ignoreOrder: true);
     }
 
     public void ThenEventQueuesShouldBeBoundByBoundToOrElseByThePublishingRoute()
     {
-        Entities.Bindings.Should().BeEquivalentTo(new[]
+        Entities.Bindings.ShouldBe(new[]
         {
             ("kitchen-dinner-events", "dinner-events", "dinner.ready"),
             ("kitchen-table-events", "table-events", "#"),
             ("kitchen-menu-events", "menu-events", "menu.changed"),
             ("kitchen-menu-events", "menu-events", "menu.withdrawn")
-        });
+        }, ignoreOrder: true);
     }
 
     public void ThenOnlyTheEventQueueWithNothingToBindToShouldBeUnbound()
     {
-        Entities.UnboundEventQueueNames.Should().Equal("kitchen-oven-events");
+        Entities.UnboundEventQueueNames.ShouldBe(new[] { "kitchen-oven-events" });
     }
 
     public void ThenNoCreationShouldBeRegistered()
     {
-        _serviceProvider!.GetServices<IHostedService>().OfType<RabbitMqEntityCreationHostedService>().Should().BeEmpty();
-        _serviceProvider!.GetServices<RabbitMqEntities>().Should().BeEmpty();
+        _serviceProvider!.GetServices<IHostedService>().OfType<RabbitMqEntityCreationHostedService>().ShouldBeEmpty();
+        _serviceProvider!.GetServices<RabbitMqEntities>().ShouldBeEmpty();
     }
 
-    private RabbitMqEntities Entities => _serviceProvider!.GetServices<RabbitMqEntities>().Should().ContainSingle().Subject;
+    private RabbitMqEntities Entities => _serviceProvider!.GetServices<RabbitMqEntities>().ShouldHaveSingleItem();
 
     private void AddApplication(Action<Route66RabbitMqBuilder> configureBuilder)
     {

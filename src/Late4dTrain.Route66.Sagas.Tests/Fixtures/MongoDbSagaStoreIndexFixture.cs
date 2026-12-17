@@ -1,8 +1,8 @@
-using FluentAssertions;
 using Late4dTrain.Route66.Sagas.MongoDb;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
+using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -51,8 +51,9 @@ public class MongoDbSagaStoreIndexFixture
     {
         var plan = _plan!.ToJson();
 
-        plan.Should().Contain("IXSCAN").And.Contain("\"indexName\" : \"unsent\"");
-        plan.Should().NotContain("COLLSCAN");
+        plan.ShouldContain("IXSCAN", Case.Sensitive);
+        plan.ShouldContain("\"indexName\" : \"unsent\"", Case.Sensitive);
+        plan.ShouldNotContain("COLLSCAN", Case.Sensitive);
     }
 
     public void GivenTheResendersQuery()
@@ -66,8 +67,8 @@ public class MongoDbSagaStoreIndexFixture
 
         var condition = Render(MongoDbSagaStateStore.HasUnsentMessages).Elements.Single();
 
-        query.Contains(condition.Name).Should().BeTrue();
-        query[condition.Name].Should().Be(condition.Value);
+        query.Contains(condition.Name).ShouldBeTrue();
+        query[condition.Name].ShouldBe(condition.Value);
     }
 
     private static string? Unavailable => DurableStores.Unavailable(DurableStores.MongoDbVariable, "MongoDB");
