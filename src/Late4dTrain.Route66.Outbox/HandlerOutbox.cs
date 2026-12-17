@@ -96,11 +96,11 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
         {
             token.ThrowIfCancellationRequested();
             using var reservation = new DeliveryReservation(dispatcher.Store, dispatcher.Owner, id);
-            var batch = new OutgoingBatch(dispatcher.Router, dispatcher.TypeNames, _settings.Json);
+            var batch = new OutgoingBatch(dispatcher.TypeNames, _settings.Json);
             try
             {
                 _active = transaction;
-                using var capture = OutboxScope.Enter(batch);
+                using var capture = OutgoingCaptureScope.Enter(dispatcher.Router, batch);
                 await handle();
             }
             finally

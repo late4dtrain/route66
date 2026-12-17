@@ -1,12 +1,19 @@
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Abstractions.Transport;
-using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Routing;
 
-public class Route66Router : IRoute66Router
+/// <summary>Outgoing contract types available to durable dispatchers for safe replay.</summary>
+public interface IOutgoingRouteCatalog
+{
+    IEnumerable<Type> CommandTypes { get; }
+    IEnumerable<Type> EventTypes { get; }
+}
+
+public class Route66Router : IRoute66Router, IOutgoingRouteCatalog
 {
     private readonly IReadOnlyDictionary<Type, ICommandTransport> _commandRoutes;
     private readonly IReadOnlyDictionary<Type, IEventTransport> _eventRoutes;
@@ -25,15 +32,15 @@ public class Route66Router : IRoute66Router
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    internal IEnumerable<Type> CommandTypes => _commandRoutes.Keys;
-    internal IEnumerable<Type> EventTypes => _eventRoutes.Keys;
+    public IEnumerable<Type> CommandTypes => _commandRoutes.Keys;
+    public IEnumerable<Type> EventTypes => _eventRoutes.Keys;
 
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
         var transport = GetCommandTransport<TCommand>();
-        if (OutboxScope.For(this) is { } batch)
+        if (OutgoingCaptureScope.For(this) is { } batch)
         {
-            batch.Enqueue(message, command: true, cancellationToken);
+            batch.Send(message, cancellationToken);
             return;
         }
 
@@ -66,9 +73,9 @@ public class Route66Router : IRoute66Router
     public async Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
         var transport = GetEventTransport<TEvent>();
-        if (OutboxScope.For(this) is { } batch)
+        if (OutgoingCaptureScope.For(this) is { } batch)
         {
-            batch.Enqueue(message, command: false, cancellationToken);
+            batch.Publish(message, cancellationToken);
             return;
         }
 

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Routing;
@@ -105,7 +106,7 @@ public sealed class OutboxDispatcher
                 throw new InvalidOperationException("The store returned another application's outbox batch.");
             }
 
-            using var independent = OutboxScope.Enter(null);
+            using var independent = OutgoingCaptureScope.Suppress();
             var messages = JsonSerializer.Deserialize<StoredMessage[]>(batch.Payload);
             if (messages is null || batch.NextIndex < 0 || batch.NextIndex >= messages.Length)
             {

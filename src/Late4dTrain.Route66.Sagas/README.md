@@ -1,5 +1,7 @@
 # Route66 sagas
 
+Custom routers used for saga replay must implement `IOutgoingRouteCatalog` and list their registered command and event types. Replay matches saved names only against those routes. The built-in router supplies this catalog. Keep the original message types and routes registered until pending work drains.
+
 A saga coordinates a process that spans several messages, such as an order that waits for payment before it is confirmed. It keeps state between those messages. Each message it handles is a step: Route66 finds the saga's state by a key taken from the message, runs the step, and saves the state.
 
 | Package | Contains |

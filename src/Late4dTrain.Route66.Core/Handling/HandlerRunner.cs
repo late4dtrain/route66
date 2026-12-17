@@ -5,6 +5,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Logging;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
@@ -142,7 +143,7 @@ public class HandlerRunner
                 };
                 foreach (var handler in handlers)
                 {
-                    using var independent = handler is IManagesOwnOutbox ? OutboxScope.Enter(null) : null;
+                    using var independent = handler is IManagesOwnOutbox ? OutgoingCaptureScope.Suppress() : null;
                     cancellationToken.ThrowIfCancellationRequested();
                     await handler.HandleAsync(context, cancellationToken);
                 }
@@ -255,7 +256,7 @@ public class HandlerRunner
     private async Task ExecuteAsync(Type contract, string kind, MessageMetadata metadata, CancellationToken token,
         Func<IServiceProvider, HandlerAttempts?, ReceiptMode, Task> handle)
     {
-        using var independent = OutboxScope.Enter(null);
+        using var independent = OutgoingCaptureScope.Suppress();
         var policy = _policyFor?.Invoke(contract);
         var attempts = policy is { Enabled: true } ? new HandlerAttempts() : null;
         var retries = 0;

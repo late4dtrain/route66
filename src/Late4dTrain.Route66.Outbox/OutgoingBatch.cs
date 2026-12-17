@@ -1,8 +1,7 @@
 using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Messages;
-using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Messaging;
-using Late4dTrain.Route66.Routing;
 
 namespace Late4dTrain.Route66.Outbox;
 
@@ -18,23 +17,23 @@ internal sealed class StoredMessage
     public JsonElement Data { get; set; }
 }
 
-internal sealed class OutgoingBatch : IOutgoingBatch
+internal sealed class OutgoingBatch : IOutgoingMessageCapture
 {
     private readonly List<StoredMessage> _messages = new();
     private readonly MessageTypeNames _names;
     private readonly JsonSerializerOptions _json;
     private bool _closed;
 
-    public OutgoingBatch(Route66Router router, MessageTypeNames names, JsonSerializerOptions json)
+    public OutgoingBatch(MessageTypeNames names, JsonSerializerOptions json)
     {
-        Router = router;
         _names = names;
         _json = json;
     }
 
-    public Route66Router Router { get; }
+    public void Send<T>(T message, CancellationToken token) where T : ICommand => Enqueue(message, "command", token);
+    public void Publish<T>(T message, CancellationToken token) where T : IEvent => Enqueue(message, "event", token);
 
-    public void Enqueue<TMessage>(TMessage message, bool command, CancellationToken token) where TMessage : IMessage
+    private void Enqueue<TMessage>(TMessage message, string kind, CancellationToken token) where TMessage : IMessage
     {
         token.ThrowIfCancellationRequested();
         if (message is null)
@@ -45,7 +44,7 @@ internal sealed class OutgoingBatch : IOutgoingBatch
         var metadata = MessageMetadata.ForNewMessage();
         var snapshot = new StoredMessage
         {
-            Kind = command ? "command" : "event",
+            Kind = kind,
             Contract = _names.Get(typeof(TMessage)),
             Id = metadata.MessageId,
             CorrelationId = metadata.CorrelationId,

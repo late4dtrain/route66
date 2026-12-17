@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 
@@ -68,7 +69,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
 
             if (!OutboxDelivery.TryJoin(_store, name, key))
             {
-                using var independent = OutboxScope.Enter(null);
+                using var independent = OutgoingCaptureScope.Suppress();
                 var pending = history.ForDelivery(stored, _settings.Source);
                 await UnsentMessages.SendAndClearAsync(_store, _router, name, key, pending, token, recoveryInput: metadata);
             }

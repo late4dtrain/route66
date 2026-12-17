@@ -3,13 +3,16 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Routing;
 
 namespace Late4dTrain.Route66.Sagas;
 
@@ -41,7 +44,8 @@ internal static class UnsentMessages
     private const string CommandKind = "command";
     private const string EventKind = "event";
 
-    private static readonly ConcurrentDictionary<(string Kind, string Type), Func<IRoute66Router, UnsentMessage, CancellationToken, Task>> Senders = new();
+    private delegate Task Replay(IRoute66Router router, UnsentMessage message, CancellationToken token);
+    private static readonly ConditionalWeakTable<IOutgoingRouteCatalog, ConcurrentDictionary<(string Kind, string Type), Replay>> Senders = new();
 
     public static UnsentMessage Command<TCommand>(TCommand command, MessageMetadata metadata) where TCommand : ICommand
     {
@@ -119,6 +123,10 @@ internal static class UnsentMessages
         CancellationToken cancellationToken,
         MessageMetadata? recoveryInput = null)
     {
+        using var independent = OutgoingCaptureScope.Suppress();
+        var catalog = router as IOutgoingRouteCatalog ?? throw new InvalidOperationException(
+            "A saga replay router must expose its registered contracts through IOutgoingRouteCatalog.");
+        var senders = Senders.GetOrCreateValue(catalog);
         while (stored.UnsentMessages is not null)
         {
             var batch = Read(stored.UnsentMessages);
@@ -140,7 +148,11 @@ internal static class UnsentMessages
                 for (var i = 0; i < sendCount; i++)
                 {
                     var message = batch[i];
-                    var send = Senders.GetOrAdd((message.Kind, message.Type), CreateSender);
+                    var key = (message.Kind, message.Type);
+                    if (!senders.TryGetValue(key, out var send))
+                    {
+                        send = senders.GetOrAdd(key, CreateSender(catalog, key));
+                    }
                     await send(router, message, cancellationToken);
                 }
             }
@@ -205,7 +217,7 @@ internal static class UnsentMessages
         return new UnsentMessage
         {
             Kind = kind,
-            Type = $"{messageType.FullName}, {messageType.Assembly.GetName().Name}",
+            Type = StoredName(messageType),
             Message = JsonSerializer.SerializeToElement(message, messageType),
             MessageId = metadata.MessageId,
             CorrelationId = metadata.CorrelationId,
@@ -213,15 +225,20 @@ internal static class UnsentMessages
         };
     }
 
-    private static Func<IRoute66Router, UnsentMessage, CancellationToken, Task> CreateSender((string Kind, string Type) message)
-    {
-        var messageType = System.Type.GetType(message.Type, throwOnError: true)!;
-        var senderName = message.Kind == CommandKind ? nameof(SendCommand) : nameof(PublishEvent);
+    private static string StoredName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
 
-        return (Func<IRoute66Router, UnsentMessage, CancellationToken, Task>)typeof(UnsentMessages)
-            .GetMethod(senderName, BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(messageType)
-            .CreateDelegate(typeof(Func<IRoute66Router, UnsentMessage, CancellationToken, Task>));
+    private static Replay CreateSender(IOutgoingRouteCatalog routes, (string Kind, string Type) message)
+    {
+        var (types, method) = message.Kind switch
+        {
+            CommandKind => (routes.CommandTypes, nameof(SendCommand)),
+            EventKind => (routes.EventTypes, nameof(PublishEvent)),
+            _ => throw new JsonException("Unknown saga operation.")
+        };
+        var type = types.SingleOrDefault(candidate => StoredName(candidate) == message.Type)
+            ?? throw new InvalidOperationException($"Missing {message.Kind} route for saved saga message.");
+        return (Replay)typeof(UnsentMessages).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(type).CreateDelegate(typeof(Replay));
     }
 
     private static async Task SendCommand<TCommand>(IRoute66Router router, UnsentMessage unsent, CancellationToken cancellationToken) where TCommand : ICommand
