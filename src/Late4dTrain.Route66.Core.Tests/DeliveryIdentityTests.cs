@@ -37,15 +37,15 @@ public class DeliveryIdentityTests
 
         public void WhenReadingItsKeys()
         {
-            _handled = _metadata.HandledKey;
-            _receipt = _metadata.ReceiptId;
+            _handled = _metadata.Identity.HandledKey;
+            _receipt = _metadata.Identity.StorageKey;
         }
 
         public void ThenStoredKeysMatch(string handled, string receipt)
         {
             _handled.ShouldBe(handled);
             _receipt.ShouldBe(receipt);
-            MessageMetadata.ReceiptOwner("urn:shop:consumer").ShouldBe("31F03FFF5646E91F845DCF9C2057BC0E6CDD6295F35B5A3DAE4FEC501798ED37");
+            DeliveryIdentity.ConsumerKey("urn:shop:consumer").ShouldBe("31F03FFF5646E91F845DCF9C2057BC0E6CDD6295F35B5A3DAE4FEC501798ED37");
         }
     }
 }

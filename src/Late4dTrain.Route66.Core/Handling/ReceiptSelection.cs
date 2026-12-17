@@ -19,10 +19,3 @@ internal interface IHandlerReceiptProbe : IHandlerReceiptLookup
 {
     Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token);
 }
-
-// Registered in saga mapping order. Recovery has no incoming payload, so it
-// cannot run the handler or reevaluate a decorator's validation or key mapping.
-internal interface ISagaMessageRecovery<TMessage>
-{
-    Task RetryPendingAsync(MessageMetadata metadata, CancellationToken token);
-}

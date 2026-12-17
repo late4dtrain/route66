@@ -15,7 +15,7 @@ public sealed class InboxMaintenance
     {
         Store = store;
         Settings = settings;
-        Owner = MessageMetadata.ReceiptOwner(factory.Source);
+        Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         Logger = logger;
         _ready = !settings.EnsureCreated;
     }

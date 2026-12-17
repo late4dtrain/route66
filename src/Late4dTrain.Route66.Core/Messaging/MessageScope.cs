@@ -1,4 +1,4 @@
-using Late4dTrain.Route66.Recoverability;
+using Late4dTrain.Route66.Execution;
 
 namespace Late4dTrain.Route66.Messaging;
 
@@ -15,6 +15,7 @@ public class MessageScope
         CorrelationId = correlationId;
         MessageId = messageId;
         SendingAs = sendingAs;
+        Delivery = Current?.Delivery;
     }
 
     // Null outside any handler or conversation.
@@ -22,7 +23,7 @@ public class MessageScope
 
     // A decorator can replace the public context, which does not expose the
     // producer's source or the retry state of this particular dispatch.
-    internal (MessageMetadata Metadata, HandlerAttempts? Attempts)? Delivery { get; private set; }
+    internal DeliveryInfo? Delivery { get; private set; }
 
     public string CorrelationId { get; }
 
@@ -50,9 +51,9 @@ public class MessageScope
         return Begin(new MessageScope(message.CorrelationId, message.MessageId));
     }
 
-    internal static IDisposable BeginHandlerAttempt(MessageMetadata message, HandlerAttempts? attempts)
+    internal static IDisposable BeginHandlerAttempt(DeliveryInfo delivery)
     {
-        return Begin(new MessageScope(message.CorrelationId, message.MessageId) { Delivery = (message, attempts) });
+        return Begin(new MessageScope(delivery.Metadata.CorrelationId, delivery.Metadata.MessageId) { Delivery = delivery });
     }
 
     // A message sent inside the scope goes out as message: with its id, correlation id and causation id, rather than new

@@ -50,17 +50,17 @@ internal static class SagaRunner
         where TState : class, new()
         where TMessage : IMessage
     {
-        // A decorator can hide the adapter's IManagesOwnOutbox marker. Both pending
+        // A decorator can hide the adapter's IIndependentHandler marker. Both pending
         // and newly saved sends must reach the router before the saga clears them.
         using var independent = OutgoingCaptureScope.Suppress();
         var delivery = context as MessageContext<TMessage>;
-        var dispatch = MessageScope.Current?.Delivery;
+        var dispatch = DeliveryInfo.Current;
         if (dispatch?.Metadata.MessageId != context.MessageId)
         {
             dispatch = null;
         }
 
-        var attempts = (dispatch?.Attempts ?? delivery?.Attempts)?.GetOrCreate<StepAttempts>(definition) ?? new StepAttempts();
+        var attempts = dispatch?.GetOrCreateState<StepAttempts>(definition) ?? new StepAttempts();
         if (attempts.Completed)
         {
             return;
@@ -69,7 +69,7 @@ internal static class SagaRunner
         var mapping = definition.MappingFor(typeof(TMessage));
         var sagaKey = mapping.KeyOf(context.Message!);
         var step = (ISagaHandler<TState, TMessage>)saga;
-        var handledKey = dispatch?.Metadata.HandledKey ?? delivery?.HandledKey ?? context.MessageId;
+        var handledKey = dispatch?.Metadata.Identity.HandledKey ?? delivery?.Metadata.Identity.HandledKey ?? context.MessageId;
 
         for (var attempt = 1; ; attempt++)
         {
@@ -144,7 +144,7 @@ internal static class SagaRunner
 
             if (sagaContext.HeldMessages.Count != 0 && dispatch is { } current)
             {
-                var receipt = current.Metadata.ReceiptId;
+                var receipt = current.Metadata.Identity.StorageKey;
                 foreach (var message in sagaContext.HeldMessages)
                 {
                     message.InputReceipt = receipt;

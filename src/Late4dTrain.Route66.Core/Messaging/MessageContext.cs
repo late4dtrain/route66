@@ -1,7 +1,6 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
-using Late4dTrain.Route66.Recoverability;
 
 namespace Late4dTrain.Route66.Messaging;
 
@@ -24,8 +23,7 @@ public class MessageContext<TMessage> : IMessageContext<TMessage>
     public string MessageId => _metadata.MessageId;
     public string CorrelationId => _metadata.CorrelationId;
     public string? CausationId => _metadata.CausationId;
-    internal string HandledKey => _metadata.HandledKey;
-    internal HandlerAttempts? Attempts { get; set; }
+    public MessageMetadata Metadata => _metadata;
 
     public async Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {

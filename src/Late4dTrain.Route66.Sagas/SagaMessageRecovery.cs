@@ -14,7 +14,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // A committed receipt or cache entry permits recovery of this delivery's
 // pending sends only. The business step and its key selector never run here.
-internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessageRecovery<TMessage>
+internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateRecovery<TMessage>
     where TSaga : class
     where TState : class, new()
     where TMessage : IMessage
@@ -35,10 +35,11 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : ISagaMessag
         _settings = settings;
     }
 
-    public async Task RetryPendingAsync(MessageMetadata metadata, CancellationToken token)
+    public async Task RecoverAsync(DeliveryInfo delivery, CancellationToken token)
     {
+        var metadata = delivery.Metadata;
         var name = _definition.Name;
-        var receipt = metadata.ReceiptId;
+        var receipt = metadata.Identity.StorageKey;
         var keys = await PendingKeysAsync(name, receipt, token);
         foreach (var key in keys)
         {

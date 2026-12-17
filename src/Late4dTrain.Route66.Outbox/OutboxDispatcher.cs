@@ -25,7 +25,7 @@ public sealed class OutboxDispatcher
         Router = router;
         Logger = logger;
         TypeNames = factory.TypeNames;
-        Owner = MessageMetadata.ReceiptOwner(factory.Source);
+        Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         _ready = !settings.EnsureCreated;
     }
 

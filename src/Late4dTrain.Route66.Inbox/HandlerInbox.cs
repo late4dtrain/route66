@@ -29,20 +29,20 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
 
     public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
     {
-        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, metadata.ReceiptId);
+        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, metadata.Identity.StorageKey);
         if (_inbox.Store is not ICommittedReceiptLookup lookup)
         {
             return false;
         }
 
         await _inbox.EnsureReadyAsync(token);
-        return await lookup.IsCommittedAsync(_inbox.Owner, metadata.ReceiptId, token);
+        return await lookup.IsCommittedAsync(_inbox.Owner, metadata.Identity.StorageKey, token);
     }
 
     public async Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, metadata.ReceiptId);
+        DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, metadata.Identity.StorageKey);
         if (_inbox.Store is ICommittedReceiptLookup)
         {
             if (!await WasCommittedAsync(metadata, token))
@@ -55,7 +55,7 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
             // Older stores signal duplicates only through BeginAsync. Release a
             // fresh reservation before the serializer can request a connection.
             await _inbox.EnsureReadyAsync(token);
-            await using var reservation = await _inbox.Store.BeginAsync(_inbox.Owner, metadata.ReceiptId, token);
+            await using var reservation = await _inbox.Store.BeginAsync(_inbox.Owner, metadata.Identity.StorageKey, token);
             if (reservation is not null)
             {
                 return false;
@@ -80,7 +80,7 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
     public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var id = metadata.ReceiptId;
+        var id = metadata.Identity.StorageKey;
         DeliveryReservation.CheckAvailable(_inbox.Store, _inbox.Owner, id);
         await _inbox.EnsureReadyAsync(token);
         var transaction = await _inbox.Store.BeginAsync(_inbox.Owner, id, token);

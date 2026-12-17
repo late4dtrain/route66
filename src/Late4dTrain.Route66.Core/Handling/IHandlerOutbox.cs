@@ -9,5 +9,3 @@ internal interface IHandlerOutbox
 {
     Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token);
 }
-
-internal interface IManagesOwnOutbox { }

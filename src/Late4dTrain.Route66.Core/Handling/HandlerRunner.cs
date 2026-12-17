@@ -71,30 +71,27 @@ public class HandlerRunner
         Func<Task<bool>>? checkSagaCache)
         where TCommand : ICommand
     {
-        return ExecuteAsync(typeof(TCommand), "command", metadata, cancellationToken, async (services, attempts, mode) =>
+        return ExecuteAsync(typeof(TCommand), "command", metadata, cancellationToken, async (services, delivery, mode) =>
         {
             var handler = services.GetRequiredService<ICommandHandler<TCommand>>();
-            if (handler is IManagesOwnOutbox && await IsSagaDuplicateAsync(services, mode, metadata, checkSagaCache, cancellationToken))
+            if (handler is IIndependentHandler && await IsSagaDuplicateAsync(services, mode, metadata, checkSagaCache, cancellationToken))
             {
-                await RecoverAsync<TCommand>(services, metadata, cancellationToken);
+                await RecoverAsync<TCommand>(services, delivery, cancellationToken);
                 return;
             }
 
-            if (handler is IManagesOwnOutbox || mode == ReceiptMode.ReserveInbox)
+            if (handler is IIndependentHandler || mode == ReceiptMode.ReserveInbox)
             {
                 await InvokeAsync(await read());
             }
             else if (!await InvokeOrdinaryAsync(services, mode, metadata, read, InvokeAsync, cancellationToken))
             {
-                await RecoverAsync<TCommand>(services, metadata, cancellationToken);
+                await RecoverAsync<TCommand>(services, delivery, cancellationToken);
             }
 
             Task InvokeAsync(TCommand command)
             {
-                var context = new MessageContext<TCommand>(command, metadata, services.GetRequiredService<IRoute66Router>())
-                {
-                    Attempts = attempts
-                };
+                var context = new MessageContext<TCommand>(command, metadata, services.GetRequiredService<IRoute66Router>());
                 cancellationToken.ThrowIfCancellationRequested();
                 return handler.HandleAsync(context, cancellationToken);
             }
@@ -109,13 +106,13 @@ public class HandlerRunner
         Func<Task<bool>>? checkSagaCache)
         where TEvent : IEvent
     {
-        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, async (services, attempts, mode) =>
+        return ExecuteAsync(typeof(TEvent), "event", metadata, cancellationToken, async (services, delivery, mode) =>
         {
             var handlers = services.GetServices<IEventHandler<TEvent>>().ToArray();
-            var sagaOnly = handlers.Length != 0 && handlers.All(handler => handler is IManagesOwnOutbox);
+            var sagaOnly = handlers.Length != 0 && handlers.All(handler => handler is IIndependentHandler);
             if (sagaOnly && await IsSagaDuplicateAsync(services, mode, metadata, checkSagaCache, cancellationToken))
             {
-                await RecoverAsync<TEvent>(services, metadata, cancellationToken);
+                await RecoverAsync<TEvent>(services, delivery, cancellationToken);
                 return;
             }
 
@@ -132,18 +129,15 @@ public class HandlerRunner
             }
             else if (!await InvokeOrdinaryAsync(services, mode, metadata, read, InvokeAsync, cancellationToken))
             {
-                await RecoverAsync<TEvent>(services, metadata, cancellationToken);
+                await RecoverAsync<TEvent>(services, delivery, cancellationToken);
             }
 
             async Task InvokeAsync(TEvent message)
             {
-                var context = new MessageContext<TEvent>(message, metadata, services.GetRequiredService<IRoute66Router>())
-                {
-                    Attempts = attempts
-                };
+                var context = new MessageContext<TEvent>(message, metadata, services.GetRequiredService<IRoute66Router>());
                 foreach (var handler in handlers)
                 {
-                    using var independent = handler is IManagesOwnOutbox ? OutgoingCaptureScope.Suppress() : null;
+                    using var independent = handler is IIndependentHandler ? OutgoingCaptureScope.Suppress() : null;
                     cancellationToken.ThrowIfCancellationRequested();
                     await handler.HandleAsync(context, cancellationToken);
                 }
@@ -170,13 +164,13 @@ public class HandlerRunner
         return lookup is not null && await lookup.WasCommittedAsync(metadata, token);
     }
 
-    private static async Task RecoverAsync<TMessage>(IServiceProvider services, MessageMetadata metadata, CancellationToken token)
+    private static async Task RecoverAsync<TMessage>(IServiceProvider services, DeliveryInfo delivery, CancellationToken token) where TMessage : IMessage
     {
         // A receipt proves this delivery finished. A replacement saga may now
         // occupy the same key, so never replay lifecycle operations here.
-        foreach (var recovery in services.GetServices<ISagaMessageRecovery<TMessage>>())
+        foreach (var recovery in services.GetServices<IDuplicateRecovery<TMessage>>())
         {
-            await recovery.RetryPendingAsync(metadata, token);
+            await recovery.RecoverAsync(delivery, token);
         }
     }
 
@@ -254,15 +248,21 @@ public class HandlerRunner
     }
 
     private async Task ExecuteAsync(Type contract, string kind, MessageMetadata metadata, CancellationToken token,
-        Func<IServiceProvider, HandlerAttempts?, ReceiptMode, Task> handle)
+        Func<IServiceProvider, DeliveryInfo, ReceiptMode, Task> handle)
     {
         using var independent = OutgoingCaptureScope.Suppress();
         var policy = _policyFor?.Invoke(contract);
-        var attempts = policy is { Enabled: true } ? new HandlerAttempts() : null;
+        var retry = policy is { Enabled: true };
+        var delivery = new DeliveryInfo(contract, kind switch
+        {
+            "command" => HandlerOperation.Command,
+            "event" => HandlerOperation.Event,
+            _ => HandlerOperation.Query
+        }, metadata);
         var retries = 0;
         while (true)
         {
-            if (attempts is not null)
+            if (retry)
             {
                 token.ThrowIfCancellationRequested();
             }
@@ -271,7 +271,7 @@ public class HandlerRunner
             Exception? failure = null;
             try
             {
-                using var messageScope = MessageScope.BeginHandlerAttempt(metadata, attempts);
+                using var messageScope = MessageScope.BeginHandlerAttempt(delivery);
                 using var telemetry = new MessageHandlingTelemetry(_logger, _metrics, contract, kind, metadata);
                 try
                 {
@@ -286,18 +286,18 @@ public class HandlerRunner
                     if (mode == ReceiptMode.ReserveInbox)
                     {
                         var inbox = scope.ServiceProvider.GetRequiredService<IHandlerInbox>();
-                        await inbox.ExecuteAsync(contract, metadata, () => handle(scope.ServiceProvider, attempts, mode), token);
+                        await inbox.ExecuteAsync(contract, metadata, () => handle(scope.ServiceProvider, delivery, mode), token);
                     }
                     else
                     {
-                        await handle(scope.ServiceProvider, attempts, mode);
+                        await handle(scope.ServiceProvider, delivery, mode);
                     }
                 }
                 catch (Exception exception)
                 {
                     failure = exception;
                     telemetry.Failed(exception);
-                    if (attempts is null || exception is OperationCanceledException or DeadLetterMessageException || token.IsCancellationRequested)
+                    if (!retry || exception is OperationCanceledException or DeadLetterMessageException || token.IsCancellationRequested)
                     {
                         throw;
                     }

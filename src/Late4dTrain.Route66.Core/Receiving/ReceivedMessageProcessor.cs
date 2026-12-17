@@ -236,7 +236,7 @@ public class ReceivedMessageProcessor
 
         try
         {
-            if (!await _handledMessages.WasHandledAsync(metadata.HandledKey, cancellationToken))
+            if (!await _handledMessages.WasHandledAsync(metadata.Identity.HandledKey, cancellationToken))
             {
                 return false;
             }
@@ -263,7 +263,7 @@ public class ReceivedMessageProcessor
 
         try
         {
-            await _handledMessages.RememberAsync(metadata.HandledKey, cancellationToken);
+            await _handledMessages.RememberAsync(metadata.Identity.HandledKey, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {

@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -57,7 +58,7 @@ internal sealed class HandlerReceipts
         // Only saga mappings are stable here. The provider can still gain or lose
         // ordinary subscribers, including an explicitly registered IEnumerable.
         var sagas = services.Where(d => !d.IsKeyedService && d.ServiceType.IsConstructedGenericType
-                && d.ServiceType.GetGenericTypeDefinition() == typeof(ISagaMessageRecovery<>))
+                && d.ServiceType.GetGenericTypeDefinition() == typeof(IDuplicateRecovery<>))
             .Select(d => d.ServiceType.GenericTypeArguments[0]).ToHashSet();
 
         services.Replace(ServiceDescriptor.Singleton<ReceiptSelection>(contract =>

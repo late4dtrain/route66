@@ -35,11 +35,11 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
     {
         token.ThrowIfCancellationRequested();
         var dispatcher = _getDispatcher();
-        DeliveryReservation.CheckAvailable(dispatcher.Store, dispatcher.Owner, metadata.ReceiptId);
+        DeliveryReservation.CheckAvailable(dispatcher.Store, dispatcher.Owner, metadata.Identity.StorageKey);
         if (dispatcher.Store is ICommittedReceiptLookup lookup)
         {
             await dispatcher.EnsureReadyAsync(token);
-            if (!await lookup.IsCommittedAsync(dispatcher.Owner, metadata.ReceiptId, token))
+            if (!await lookup.IsCommittedAsync(dispatcher.Owner, metadata.Identity.StorageKey, token))
             {
                 return false;
             }
@@ -49,7 +49,7 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
             // A custom store may only support the atomic reservation. Roll it
             // back before reading the body, and never reserve for saga-only groups.
             await dispatcher.EnsureReadyAsync(token);
-            await using var reservation = await dispatcher.Store.BeginAsync(dispatcher.Owner, metadata.ReceiptId, token);
+            await using var reservation = await dispatcher.Store.BeginAsync(dispatcher.Owner, metadata.Identity.StorageKey, token);
             if (reservation is not null)
             {
                 return false;
@@ -65,7 +65,7 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
             OutboxLog.Duplicate(dispatcher.Logger, metadata.MessageId);
         }
 
-        await dispatcher.TryDispatchAsync(metadata.ReceiptId, token);
+        await dispatcher.TryDispatchAsync(metadata.Identity.StorageKey, token);
         return true;
     }
 
@@ -80,9 +80,9 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
 
         token.ThrowIfCancellationRequested();
         var dispatcher = _getDispatcher();
-        DeliveryReservation.CheckAvailable(dispatcher.Store, dispatcher.Owner, metadata.ReceiptId);
+        DeliveryReservation.CheckAvailable(dispatcher.Store, dispatcher.Owner, metadata.Identity.StorageKey);
         await dispatcher.EnsureReadyAsync(token);
-        var id = metadata.ReceiptId;
+        var id = metadata.Identity.StorageKey;
         var transaction = await dispatcher.Store.BeginAsync(dispatcher.Owner, id, token);
         if (transaction is null)
         {

@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Text.Json;
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -156,7 +157,8 @@ public class SagaRecoveryPrefixTests
             services.GetRequiredService<SagaDefinition<Workflow, State>>(),
             services.GetRequiredService<ISagaStateStore>(), services.GetRequiredService<IRoute66Router>(),
             services.GetRequiredService<SagaSettings>());
-        return recovery.RetryPendingAsync(input, CancellationToken.None);
+        var operation = typeof(ICommand).IsAssignableFrom(typeof(T)) ? HandlerOperation.Command : HandlerOperation.Event;
+        return recovery.RecoverAsync(new DeliveryInfo(typeof(T), operation, input), CancellationToken.None);
     }
 
     private static ServiceProvider Build(Recorder recorder)

@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -124,7 +125,7 @@ public class SagaRegistration<TSaga, TState>
 
         _definition.Map(messageType, message => sagaKey((TMessage)message), role);
         _services.AddTransient(handlerType, adapterType);
-        _services.AddTransient<ISagaMessageRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
+        _services.AddTransient<IDuplicateRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
 
         return this;
     }

@@ -108,7 +108,7 @@ internal static class UnsentMessages
         // Legacy causation IDs lack the producer. With several retained inputs we
         // cannot link a send to one of them safely. Leave it for the resender.
         return message.CausationId == metadata.MessageId && history.MessageIds.Count == 1
-            && history.MessageIds[0] == metadata.HandledKey;
+            && history.MessageIds[0] == metadata.Identity.HandledKey;
     }
 
     // Sends a saga's unsent messages in order, each under the identity it was stored with, then clears them: a terminal
@@ -135,7 +135,7 @@ internal static class UnsentMessages
             {
                 var history = SagaHistory.Read(stored);
                 sendCount = batch.TakeWhile(message =>
-                    MatchesDelivery(message, recoveryInput.ReceiptId, recoveryInput, history)).Count();
+                    MatchesDelivery(message, recoveryInput.Identity.StorageKey, recoveryInput, history)).Count();
                 if (sendCount == 0)
                 {
                     return;
