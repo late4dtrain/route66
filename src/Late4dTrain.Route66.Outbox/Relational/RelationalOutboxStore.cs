@@ -1,20 +1,17 @@
 using System.Data;
 using System.Data.Common;
-using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Outbox;
 
 internal sealed class RelationalOutboxStore : IOutboxStore, IOutboxReceiptLookup
 {
     private readonly Func<DbConnection> _factory;
-    private readonly bool _postgres;
     private readonly RelationalOutboxSql _sql;
 
-    public RelationalOutboxStore(Func<DbConnection> factory, bool postgres)
+    public RelationalOutboxStore(Func<DbConnection> factory)
     {
         _factory = factory ?? throw new ArgumentNullException(nameof(factory));
-        _postgres = postgres;
-        _sql = new RelationalOutboxSql(postgres);
+        _sql = new RelationalOutboxSql();
     }
 
     public async Task InitializeAsync(CancellationToken token)
@@ -46,7 +43,7 @@ internal sealed class RelationalOutboxStore : IOutboxStore, IOutboxReceiptLookup
             await using (var command = Command(connection, _sql.Reserve, owner, id))
             {
                 command.Transaction = transaction;
-                if (await AffectedAsync(command, token) == 0)
+                if (await command.ExecuteNonQueryAsync(token) == 0)
                 {
                     return null;
                 }
@@ -87,7 +84,7 @@ internal sealed class RelationalOutboxStore : IOutboxStore, IOutboxReceiptLookup
         await using var connection = await OpenAsync(token);
         await using var command = Command(connection, _sql.Advance(completed), batch.Owner, batch.Id, batch.LeaseId);
         Add(command, "@next", DbType.Int32, nextIndex);
-        return await AffectedAsync(command, token) == 1;
+        return await command.ExecuteNonQueryAsync(token) == 1;
     }
 
     public async Task DeferAsync(OutboxBatch batch, TimeSpan delay, CancellationToken token)
@@ -110,7 +107,7 @@ internal sealed class RelationalOutboxStore : IOutboxStore, IOutboxReceiptLookup
         await using var command = Command(connection, _sql.Purge, owner);
         AddDuration(command, retention);
         Add(command, "@count", DbType.Int32, maxCount);
-        return await AffectedAsync(command, token);
+        return await command.ExecuteNonQueryAsync(token);
     }
 
     private async Task<DbConnection> OpenAsync(CancellationToken token)
@@ -166,18 +163,6 @@ internal sealed class RelationalOutboxStore : IOutboxStore, IOutboxReceiptLookup
         command.Parameters.Add(parameter);
     }
 
-    private async Task<int> AffectedAsync(DbCommand command, CancellationToken token)
-    {
-        if (_postgres)
-        {
-            return await command.ExecuteNonQueryAsync(token);
-        }
-
-        // SQL Server's ExecuteNonQuery count can be suppressed by SET NOCOUNT ON.
-        command.CommandText += "\nSELECT @@ROWCOUNT;";
-        return (int)(await command.ExecuteScalarAsync(token))!;
-    }
-
     private sealed class Session : IOutboxTransaction, IOutboxSession
     {
         private readonly RelationalOutboxStore _store;
@@ -202,11 +187,10 @@ internal sealed class RelationalOutboxStore : IOutboxStore, IOutboxReceiptLookup
             command.Transaction = Transaction;
             if (payload is not null)
             {
-                // Bind nvarchar(max) explicitly for SQL Server batches over 4,000 characters.
-                Add(command, "@payload", DbType.String, payload, _store._postgres ? 0 : -1);
+                Add(command, "@payload", DbType.String, payload);
             }
 
-            if (await _store.AffectedAsync(command, token) != 1)
+            if (await command.ExecuteNonQueryAsync(token) != 1)
             {
                 throw new InvalidOperationException("The outbox receipt is missing from the handler transaction.");
             }

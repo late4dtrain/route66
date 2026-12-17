@@ -1,20 +1,17 @@
 using System.Data;
 using System.Data.Common;
-using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Inbox;
 
 internal sealed class RelationalInboxStore : IInboxStore, IInboxReceiptLookup
 {
     private readonly Func<DbConnection> _factory;
-    private readonly bool _postgres;
     private readonly RelationalInboxSql _sql;
 
-    public RelationalInboxStore(Func<DbConnection> factory, bool postgres)
+    public RelationalInboxStore(Func<DbConnection> factory)
     {
         _factory = factory ?? throw new ArgumentNullException(nameof(factory));
-        _postgres = postgres;
-        _sql = new RelationalInboxSql(postgres);
+        _sql = new RelationalInboxSql();
     }
 
     public async Task InitializeAsync(CancellationToken token)
@@ -82,7 +79,7 @@ internal sealed class RelationalInboxStore : IInboxStore, IInboxReceiptLookup
         Add(command, "@owner", DbType.String, owner);
         Add(command, "@retention", DbType.Int64, (long)Math.Ceiling(retention.TotalMilliseconds));
         Add(command, "@count", DbType.Int32, maxCount);
-        return await AffectedAsync(command, token);
+        return await command.ExecuteNonQueryAsync(token);
     }
 
     private async Task<DbConnection> OpenAsync(CancellationToken token)
@@ -113,7 +110,7 @@ internal sealed class RelationalInboxStore : IInboxStore, IInboxReceiptLookup
         command.CommandText = sql;
         Add(command, "@owner", DbType.String, owner);
         Add(command, "@id", DbType.String, id);
-        return await AffectedAsync(command, token);
+        return await command.ExecuteNonQueryAsync(token);
     }
 
     private static void Add(DbCommand command, string name, DbType type, object value)
@@ -123,18 +120,6 @@ internal sealed class RelationalInboxStore : IInboxStore, IInboxReceiptLookup
         parameter.DbType = type;
         parameter.Value = value;
         command.Parameters.Add(parameter);
-    }
-
-    private async Task<int> AffectedAsync(DbCommand command, CancellationToken token)
-    {
-        if (_postgres)
-        {
-            return await command.ExecuteNonQueryAsync(token);
-        }
-
-        // SQL Server can suppress the ExecuteNonQuery count with SET NOCOUNT ON.
-        command.CommandText += "\nSELECT @@ROWCOUNT;";
-        return (int)(await command.ExecuteScalarAsync(token))!;
     }
 
     private sealed class Session : IInboxTransaction, IInboxSession

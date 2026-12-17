@@ -2,7 +2,7 @@
 
 Install [the DI package](../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) for registration, hosted maintenance and the in-memory store.
 
-`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The SQL Server and PostgreSQL stores in this package share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
+`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The [SQL Server](../Late4dTrain.Route66.Inbox.SqlServer/README.md) and PostgreSQL stores share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
 
 **Outgoing messages are immediate.** A notification sent before a handler fails can reach its recipient even though the database changes roll back. Choose the [transactional outbox](../Late4dTrain.Route66.Outbox/README.md) for handlers that need to save outgoing commands or events with their writes and dispatch them after commit.
 
@@ -76,7 +76,7 @@ public sealed class PlaceOrderHandler(IInboxSession inbox) : ICommandHandler<Pla
 }
 ```
 
-For **SQL Server**, reference `Microsoft.Data.SqlClient`, use `uniqueidentifier` for the order ID and replace the PostgreSQL factory with `inbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))`. Remove the `Npgsql` import. Each factory call must return a fresh connection. Route66 opens it and owns its transaction and disposal.
+For **SQL Server**, install `Late4dTrain.Route66.Inbox.SqlServer`, use `uniqueidentifier` for the order ID and replace the PostgreSQL factory with `inbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))`. Remove the `Npgsql` import. Each factory call must return a fresh connection. Route66 opens it and owns its transaction and disposal.
 
 For [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md), configure a receive route for `PlaceOrder` and keep the host running. The receiver obtains the delivery identity from the envelope. `BeginSendingAs` above simulates a redelivery over Direct.
 

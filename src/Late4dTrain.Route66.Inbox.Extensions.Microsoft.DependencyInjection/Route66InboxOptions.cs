@@ -12,8 +12,7 @@ public sealed class Route66InboxOptions : HandlerStoreOptions<IInboxStore>
     public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromMinutes(1);
     public int BatchSize { get; set; } = 1000;
 
-    public HandlerStoreBuilder UseSqlServerStore(Func<DbConnection> factory) => UseStore(_ => new RelationalInboxStore(factory, postgres: false));
-    public HandlerStoreBuilder UsePostgreSqlStore(Func<DbConnection> factory) => UseStore(_ => new RelationalInboxStore(factory, postgres: true));
+    public HandlerStoreBuilder UsePostgreSqlStore(Func<DbConnection> factory) => UseStore(_ => new RelationalInboxStore(factory));
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryInboxStore(provider.GetService<TimeProvider>()));
 
     internal InboxSettings RegisterStore() => new(

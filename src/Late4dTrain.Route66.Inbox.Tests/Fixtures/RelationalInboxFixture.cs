@@ -15,8 +15,8 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
     public const string SqlServer = "ROUTE66_SQLSERVER_CONNECTION_STRING";
     public const string PostgreSql = "ROUTE66_POSTGRESQL_CONNECTION_STRING";
 
-    private readonly string _connectionString;
-    private readonly bool _postgres;
+    private readonly Func<DbConnection> _connect;
+    private readonly Action<Route66InboxOptions> _register;
     private readonly string _table = $"route66_inbox_orders_{Guid.NewGuid():N}";
     private readonly Uri _source = new($"https://example.org/orders/{Guid.NewGuid():N}");
     private bool _created;
@@ -25,8 +25,16 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
     {
         var value = Environment.GetEnvironmentVariable(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this inbox integration test.");
-        _connectionString = value!;
-        _postgres = variable == PostgreSql;
+        if (variable == PostgreSql)
+        {
+            _connect = () => new NpgsqlConnection(value);
+            _register = options => options.UsePostgreSqlStore(_connect).EnsureCreated();
+        }
+        else
+        {
+            _connect = () => new SqlConnection(value);
+            _register = options => options.UseSqlServerStore(_connect).EnsureCreated();
+        }
     }
 
     public MessageMetadata Incoming { get; } = new(Guid.NewGuid().ToString("N"), "conversation", null);
@@ -58,15 +66,7 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
             routes.UseInbox(options =>
             {
                 options.For<PlaceOrder>();
-                if (_postgres)
-                {
-                    options.UsePostgreSqlStore(() => new NpgsqlConnection(_connectionString)).EnsureCreated();
-                }
-                else
-                {
-                    options.UseSqlServerStore(() => new SqlConnection(_connectionString)).EnsureCreated();
-                }
-
+                _register(options);
             });
         });
 
@@ -92,7 +92,7 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
     // Observe the committed attempts from a separate connection after the handler finishes.
     public async Task<List<int>> CommittedAttemptsAsync()
     {
-        await using var connection = NewConnection();
+        await using var connection = _connect();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = $"SELECT attempt FROM {_table} WHERE order_id = 42 ORDER BY attempt";
@@ -106,12 +106,9 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
         return attempts;
     }
 
-    private DbConnection NewConnection() =>
-        _postgres ? new NpgsqlConnection(_connectionString) : new SqlConnection(_connectionString);
-
     private async Task ExecuteAsync(string sql)
     {
-        await using var connection = NewConnection();
+        await using var connection = _connect();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = sql;

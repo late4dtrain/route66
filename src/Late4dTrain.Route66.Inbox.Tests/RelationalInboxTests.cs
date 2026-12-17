@@ -1,5 +1,4 @@
 using Late4dTrain.Route66.Inbox.Tests.Fixtures;
-using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using static Late4dTrain.Route66.Inbox.Tests.Fixtures.RelationalInboxFixture;
 
@@ -9,8 +8,8 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 public class RelationalInboxTests
 {
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalInboxFixture.SqlServer)]
+    [InlineData(RelationalInboxFixture.PostgreSql)]
     public async Task ACommittedOrderIsSkippedAfterRestartButAnotherApplicationHandlesTheSameId(string variable)
     {
         await using var fixture = new RelationalInboxFixture(variable);
@@ -35,8 +34,8 @@ public class RelationalInboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalInboxFixture.SqlServer)]
+    [InlineData(RelationalInboxFixture.PostgreSql)]
     public async Task HandlerFailureRollsBackTheOrderAndReceiptWhileInlineSendsRemainVisible(string variable)
     {
         await using var fixture = new RelationalInboxFixture(variable);
@@ -58,8 +57,8 @@ public class RelationalInboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalInboxFixture.SqlServer)]
+    [InlineData(RelationalInboxFixture.PostgreSql)]
     public async Task CancellationAfterTheWriteRollsBackEvenWhenTheHandlerReturnsNormally(string variable)
     {
         await using var fixture = new RelationalInboxFixture(variable);
@@ -80,8 +79,8 @@ public class RelationalInboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalInboxFixture.SqlServer)]
+    [InlineData(RelationalInboxFixture.PostgreSql)]
     public async Task ALocalRetryCommitsOnlyTheSuccessfulAttemptAndSkipsRedelivery(string variable)
     {
         await using var fixture = new RelationalInboxFixture(variable);
@@ -106,10 +105,10 @@ public class RelationalInboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer, true)]
-    [InlineData(SqlServer, false)]
-    [InlineData(PostgreSql, true)]
-    [InlineData(PostgreSql, false)]
+    [InlineData(RelationalInboxFixture.SqlServer, true)]
+    [InlineData(RelationalInboxFixture.SqlServer, false)]
+    [InlineData(RelationalInboxFixture.PostgreSql, true)]
+    [InlineData(RelationalInboxFixture.PostgreSql, false)]
     public async Task AConcurrentDeliveryIsADuplicateOnlyIfTheFirstTransactionCommits(string variable, bool commit)
     {
         await using var fixture = new RelationalInboxFixture(variable);
@@ -149,8 +148,8 @@ public class RelationalInboxTests
     }
 
     [SkippableTheory]
-    [InlineData(SqlServer)]
-    [InlineData(PostgreSql)]
+    [InlineData(RelationalInboxFixture.SqlServer)]
+    [InlineData(RelationalInboxFixture.PostgreSql)]
     public async Task PurgeHonoursTheRetentionPeriodBatchSizeAndOwnerAndAllowsRedeliveryAfterExpiry(string variable)
     {
         await using var fixture = new RelationalInboxFixture(variable);

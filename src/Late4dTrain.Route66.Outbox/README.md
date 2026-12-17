@@ -4,7 +4,7 @@ Install [the DI package](../Late4dTrain.Route66.Outbox.Extensions.Microsoft.Depe
 
 `Late4dTrain.Route66.Outbox` lets a command or event handler save application data and outgoing commands and events in one local transaction. The receiver can finish a committed delivery when the broker is unavailable. A worker retries the saved messages after a restart. Dispatch is **at least once**.
 
-Use the SQL Server or PostgreSQL provider in this package with the corresponding ADO.NET driver from your application. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
+Install the [SQL Server provider](../Late4dTrain.Route66.Outbox.SqlServer/README.md), or use PostgreSQL with the Npgsql driver. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
 
 The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
 
@@ -77,7 +77,7 @@ public sealed class NotifyKitchen : IEventHandler<OrderPlaced>
 }
 ```
 
-For **SQL Server**, install `Microsoft.Data.SqlClient`, change the factory to `outbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))` and use `uniqueidentifier` for the order ID. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
+For **SQL Server**, install `Late4dTrain.Route66.Outbox.SqlServer`, change the factory to `outbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))` and use `uniqueidentifier` for the order ID. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
 
 To send to a broker, replace the outgoing Direct event route with a [Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md) publish route. Leave the handler and its database code unchanged. The incoming message can also arrive from either broker.
 

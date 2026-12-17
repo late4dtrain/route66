@@ -24,6 +24,7 @@ if options.integration:
                  "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
         required[name] = []
 if options.sql_server:
+    required["SqlServerReceiptTests"] = []
     required["SqlServerSagaStateStoreTests"] = []
     required["SqlServerSagaStoreSchemaTests"] = []
 

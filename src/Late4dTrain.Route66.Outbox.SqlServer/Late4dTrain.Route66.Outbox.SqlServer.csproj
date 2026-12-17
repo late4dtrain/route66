@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>outbox-sqlserver</Route66Component>
+        <Description>SQL Server transactional outbox for Route66 command and event handlers.</Description>
+        <PackageTags>route66;messaging;outbox;sqlserver</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.3" />
+        <ProjectReference Include="../Late4dTrain.Route66.Outbox/Late4dTrain.Route66.Outbox.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />
+        <Compile Include="../Shared/Relational/*.cs" Link="Relational/%(Filename)%(Extension)" />
+        <Compile Include="../Shared/Relational/SqlServer/*.cs" Link="Relational/%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>
