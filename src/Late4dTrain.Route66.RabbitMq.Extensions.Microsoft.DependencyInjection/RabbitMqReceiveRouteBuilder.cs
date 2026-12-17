@@ -23,6 +23,20 @@ public class RabbitMqReceiveRouteBuilder
         return this;
     }
 
+    /// <summary>Restrict event handlers and delivery identity to this logical subscriber.</summary>
+    public RabbitMqReceiveRouteBuilder Endpoint(string name)
+    {
+        Registration().Endpoint(name);
+        return this;
+    }
+
+    /// <summary>Create the handler from the current attempt's scope.</summary>
+    public RabbitMqReceiveRouteBuilder WithHandler<THandler>(Func<IServiceProvider, THandler> factory) where THandler : class
+    {
+        Registration().WithHandler(factory);
+        return this;
+    }
+
     /// <summary>Fail startup if this event has no registered subscriber.</summary>
     public RabbitMqReceiveRouteBuilder RequireHandler()
     {
@@ -69,7 +83,7 @@ public class RabbitMqReceiveRouteBuilder
     {
         CompleteRoute();
         var route = new RabbitMqReceiveRoute(_messageType, queueName, _registration?.RequiresHandler == true,
-            _recoveryEndpoint, _deadLetterQueue);
+            _recoveryEndpoint, _deadLetterQueue, _registration?.EndpointName);
         _options.ReceiveRoutes.Add(route);
 
         return new RabbitMqReceiveQueueBuilder(route);

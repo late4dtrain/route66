@@ -15,6 +15,7 @@ public static class Route66Setup
         {
             route66.Source = new Uri("https://late4dtrain.com/demo/servicebus/api");
             route66.MessageTypePrefix = "com.late4dtrain.dinners";
+            route66.AddDinnerSubscriptions();
 
             route66.UseAzureServiceBus(builder.Configuration.GetConnectionString("ServiceBus")
                                        ?? throw new InvalidOperationException(
@@ -23,8 +24,12 @@ public static class Route66Setup
                 {
                     serviceBus.Send<OrderDinner>().To("order-dinner");
                     serviceBus.Send<ChaseDinner>().To("chase-dinner");
-                    serviceBus.Receive<DinnerIsReady>().WithHandler<DinnerIsReadyHandler>()
+                    serviceBus.Receive<DinnerIsReady>().Endpoint(DinnerSubscriptions.Board)
+                        .WithHandler<DinnerIsReadyHandler>().RequireHandler().DurableRetry(DinnerSubscriptions.Board)
                         .From("dinner-events", "api");
+                    serviceBus.Receive<DinnerIsReady>().Endpoint(DinnerSubscriptions.Notifications)
+                        .WithHandler<NotifyDinnerReadyHandler>().RequireHandler().DurableRetry(DinnerSubscriptions.Notifications)
+                        .From("dinner-events", "api-notifications");
                 }).EnsureCreated();
 
             // GetDinner is answered directly, here, beside the commands and events going over Service Bus.
@@ -40,9 +45,11 @@ public static class Route66Setup
     // EnsureCreated from appsettings.Development.json. The connection string is Route66:AzureServiceBus:ConnectionString.
     public static void AddRoute66FromAppSettings(this WebApplicationBuilder builder)
     {
-        builder.Services.AddTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>();
+        builder.Services.AddKeyedTransient<IEventHandler<DinnerIsReady>, DinnerIsReadyHandler>(DinnerSubscriptions.Board);
+        builder.Services.AddKeyedTransient<IEventHandler<DinnerIsReady>, NotifyDinnerReadyHandler>(DinnerSubscriptions.Notifications);
         builder.Services.AddRoute66(builder.Configuration.GetSection("Route66"), route66 =>
         {
+            route66.AddDinnerSubscriptions();
             route66.UseAzureServiceBus();
             route66.UseDirect(direct =>
             {

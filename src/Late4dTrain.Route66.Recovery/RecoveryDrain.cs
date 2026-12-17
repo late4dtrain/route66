@@ -131,7 +131,9 @@ public sealed partial class RecoveryDispatcher
             {
                 // Invoke the processor directly, never its handoff adapter or an outgoing router.
                 var result = await _endpoints[item.EndpointId].Processor.ReplayAsync(item.Envelope!, execution.Token);
-                if (result.IsHandled)
+                if (result.IsFiltered)
+                    reason = "filter_changed";
+                else if (result.IsHandled)
                     status = RecoveryStatus.Completed;
                 else
                     reason = "permanent";

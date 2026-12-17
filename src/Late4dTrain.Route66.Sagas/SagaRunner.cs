@@ -72,8 +72,12 @@ internal static class SagaRunner
             throw new InvalidOperationException("The registered deadline mapping now selects a different saga key.");
         }
         var step = (ISagaHandler<TState, TMessage>)saga;
-        var input = dispatch?.Metadata ?? delivery?.Metadata ??
+        var input = dispatch?.Metadata ?? delivery?.Metadata ?? (context as IMessageMetadataContext)?.Metadata ??
             new MessageMetadata(context.MessageId, context.CorrelationId, context.CausationId);
+        if (deadline is null && input.Endpoint != definition.Endpoint)
+        {
+            throw new InvalidOperationException("The saga mapping belongs to another endpoint.");
+        }
         // A Direct ID can equal a broker cache key. Use the transport-qualified
         // receipt for both step deduplication and its pending messages.
         var inputReceipt = input.Identity.StorageKey;
@@ -81,7 +85,9 @@ internal static class SagaRunner
         for (var attempt = 1; ; attempt++)
         {
             var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
-            var history = stored is null ? new SagaHistory { Owner = settings.Source } : SagaHistory.Read(stored);
+            var history = stored is null
+                ? new SagaHistory { Owner = settings.Source, Endpoint = definition.Endpoint }
+                : SagaHistory.Read(stored);
             var now = settings.Clock.GetUtcNow();
             if (deadline is not null && (stored?.State is null || history.InstanceId != deadline.InstanceId ||
                 history.Deadlines?.RemoveAll(entry => deadline.Owns(entry, now)) != 1))
@@ -98,9 +104,9 @@ internal static class SagaRunner
                 return;
             }
 
-            if (!history.BelongsTo(settings.Source))
+            if (!history.BelongsTo(settings, definition.Name))
             {
-                throw new InvalidOperationException($"The {definition.Name} saga belongs to a different Route66 source.");
+                throw new InvalidOperationException($"The {definition.Name} saga uses a different Route66 source, endpoint or unsupported state version.");
             }
 
             // A losing insert can join a concurrent start. Once we observe a live instance, even an
@@ -181,9 +187,9 @@ internal static class SagaRunner
                 history.InstanceId = Guid.NewGuid().ToString("N");
             }
 
-            var state = stored?.State is null ? new TState() : JsonSerializer.Deserialize<TState>(stored.State) ?? new TState();
-            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew, inputReceipt, history,
-                type => definition.IsMapped(type) ? definition.MappingFor(type) : null, store is ISagaMaintenanceQuery);
+            var state = stored?.State is null ? new TState() : definition.ReadState(stored.State, history.StateVersion, cancellationToken);
+            var sagaContext = new SagaContext<TState, TMessage>(context, router, sagaKey, state, isNew, input,
+                settings.Contracts, history, definition.Mappings, store is ISagaMaintenanceQuery);
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
@@ -196,6 +202,7 @@ internal static class SagaRunner
             cancellationToken.ThrowIfCancellationRequested();
             sagaContext.ApplyLifecycleRole(mapping.Role);
 
+            history.StateVersion = definition.StateVersion;
             history.Track(inputReceipt, settings);
             if (sagaContext.IsTerminal)
             {

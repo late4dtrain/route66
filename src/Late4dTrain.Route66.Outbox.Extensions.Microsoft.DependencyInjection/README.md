@@ -13,7 +13,9 @@ services.AddRoute66(routes =>
 });
 ```
 
-Select one store for the service collection. The in-memory implementation is local to the process and cannot enlist database writes. Omit `For<T>()` to select all ordinary incoming command and event contracts. Use disjoint explicit selections if both features run in the same provider. Queries always bypass this boundary.
+Select one store for the service collection. The in-memory implementation is local to the process and cannot enlist database writes. With no handler filters, the default policy covers all ordinary commands and events. Use `For<T>("notifications")` for one event on a named receiver, or `ForEndpoint("notifications")` for every event there. Use [disjoint handler selections](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers) if both features run in the same provider. Queries always bypass this boundary.
+
+For [saved sends](../Late4dTrain.Route66.Outbox/README.md#replay-a-retired-contract), register `MapSavedEvent<T>` or `MapSavedCommand<T>` in code with the retired wire name and, if needed, a pure JSON converter. These mappings apply to replay only.
 
 - Use `UseStore(instance)` for a borrowed store or `UseStore<TStore>()` and `UseStore(provider => new MyStore(...))` for a container-owned singleton.
 - For [configuration binding](../../README.md#store-registration-and-configuration), pass the `Route66` section to `AddRoute66`. Provider methods without a connection argument bind `Outbox:Store`. Code can override provider options. Keep secrets outside configuration files in source control. Explicit connection overloads configure the store in code.

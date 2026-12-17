@@ -1,5 +1,7 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Inbox.Tests.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
+using TestStack.BDDfy;
 using static Late4dTrain.Route66.Inbox.Tests.Fixtures.RelationalInboxFixture;
 
 namespace Late4dTrain.Route66.Inbox.Tests;
@@ -7,6 +9,21 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 [Trait("Category", "Integration")]
 public class RelationalInboxTests
 {
+    [SkippableTheory]
+    [InlineAutoData(RelationalInboxFixture.SqlServer)]
+    [InlineAutoData(RelationalInboxFixture.PostgreSql)]
+    public Task IndependentEndpointsDeferGapsWithoutRepeatingProjectionEffects(string variable, Guid id) =>
+        Task.Run(async () =>
+        {
+            await using var scenario = new OrderedProjectionFixture(variable, id);
+            this.Given(_ => scenario.GivenTwoReplicasAndAnEnlistedProjection())
+                .When(_ => scenario.WhenOneEndpointReceivesOneThenThree())
+                .Then(_ => scenario.ThenOtherKeysAndSubscribersContinueWhileThreeWaits())
+                .And(_ => scenario.AndTwoReplicasRaceThePredecessorAndReplay())
+                .And(_ => scenario.AndOnlyThePermanentGapNeedsRepair())
+                .BDDfy();
+        });
+
     // Keep pooled PostgreSQL I/O on the thread pool through fixture cleanup, as in PostgreSqlReceiptTests.
     [SkippableTheory]
     [InlineData(RelationalInboxFixture.SqlServer)]

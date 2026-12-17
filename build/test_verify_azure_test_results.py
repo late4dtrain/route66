@@ -16,6 +16,7 @@ RABBITMQ_SCENARIOS = (
     "RabbitMqReceiveBrokerTests/ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
     "RabbitMqProducerBrokerTests/ConfirmationBeforeCheckpoint_ReplaysTheSameIdAndProtectsTheConsumer",
     "RabbitMqRecoveryBrokerTests/TransientEventIsAcknowledgedThenRetriedByAFreshWorkerWithoutRepublishing",
+    "RabbitMqEndpointBrokerTests/NamedSubscribersReceiveIndependentCopiesAcrossVersions",
 )
 RABBITMQ_IMPORTS = tuple(
     f"RabbitMqRecoveryBrokerTests/DeadLettersAreImportedOnlyAfterDurableHandoff(provision: {provision})"
@@ -24,7 +25,7 @@ RABBITMQ_IMPORTS = tuple(
 SERVICE_BUS_IMPORTS = tuple(
     f"ServiceBusRecoveryNamespaceTests/DeadLettersAreImportedOnlyAfterDurableHandoff(subscription: {subscription})"
     for subscription in (False, True)
-)
+) + ("ServiceBusEndpointNamespaceTests/NamedSessionSubscribersReceiveOnlyMatchingVersionsInOrder",)
 RECOVERY_STORES = tuple(
     f"RecoveryStoreTests/HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish(ROUTE66_{engine})"
     for engine in ("SQLSERVER", "POSTGRESQL", "MONGODB")
@@ -47,6 +48,7 @@ MONGO_PRODUCERS = (
     "MongoDbOutboxTests/ScheduledHandlerWork_FencesExpiredLeasesAndCannotBeCancelledAfterDeferral",
     "MongoDbOutboxTests/IncompleteReceiptsCannotBeClaimedOrPurged",
     "MongoDbOutboxTests/InvalidRecoveryFieldsDoNotBlockHealthyClaimsOrQuarantinePages",
+    "MongoDbOutboxTests/SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations",
     "MongoDbOutboxTests/QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
 )
 RELATIONAL_PRODUCERS = (
@@ -57,12 +59,16 @@ RELATIONAL_PRODUCERS = (
     "RelationalProducerTests/RejectedCancellationLeavesDueWorkClaimableBeforeTheCallerCommits",
     "RelationalProducerTests/QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
     "RelationalProducerTests/ScheduledChildrenFenceStaleLeasesAndProtectTheirParent",
+    "RelationalProducerTests/SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations",
+    "RelationalInboxTests/IndependentEndpointsDeferGapsWithoutRepeatingProjectionEffects",
     "EntityFrameworkProducerTests/RetryingTheWholeTransactionCommitsOneOrderAndOneBatch",
 )
 SERVICES = (
     "AzureTableSagaStateStoreTests/ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity",
     "MongoRecoveryShapeTests/ArrayFieldsCannotBlockScansOrAllowClaimsOrPurges",
     *RECOVERY_STORES, *RABBITMQ_IMPORTS,
+    *(f"{engine}SagaStateStoreTests/Replay_PreservesIdentityWhenThePublishingClassIsRenamed"
+      for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
     *(f"{engine}SagaStateStoreTests/FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites"
       for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
     *CLASSES[1:], *BROKER_SUITES, *MIXED, *RABBITMQ_SCENARIOS, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
@@ -90,6 +96,8 @@ class VerifyAzureResultsTests(unittest.TestCase):
                 return "Late4dTrain.Route66.Sagas.Tests." + suite
             if suite in ("MongoDbOutboxTests", "RelationalProducerTests"):
                 return "Late4dTrain.Route66.Outbox.Tests." + suite
+            if suite == "RelationalInboxTests":
+                return "Late4dTrain.Route66.Inbox.Tests." + suite
             if suite == "EntityFrameworkProducerTests":
                 return "Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests." + suite
             return "Example." + suite + ", Assembly"

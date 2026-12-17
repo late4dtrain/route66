@@ -92,13 +92,16 @@ internal class SagaUnsentMessageResender
                     if (stored?.UnsentMessages is not null)
                     {
                         var history = SagaHistory.Read(stored);
-                        if (!history.BelongsTo(_settings.Source))
+                        if (!history.BelongsTo(_settings, saga.SagaName))
                         {
                             continue;
                         }
 
+                        // A newer worker may understand this format. Do not count or refresh unreadable batches.
+                        var batch = UnsentMessages.Read(stored.UnsentMessages);
                         owned = stored;
-                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored, cancellationToken, settings: _settings);
+                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored,
+                            cancellationToken, settings: _settings, snapshot: (history, batch));
                         SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
                     }
 

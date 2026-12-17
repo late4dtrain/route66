@@ -13,6 +13,8 @@ public class ReceiveResult
     }
 
     public static ReceiveResult Handled { get; } = new(null, null);
+    public static ReceiveResult Filtered { get; } = new(null, null);
+    public bool IsFiltered => ReferenceEquals(this, Filtered);
 
     public bool IsHandled => RejectionReason is null;
 

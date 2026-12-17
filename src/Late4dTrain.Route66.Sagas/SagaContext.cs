@@ -11,25 +11,29 @@ using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Sagas;
 
-internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, ISagaDeadlineWriter
+internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, ISagaDeadlineWriter, IMessageMetadataContext
     where TState : class
 {
     private readonly IMessageContext<TMessage> _context;
     private readonly IRoute66Router _router;
     private readonly string _inputReceipt;
+    private readonly SagaContracts _contracts;
     private readonly SagaHistory _history;
-    private readonly Func<Type, SagaMessageMapping?> _resolve;
+    private readonly IReadOnlyDictionary<Type, SagaMessageMapping> _mappings;
     private readonly bool _supportsMaintenance;
     private bool _closed;
 
     public SagaContext(IMessageContext<TMessage> context, IRoute66Router router, string sagaKey, TState state, bool isNew,
-        string inputReceipt, SagaHistory history, Func<Type, SagaMessageMapping?> resolve, bool supportsMaintenance)
+        MessageMetadata metadata, SagaContracts contracts, SagaHistory history,
+        IReadOnlyDictionary<Type, SagaMessageMapping> mappings, bool supportsMaintenance)
     {
         _context = context;
         _router = router;
-        _inputReceipt = inputReceipt;
+        Metadata = metadata;
+        _inputReceipt = metadata.Identity.StorageKey;
+        _contracts = contracts;
         _history = history;
-        _resolve = resolve;
+        _mappings = mappings;
         _supportsMaintenance = supportsMaintenance;
         SagaKey = sagaKey;
         State = state;
@@ -37,6 +41,7 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     }
 
     public TMessage Message => _context.Message;
+    public MessageMetadata Metadata { get; }
     public string MessageId => _context.MessageId;
     public string CorrelationId => _context.CorrelationId;
     public string? CausationId => _context.CausationId;
@@ -57,8 +62,8 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     void ISagaDeadlineWriter.SetDeadline<T>(string name, DateTimeOffset dueAt, T message)
     {
         EnsureDeadlineWriter();
-        var mapping = _resolve(typeof(T));
-        if (message is null || mapping?.Role != SagaLifecycleRole.Continue || mapping.KeyOf(message) != SagaKey)
+        if (message is null || !_mappings.TryGetValue(typeof(T), out var mapping) ||
+            mapping.Role != SagaLifecycleRole.Continue || mapping.KeyOf(message) != SagaKey)
         {
             throw new InvalidOperationException("A deadline must target a registered continuation on the same saga key.");
         }
@@ -67,18 +72,26 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
         {
             throw new InvalidOperationException("The stored deadline cannot recover the same saga key.");
         }
+        var kind = SagaContracts.Kind(typeof(T));
+        var contract = _contracts.CurrentName(typeof(T), _mappings
+            .Where(pair => pair.Value.Role == SagaLifecycleRole.Continue && SagaContracts.Kind(pair.Key) == kind)
+            .Select(pair => pair.Key));
         var deadlines = _history.Deadlines ??= new();
+        var metadata = NextMessage();
         deadlines.RemoveAll(existing => existing.Name == name);
         deadlines.Add(new SagaDeadline
         {
+            Version = 1,
+            Kind = kind,
+            Event = metadata.Event,
             Name = name,
             InstanceId = _history.InstanceId,
             Generation = Guid.NewGuid().ToString("N"),
             DueAt = dueAt.ToUniversalTime(),
-            MessageId = Guid.NewGuid().ToString("N"),
+            MessageId = metadata.MessageId,
             CorrelationId = CorrelationId,
             CausationId = MessageId,
-            Contract = UnsentMessages.StoredName(typeof(T)),
+            Contract = contract,
             Message = snapshot
         });
     }
@@ -136,24 +149,26 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     public Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!UnsentMessages.RoutesFor(_router).CommandTypes.Contains(typeof(TCommand)))
+        var routes = UnsentMessages.RoutesFor(_router).CommandTypes;
+        if (!routes.Contains(typeof(TCommand)))
         {
             throw new InvalidOperationException($"No route found for command type {typeof(TCommand).FullName}");
         }
 
-        HeldMessages.Add(UnsentMessages.Command(message, NextMessage(), _inputReceipt));
+        HeldMessages.Add(UnsentMessages.Command(message, NextMessage(), _inputReceipt, _contracts.CurrentName(typeof(TCommand), routes)));
         return Task.CompletedTask;
     }
 
     public Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!UnsentMessages.RoutesFor(_router).EventTypes.Contains(typeof(TEvent)))
+        var routes = UnsentMessages.RoutesFor(_router).EventTypes;
+        if (!routes.Contains(typeof(TEvent)))
         {
             throw new InvalidOperationException($"No route found for event type {typeof(TEvent).FullName}");
         }
 
-        HeldMessages.Add(UnsentMessages.Event(message, NextMessage(), _inputReceipt));
+        HeldMessages.Add(UnsentMessages.Event(message, NextMessage(), _inputReceipt, _contracts.CurrentName(typeof(TEvent), routes)));
         return Task.CompletedTask;
     }
 
@@ -201,6 +216,8 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
 
     private MessageMetadata NextMessage()
     {
-        return new MessageMetadata(Guid.NewGuid().ToString(), _context.CorrelationId, _context.MessageId);
+        using var scope = MessageScope.BeginHandling(Metadata);
+        var child = MessageMetadata.ForNewMessage();
+        return MessageMetadata.FromSnapshot(child.MessageId, _context.CorrelationId, _context.MessageId, child.Event);
     }
 }

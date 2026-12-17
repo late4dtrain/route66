@@ -15,6 +15,7 @@ namespace Late4dTrain.Route66.AzureServiceBus;
 public class ServiceBusEventTransport : IEventTransport
 {
     private readonly ServiceBusSender _sender;
+    private readonly bool _useSessions;
     private readonly MessageEnvelopeFactory _envelopeFactory;
     private readonly IMessageSerializer _serializer;
     private readonly ILogger _logger;
@@ -34,6 +35,23 @@ public class ServiceBusEventTransport : IEventTransport
         _metrics = metrics ?? Route66Metrics.Shared;
     }
 
+    public ServiceBusEventTransport(ServiceBusSender sender, MessageEnvelopeFactory envelopeFactory,
+        IMessageSerializer serializer, ILogger? logger, Route66Metrics? metrics, bool useSessions)
+        : this(sender, envelopeFactory, serializer, logger, metrics) => _useSessions = useSessions;
+
+    private ServiceBusMessage CreateMessage(MessageEnvelope envelope)
+    {
+        var message = ServiceBusMessageFactory.Create(envelope);
+        if (_useSessions)
+        {
+            var key = envelope.Event.StreamKey;
+            if (string.IsNullOrWhiteSpace(key) || key.Length > 128)
+                throw new InvalidOperationException("UseSessions requires an event stream key of 1 to 128 characters.");
+            message.SessionId = key;
+        }
+        return message;
+    }
+
     public Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
         return MessageSendTelemetry.RecordAsync(_metrics, ServiceBusTelemetry.MessagingSystem, "send", _sender.EntityPath, async telemetry =>
@@ -41,7 +59,7 @@ public class ServiceBusEventTransport : IEventTransport
             var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
             telemetry.SetMessage(envelope);
 
-            await _sender.SendMessageAsync(ServiceBusMessageFactory.Create(envelope), cancellationToken);
+            await _sender.SendMessageAsync(CreateMessage(envelope), cancellationToken);
             ServiceBusLog.EventPublished(_logger, typeof(TEvent).FullName, envelope.Id, _sender.EntityPath);
         });
     }
@@ -55,7 +73,7 @@ public class ServiceBusEventTransport : IEventTransport
             var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
             telemetry.SetMessage(envelope);
 
-            var sequenceNumber = await _sender.ScheduleMessageAsync(ServiceBusMessageFactory.Create(envelope), deliverAt, cancellationToken);
+            var sequenceNumber = await _sender.ScheduleMessageAsync(CreateMessage(envelope), deliverAt, cancellationToken);
             ServiceBusLog.MessageScheduled(_logger, typeof(TEvent).FullName, envelope.Id, _sender.EntityPath, deliverAt, sequenceNumber);
 
             return new ScheduledMessage(ServiceBusScheduledMessages.ToId(sequenceNumber), deliverAt);

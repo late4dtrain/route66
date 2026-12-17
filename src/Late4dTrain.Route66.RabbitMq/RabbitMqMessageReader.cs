@@ -16,6 +16,7 @@ internal static class RabbitMqMessageReader
             properties.ContentType,
             properties.MessageId,
             body,
-            out rejectionReason);
+            out rejectionReason,
+            headers?.Keys ?? Array.Empty<string>());
     }
 }

@@ -18,6 +18,10 @@ internal class ServiceBusEntities
             .Distinct()
             .ToList();
 
+        ReceiverQueues = options.ReceiveRoutes.Where(route => route.SubscriptionName is null)
+            .GroupBy(route => route.QueueOrTopicName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First().UseSessions, StringComparer.OrdinalIgnoreCase);
+
         AnswerQueueName = string.IsNullOrWhiteSpace(options.AnswerQueue) ? null : options.AnswerQueue;
 
         TopicNames = options.EventRoutes.Select(route => route.TopicName)
@@ -27,16 +31,19 @@ internal class ServiceBusEntities
 
         Subscriptions = options.ReceiveRoutes
             .Where(route => route.SubscriptionName is not null)
-            .GroupBy(route => (route.QueueOrTopicName, SubscriptionName: route.SubscriptionName!))
+            .GroupBy(route => (route.QueueOrTopicName.ToUpperInvariant(), route.SubscriptionName!.ToUpperInvariant()))
             .Select(subscription => new Subscription(
-                subscription.Key.QueueOrTopicName,
-                subscription.Key.SubscriptionName,
-                subscription.Select(route => route.MessageType).Distinct().ToList()))
+                subscription.First().QueueOrTopicName,
+                subscription.First().SubscriptionName!,
+                subscription.Select(route => route.MessageType).Distinct().ToList(),
+                subscription.First().EndpointName,
+                subscription.First().UseSessions))
             .ToList();
     }
 
     public string ConnectionString { get; }
     public IReadOnlyList<string> QueueNames { get; }
+    public IReadOnlyDictionary<string, bool> ReceiverQueues { get; }
 
     // Created with sessions; null without one.
     public string? AnswerQueueName { get; }
@@ -45,15 +52,20 @@ internal class ServiceBusEntities
 
     internal class Subscription
     {
-        public Subscription(string topicName, string subscriptionName, IReadOnlyList<Type> messageTypes)
+        public Subscription(string topicName, string subscriptionName, IReadOnlyList<Type> messageTypes,
+            string? endpointName, bool useSessions)
         {
             TopicName = topicName;
             SubscriptionName = subscriptionName;
             MessageTypes = messageTypes;
+            EndpointName = endpointName;
+            UseSessions = useSessions;
         }
 
         public string TopicName { get; }
         public string SubscriptionName { get; }
         public IReadOnlyList<Type> MessageTypes { get; }
+        public string? EndpointName { get; }
+        public bool UseSessions { get; }
     }
 }

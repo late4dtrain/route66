@@ -45,6 +45,13 @@ public sealed class OutboxDispatcher
         _lostLeases = metrics.Meter.CreateCounter<long>("route66.outbox.leases.lost", "{lease}");
         _attempts = metrics.Meter.CreateHistogram<long>("route66.outbox.delivery.attempts", "{attempt}");
         TypeNames = factory.TypeNames;
+        foreach (var (key, migration) in settings.Migrations)
+        {
+            ValidateRoute(key.Kind, migration.Target);
+            var routes = key.Kind == "event" ? Router.EventTypes : Router.CommandTypes;
+            if (routes.Any(type => TypeNames.GetDeclaredName(type) == key.Contract))
+                throw new InvalidOperationException($"The saved {key.Kind} name '{key.Contract}' is still an active route.");
+        }
         Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         _ready = !settings.EnsureCreated;
     }
@@ -169,17 +176,29 @@ public sealed class OutboxDispatcher
                 reason = "invalid_snapshot";
                 var message = messages[cursor];
                 messageId = message?.Id;
-                if (message is null || string.IsNullOrWhiteSpace(message.Id) || string.IsNullOrWhiteSpace(message.CorrelationId))
+                if (message is null || string.IsNullOrWhiteSpace(message.Id) || string.IsNullOrWhiteSpace(message.CorrelationId) ||
+                    message.Data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
                 {
-                    throw new JsonException("Missing outbox message identity.");
+                    throw new JsonException("Missing outbox message identity or body.");
                 }
 
-                reason = "route";
-                var send = _senders.GetOrAdd((message.Kind, message.Contract), Resolve);
-                reason = "send";
-                using (MessageScope.BeginSendingAs(new MessageMetadata(message.Id, message.CorrelationId, message.CausationId)))
+                var key = (message.Kind, message.Contract);
+                using (MessageScope.BeginSendingAs(message.RestoreMetadata()))
                 {
-                    await send(message.Data, token);
+                    if (Settings.Migrations.TryGetValue(key, out var migration))
+                    {
+                        var send = migration.Prepare(this, message.Data, token);
+                        token.ThrowIfCancellationRequested();
+                        reason = "send";
+                        await send(token);
+                    }
+                    else
+                    {
+                        reason = "route";
+                        var send = _senders.GetOrAdd(key, Resolve);
+                        reason = "send";
+                        await send(message.Data, token);
+                    }
                 }
 
                 reason = "checkpoint";
@@ -248,8 +267,10 @@ public sealed class OutboxDispatcher
             "event" => (Router.EventTypes, nameof(PublishEventAsync)),
             _ => throw new JsonException("Unknown outbox operation.")
         };
-        var type = types.SingleOrDefault(candidate => TypeNames.Get(candidate) == key.Contract)
+        var type = types.SingleOrDefault(candidate => TypeNames.GetDeclaredName(candidate) == key.Contract)
             ?? throw new InvalidOperationException($"No {key.Kind} route for pending outbox contract '{key.Contract}'.");
+        // Reserve only the contract being replayed. Unrelated Direct routes may share a name.
+        _ = TypeNames.Get(type);
         return (Send)typeof(OutboxDispatcher).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(type).CreateDelegate(typeof(Send), this);
     }

@@ -83,6 +83,16 @@ class PackageBoundaries(unittest.TestCase):
         postgres = {release.PREFIX + name + ".PostgreSql" for name in ("Inbox", "Outbox", "Sagas", "Recovery")}
         self.assertEqual((postgres | {smoke_packages.RECOVERY_BROKER}, {"Npgsql"}), consumers["Recovery.RabbitMq"])
 
+    def test_named_subscribers_retain_independent_broker_and_store_dependencies(self):
+        consumers = {name: (set(refs), drivers) for name, refs, drivers in smoke_packages.consumers(self.projects)}
+        for name, broker, driver in (("RabbitMq", smoke_packages.RECOVERY_BROKER, "PostgreSql"),
+                                     ("ServiceBus", smoke_packages.SESSION_BROKER, "SqlServer")):
+            with self.subTest(broker=name):
+                self.assertEqual(({broker, smoke_packages.RECOVERY + "." + driver}, {smoke_packages.DRIVERS[driver]}),
+                                 consumers["Events." + name])
+                for package in (broker, broker.split(".Extensions.")[0]):
+                    self.assertFalse(any(ref.startswith(smoke_packages.RECOVERY) for ref in self.projects[package].references))
+
     def test_only_the_optional_outbox_adapter_depends_on_ef_core(self):
         adapter = self.projects[smoke_packages.EF_ADAPTER]
         self.assertEqual("outbox-efcore", adapter.component)

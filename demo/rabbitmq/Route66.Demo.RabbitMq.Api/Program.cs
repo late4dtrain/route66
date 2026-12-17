@@ -16,6 +16,7 @@ builder.Services.AddRoute66(route66 =>
 {
     route66.Source = new Uri("https://late4dtrain.com/demo/rabbitmq/api");
     route66.MessageTypePrefix = "com.late4dtrain.dinners";
+    route66.AddDinnerSubscriptions();
 
     route66.UseRabbitMq(builder.Configuration.GetConnectionString("RabbitMq")
                         ?? throw new InvalidOperationException(
@@ -25,9 +26,12 @@ builder.Services.AddRoute66(route66 =>
             rabbitMq.Send<OrderDinner>().To("order-dinner");
             rabbitMq.Send<ChaseDinner>().To("chase-dinner");
 
-            // The kitchen publishes DinnerIsReady; BoundTo tells EnsureCreated which exchange this queue gets it from.
-            rabbitMq.Receive<DinnerIsReady>().WithHandler<DinnerIsReadyHandler>().From("api-dinner-events")
-                .BoundTo("dinner-events", "dinner.ready");
+            rabbitMq.Receive<DinnerIsReady>().Endpoint(DinnerSubscriptions.Board)
+                .WithHandler<DinnerIsReadyHandler>().RequireHandler().DurableRetry(DinnerSubscriptions.Board)
+                .From("api-dinner-events").BoundTo("dinner-events", "dinner.ready");
+            rabbitMq.Receive<DinnerIsReady>().Endpoint(DinnerSubscriptions.Notifications)
+                .WithHandler<NotifyDinnerReadyHandler>().RequireHandler().DurableRetry(DinnerSubscriptions.Notifications)
+                .From("api-dinner-notifications").BoundTo("dinner-events", "dinner.ready");
         }).EnsureCreated();
 
     route66.UseDirect(direct =>

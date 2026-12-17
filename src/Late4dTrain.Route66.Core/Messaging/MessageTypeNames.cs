@@ -27,18 +27,22 @@ public class MessageTypeNames
 
     public string Get(Type messageType)
     {
-        return _names.GetOrAdd(messageType, type =>
+        var name = GetDeclaredName(messageType);
+        var namedType = _types.GetOrAdd(name, messageType);
+        if (namedType != messageType)
         {
-            var name = CreateName(type);
-            var namedType = _types.GetOrAdd(name, type);
-            if (namedType != type)
-            {
-                throw new InvalidOperationException(
-                    $"Message types {namedType.FullName} and {type.FullName} are both named \"{name}\". Give one of them its own name with [MessageType].");
-            }
+            throw new InvalidOperationException(
+                $"Message types {namedType.FullName} and {messageType.FullName} are both named \"{name}\". Give one of them its own name with [MessageType].");
+        }
 
-            return name;
-        });
+        return name;
+    }
+
+    /// <summary>Inspect a candidate without reserving its wire name. Use Get for the selected contract.</summary>
+    public string GetDeclaredName(Type messageType)
+    {
+        if (messageType is null) throw new ArgumentNullException(nameof(messageType));
+        return _names.GetOrAdd(messageType, CreateName);
     }
 
     private string CreateName(Type messageType)

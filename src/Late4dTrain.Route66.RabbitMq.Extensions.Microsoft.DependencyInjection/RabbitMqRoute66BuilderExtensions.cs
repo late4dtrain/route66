@@ -126,7 +126,7 @@ public static class RabbitMqRoute66BuilderExtensions
 
         foreach (var route in section.GetEntries("Receive"))
         {
-            route.EnsureOnlyKnownSettings("MessageType", "Queue", "BoundTo", "RequireHandler", "RecoveryEndpoint", "DeadLetterQueue");
+            route.EnsureOnlyKnownSettings("MessageType", "Queue", "BoundTo", "RequireHandler", "RecoveryEndpoint", "DeadLetterQueue", "Endpoint");
             var messageType = GetMessageType(builder, route, typeof(IMessage), "a command, an event or a query");
             if (!ReceivableMessages.IsReceivable(messageType))
             {
@@ -134,7 +134,7 @@ public static class RabbitMqRoute66BuilderExtensions
             }
 
             var receiveRoute = new RabbitMqReceiveRoute(messageType, route.GetRequiredSetting("Queue"), route.GetOptionalFlag("RequireHandler"),
-                route.GetOptionalSetting("RecoveryEndpoint"), route.GetOptionalSetting("DeadLetterQueue"));
+                route.GetOptionalSetting("RecoveryEndpoint"), route.GetOptionalSetting("DeadLetterQueue"), route.GetOptionalSetting("Endpoint"));
             foreach (var binding in route.GetEntries("BoundTo"))
             {
                 binding.EnsureOnlyKnownSettings("Exchange", "BindingKey");
@@ -298,6 +298,18 @@ public static class RabbitMqRoute66BuilderExtensions
             }
 
             var messageTypes = queue.Select(route => route.MessageType).Distinct().ToList();
+            var name = queue.First().EndpointName;
+            if (queue.Any(route => route.EndpointName != name))
+                throw new InvalidOperationException("All routes on one receiver must use the same Endpoint setting.");
+            if (name is not null)
+            {
+                if (endpoint is null || string.IsNullOrWhiteSpace(queue.Key))
+                    throw new InvalidOperationException("A named receiver needs a valid broker and queue.");
+                if (queue.Any(route => route.RecoveryEndpoint is not null && route.RecoveryEndpoint != name))
+                    throw new InvalidOperationException("DurableRetry must use the same logical ID as Endpoint.");
+                builder.RegisterEndpoint(name, messageTypes);
+            }
+
             var required = Route66HandlerRegistration.RequiredEvents(queue.Select(route => (route.MessageType, route.RequireHandler)));
             ReceivedMessageProcessor Processor(IServiceProvider sp) => new(
                 sp.GetMessageTypesByName(messageTypes),
@@ -307,7 +319,8 @@ public static class RabbitMqRoute66BuilderExtensions
                 sp.GetService<ILoggerFactory>()?.CreateLogger<ReceivedMessageProcessor>(),
                 sp.GetRequiredService<Route66Metrics>(),
                 sp.GetRequiredService<MessageEnvelopeFactory>(),
-                required);
+                required,
+                name is null ? null : sp.GetEventEndpoint(name));
 
             var durable = queue.FirstOrDefault(route => route.RecoveryEndpoint is not null);
             BrokerEndpoint Endpoint(IServiceProvider sp) => sp.GetServices<BrokerEndpoint>()
@@ -340,7 +353,7 @@ public static class RabbitMqRoute66BuilderExtensions
                 }
                 var binding = DeliveryIdentity.ConsumerKey(FormattableString.Invariant(
                     $"rabbitmq:v1:{broker.Host.Length}:{broker.Host}:{broker.Port}:{broker.VirtualHost.Length}:{broker.VirtualHost}:{queue.Key}"));
-                builder.RequireSource();
+                if (name is null) builder.RegisterEndpointId(durable.RecoveryEndpoint!);
                 builder.Services.AddSingleton(sp => new BrokerEndpoint(durable.RecoveryEndpoint!, binding, Processor(sp)));
                 if (durable.DeadLetterQueue is { } deadLetters)
                 {

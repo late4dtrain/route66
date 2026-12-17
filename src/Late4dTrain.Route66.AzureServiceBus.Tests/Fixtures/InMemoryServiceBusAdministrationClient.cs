@@ -14,6 +14,7 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
 
     public HashSet<string> Queues { get; } = new();
     public HashSet<string> SessionQueues { get; } = new();
+    public HashSet<(string Topic, string Subscription)> SessionSubscriptions { get; } = new();
     public HashSet<string> Topics { get; } = new();
     public Dictionary<(string Topic, string Subscription), List<RuleProperties>> Subscriptions { get; } = new();
     public List<string> Created { get; } = new();
@@ -80,6 +81,15 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
         return Task.FromResult(Response.FromValue<TopicProperties>(null!, OkResponse));
     }
 
+    public override Task<Response<SubscriptionProperties>> GetSubscriptionAsync(string topicName, string subscriptionName,
+        CancellationToken cancellationToken = default)
+    {
+        var subscription = ServiceBusModelFactory.SubscriptionProperties(topicName, subscriptionName,
+            lockDuration: TimeSpan.FromMinutes(1), requiresSession: SessionSubscriptions.Contains((topicName, subscriptionName)),
+            defaultMessageTimeToLive: TimeSpan.MaxValue, autoDeleteOnIdle: TimeSpan.MaxValue, maxDeliveryCount: 10, userMetadata: string.Empty);
+        return Task.FromResult(Response.FromValue(subscription, OkResponse));
+    }
+
     public override Task<Response<SubscriptionProperties>> CreateSubscriptionAsync(CreateSubscriptionOptions options, CancellationToken cancellationToken = default)
     {
         return CreateSubscription(options, ServiceBusModelFactory.RuleProperties(RuleProperties.DefaultRuleName, new TrueRuleFilter(), null));
@@ -124,6 +134,10 @@ public sealed class InMemoryServiceBusAdministrationClient : ServiceBusAdministr
 
     private Task<Response<SubscriptionProperties>> CreateSubscription(CreateSubscriptionOptions options, RuleProperties rule)
     {
+        if (options.RequiresSession && (!EverythingIsCreatedMeanwhile || CompetingCreatorEnablesSessions))
+        {
+            SessionSubscriptions.Add((options.TopicName, options.SubscriptionName));
+        }
         Subscriptions[(options.TopicName, options.SubscriptionName)] = new List<RuleProperties> { rule };
         RecordCreated($"subscription {options.TopicName}/{options.SubscriptionName} with rule {rule.Name}");
         return Task.FromResult(Response.FromValue<SubscriptionProperties>(null!, OkResponse));

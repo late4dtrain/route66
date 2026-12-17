@@ -19,7 +19,12 @@ public class MessageScope
     }
 
     // Null outside any handler or conversation.
-    public static MessageScope? Current => CurrentScope.Value;
+    public static MessageScope? Current => CurrentScope.Value is { _attributesOnly: false } scope ? scope : null;
+
+    // Event attributes alone do not start a conversation. Each independent root send
+    // must still use its own message ID as the correlation ID.
+    private bool _attributesOnly;
+    internal static EventMetadata? PendingEvent => CurrentScope.Value?.OutgoingEvent;
 
     // A decorator can replace the public context, which does not expose the
     // producer's source or the retry state of this particular dispatch.
@@ -34,6 +39,25 @@ public class MessageScope
 
     // Set by BeginSendingAs: the identity the next message sent takes.
     public MessageMetadata? SendingAs { get; }
+    private EventMetadata? OutgoingEvent { get; set; }
+    internal IReadOnlyDictionary<string, string>? Propagated { get; private set; }
+
+    /// <summary>Supply event attributes without replacing a restored identity or starting a conversation.</summary>
+    public static IDisposable BeginEvent(EventMetadata metadata)
+    {
+        if (metadata is null) throw new ArgumentNullException(nameof(metadata));
+        var parent = Current;
+        var restored = parent?.SendingAs;
+        var sendingAs = restored is null ? null : MessageMetadata.FromSnapshot(restored.MessageId,
+            restored.CorrelationId, restored.CausationId, metadata.Overlay(restored.Event));
+        var scope = new MessageScope(parent?.CorrelationId ?? string.Empty, parent?.MessageId, sendingAs)
+        {
+            _attributesOnly = parent is null,
+            OutgoingEvent = metadata,
+            Propagated = parent?.Propagated
+        };
+        return Begin(scope);
+    }
 
     // For an entry point, e.g. an HTTP request carrying a correlation id: messages sent inside the scope join that
     // conversation instead of starting their own.
@@ -50,12 +74,20 @@ public class MessageScope
     // For transports, around a message's handlers.
     public static IDisposable BeginHandling(MessageMetadata message)
     {
-        return Begin(new MessageScope(message.CorrelationId, message.MessageId));
+        return Begin(new MessageScope(message.CorrelationId, message.MessageId)
+        {
+            OutgoingEvent = PendingEvent,
+            Propagated = message.Propagated
+        });
     }
 
     internal static IDisposable BeginHandlerAttempt(DeliveryInfo delivery)
     {
-        var scope = new MessageScope(delivery.Metadata.CorrelationId, delivery.Metadata.MessageId) { _delivery = delivery };
+        var scope = new MessageScope(delivery.Metadata.CorrelationId, delivery.Metadata.MessageId)
+        {
+            _delivery = delivery,
+            Propagated = delivery.Metadata.Propagated
+        };
         scope._attempt = scope;
         return Begin(scope);
     }

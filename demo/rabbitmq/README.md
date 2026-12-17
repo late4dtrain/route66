@@ -16,10 +16,13 @@ sequenceDiagram
     API->>RMQ: Send OrderDinner through default exchange
     RMQ->>Kitchen: Deliver from order-dinner
     Kitchen->>RMQ: Schedule DinnerIsReady (5 s)
-    Note over RMQ: Route via dinner-events now, then hold both copies for 5 s
-    par API queue
+    Note over RMQ: Route via dinner-events now, then hold all three copies for 5 s
+    par API board queue
         RMQ-->>API: DinnerIsReady from api-dinner-events
         API->>Board: Mark dinner ready
+    and API notification queue
+        RMQ-->>API: DinnerIsReady from api-dinner-notifications
+        API->>API: Record notification
     and Kitchen queue
         RMQ-->>Kitchen: DinnerIsReady from kitchen-dinner-events
         Kitchen->>Kitchen: Clear station
@@ -37,7 +40,7 @@ sequenceDiagram
     end
 ```
 
-`DinnerIsReady` is published once to the `dinner-events` exchange. The API's `api-dinner-events` queue and the kitchen's `kitchen-dinner-events` queue are both bound to `dinner.ready`, so each separate application gets a copy. Pods sharing one queue divide that queue's deliveries.
+`DinnerIsReady` is published once to the `dinner-events` exchange. The API's `order-board` and `notifications` endpoints have separate queues. The kitchen retains `kitchen-dinner-events`. All three use the `dinner.ready` routing key. [Simulate a board outage](../README.md#one-event-two-independent-subscribers) to see one subscriber retry independently. The demo's receipts and recovery records are volatile.
 
 ## Running it
 
@@ -57,7 +60,7 @@ dotnet run --project demo/rabbitmq/Route66.Demo.RabbitMq.Api
 
 Both read `ConnectionStrings:RabbitMq` from `appsettings.json`. If port 5672 is taken, remap its host port in Compose and set `ConnectionStrings__RabbitMq` in each process's environment to the matching broker URI. Keep the container port at 5672.
 
-Each host calls `EnsureCreated` at startup to declare the resources it uses. On an empty broker, the two hosts create the quorum queues, a `.dead-letter` queue for each one, the `dinner-events` topic exchange and both bindings.
+Each host calls `EnsureCreated` at startup to declare the resources it uses. On an empty broker, the two hosts create the quorum queues, a `.dead-letter` queue for each one, the `dinner-events` topic exchange and all three bindings.
 
 ## Trying it
 
@@ -92,8 +95,8 @@ The [API](Route66.Demo.RabbitMq.Api/Program.cs) receives `DinnerIsReady` and exp
 
 ## Troubleshooting
 
-- If ready events arrive immediately, check that both receiving queues are quorum queues on RabbitMQ 4.4 or later. `EnsureCreated` leaves existing queue types unchanged.
-- If the board stays `ordered`, inspect the `dinner.ready` binding for `api-dinner-events`. Both bindings must exist when the kitchen schedules the event. The [transport guide](../../src/Late4dTrain.Route66.RabbitMq/README.md) covers dead letters and redelivery.
+- If ready events arrive immediately, check that the receiving queues are quorum queues on RabbitMQ 4.4 or later. `EnsureCreated` leaves existing queue types unchanged.
+- If the board stays `ordered`, inspect the `dinner.ready` binding for `api-dinner-events`. If `notified` stays false, check `api-dinner-notifications`. All bindings must exist when the kitchen schedules the event. The [transport guide](../../src/Late4dTrain.Route66.RabbitMq/README.md) covers dead letters and redelivery.
 
 ## Afterwards
 

@@ -3,6 +3,7 @@ using System.Linq;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Routing;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -57,7 +58,9 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetServices<RegisteredSaga>().Select(saga => saga.Name),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetRequiredService<SharedSettings>().SendRetryPolicy,
-            serviceProvider.GetService<Route66Metrics>()));
+            serviceProvider.GetService<Route66Metrics>(),
+            serviceProvider.GetServices<RegisteredSaga>().ToDictionary(saga => saga.Name, saga => saga.Mapping, StringComparer.Ordinal),
+            Contracts(serviceProvider)));
 
         // Sends what sagas stored but couldn't send, while the host runs.
         builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(
@@ -102,6 +105,17 @@ public static class SagaRoute66BuilderExtensions
                 check();
             }
         });
+    }
+
+    private static SagaContracts Contracts(IServiceProvider provider)
+    {
+        var contracts = new SagaContracts(provider.GetRequiredService<MessageEnvelopeFactory>().TypeNames);
+        foreach (var alias in provider.GetServices<SagaContractAlias>())
+        {
+            contracts.Add(alias, provider.GetRequiredService<IRoute66Router>() as IOutgoingRouteCatalog,
+                provider.GetServices<SagaDeadlineHandler>());
+        }
+        return contracts;
     }
 
     private sealed class SharedSettings

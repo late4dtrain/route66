@@ -220,6 +220,7 @@ public class Route66Builder
             }
         }
 
+        EventEndpointRegistration.Freeze(this);
         ExecutionPolicyRegistration.Freeze(Services);
         Services.Replace(ServiceDescriptor.Singleton(new Route66RouteRegistry.Snapshot(_routes)));
     }
@@ -237,11 +238,12 @@ public class Route66Builder
             assemblies.Add(entryAssembly);
         }
 
-        // A fresh MessageTypeNames for each type: unrelated types that happen to share a name only matter if a route names it.
+        // Unrelated types that share a name only matter if a route names it.
+        var names = new MessageTypeNames(MessageTypePrefix);
         return handledTypes
             .Concat(assemblies.Distinct().SelectMany(MessageTypesIn))
             .Distinct()
-            .GroupBy(messageType => new MessageTypeNames(MessageTypePrefix).Get(messageType))
+            .GroupBy(names.GetDeclaredName)
             .ToDictionary(sameName => sameName.Key, sameName => sameName.ToList());
     }
 

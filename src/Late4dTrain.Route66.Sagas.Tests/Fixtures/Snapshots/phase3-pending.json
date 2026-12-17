@@ -1,0 +1,11 @@
+[
+  {
+    "InputReceipt": "AA98F08DD14612B19C9EA78917A320472D370D6E1E331C911ECF37468D5508AB",
+    "Kind": "event",
+    "Type": "Shop.Changed`1[[Shop.Order, Shop.Contracts, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null]], Shop.Events",
+    "Message": { "Order": "5732cd4e-5971-4b6f-81fb-0430c6016941" },
+    "MessageId": "saved-v1",
+    "CorrelationId": "conversation",
+    "CausationId": "start"
+  }
+]

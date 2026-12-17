@@ -6,6 +6,6 @@
 |---|---|---|
 | `OrderDinner(DinnerId, Dish, Guests)` | `order_dinner` | Command to `order-dinner` |
 | `ChaseDinner(DinnerId)` | `chase_dinner` | Scheduled command to `chase-dinner` |
-| `DinnerIsReady(DinnerId, Dish)` | `dinner_is_ready` | Event to `dinner-events` with key `dinner.ready` |
+| `DinnerIsReady(DinnerId, Dish, Version = 1)` | `dinner_is_ready` | Event to `dinner-events` with key `dinner.ready` |
 
-For example, RabbitMQ uses `dinner.ready` to select the [two queues](../README.md) while Route66 uses `com.late4dtrain.dinners.dinner_is_ready` to identify the event type. The API's [Direct query](../Route66.Demo.RabbitMq.Api/Dinner.cs) stays local.
+RabbitMQ uses `dinner.ready` to select the [three queues](../README.md). Route66 uses the explicit wire name `com.late4dtrain.dinners.dinner_is_ready`. The [API subscribers](../Route66.Demo.RabbitMq.Api/DinnerSubscriptions.cs) also accept this name with a `.v1` suffix. The API's [Direct query](../Route66.Demo.RabbitMq.Api/Dinner.cs) stays local.

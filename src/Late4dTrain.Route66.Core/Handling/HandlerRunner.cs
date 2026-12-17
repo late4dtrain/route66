@@ -32,9 +32,19 @@ public class HandlerRunner
     private readonly Func<Type, RecoverabilityPolicy?>? _policyFor;
     private readonly HandlerRecovery? _recovery;
     private readonly ExecutionPolicySelector? _select;
+    private readonly EndpointExecutionPolicySelector? _selectEndpoint;
+    private readonly EndpointRetrySelector? _endpointRetry;
 
     public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger = null, Route66Metrics? metrics = null,
         Func<Type, RecoverabilityPolicy?>? policyFor = null, TimeProvider? timeProvider = null, ExecutionPolicySelector? select = null)
+        : this(scopeFactory, logger, metrics, policyFor, timeProvider, select,
+            (scopeFactory as IServiceProvider)?.GetService<EndpointExecutionPolicySelector>(),
+            (scopeFactory as IServiceProvider)?.GetService<EndpointRetrySelector>())
+    { }
+
+    public HandlerRunner(IServiceScopeFactory scopeFactory, ILogger<HandlerRunner>? logger, Route66Metrics? metrics,
+        Func<Type, RecoverabilityPolicy?>? policyFor, TimeProvider? timeProvider, ExecutionPolicySelector? select,
+        EndpointExecutionPolicySelector? selectEndpoint, EndpointRetrySelector? endpointRetry)
     {
         _scopeFactory = scopeFactory;
         _logger = logger ?? (ILogger)NullLogger.Instance;
@@ -44,21 +54,28 @@ public class HandlerRunner
         {
             using var scope = scopeFactory.CreateScope();
             select = scope.ServiceProvider.GetService<ExecutionPolicySelector>();
+            selectEndpoint ??= scope.ServiceProvider.GetService<EndpointExecutionPolicySelector>();
+            endpointRetry ??= scope.ServiceProvider.GetService<EndpointRetrySelector>();
         }
+        _selectEndpoint = selectEndpoint;
+        _endpointRetry = endpointRetry;
         _select = select ?? (scopeFactory as IServiceProvider)?.GetService<ExecutionPolicySelector>();
-        if (policyFor is not null)
+        if (policyFor is not null || endpointRetry is not null)
         {
             _recovery = new HandlerRecovery(timeProvider ?? TimeProvider.System, _logger, _metrics);
         }
     }
 
-    internal void ValidateHandlers(IEnumerable<Type> requiredEventTypes, string endpoint)
+    internal void ValidateHandlers(IEnumerable<Type> requiredEventTypes, string endpoint, string? key = null)
     {
         using var scope = _scopeFactory.CreateScope();
         var services = scope.ServiceProvider.GetService<IServiceProviderIsService>();
         foreach (var contract in requiredEventTypes)
         {
-            if (services?.IsService(typeof(IEventHandler<>).MakeGenericType(contract)) != true)
+            var handler = typeof(IEventHandler<>).MakeGenericType(contract);
+            var present = key is null ? services?.IsService(handler)
+                : scope.ServiceProvider.GetService<IServiceProviderIsKeyedService>()?.IsKeyedService(handler, key);
+            if (present != true)
             {
                 throw new RequiredHandlerUnavailableException(contract, endpoint);
             }
@@ -108,10 +125,13 @@ public class HandlerRunner
     {
         return ExecuteAsync(typeof(T), HandlerOperation.Event, metadata, token, (services, delivery) =>
         {
+            if (broker?.IsFiltered == true)
+                return HandlerGroup.RecoverFilteredAsync<T>(services, delivery, selection!, broker, token);
             IEventHandler<T>[] handlers;
             try
             {
-                var resolved = services.GetServices<IEventHandler<T>>();
+                var resolved = metadata.Endpoint is { } key
+                    ? services.GetKeyedServices<IEventHandler<T>>(key) : services.GetServices<IEventHandler<T>>();
                 handlers = resolved as IEventHandler<T>[] ?? resolved.ToArray();
             }
             catch (Exception error) when (broker?.RequiresHandler == true && error is not OperationCanceledException)
@@ -135,6 +155,22 @@ public class HandlerRunner
             async Task InvokeAsync(T message, CancellationToken invocationToken)
             {
                 var context = new MessageContext<T>(message, metadata, services.GetRequiredService<IRoute66Router>());
+                if (metadata.Endpoint is { } name)
+                {
+                    foreach (var observer in services.GetKeyedServices<IEventObserver<T>>(name))
+                    {
+                        invocationToken.ThrowIfCancellationRequested();
+                        try
+                        {
+                            await observer.BeforeAsync(context, invocationToken);
+                        }
+                        catch (Exception error) when (broker?.Metadata.CanDefer == true)
+                        {
+                            broker.HandlerFailure = error;
+                            throw;
+                        }
+                    }
+                }
                 foreach (var handler in handlers)
                 {
                     using var isolation = handler is IIndependentHandler ? OutgoingCaptureScope.Suppress() : null;
@@ -171,9 +207,10 @@ public class HandlerRunner
         Func<IServiceProvider, DeliveryInfo, Task> handle)
     {
         using var independent = OutgoingCaptureScope.Suppress();
-        var policy = _policyFor?.Invoke(contract);
+        var policy = (metadata.Endpoint is { } name ? _endpointRetry?.Invoke(name, contract) : null)
+            ?? _policyFor?.Invoke(contract);
         var retry = policy is { Enabled: true };
-        var delivery = new DeliveryInfo(contract, operation, metadata);
+        var delivery = new DeliveryInfo(contract, operation, metadata) { Metrics = _metrics };
         var kind = operation switch
         {
             HandlerOperation.Command => "command",
@@ -245,10 +282,26 @@ public class HandlerRunner
         return RunnersByType.GetOrAdd(type, CreateRunner)(this, message, null, _select?.Invoke(type), metadata, cancellationToken);
     }
 
+    private ExecutionPolicy? Select(BrokerDelivery broker) =>
+        broker.Metadata.Endpoint is { } name && _selectEndpoint is not null
+            ? _selectEndpoint(name, broker.Contract) : _select?.Invoke(broker.Contract);
+
+    internal async Task RecoverFilteredAsync(BrokerDelivery broker)
+    {
+        var selection = Select(broker);
+        if (selection is null || !selection.HasRecovery && !selection.ProbePreviousOwnership)
+        {
+            if (selection?.UseBrokerCache != false) broker.ConfirmedDuplicate = await broker.CheckCacheAsync();
+            return;
+        }
+        broker.IsFiltered = true;
+        await RunnersByType.GetOrAdd(broker.Contract, CreateRunner)(this, null, broker, selection, broker.Metadata, broker.Token);
+    }
+
     internal async Task RunAsync(BrokerDelivery broker)
     {
         var contract = broker.Contract;
-        var selection = _select?.Invoke(contract);
+        var selection = Select(broker);
         if (await broker.PrepareAsync(selection))
         {
             await RunnersByType.GetOrAdd(contract, CreateRunner)(this, null, broker, selection, broker.Metadata, broker.Token);

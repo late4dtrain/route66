@@ -23,10 +23,15 @@ internal static class RabbitMqMessageFactory
             [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Id] = envelope.Id,
             [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Source] = envelope.Source,
             [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Type] = envelope.Type,
-            // The binding's canonical RFC 3339 string, because AMQP 0-9-1 timestamps only have whole seconds.
-            [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time] = envelope.Time.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
             [CloudEventAttributes.AmqpPrefix + CloudEventAttributes.CorrelationId] = envelope.CorrelationId
         };
+
+        // AMQP 0-9-1 timestamps only have whole seconds. Keep the precise CloudEvents time in a header.
+        if (envelope.Event.OccurredAt is { } time)
+        {
+            headers[CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time] = time.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+        }
+        AmqpCloudEventReader.AddMetadata(envelope, (name, value) => headers[name] = value);
 
         if (envelope.CausationId is not null)
         {
@@ -49,16 +54,20 @@ internal static class RabbitMqMessageFactory
             headers[DeliveryTimeHeader] = deliverAt.Value.ToUnixTimeMilliseconds();
         }
 
-        return new BasicProperties
+        var properties = new BasicProperties
         {
             MessageId = envelope.Id,
             CorrelationId = envelope.CorrelationId,
             Type = envelope.Type,
-            Timestamp = new AmqpTimestamp(envelope.Time.ToUnixTimeSeconds()),
             ContentType = envelope.DataContentType,
             Persistent = true,
             Headers = headers
         };
+        if (envelope.Event.OccurredAt is { } timestamp)
+        {
+            properties.Timestamp = new AmqpTimestamp(timestamp.ToUnixTimeSeconds());
+        }
+        return properties;
     }
 
     // A query, which expires from its queue once nobody is waiting for its answer. Not persistent: it's no use after a

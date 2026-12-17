@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Microsoft.AspNetCore.Mvc;
 using Route66.Demo.ServiceBus.Api.DataStores;
@@ -44,4 +45,4 @@ public sealed class DinnersController(ICommandRouter commands, IQueryRouter quer
                 new { error = "Too late to cancel: Service Bus has enqueued it already, or never scheduled it." });
 }
 
-public sealed record OrderRequest(string Dish, int Guests);
+public sealed record OrderRequest([Required] string Dish, int Guests);

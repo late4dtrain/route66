@@ -13,6 +13,9 @@ internal sealed class SagaHistory
 {
     public string InstanceId { get; set; } = string.Empty;
     public string Owner { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Endpoint { get; set; }
+    public int StateVersion { get; set; } = 1;
     [JsonRequired]
     public List<string> MessageIds { get; set; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -33,7 +36,15 @@ internal sealed class SagaHistory
     public static SagaHistory Read(StoredSagaState stored)
     {
         var json = stored.HandledMessageIds ?? throw new JsonException("Missing saga delivery history.");
-        var history = JsonSerializer.Deserialize<SagaHistory>(json);
+        SagaHistory? history;
+        try
+        {
+            history = JsonSerializer.Deserialize<SagaHistory>(json);
+        }
+        catch (ArgumentException error)
+        {
+            throw new JsonException("Invalid saga history encoding or event metadata.", error);
+        }
         if (history is null || string.IsNullOrWhiteSpace(history.InstanceId) || string.IsNullOrWhiteSpace(history.Owner)
             || history.MessageIds is null || history.MessageIds.Count == 0 || history.MessageIds.Exists(string.IsNullOrWhiteSpace))
         {
@@ -46,7 +57,8 @@ internal sealed class SagaHistory
             throw new JsonException("Invalid saga failure metadata.");
         }
 
-        if (history.Deadlines?.Exists(deadline => deadline is null || stored.State is null ||
+        if (history.Deadlines?.Exists(deadline => deadline is null || stored.State is null || deadline.Version is not (0 or 1) ||
+            (deadline.Version == 1 && deadline.Kind is not ("event" or "command")) ||
             deadline.InstanceId != history.InstanceId || string.IsNullOrWhiteSpace(deadline.Name) ||
             string.IsNullOrWhiteSpace(deadline.Generation) || string.IsNullOrWhiteSpace(deadline.MessageId) ||
             string.IsNullOrWhiteSpace(deadline.CorrelationId) || string.IsNullOrWhiteSpace(deadline.CausationId) ||
@@ -62,7 +74,14 @@ internal sealed class SagaHistory
         return history;
     }
 
-    public bool BelongsTo(string source) => Owner == source;
+    public bool BelongsTo(SagaSettings settings, string sagaName)
+    {
+        var mapping = settings.MappingFor(sagaName);
+        // Older workers must not rewrite a future schema when claiming a timer,
+        // resuming a quarantine or checkpointing a pending send.
+        return Owner == settings.Source && Endpoint == mapping.Endpoint &&
+            StateVersion >= 1 && StateVersion <= mapping.StateVersion;
+    }
 
     public void Prune(DateTimeOffset now)
     {

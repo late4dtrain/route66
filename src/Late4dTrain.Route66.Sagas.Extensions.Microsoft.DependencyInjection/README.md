@@ -8,6 +8,25 @@ For in-memory or custom stores, [reference](../../README.md#installing) `Late4dT
 
 Timestamp keys preserve tick precision by default. Use UTC `DateTime` values or `DateTimeOffset` values normalised to UTC by Route66. To enforce the same timestamp type on every lifecycle mapping, call `.UseKeyFormat(SagaKeyFormat.UtcDateTime)` or `.UseKeyFormat(SagaKeyFormat.DateTimeOffsetInstant)` on the result of `Add<TSaga, TState>()`. See [choosing a key format](../Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format).
 
+## Join a named event endpoint
+
+Select a stable [broker endpoint](../Late4dTrain.Route66.Core/Receiving/EventEndpoint.cs) before the first role mapping. Configure the transport to deliver every mapped event type to that same endpoint. This example assumes the application has already configured its source, the `order-board` receiver and its saga store.
+
+```csharp
+routes.UseSagas(sagas =>
+{
+    sagas.Add<BoardWorkflow, BoardState>()
+        .Named("board-orders")
+        .Endpoint("order-board")
+        .StartsWith<OrderPlaced>(m => m.OrderId)
+        .ContinuesWith<Paid>(m => m.OrderId);
+});
+```
+
+All roles for this workflow use the same endpoint. Its event adapters and duplicate recovery callbacks are keyed to that endpoint. Direct dispatch and unnamed receivers continue resolving the unkeyed registrations. Read the original producer, trusted endpoint and approved event attributes through `((IMessageMetadataContext)context).Metadata` from `Late4dTrain.Route66.Messaging`.
+
+Choose a distinct saga definition and explicit storage name for each independent workflow. Existing records retain their source and endpoint ownership. Drain or reconcile outstanding work before changing either value. Two workflows cannot inherit one historical receipt. See [upgrading stored state](../Late4dTrain.Route66.Sagas/README.md#upgrade-stored-state) and [saved messages](../Late4dTrain.Route66.Sagas/README.md#upgrade-saved-messages-and-deadlines) for compatible deployment examples.
+
 ## Automatic completion and cancellation
 
 Use `EndsWith` and `CancelsWith` when each message always ends the workflow. If a handler sometimes keeps the saga alive, use [a continuation with explicit Finish and Cancel calls](../Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) instead.

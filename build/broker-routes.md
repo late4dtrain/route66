@@ -13,6 +13,23 @@ The check reports missing and unverifiable resources individually. A publisher u
 
 Live Service Bus checks verify each ARM resource ID and type, including its Azure subscription, resource group, namespace and parent topic where applicable. Offline snapshots may omit the ARM `id` and `type` fields. If supplied, these must match the resource kind and path from `/namespaces/` onward.
 
+### Version and subject filters
+
+A Service Bus subscription entry can list accepted previous names, required subjects and a session requirement. For example, the following entry requires two correlation filters, each matching a wire name and the subject `table` together.
+
+```json
+{
+  "topic": "dinner-events",
+  "name": "board",
+  "types": ["dinner.ready.v2"],
+  "aliases": ["dinner.ready.v1"],
+  "subjects": ["table"],
+  "requiresSession": true
+}
+```
+
+The verifier checks the full combination of current names, aliases and subjects against `cloudEvents_type` and `cloudEvents_subject`. Omit `subjects` for a type-only rule. Omit `requiresSession` to leave the session setting unchecked. Extra custom rules are left in place, so apply the endpoint predicate as well. For RabbitMQ list every required exchange binding explicitly, including any keys used only by older publishers. The verifier checks the topology while the receiver evaluates event subjects.
+
 ## Check live resources
 
 Provide these settings privately in the deployment environment only for the transports in the manifest.

@@ -10,6 +10,8 @@ The [RabbitMQ transport](../Late4dTrain.Route66.RabbitMq/README.md) tests cover 
 
 [Durable settlement tests](RabbitMqRecoveryTests.cs) check delayed handoff, a repeated broker delivery, explicit rejection, oversized messages, configuration and uncertain settlements. [Broker recovery tests](RabbitMqRecoveryBrokerTests.cs) close the original receiver after a transient failure and check that a fresh dispatcher retries the projection when due. A second queue bound to the exchange verifies that the event was published only once. Dead-letter imports run against both a preconfigured queue and a custom queue provisioned by `EnsureCreated()`. Each scenario interrupts a confirmed store response, imports again and verifies one quarantine, one resume and one delivery under the original message ID. These tests use an isolated in-memory recovery store.
 
+[Endpoint tests](RabbitMqEndpointTests.cs) cover named handler registration, routing conflicts and broker metadata. The [live scenario](RabbitMqEndpointBrokerTests.cs) checks version-specific bindings, independent subscribers, a delayed predecessor and duplicate sequence handling.
+
 ## Run locally
 
 From the repository root with the .NET 10 SDK, exclude both the broker test classes and the live trace in [RabbitMqTelemetryTests](RabbitMqTelemetryTests.cs). This works even if a broker is configured.

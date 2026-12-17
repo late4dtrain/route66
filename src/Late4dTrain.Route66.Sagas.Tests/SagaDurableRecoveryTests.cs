@@ -105,6 +105,22 @@ public class SagaDurableRecoveryTests
     }
 
     [Theory]
+    [InlineAutoData("legacy")]
+    [InlineAutoData("wire")]
+    [InlineAutoData("wrong-kind")]
+    [InlineAutoData("future")]
+    public async Task UpgradingTheContinuationPreservesItsIdentityAndOccurrence(string mode, Scenario scenario)
+    {
+        await using (scenario)
+        {
+            this.Given(_ => scenario.GivenAnActiveOrderWithADeadline())
+                .When(_ => scenario.WhenTheContinuationHasAnOlderName(mode))
+                .Then(_ => scenario.ThenOnlyTheMappedContinuationRuns(mode))
+                .BDDfy();
+        }
+    }
+
+    [Theory]
     [AutoData]
     public async Task ADeadlineLeaseExpiryRepeatsTheSameIdInAFreshScope(Scenario scenario)
     {
@@ -211,6 +227,7 @@ public class SagaDurableRecoveryTests
         public async Task HandleAsync(ISagaContext<State, Payment<int>> context, CancellationToken token)
         {
             scenario.Payments.Add((context.MessageId, this));
+            scenario.Occurrence = ((IMessageMetadataContext)context).Metadata.Event.OccurredAt;
             if (scenario.Block && scenario.Payments.Count == 1)
             {
                 scenario.Entered.SetResult();
@@ -239,7 +256,11 @@ public class SagaDurableRecoveryTests
         internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        private void Build(SagaMissingState missing = SagaMissingState.Skip, bool reuse = true)
+        internal DateTimeOffset? Occurrence;
+        private string _deadlineId = null!;
+        private string _deadlineVersion = null!;
+
+        private void Build(SagaMissingState missing = SagaMissingState.Skip, bool reuse = true, bool upgrade = false)
         {
             var services = new ServiceCollection();
             services.AddSingleton<TimeProvider>(this);
@@ -262,6 +283,12 @@ public class SagaDurableRecoveryTests
                     sagas.HandledMessageIdsToKeep = 1;
                     sagas.SendRetryPolicy = new SagaSendRetryPolicy(2, TimeSpan.FromSeconds(10), TimeSpan.FromHours(1));
                     sagas.UseStore(_store);
+                    if (upgrade)
+                    {
+                        static Payment<int> Upgrade(JsonElement body) => new(body.GetProperty("Value").GetInt32() + 4);
+                        sagas.MapLegacyEvent<Payment<int>>("Old.Payment, Shop", Upgrade);
+                        sagas.MapSavedEvent<Payment<int>>("shop.payment.v1", Upgrade);
+                    }
                     sagas.Add<Workflow, State>().Named("orders").WhenMissing(missing)
                         .RetainCompletion(TimeSpan.FromHours(1), allowKeyReuse: reuse)
                         .StartsWith<Open>(_ => "one")
@@ -436,6 +463,35 @@ public class SagaDurableRecoveryTests
             await active;
             Now = Now.AddMinutes(1);
             await Recovery.DrainAsync();
+        }
+
+        public async Task WhenTheContinuationHasAnOlderName(string mode)
+        {
+            Block = false;
+            var saved = (await _store.FindAsync("orders", "one")).ShouldNotBeNull();
+            var history = SagaHistory.Read(saved);
+            var deadline = history.Deadlines!.ShouldHaveSingleItem();
+            _deadlineId = deadline.MessageId;
+            deadline.Version = mode switch { "legacy" => 0, "future" => 2, _ => 1 };
+            deadline.Kind = mode switch { "legacy" => null, "wrong-kind" => "command", _ => "event" };
+            deadline.Contract = mode == "legacy" ? "Old.Payment, Shop" : "shop.payment.v1";
+            deadline.Event = mode == "legacy" ? null : new EventMetadata(DateTimeOffset.UnixEpoch);
+            _deadlineVersion = await _store.UpdateAsync("orders", "one", history.Record(saved.State, null), saved.Version);
+            Build(upgrade: true);
+            await Recovery.DrainAsync();
+        }
+
+        public async Task ThenOnlyTheMappedContinuationRuns(string mode)
+        {
+            if (mode is "wrong-kind" or "future")
+            {
+                Payments.ShouldBeEmpty();
+                (await _store.FindAsync("orders", "one")).ShouldNotBeNull().Version.ShouldBe(_deadlineVersion);
+                return;
+            }
+            (await TotalAsync()).ShouldBe(5);
+            Payments.ShouldHaveSingleItem().Item1.ShouldBe(_deadlineId);
+            Occurrence.ShouldBe(mode == "legacy" ? null : DateTimeOffset.UnixEpoch);
         }
 
         public async Task WhenTheContinuationAssemblyChanges(bool rename)

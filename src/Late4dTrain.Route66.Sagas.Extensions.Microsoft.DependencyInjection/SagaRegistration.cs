@@ -7,6 +7,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,8 +23,16 @@ public class SagaRegistration<TSaga, TState>
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly IServiceCollection _services;
     private bool _complete;
+    private bool _named;
 
-    internal void Complete() => _complete = true;
+    internal void Complete()
+    {
+        if (_definition.Endpoint is not null && !_named)
+        {
+            throw new InvalidOperationException("Give an endpoint workflow a stable storage name with Named(...).");
+        }
+        _complete = true;
+    }
 
     private void EnsureConfiguring()
     {
@@ -49,6 +58,27 @@ public class SagaRegistration<TSaga, TState>
         }
 
         _definition.Name = sagaName;
+        _named = true;
+        return this;
+    }
+
+    /// <summary>Join one named broker endpoint for every lifecycle event. Select before mapping any message.</summary>
+    public SagaRegistration<TSaga, TState> Endpoint(string name)
+    {
+        EnsureConfiguring();
+        if (_definition.Endpoint is not null || _definition.MessageTypes.Any())
+        {
+            throw new InvalidOperationException("Select one endpoint before mapping saga events.");
+        }
+        _definition.Endpoint = EventEndpoint.ValidateName(name);
+        return this;
+    }
+
+    /// <summary>Convert a persisted state document from one version to the next before the business step.</summary>
+    public SagaRegistration<TSaga, TState> MigrateState(int fromVersion, Func<JsonElement, JsonElement> convert)
+    {
+        EnsureConfiguring();
+        _definition.MigrateState(fromVersion, convert);
         return this;
     }
 
@@ -160,6 +190,10 @@ public class SagaRegistration<TSaga, TState>
         Type adapterType;
         if (typeof(ICommand).IsAssignableFrom(messageType))
         {
+            if (_definition.Endpoint is not null)
+            {
+                throw new InvalidOperationException("A named saga endpoint can map only events.");
+            }
             handlerType = typeof(ICommandHandler<>).MakeGenericType(messageType);
             adapterType = typeof(SagaCommandHandler<,,>).MakeGenericType(typeof(TSaga), typeof(TState), messageType);
         }
@@ -174,21 +208,30 @@ public class SagaRegistration<TSaga, TState>
         }
 
         _definition.Map(messageType, message => sagaKey((TMessage)message), role);
-        _services.AddTransient(handlerType, adapterType);
-        _services.AddTransient<IDuplicateRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
+        if (_definition.Endpoint is { } endpoint)
+        {
+            ReceivableMessages.EnsureEvent(messageType);
+            _services.AddKeyedTransient(handlerType, endpoint, adapterType);
+            _services.AddKeyedTransient<IDuplicateRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>(endpoint);
+        }
+        else
+        {
+            _services.AddTransient(handlerType, adapterType);
+            _services.AddTransient<IDuplicateRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
+        }
         if (role == SagaLifecycleRole.Continue)
         {
             _services.AddSingleton(provider => new SagaDeadlineHandler(() => _definition.Name,
-                UnsentMessages.StoredName(messageType), async (deadline, key, token) =>
+                messageType, async (deadline, key, convert, token) =>
                 {
                     using var independent = OutgoingCaptureScope.Suppress();
-                    var metadata = new MessageMetadata(deadline.MessageId, deadline.CorrelationId, deadline.CausationId);
+                    var metadata = MessageMetadata.FromSnapshot(deadline.MessageId, deadline.CorrelationId, deadline.CausationId, deadline.Event);
                     using var messageScope = MessageScope.BeginHandling(metadata);
                     await using var scope = provider.CreateAsyncScope();
                     var services = scope.ServiceProvider;
                     var router = services.GetRequiredService<IRoute66Router>();
                     var settings = services.GetRequiredService<SagaSettings>();
-                    var message = deadline.Message.Deserialize<TMessage>() ?? throw new JsonException("Invalid saga deadline.");
+                    var message = SagaContracts.Materialize<TMessage>(deadline.Message, convert, token);
                     var logger = services.GetService<ILoggerFactory>()?.CreateLogger(SagaRunner.LoggerCategory) ?? NullLogger.Instance;
                     await SagaRunner.RunAsync(services.GetRequiredService<TSaga>(), _definition,
                         services.GetRequiredService<ISagaStateStore>(), router, settings, logger, settings.Metrics,

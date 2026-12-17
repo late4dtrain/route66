@@ -18,9 +18,10 @@ public sealed class ServiceBusDeadLetterImporter
     private readonly BrokerEndpoint _endpoint;
     private readonly IBrokerRecovery _recovery;
     private readonly Route66Metrics _metrics;
+    private readonly bool _useSessions;
 
     internal ServiceBusDeadLetterImporter(ServiceBusClient client, string queueOrTopic, string? subscription,
-        BrokerEndpoint endpoint, IBrokerRecovery recovery, Route66Metrics? metrics = null)
+        BrokerEndpoint endpoint, IBrokerRecovery recovery, Route66Metrics? metrics = null, bool useSessions = false)
     {
         if (string.IsNullOrWhiteSpace(queueOrTopic) || queueOrTopic.EndsWith("/$DeadLetterQueue", StringComparison.OrdinalIgnoreCase)
             || (subscription is not null && (string.IsNullOrWhiteSpace(subscription)
@@ -34,6 +35,7 @@ public sealed class ServiceBusDeadLetterImporter
         _endpoint = endpoint ?? throw new ArgumentNullException(nameof(endpoint));
         _recovery = recovery ?? throw new ArgumentNullException(nameof(recovery));
         _metrics = metrics ?? Route66Metrics.Shared;
+        _useSessions = useSessions;
     }
 
     public string EndpointId => _endpoint.Id;
@@ -67,7 +69,7 @@ public sealed class ServiceBusDeadLetterImporter
 
     internal async Task ImportOneAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message, CancellationToken token)
     {
-        var envelope = ServiceBusMessageReader.TryRead(message, out _);
+        var envelope = ServiceBusMessageReader.TryRead(message, out _, _useSessions);
         using var telemetry = MessageProcessTelemetry.Start(_metrics, ServiceBusTelemetry.MessagingSystem, _queueOrTopic, _subscription, envelope);
         try
         {

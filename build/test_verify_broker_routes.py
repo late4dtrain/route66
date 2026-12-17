@@ -65,6 +65,30 @@ class BrokerRouteTests(unittest.TestCase):
         self.snapshot[RULES]["nextLink"] = "more"
         self.assertIn("incomplete", self.verify()[0])
 
+    def test_subject_rules_must_cover_each_active_version_and_session_setting(self):
+        sub = self.requirements["serviceBus"]["subscriptions"][0]
+        sub.update(aliases=["dinner.v0"], subjects=["order/ready"], requiresSession=True)
+        self.assertEqual(3, len(self.verify()))
+        self.snapshot[BOARD]["properties"]["requiresSession"] = True
+        rules = self.snapshot[RULES]["value"]
+        custom = deepcopy(rules)
+        for wire in sub["types"] + sub["aliases"]:
+            rule = deepcopy(rules[0])
+            rule["properties"]["correlationFilter"]["properties"] = {
+                "cloudEvents_type": wire, "cloudEvents_subject": "order/ready"
+            }
+            rules.append(rule)
+        self.assertEqual([], self.verify())
+        self.assertEqual(custom, rules[:1])
+        rules.pop()
+        self.assertIn("dinner.v0", self.verify()[0])
+
+    def test_invalid_filter_fields_fail_before_observation(self):
+        sub = self.requirements["serviceBus"]["subscriptions"][0]
+        for invalid in ({"subjects": [""]}, {"aliases": sub["types"]}, {"requiresSession": "yes"}):
+            with self.subTest(invalid=invalid), patch.dict(sub, invalid), self.assertRaises(ValueError):
+                routes.failures(self.requirements, lambda path: self.fail("invalid manifest was used"))
+
     def test_same_leaf_name_cannot_mask_the_wrong_arm_resource_or_rule(self):
         subscription = self.snapshot[BOARD]
         rule = self.snapshot[RULES]["value"][0]
