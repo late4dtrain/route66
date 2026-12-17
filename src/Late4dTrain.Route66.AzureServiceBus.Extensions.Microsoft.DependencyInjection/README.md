@@ -54,6 +54,25 @@ Finish route declarations and set concurrency and timeout options inside `UseAzu
 - `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches a client per connection string. A hosted service starts and stops one processor per queue or topic subscription in each namespace. `MaxConcurrentMessages` defaults to 1 per processor. When running without a host, call `EnsureServiceBusEntitiesCreatedAsync()` on the provider if you opted in to creation, then start and stop the resolved `ServiceBusReceiveLoop` instances. Dispose the provider asynchronously.
 
+### Capacity settings
+
+The following example limits each sending destination in one `UseAzureServiceBus` registration. Import `Late4dTrain.Route66.Capacity` for `BrokerCapacityOptions`. Adjust one setting at a time against a measured workload.
+
+```csharp
+bus.MaxConcurrentMessages = 4;
+bus.PrefetchCount = 8;
+bus.Capacity = new BrokerCapacityOptions
+{
+    MaxInFlight = 8,
+    QueueLimit = 16,
+    AdmissionTimeout = TimeSpan.FromSeconds(1),
+    RatePerSecond = 100,
+    Burst = 50
+};
+```
+
+Configuration accepts the same property names under `AzureServiceBus`, including a nested `Capacity` object. Route66 validates and snapshots these settings during registration. Omit `Capacity` to disable admission limits and leave `PrefetchCount` at zero to disable prefetch. DI disposes destination gates with the provider. When constructing transports directly, share a caller-owned `DestinationGate` for each destination and dispose it after the senders stop. See [capacity and prefetch](../Late4dTrain.Route66.AzureServiceBus/README.md#capacity-and-prefetch) and [explicit batches](../Late4dTrain.Route66.AzureServiceBus/README.md#explicit-batches) for lock budgets and partial delivery.
+
 ### Managed identity and client settings
 
 Install `Azure.Identity` in the host. Pass the namespace host without a URI scheme or path. This example assumes the application already has permission to receive from the provisioned queue and send to the topic.

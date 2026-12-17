@@ -19,14 +19,16 @@ public static class OutboxRoute66BuilderExtensions
         var section = builder.Configuration?.GetSection("Outbox");
         if (section is not null)
         {
-            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize",
+            section.EnsureOnlyKnownSettings("Store", "Cleanup", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize",
                 "ProducerOnly", "EnableProducers", "MaxDeliveryAttempts", "MaxDeliveryAge");
             section.Bind(options);
+            options.Cleanup = CleanupOptions.Read(section);
             options.ProducerOnly = section.GetOptionalFlag("ProducerOnly");
             options.EnableProducers = section.GetOptionalFlag("EnableProducers");
         }
 
         configure(options);
+        var cleanup = options.Cleanup?.Snapshot();
         if (options.ProducerOnly || options.EnableProducers || options.MaxDeliveryAttempts.HasValue)
         {
             builder.RequireSource();
@@ -59,6 +61,6 @@ public static class OutboxRoute66BuilderExtensions
         services.AddSingleton<IWorkerProbe>(provider => provider.GetRequiredService<OutboxDispatcher>().Worker);
         services.AddSingleton<IWorkProbe>(provider => provider.GetRequiredService<OutboxDispatcher>());
         services.AddSingleton<IHostedService>(provider => new OutboxWorker(
-            provider.GetRequiredService<OutboxDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));
+            provider.GetRequiredService<OutboxDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, cleanup));
     }
 }

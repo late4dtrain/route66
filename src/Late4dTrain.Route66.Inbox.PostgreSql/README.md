@@ -60,6 +60,8 @@ Route66 commits after the ordinary handlers succeed. Failure or cancellation bef
 
 ## Provisioning and recovery
 
+Use [bounded worker cleanup](../../README.md#receipt-cleanup) to catch up expired Inbox receipts. Watch the oldest expired age alongside lock waits, dead tuples and autovacuum progress. Reduce `Cleanup.PageSize` if a single delete delays reservations. Retain the existing schema and verify the query plan against your owner and retention distribution before adding an index.
+
 - To provision the inbox before startup, generate the SQL with `PostgreSqlInboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Inbox.PostgreSql` namespace. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IInboxStore` with schema permissions. Provision business tables separately.
 - Identifiers are quoted and checked before any connection opens. Each identifier, including the table name plus the derived `_completed` suffix, must fit 63 UTF-8 bytes.
 - PostgreSQL uses an advisory transaction lock during initialization. `ON CONFLICT DO NOTHING` waits for a competing reservation, and `FOR UPDATE SKIP LOCKED` avoids blocked rows during cleanup. A receipt suppresses a duplicate only once committed.

@@ -9,6 +9,16 @@ public class ServiceBusNamespaceTests
 {
     [ServiceBusNamespaceTheory]
     [AutoData]
+    public void BatchedCommandsReachTheirQueueWithTheirOriginalIds(ServiceBusNamespaceFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAQueueWithAManualReceiver())
+            .When(_ => fixture.WhenSendingAndReceivingABatchAsync())
+            .Then(_ => fixture.ThenEachCommandShouldBeHandledWithItsOriginalId())
+            .BDDfy();
+    }
+
+    [ServiceBusNamespaceTheory]
+    [AutoData]
     public void ExpiredLock_FailsCompletionAfterTheCallbackReturns(ServiceBusNamespaceFixture fixture)
     {
         this.Given(_ => fixture.GivenAQueueWithAManualReceiver())

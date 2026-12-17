@@ -11,6 +11,7 @@ Route66 is a message routing library for .NET that decouples message senders fro
 | Send a first message without infrastructure | [Direct console example](src/Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md#dispatch-a-command) |
 | Connect a command, event and query | [Define the contracts](src/Late4dTrain.Route66.Core/README.md) and [register the application](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md) |
 | Use a broker | [Service Bus worker](src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ subscriber](src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md) |
+| Size a worker or send a batch | [Capacity and batching](#capacity-and-batching), [load driver](perf/README.md) and [measurements](perf/results/README.md) |
 | Complete or cancel a saga | [Decide inside the handler](src/Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) or [map a final event](src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md#automatic-completion-and-cancellation) |
 | Keep distinct workflow keys separate | [Choose a saga key format](src/Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) · [SQL Server exact keys](src/Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) |
 | Protect a required event subscription | [Require a handler](#require-an-event-handler-on-a-broker-receiver) · [Check broker destinations](build/broker-routes.md) · [Require a RabbitMQ route](src/Late4dTrain.Route66.RabbitMq/README.md#requiring-a-route) |
@@ -199,6 +200,8 @@ And, where you need them:
 
 | Namespace | Holds |
 |---|---|
+| `Late4dTrain.Route66.Batching` | `IBatchRouter`, `BatchItem<T>`, `BatchLimits`, `BatchOutcome`, `BatchStatus`, `BatchCanceledException` and `IBatchTransport` |
+| `Late4dTrain.Route66.Capacity` | `BrokerCapacityOptions`, `BrokerOverloadedException`, `DestinationGate` and `AdmissionLease` |
 | `Late4dTrain.Route66.Execution` | `IHandlerExecutionPolicy`, `HandlerAttempt<T>`, `DeliveryInfo`, `IDuplicateRecovery<T>` and `IOutgoingMessageCapture` |
 | `Late4dTrain.Route66.Messaging` | `DeliveryIdentity`, `MessageScope`, `ScheduledMessage`, `[MessageType]`, `MessageContext<>`, `MessageMetadata` |
 | `Late4dTrain.Route66.Querying` | `QueryTimeoutException`, `QueryFailedException`, `QueryFailure`, `QueryReplyPolicy` |
@@ -521,11 +524,11 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 | `Route66:Recoverability` | `Enabled`, `MaxRetries`, `InitialDelay`, `MaxDelay`, `BackoffMultiplier`, `JitterRatio`, `OnExhaustion` | [`UseRecoverability(…)`](#handler-retries-and-recoverability) |
 | `Route66:Recovery` | `MaxAttempts`, `MaxAge`, `InitialDelay`, `MaxDelay`, `BackoffMultiplier`, `JitterRatio`, `Retention`, `LeaseDuration`, `PollInterval`, `BatchSize`, `MaxBodyBytes`, `EnsureCreated` | [`UseRecovery(…)`](src/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/README.md) |
 | `Route66:Direct` | `MessageTypes`: names | `Send<T>()`, `Publish<T>()`, or `Query<T>()` for code-based routes |
-| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType` and `Topic`. Receive routes use `MessageType`, optional `RequireHandler` for events and either `Queue` or both `Topic` and `Subscription` (queues only for queries). Commands and events support `RecoveryEndpoint` and `ImportDeadLetters`. | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
-| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType`, `Exchange`, `RoutingKey` and optional `RequireRoute`. Receive routes use `MessageType`, `Queue`, optional `RequireHandler` for events and `BoundTo` entries containing `Exchange` and `BindingKey`. Commands and events support `RecoveryEndpoint` and `DeadLetterQueue`. | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
+| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `PrefetchCount`, `Capacity`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType` and `Topic`. Receive routes use `MessageType`, optional `RequireHandler` for events and either `Queue` or both `Topic` and `Subscription` (queues only for queries). Commands and events support `RecoveryEndpoint` and `ImportDeadLetters`. | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
+| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `PrefetchCount`, `Capacity`, `PublisherPool`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType`, `Exchange`, `RoutingKey` and optional `RequireRoute`. Receive routes use `MessageType`, `Queue`, optional `RequireHandler` for events and `BoundTo` entries containing `Exchange` and `BindingKey`. Commands and events support `RecoveryEndpoint` and `DeadLetterQueue`. | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, `Store` | [Saga settings](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
-| `Route66:Inbox` | `CleanupInterval`, `Retention`, `BatchSize`, `Store` | [`UseInbox`](src/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) |
-| `Route66:Outbox` | `ProducerOnly`, `EnableProducers`, `PollInterval`, `RetryDelay`, `MaxDeliveryAttempts`, `MaxDeliveryAge`, `LeaseDuration`, `Retention`, `BatchSize`, `Store` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) |
+| `Route66:Inbox` | `CleanupInterval`, `Retention`, `BatchSize`, `Cleanup`, `Store` | [`UseInbox`](src/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) |
+| `Route66:Outbox` | `ProducerOnly`, `EnableProducers`, `PollInterval`, `RetryDelay`, `MaxDeliveryAttempts`, `MaxDeliveryAge`, `LeaseDuration`, `Retention`, `BatchSize`, `Cleanup`, `Store` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) |
 | `Route66:<Feature>:Store` | `ConnectionString`, `EnsureCreated` and provider-specific names | [Store settings](#store-registration-and-configuration) |
 
 ### Rules
@@ -557,6 +560,87 @@ Complete `Receive<T>().WithHandler<THandler>().From(...)` inside the RabbitMQ or
 **When values are read:** once, at startup. Editing `appsettings.json` while the application runs changes nothing until it restarts.
 
 **Secrets:** keep connection strings out of `appsettings.json` in source control. Use environment variables, user secrets or Key Vault; configuration sources combine, so only the secret needs to live there.
+
+## Capacity and batching
+
+All performance options are opt-in. Existing command, event, query and scheduling interfaces stay unchanged. Start with [measurements on the target workload](perf/README.md) and use the [sizing guide](perf/tuning.md) to set a local budget for each active destination.
+
+### Publisher admission
+
+Set `Capacity` inside `UseRabbitMq` or `UseAzureServiceBus`. Both read the same nested keys from configuration. Omit the object to disable admission control.
+
+```csharp
+using Late4dTrain.Route66.Capacity;
+
+broker.Capacity = new BrokerCapacityOptions
+{
+    MaxInFlight = 8,
+    QueueLimit = 16,
+    AdmissionTimeout = TimeSpan.FromSeconds(1),
+    RatePerSecond = 200,
+    Burst = 50,
+    FailureThreshold = 5,
+    FailureWindow = TimeSpan.FromSeconds(30),
+    BreakDuration = TimeSpan.FromSeconds(10),
+    JitterFraction = 0.2
+};
+broker.PrefetchCount = 8;
+```
+
+Within one registration, a queue or topic shares its budget across contracts. RabbitMQ addresses event publications by exchange and routing key. Each replica and separately configured budget adds capacity. The defaults for a configured gate are 16 in flight, 64 queued and a five-second wait. Both rate and burst default to zero, which disables the token bucket. Set both to positive values to enable it. A batch occupies one slot and consumes one token per item. The burst must accommodate the largest batch. Include SDK retry time and the channel rental timeout in the overall caller deadline.
+
+Admission waits in FIFO order before serialization. `BrokerOverloadedException.Reason` distinguishes `queue_full`, `timeout`, `batch_too_large`, `circuit_open` and RabbitMQ `channel-timeout`. The default breaker opens after five classified transient broker failures in 30 seconds. After 10 seconds plus up to 20% jitter it admits one probe. A confirmed probe restores one slot, then each success restores one more. Local validation, caller cancellation, business errors and missing routes do not count toward the threshold. Use [durable recovery](#durable-broker-recovery) for retries that must survive a restart.
+
+Prefetch is independent of handler concurrency. RabbitMQ defaults to the concurrency setting and accepts 1–65,535. Service Bus defaults to zero and accepts 0–65,535. If overload escapes a handler, the receiver drains and pauses before attempting to resume after at least five seconds, allowing a longer remaining circuit cooldown reported by `RetryAfter`. A manual pause or stop takes precedence, cancels any automatic restart and waits for the drain. Each delivery still uses its own handler scope and settlement.
+
+### Immediate batches
+
+Resolve `IBatchRouter` from DI or use `Route66Router` directly. Supply one contract on one broker route. Use `SendBatchAsync` for commands or `PublishBatchAsync` for events. Direct, transports without `IBatchTransport`, handlers, restored single-message scopes and active outgoing capture reject these calls. Use ordinary sends inside a transactional handler, producer operation or saga.
+
+```csharp
+using Late4dTrain.Route66.Batching;
+
+var router = services.GetRequiredService<IBatchRouter>();
+var items = orders.Select(order => new BatchItem<AcceptOrder>(order)).ToArray();
+IReadOnlyList<BatchOutcome> results;
+try
+{
+    results = await router.SendBatchAsync(items, new BatchLimits(50, 256 * 1024), token);
+}
+catch (BatchCanceledException cancelled)
+{
+    results = cancelled.Outcomes;
+    // Persist or reconcile the outcomes before propagating cancellation.
+    await SaveProgressAsync(results);
+    throw;
+}
+await SaveProgressAsync(results);
+```
+
+Here `SaveProgressAsync` is application code. Keep each item and its metadata for reconciliation. A new item generates its ID at construction unless given explicit `MessageMetadata`. The default call permits 100 items and 1 MiB encoded, with hard limits of 1,000 items and 16 MiB. Duplicate IDs, invalid metadata and oversized groups fail before any publication. A nested conversation or temporary suppression of outgoing capture cannot bypass the top-level restriction. An SDK batch can have a lower limit. Service Bus splits on size, partition or session boundaries. RabbitMQ leases one channel and awaits each publisher confirm, including mandatory returns.
+
+| Status | Meaning and next action |
+|---|---|
+| `Confirmed` | The broker confirmed the send. Consumer completion is separate. Preserve this checkpoint. |
+| `Failed` | The broker rejected the item. Repair the cause before retrying. |
+| `Unknown` | The broker may have accepted it. Reconcile or replay with the same ID and idempotent handlers. |
+| `Unattempted` | The sender stopped before attempting this item. Preserve order when resuming. |
+
+Every outcome includes the original index, metadata and ID. Inspect `Error` on interrupted items. A call is non-atomic. Cancellation before a send propagates normally. After progress, `BatchCanceledException.Outcomes` preserves the confirmed prefix. Other transport errors after progress return indexed outcomes. For RabbitMQ channel reuse, see [the publisher pool](src/Late4dTrain.Route66.RabbitMq/README.md).
+
+### Receipt cleanup
+
+Set `Cleanup` on Inbox or Outbox options, or bind it under the corresponding feature section. Omitting it keeps one page per sweep. These settings apply only to hosted workers.
+
+| Setting | Default when enabled | Behaviour |
+|---|---|---|
+| `PageSize` | 1,000 | Maximum completed, expired receipts per page, from 1 to 10,000. |
+| `MaxPages` | 5 | Stop at this many pages (1–1,000) or after a short page. Yield between full pages. |
+| `TimeBudget` | 2 seconds | One shared deadline across the pass. A slow first page that times out triggers backoff. |
+| `JitterFraction` | 0.1 | Stagger the start by up to this fraction of the worker interval. Set zero for deterministic scheduling. |
+| `FailureBackoff` | 30 seconds | Cool down purge work after errors. Outbox dispatch keeps polling. |
+
+Outbox processes due sends first. A full claim sweep permits just one cleanup page. At most one purge pass runs per worker, and a slow page cannot block the next dispatch sweep. Manual `InboxMaintenance.PurgeAsync` and `OutboxDispatcher.DrainAsync` retain one page of `BatchSize`. Retention still starts after completion. Monitor expired count and oldest age, purge throughput and page duration before shortening the interval. See the [PostgreSQL trial](perf/results/README.md) for an example with 50 receipts per second.
 
 ## Scheduling
 
@@ -1368,7 +1452,7 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 
 | Instrument | Type | Unit | Attributes | Measures |
 |---|---|---|---|---|
-| `messaging.client.sent.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `error.type` | Messages handed to a broker: every send, publish and schedule |
+| `messaging.client.sent.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `error.type` | Attempted messages in sends, publications and schedules. Admission rejections are counted separately. A Service Bus batch contributes its item count. |
 | `messaging.client.operation.duration` | Histogram | `s` | The same | How long each of those took |
 | `messaging.client.consumed.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `messaging.destination.subscription.name` | Messages received from a broker |
 | `messaging.process.duration` | Histogram | `s` | The same, and `error.type` | How long processing a received message took, until it was settled |
@@ -1386,6 +1470,19 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.saga.recovery` | Counter | `{operation}` | `route66.outcome` | Deferred, quarantined or resumed sends, executed deadlines and lost leases |
 | `route66.saga.retry_age` | Histogram | `s` | None | Elapsed time since the first failed saga send |
 | `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
+| `route66.admission.wait.duration` | Histogram | `s` | `messaging.system`, `messaging.destination.name` | Time waiting for broker admission, including rejected and cancelled calls. |
+| `route66.admission.queued` | UpDownCounter | `{caller}` | `messaging.system`, `messaging.destination.name` | Callers waiting for capacity. |
+| `route66.admission.inflight` | UpDownCounter | `{operation}` | `messaging.system`, `messaging.destination.name` | Admitted operations awaiting disposal. |
+| `route66.admission.available` | UpDownCounter | `{permit}` | `messaging.system`, `messaging.destination.name` | Free concurrency permits for the current circuit state. |
+| `route66.admission.rejected` | Counter | `{operation}` | `messaging.system`, `messaging.destination.name`, `route66.reason` | Rejected admissions. |
+| `route66.circuit.transitions` | Counter | `{transition}` | `messaging.system`, `messaging.destination.name`, `route66.state` | Circuit transitions to open, probing or closed. |
+| `route66.broker.throttled` | Counter | `{operation}` | `messaging.system`, `messaging.destination.name` | Broker throttling responses. |
+| `route66.rabbitmq.channel.rental.duration` | Histogram | `s` | – | Time to acquire an exclusive publishing channel. |
+| `route66.rabbitmq.channels.created` | Counter | `{channel}` | – | Publishing channels created by the pool. |
+| `route66.rabbitmq.channels.discarded` | Counter | `{channel}` | – | Publishing channels discarded by the pool. |
+| `route66.rabbitmq.channels.rented` | Counter | `{rental}` | – | Publisher channel rentals. |
+| `route66.rabbitmq.channels.in_use` | UpDownCounter | `{channel}` | – | Outstanding publisher channel rentals. |
+| `route66.receipts.purge.duration` | Histogram | `s` | `route66.feature` | Duration of one receipt purge page, including failures. |
 | `route66.skipped_messages` | Counter | `{message}` | `route66.message.type`, `route66.skip_reason` (`already_handled`, `inbox_duplicate`, `filtered` or `stale`) | [Duplicates](#messages-delivered-more-than-once), endpoint exclusions and stale projection versions. Recovery can still retry pending saga sends. |
 | `route66.saga.conflicts` | Counter | `{conflict}` | `route66.saga.name` | Saga steps run again because another message changed the saga first |
 | `route66.saga.skipped_messages` | Counter | `{message}` | `route66.saga.name`, `route66.saga.skip_reason` (`already_handled`, `not_running` or `instance_changed`) | Messages a saga skipped |
@@ -1840,7 +1937,7 @@ Route66 is distributed under the [MIT licence](LICENSE). Every NuGet package dec
 
 ## Project structure
 
-The [solution](src/Route66.slnx) groups projects by component. The [package index](#packages) links to each library’s guide. The [test project index](#running-the-tests) and [demo index](demo/README.md) cover the test and application projects.
+The [solution](src/Route66.slnx) groups projects by component. The [package index](#packages) links to each library’s guide. The [test project index](#running-the-tests) and [demo index](demo/README.md) cover the test and application projects. The [load driver](perf/README.md) and its test project consume the public packages from the solution. Both are non-packable and sit outside the release graph.
 
 ### Project separation
 

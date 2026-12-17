@@ -24,6 +24,7 @@ public sealed class OutboxDispatcher : IWorkProbe
     private readonly Counter<long> _failures;
     private readonly Counter<long> _lostLeases;
     private readonly Histogram<long> _attempts;
+    private readonly Route66Metrics _metrics;
     private readonly IOutboxRecoveryStore? _recovery;
 
     internal OutboxDispatcher(IOutboxStore store, OutboxSettings settings, Route66Router router, MessageEnvelopeFactory factory,
@@ -39,6 +40,7 @@ public sealed class OutboxDispatcher : IWorkProbe
         Router = router;
         Logger = logger;
         Clock = clock;
+        _metrics = metrics;
         Worker = new WorkerProbe("outbox", settings.PollInterval);
         Operations = metrics.Meter.CreateCounter<long>("route66.outbox.operations", "{operation}");
         _lateness = metrics.Meter.CreateHistogram<double>("route66.outbox.schedule.lateness", "s");
@@ -99,6 +101,13 @@ public sealed class OutboxDispatcher : IWorkProbe
     /// <summary>Attempt up to BatchSize due batches and purge expired receipts. Returns the number of batches claimed.</summary>
     public async Task<int> DrainAsync(CancellationToken cancellationToken = default)
     {
+        var count = await DispatchDueAsync(cancellationToken);
+        await PurgePageAsync(Settings.BatchSize, cancellationToken);
+        return count;
+    }
+
+    internal async Task<int> DispatchDueAsync(CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         await EnsureReadyAsync(cancellationToken);
         var count = 0;
@@ -114,9 +123,22 @@ public sealed class OutboxDispatcher : IWorkProbe
             await DeliverAsync(batch, cancellationToken);
         }
 
-        var purged = await Store.PurgeAsync(Owner, Settings.Retention, Settings.BatchSize, cancellationToken);
-        if (purged > 0) Worker.Progress(Clock.GetUtcNow(), purged);
         return count;
+    }
+
+    internal async Task<int> PurgePageAsync(int pageSize, CancellationToken token)
+    {
+        var start = Clock.GetTimestamp();
+        try
+        {
+            var purged = await Store.PurgeAsync(Owner, Settings.Retention, pageSize, token);
+            if (purged > 0) Worker.Progress(Clock.GetUtcNow(), purged);
+            return purged;
+        }
+        finally
+        {
+            _metrics.RecordPurgeDuration(Worker.Kind, Clock.GetElapsedTime(start));
+        }
     }
 
     // Commit is the boundary for success. Even an unsuccessful claim leaves durable work for the worker.

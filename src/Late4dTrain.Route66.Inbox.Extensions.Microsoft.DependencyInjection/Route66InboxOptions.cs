@@ -10,6 +10,7 @@ public sealed class Route66InboxOptions : HandlerStoreOptions<IInboxStore>
     public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
     public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromMinutes(1);
     public int BatchSize { get; set; } = 1000;
+    public CleanupOptions? Cleanup { get; set; }
 
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryInboxStore(provider.GetService<TimeProvider>()));
 

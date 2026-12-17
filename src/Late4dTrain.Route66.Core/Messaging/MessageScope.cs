@@ -15,7 +15,10 @@ public class MessageScope
         CorrelationId = correlationId;
         MessageId = messageId;
         SendingAs = sendingAs;
-        _attempt = Current?._attempt;
+        var parent = Current;
+        _attempt = parent?._attempt;
+        // Starting another conversation does not turn a callback or a restored send into a root publication.
+        RestrictsBatching = messageId is not null || sendingAs is not null || parent?.RestrictsBatching == true;
     }
 
     // Null outside any handler or conversation.
@@ -31,6 +34,7 @@ public class MessageScope
     private MessageScope? _attempt;
     private volatile DeliveryInfo? _delivery;
     internal DeliveryInfo? Delivery => _attempt?._delivery;
+    internal bool RestrictsBatching { get; }
 
     public string CorrelationId { get; }
 

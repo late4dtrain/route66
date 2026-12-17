@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Batching;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Logging;
@@ -11,8 +13,14 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.RabbitMq;
 
-public class RabbitMqCommandTransport : ICommandTransport
+public class RabbitMqCommandTransport : ICommandTransport, IBatchTransport
 {
+    internal DestinationGate? Gate { get; set; }
+
+    Task IBatchTransport.SendBatchAsync<T>(BatchDispatch<T> batch, CancellationToken token) =>
+        RabbitMqPublisher.SendBatchAsync(batch, _envelopeFactory, _serializer, _connection, Gate, _metrics,
+            string.Empty, _queueName, true, token);
+
     private readonly RabbitMqConnection _connection;
     private readonly string _queueName;
     private readonly MessageEnvelopeFactory _envelopeFactory;
@@ -57,14 +65,19 @@ public class RabbitMqCommandTransport : ICommandTransport
     {
         var destination = RabbitMqTelemetry.PublishDestination(string.Empty, _queueName);
 
-        return MessageSendTelemetry.RecordAsync(_metrics, RabbitMqTelemetry.MessagingSystem, "publish", destination, async telemetry =>
+        return Gate is { } gate
+            ? RabbitMqPublisher.SendAdmittedAsync<string>(gate, _metrics, destination, cancellationToken, Publish)
+            : MessageSendTelemetry.RecordAsync(_metrics, RabbitMqTelemetry.MessagingSystem, "publish", destination, telemetry => Publish(telemetry, null));
+
+        async Task<string> Publish(MessageSendTelemetry telemetry, AdmissionLease? admission)
         {
             telemetry.SetTag(RabbitMqTelemetry.RoutingKeyTag, _queueName);
             var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
             telemetry.SetMessage(envelope);
             var properties = RabbitMqMessageFactory.CreateProperties(envelope, deliverAt);
 
-            await _connection.PublishAsync(string.Empty, _queueName, true, properties, envelope.Data, cancellationToken);
+            await RabbitMqPublisher.ConfirmAsync(admission,
+                _connection.PublishAsync(string.Empty, _queueName, true, properties, envelope.Data, cancellationToken), cancellationToken);
             if (deliverAt is null)
             {
                 RabbitMqLog.CommandSent(_logger, typeof(TCommand).FullName, envelope.Id, _queueName);
@@ -75,7 +88,7 @@ public class RabbitMqCommandTransport : ICommandTransport
             }
 
             return envelope.Id;
-        });
+        }
     }
 
     // Quorum queues can't remove a particular waiting message, so a scheduled message can't be withdrawn.

@@ -59,6 +59,10 @@
     <Project Path="Late4dTrain.Route66.Outbox.Tests/Late4dTrain.Route66.Outbox.Tests.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox/Late4dTrain.Route66.Outbox.csproj" />
   </Folder>
+  <Folder Name="/Performance/">
+    <Project Path="../perf/Route66.Perf/Route66.Perf.csproj" />
+    <Project Path="../perf/Route66.Perf.Tests/Route66.Perf.Tests.csproj" />
+  </Folder>
   <Folder Name="/Recovery/">
     <Project Path="Late4dTrain.Route66.Recovery/Late4dTrain.Route66.Recovery.csproj" />
     <Project Path="Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection.csproj" />

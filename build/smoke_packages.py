@@ -40,6 +40,9 @@ BROKERS_AND_HOSTING = {
 DIRECT_PROGRAM = """using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Batching;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -54,6 +57,12 @@ services.AddRoute66(routes => routes.UseDirect(direct =>
 
 await using var provider = services.BuildServiceProvider(validateScopes: true);
 var router = provider.GetRequiredService<IRoute66Router>();
+try
+{
+    await provider.GetRequiredService<IBatchRouter>().SendBatchAsync(new[] { new BatchItem<Add>(new Add(1)) });
+    throw new InvalidOperationException("Direct should reject batch dispatch.");
+}
+catch (NotSupportedException) { }
 await router.SendAsync(new Add(42));
 var total = await router.QueryAsync<GetTotal, int>(new GetTotal());
 if (total != 42)
@@ -63,6 +72,16 @@ Console.WriteLine("Direct command, event and query passed.");
 public record Add(int Amount) : ICommand;
 public record Added(int Amount) : IEvent;
 public record GetTotal : IQuery<int>;
+
+// Existing custom transports can implement just the single-message contract.
+public sealed class Custom : ICommandTransport
+{
+    public Task SendAsync<T>(T message, CancellationToken token) where T : ICommand => Task.CompletedTask;
+    public Task<ScheduledMessage> ScheduleSendAsync<T>(T message, DateTimeOffset due, CancellationToken token)
+        where T : ICommand => throw new NotSupportedException();
+    public Task<bool> CancelScheduledSendAsync<T>(string id, CancellationToken token)
+        where T : ICommand => throw new NotSupportedException();
+}
 
 public sealed class Handlers(List<int> amounts) : ICommandHandler<Add>, IEventHandler<Added>, IQueryHandler<GetTotal, int>
 {
@@ -110,6 +129,8 @@ def consumers(projects):
         yield feature, [entry], set()
     yield "Combined", memory, set()
     yield "Recovery.Runtime", [RECOVERY], set()
+    yield "Capacity.RabbitMq", [RECOVERY_BROKER], set()
+    yield "Capacity.ServiceBus", [SESSION_BROKER], set()
     yield "Operations.Runtime", [OPERATIONS], set()
     yield "Operations.Web", [WEB], set()
     yield "Operations.Provider", [OPERATIONS_DI, release.PREFIX + "Outbox.PostgreSql"], {"Npgsql"}
@@ -151,6 +172,8 @@ def write_consumer(directory, references, versions):
         ET.SubElement(properties, "ImplicitUsings").text = "enable"
         use_test_dependency(items, release.PREFIX + "Direct.Tests", "Microsoft.Extensions.DependencyInjection")
         (directory / "Program.cs").write_text(DIRECT_PROGRAM, encoding="utf-8")
+    elif directory.name.startswith("Capacity."):
+        write_capacity_consumer(directory)
     elif directory.name.startswith("Operations."):
         write_operations_consumer(directory)
     elif directory.name.startswith("Events."):
@@ -162,6 +185,37 @@ def write_consumer(directory, references, versions):
     else:
         write_feature_consumer(directory)
     ET.ElementTree(project).write(directory / f"{directory.name}.csproj")
+
+
+def write_capacity_consumer(directory):
+    rabbit = directory.name == "Capacity.RabbitMq"
+    method = "UseRabbitMq" if rabbit else "UseAzureServiceBus"
+    pool = "options.PublisherPool.Size = 4;" if rabbit else ""
+    code = f"""
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Batching;
+using Late4dTrain.Route66.Capacity;
+using Late4dTrain.Route66.DependencyInjection;
+public record Order(int Quantity) : ICommand;
+public static class Consumer
+{{
+    public static void Configure(Route66Builder routes, string broker)
+    {{
+        routes.{method}(broker, options =>
+        {{
+            options.Capacity = new BrokerCapacityOptions {{ MaxInFlight = 8 }};
+            options.PrefetchCount = 8;
+            {pool}
+            options.Send<Order>().To("orders");
+        }});
+    }}
+    public static Task<IReadOnlyList<BatchOutcome>> Send(IBatchRouter router, BatchItem<Order>[] orders) =>
+        router.SendBatchAsync(orders, new BatchLimits(50, 131072));
+}}
+"""
+    (directory / "Consumer.cs").write_text(code, encoding="utf-8")
 
 
 def write_operations_consumer(directory):
@@ -386,9 +440,15 @@ public static class Consumer
             rabbit.Receive<Paid>().Endpoint("orders").WithHandler<Projection>().RequireHandler()
                 .DurableRetry("orders", "orders.dead").From("orders");
         });
-        routes.UseInbox(options => { options.For<Placed>("orders"); options.UsePostgreSqlStore(database); });
+        routes.UseInbox(options =>
+        {
+            options.Cleanup = new CleanupOptions { PageSize = 100 };
+            options.For<Placed>("orders");
+            options.UsePostgreSqlStore(database);
+        });
         routes.UseOutbox(options =>
         {
+            options.Cleanup = new CleanupOptions { MaxPages = 5 };
             options.For<Paid>("orders");
             options.MapSavedEvent<Paid>("paid.v1");
             options.MaxDeliveryAttempts = 3;

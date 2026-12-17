@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.RabbitMq;
@@ -9,12 +10,38 @@ using RabbitMQ.Client;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// One RabbitMqConnection (one AMQP connection, opened on first use) per connection string, owned by the container, and
-// one query channel on it.
+// One lazy publishing connection and one query channel per client. Receiving uses a separate connection.
 internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 {
     private readonly Dictionary<(object Client, bool Receiving), RabbitMqConnection> _connections = new();
     private readonly Dictionary<object, RabbitMqQueryChannel> _queryChannels = new();
+    private readonly Dictionary<(object Client, string Exchange, string Key), DestinationGate> _gates = new();
+    private readonly Route66Metrics _metrics;
+    private readonly TimeProvider _clock;
+    private volatile bool _disposed;
+
+    public RabbitMqConnectionCache(Route66Metrics? metrics = null, TimeProvider? clock = null)
+    {
+        _metrics = metrics ?? Route66Metrics.Shared;
+        _clock = clock ?? TimeProvider.System;
+    }
+
+    public DestinationGate? GetGate(Route66RabbitMqOptions registration, string exchange, string key)
+    {
+        if (registration.Capacity is null) return null;
+        lock (_gates)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RabbitMqConnectionCache));
+            var address = (registration.ClientKey, exchange, key);
+            if (!_gates.TryGetValue(address, out var gate))
+            {
+                gate = new DestinationGate(RabbitMqTelemetry.MessagingSystem, RabbitMqTelemetry.PublishDestination(exchange, key),
+                    registration.Capacity, _metrics, _clock);
+                _gates.Add(address, gate);
+            }
+            return gate;
+        }
+    }
 
     public RabbitMqConnection GetConnection(Route66RabbitMqOptions registration)
     {
@@ -34,6 +61,7 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
         var connection = GetConnection(registration);
         lock (_queryChannels)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(RabbitMqConnectionCache));
             if (!_queryChannels.TryGetValue(registration.ClientKey, out var queryChannel))
             {
                 queryChannel = new RabbitMqQueryChannel(
@@ -51,8 +79,10 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
     {
         lock (_connections)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(RabbitMqConnectionCache));
             if (!_connections.TryGetValue((registration.ClientKey, receiving), out var connection))
             {
+                var pool = receiving ? null : registration.PublisherPool;
                 if (registration.Factory is { } configured)
                 {
                     void ValidateEndpoint()
@@ -61,7 +91,7 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
                             throw new InvalidOperationException("The RabbitMQ factory changed its broker or virtual host after registration.");
                     }
                     ValidateEndpoint();
-                    connection = new RabbitMqConnection(configured, ValidateEndpoint, configured.AutomaticRecoveryEnabled);
+                    connection = new RabbitMqConnection(configured, ValidateEndpoint, configured.AutomaticRecoveryEnabled, pool, _clock, _metrics);
                 }
                 else
                 {
@@ -69,7 +99,7 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
                     {
                         Uri = new Uri(registration.ConnectionString),
                         ClientProvidedName = receiving ? "Route66 (receiving)" : "Route66"
-                    });
+                    }, publisherPool: pool, clock: _clock, metrics: _metrics);
                 }
                 _connections.Add((registration.ClientKey, receiving), connection);
             }
@@ -80,6 +110,16 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 
     public async ValueTask DisposeAsync()
     {
+        DestinationGate[] gates;
+        lock (_gates)
+        {
+            _disposed = true;
+            gates = new DestinationGate[_gates.Count];
+            _gates.Values.CopyTo(gates, 0);
+            _gates.Clear();
+        }
+        foreach (var gate in gates) gate.Dispose();
+
         RabbitMqQueryChannel[] queryChannels;
         lock (_queryChannels)
         {

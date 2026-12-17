@@ -82,6 +82,8 @@ Provision the table before opening a borrowed transaction, even with `EnsureCrea
 
 ## Provisioning and recovery
 
+Use [bounded worker cleanup](../../README.md#receipt-cleanup) to catch up expired Outbox receipts. Watch the oldest expired age alongside lock waits, dead tuples and autovacuum progress. Reduce `Cleanup.PageSize` if a single delete delays claims or checkpoints. Retain the existing schema and verify the query plan against your owner and retention distribution before adding an index.
+
 The initial table includes the operation ledger, parent identity, pending child count and due time. Repeating initialization checks that the required columns exist and creates any missing indexes. It leaves the table definition, pending messages and saved cursors intact. If the configured table lacks a required column, initialization fails.
 
 The pending index covers immediate batches and scheduled rows through `available_at_ms`. The original UTC due time rounds up to a millisecond and stays fixed on retries. Cancellation or successful dispatch clears the child's payload and updates its parent in one transaction. Parent retention starts once the immediate batch and every child are terminal.

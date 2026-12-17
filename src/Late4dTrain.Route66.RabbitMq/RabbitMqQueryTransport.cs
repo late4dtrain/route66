@@ -4,8 +4,10 @@ using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.Abstractions.Transport;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Querying;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -16,6 +18,8 @@ namespace Late4dTrain.Route66.RabbitMq;
 // answered after nobody is waiting.
 public class RabbitMqQueryTransport : IQueryTransport
 {
+    internal DestinationGate? Gate { get; set; }
+
     private readonly RabbitMqQueryChannel _channel;
     private readonly string _queueName;
     private readonly MessageEnvelopeFactory _envelopeFactory;
@@ -54,7 +58,12 @@ public class RabbitMqQueryTransport : IQueryTransport
     {
         var destination = RabbitMqTelemetry.PublishDestination(string.Empty, _queueName);
 
-        using var expectedAnswer = await MessageSendTelemetry.RecordAsync(_metrics, RabbitMqTelemetry.MessagingSystem, "publish", destination, async telemetry =>
+        using var expectedAnswer = Gate is { } gate
+            ? await RabbitMqPublisher.SendAdmittedAsync<PendingQueries.ExpectedAnswer>(gate, _metrics, destination, cancellationToken, Publish)
+            : await MessageSendTelemetry.RecordAsync(_metrics, RabbitMqTelemetry.MessagingSystem, "publish", destination, telemetry => Publish(telemetry, null));
+        return await expectedAnswer.ReadAsync<TResult>(_timeout, _serializer, cancellationToken);
+
+        async Task<PendingQueries.ExpectedAnswer> Publish(MessageSendTelemetry telemetry, AdmissionLease? admission)
         {
             telemetry.SetTag(RabbitMqTelemetry.RoutingKeyTag, _queueName);
             var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
@@ -63,7 +72,9 @@ public class RabbitMqQueryTransport : IQueryTransport
             var expected = _channel.Pending.Expect(envelope, typeof(TQuery), RabbitMqTelemetry.MessagingSystem, destination);
             try
             {
-                await _channel.PublishAsync(_queueName, RabbitMqMessageFactory.CreateQueryProperties(envelope, _timeout), envelope.Data, cancellationToken);
+                await RabbitMqPublisher.ConfirmAsync(admission,
+                    _channel.PublishAsync(_queueName, RabbitMqMessageFactory.CreateQueryProperties(envelope, _timeout),
+                        envelope.Data, cancellationToken), cancellationToken);
             }
             catch
             {
@@ -73,8 +84,6 @@ public class RabbitMqQueryTransport : IQueryTransport
 
             RabbitMqLog.QuerySent(_logger, typeof(TQuery).FullName, envelope.Id, _queueName);
             return expected;
-        });
-
-        return await expectedAnswer.ReadAsync<TResult>(_timeout, _serializer, cancellationToken);
+        }
     }
 }

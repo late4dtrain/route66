@@ -14,6 +14,7 @@ public interface IOutgoingMessageCapture
 public sealed class OutgoingCaptureScope : IDisposable
 {
     private static readonly AsyncLocal<OutgoingCaptureScope?> Current = new();
+    internal static bool HasCapture => Current.Value is not null;
     private readonly WeakReference<IRoute66Router>? _router;
     private OutgoingCaptureScope? _previous;
     private volatile IOutgoingMessageCapture? _capture;
@@ -24,13 +25,14 @@ public sealed class OutgoingCaptureScope : IDisposable
         _previous = Current.Value;
         _router = router is null ? null : new WeakReference<IRoute66Router>(router);
         _capture = capture;
-        Current.Value = capture is null ? null : this;
+        // Suppression affects individual sends only. Keep the frame visible to the top-level batch guard.
+        Current.Value = this;
     }
 
     public static OutgoingCaptureScope Enter(IRoute66Router router, IOutgoingMessageCapture capture) =>
         new(router ?? throw new ArgumentNullException(nameof(router)), capture ?? throw new ArgumentNullException(nameof(capture)));
 
-    public static OutgoingCaptureScope? Suppress() => Current.Value is null ? null : new(null, null);
+    public static OutgoingCaptureScope? Suppress() => Current.Value?._router is null ? null : new(null, null);
 
     /// <summary>True only inside the active, unsuppressed capture that owns this scope.</summary>
     public bool IsCurrent => ReferenceEquals(Current.Value, this) && _capture is not null;
@@ -38,7 +40,7 @@ public sealed class OutgoingCaptureScope : IDisposable
     internal static IOutgoingMessageCapture? For(IRoute66Router router)
     {
         var scope = Current.Value;
-        if (scope is null || !scope._router!.TryGetTarget(out var owner) || !ReferenceEquals(owner, router))
+        if (scope?._router is null || !scope._router.TryGetTarget(out var owner) || !ReferenceEquals(owner, router))
         {
             return null;
         }

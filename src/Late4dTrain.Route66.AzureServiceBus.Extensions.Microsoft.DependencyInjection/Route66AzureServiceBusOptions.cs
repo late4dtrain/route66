@@ -4,6 +4,7 @@ using Azure.Core;
 using Azure.Messaging.ServiceBus;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Querying;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
@@ -32,6 +33,12 @@ public class Route66AzureServiceBusOptions
     // How many received messages each queue or subscription handles at once.
     public int MaxConcurrentMessages { get; set; } = 1;
 
+    /// <summary>Extra locked deliveries buffered by each business receiver. Zero disables prefetch.</summary>
+    public int PrefetchCount { get; set; }
+
+    /// <summary>Optional local admission and circuit limits per sending queue or topic in this registration.</summary>
+    public BrokerCapacityOptions? Capacity { get; set; }
+
     // The session-enabled queue the answers to this application's queries come back to; each instance of the application
     // receives its own session of it. Required with Query routes. EnsureCreated() creates it with sessions.
     public string? AnswerQueue { get; set; }
@@ -46,6 +53,10 @@ public class Route66AzureServiceBusOptions
     {
         if (Credential is not null && !string.IsNullOrEmpty(ConnectionString))
             throw new InvalidOperationException("Choose either a token credential or a connection string.");
+        if (MaxConcurrentMessages < 1)
+            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentMessages), "At least one concurrent handler is required.");
+        if (PrefetchCount is < 0 or > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(PrefetchCount), "Choose a prefetch count from 0 to 65535.");
         if (UnboundRecoveryRoutes > 0)
         {
             throw new InvalidOperationException("A DurableRetry route needs a source. Call From(...).");
@@ -65,6 +76,8 @@ public class Route66AzureServiceBusOptions
             Replies = Replies,
             Serializer = Serializer,
             MaxConcurrentMessages = MaxConcurrentMessages,
+            PrefetchCount = PrefetchCount,
+            Capacity = Capacity?.Snapshot(),
             AnswerQueue = AnswerQueue,
             QueryTimeout = QueryTimeout
         };
