@@ -2,6 +2,8 @@
 
 `Late4dTrain.Route66.Sagas.AzureTableStorage` stores one [saga](../Late4dTrain.Route66.Sagas/README.md) per entity. A single write saves the JSON state, pending commands and events, and [duplicate detection keys](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery). The saga name selects the partition and the correlation key selects the row.
 
+**We don’t recommend Azure Table Storage for large sagas.** The [32,768 UTF-16 code unit limit](#limits) applies separately to the JSON for state, the entire pending message list and delivery history. Exceeding any one limit causes the write to fail. Even below the limit, [duplicate recovery](#operating-it) reads every pending batch in the saga’s partition and can slow down as the total pending data grows. For large sagas, consider [SQL Server, PostgreSQL or MongoDB](../Late4dTrain.Route66.Sagas/README.md#stores).
+
 ## Usage
 
 For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.

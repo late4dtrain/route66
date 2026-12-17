@@ -36,6 +36,9 @@ jobs:
           --filter "Category!=Integration"
           --logger trx --results-directory test-results
 
+      - name: Smoke test packages and run the Direct consumer
+        run: python3 -B build/smoke_packages.py
+
       - name: Upload component test results
         if: always()
         uses: actions/upload-artifact@v7

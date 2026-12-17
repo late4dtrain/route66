@@ -71,6 +71,20 @@ public class HandlerOutboxTests
 
     [Theory]
     [AutoData]
+    public async Task AfterCommit_TheContextPreservesCorrelationButCannotReopenTheBatch(DispatchFixture fixture)
+    {
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenACompletedOrderWithADeferredPublish())
+                .When(_ => fixture.WhenThePublishResumesInTheHandlersExecutionContext())
+                .Then(_ => fixture.ThenTheClosedOutboxRejectsThePublish())
+                .And(_ => fixture.ThenAnIndependentPublishKeepsTheConversationButHasNoOutboxRetry())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [AutoData]
     public async Task HandlerRetry_DiscardsTheFirstAttemptAndCommitsOnlyTheSuccessfulAttempt(DispatchFixture fixture)
     {
         await using (fixture)
@@ -194,6 +208,44 @@ public class HandlerOutboxTests
         private ServiceProvider _services = null!;
         private Delivery _failed = null!;
         private Exception? _error;
+        private ExecutionContext _handlerFlow = null!;
+        private Func<Task> _publish = null!;
+
+        public async Task GivenACompletedOrderWithADeferredPublish()
+        {
+            _services = Build(_clock, _recorder, (context, _) =>
+            {
+                _handlerFlow = ExecutionContext.Capture()!;
+                _publish = () => context.PublishAsync(new Notice("follow-up"));
+                return Task.CompletedTask;
+            });
+            await PlaceAsync(_services);
+        }
+
+        public async Task WhenThePublishResumesInTheHandlersExecutionContext()
+        {
+            // Resume a child after commit without racing the handler or relying on a timer.
+            Task<Exception?> result = null!;
+            ExecutionContext.Run(_handlerFlow, _ => result = Record.ExceptionAsync(_publish), null);
+            _error = await result;
+        }
+
+        public void ThenTheClosedOutboxRejectsThePublish()
+        {
+            _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("closed");
+            _recorder.Deliveries.ShouldBeEmpty();
+        }
+
+        public async Task ThenAnIndependentPublishKeepsTheConversationButHasNoOutboxRetry()
+        {
+            _recorder.FailOnceOn = "follow-up";
+            (await Record.ExceptionAsync(_publish)).ShouldBeOfType<IOException>();
+            var delivery = _recorder.Deliveries.ShouldHaveSingleItem();
+            delivery.Correlation.ShouldBe("conversation");
+            delivery.Cause.ShouldBe("order-1");
+            _clock.Advance();
+            (await DrainAsync(_services)).ShouldBe(0);
+        }
 
         public void GivenAHandlerThatFailsOnItsFirstAttempt()
         {

@@ -221,7 +221,9 @@ Each new saga gets an instance ID that survives state updates and eviction of ol
 
 **Messages are stored with the state (a transactional outbox).** Commands and events a step sends or publishes aren't sent at once. They are stored in the same write as the saga's state, so the state can't move on without its messages, and no message goes out for a state that wasn't saved. If the save loses a race, they are dropped, because the step runs again. Each one gets its message ID, correlation ID and causation ID when the step sends it, and keeps them however many times it is sent.
 
-Use the saga context for buffered messages. The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md) while handling a command or event, including when a decorator calls the saga adapter. A later failure in the decorator or another subscriber can roll back the ordinary transaction. The saga keeps its own saved state and any messages still awaiting delivery.
+**Before the save.** Await each `SendAsync` and `PublishAsync` on the saga context. Each call checks its own cancellation token and the outgoing route before buffering. An already cancelled token raises `OperationCanceledException`. A missing command or event route raises `InvalidOperationException`. If the exception escapes the step, Route66 discards the attempt's state changes and all its buffered messages. Cancelling a separate token after the call completes does not withdraw a buffered message.
+
+The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md) while handling a command or event, including when a decorator calls the saga adapter. A later failure in the decorator or another subscriber can roll back the ordinary transaction. The saga keeps its own saved state and any messages still awaiting delivery.
 
 **Sending after the save.** A delivery failure normally logs a warning and leaves the messages in the store. The next dispatch for that key tries to send them before running another step. The resender can also recover them. If cancellation interrupts delivery after the save, the exception can reach the caller and the saved changes remain in place.
 
@@ -235,7 +237,7 @@ Use the saga context for buffered messages. The saga runner suspends any [ordina
 
 **At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
 
-**Keep outgoing message types and routes available until pending messages drain.** Replay matches the saved .NET type and assembly names against registered outgoing routes. A missing match blocks later steps for that key and causes repeated delivery failures. The built-in router supplies the route catalog. Custom routers used for replay must implement `IOutgoingRouteCatalog` and list their registered command and event types.
+**Keep outgoing message types and routes available until pending messages drain.** Replay matches the saved .NET type and assembly names against registered outgoing routes. Removing a route after the save can block later steps for that key. The built-in router supplies the route catalog. Custom routers used for buffering or replay must implement `IOutgoingRouteCatalog` and list their registered command and event types.
 
 **If the handler throws**, the runner leaves this attempt’s state changes, buffered messages and incoming message ID unsaved. Direct propagates the exception. A broker receiver applies its own retry and settlement rules. External side effects performed by the handler may already have happened.
 
@@ -317,6 +319,8 @@ Custom inbox and outbox stores can implement [`IInboxReceiptLookup`](../Late4dTr
 ## Stores
 
 Select exactly one store across all `UseSagas` calls in the service collection. Additional calls can contribute mappings. Conflicting history sizes, resend intervals and repeated store choices fail at registration. Pick the store that matches the database the application already uses. It holds every saga, whichever transport delivers its messages.
+
+**For large sagas, prefer SQL Server, PostgreSQL or MongoDB.** We don’t recommend [Azure Table Storage](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md#limits) when state, pending messages or delivery history can grow large. Each has a separate size limit, and larger pending batches can slow duplicate recovery.
 
 | Store | Where | Version checked on every change | What `EnsureCreated()` creates |
 |---|---|---|---|

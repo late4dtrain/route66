@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Sagas;
@@ -12,10 +14,12 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
     where TState : class
 {
     private readonly IMessageContext<TMessage> _context;
+    private readonly IRoute66Router _router;
 
-    public SagaContext(IMessageContext<TMessage> context, string sagaKey, TState state, bool isNew)
+    public SagaContext(IMessageContext<TMessage> context, IRoute66Router router, string sagaKey, TState state, bool isNew)
     {
         _context = context;
+        _router = router;
         SagaKey = sagaKey;
         State = state;
         IsNew = isNew;
@@ -75,12 +79,24 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>
     // Held until the state is saved; see ISagaContext. Each gets its identity now, as if sent from this step's handler.
     public Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!UnsentMessages.RoutesFor(_router).CommandTypes.Contains(typeof(TCommand)))
+        {
+            throw new InvalidOperationException($"No route found for command type {typeof(TCommand).FullName}");
+        }
+
         HeldMessages.Add(UnsentMessages.Command(message, NextMessage()));
         return Task.CompletedTask;
     }
 
     public Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!UnsentMessages.RoutesFor(_router).EventTypes.Contains(typeof(TEvent)))
+        {
+            throw new InvalidOperationException($"No route found for event type {typeof(TEvent).FullName}");
+        }
+
         HeldMessages.Add(UnsentMessages.Event(message, NextMessage()));
         return Task.CompletedTask;
     }
