@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Outbox.PostgreSql;
 using Late4dTrain.Route66.Outbox.SqlServer;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,7 +32,7 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
         {
             _connect = () => new NpgsqlConnection(value);
             _register = options => options.UsePostgreSqlStore(_connect).EnsureCreated();
-            _createStore = () => new RelationalOutboxStore(_connect);
+            _createStore = () => new PostgreSqlOutboxStore(_connect);
         }
         else
         {

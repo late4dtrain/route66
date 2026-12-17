@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <Route66Component>inbox</Route66Component>
-        <Description>Durable duplicate detection for Route66 command and event handlers with SQL Server and PostgreSQL transactions.</Description>
-        <PackageTags>route66;messaging;inbox;postgresql;sqlserver</PackageTags>
+        <Description>Durable duplicate detection for Route66 command and event handlers with an in-memory store and pluggable persistence.</Description>
+        <PackageTags>route66;messaging;inbox;transactions</PackageTags>
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>Late4dTrain.Route66.Inbox</RootNamespace>
     </PropertyGroup>

@@ -26,6 +26,8 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="../Late4dTrain.Route66.Outbox.PostgreSql/Late4dTrain.Route66.Outbox.PostgreSql.csproj" />
+      <ProjectReference Include="../Late4dTrain.Route66.Inbox.PostgreSql/Late4dTrain.Route66.Inbox.PostgreSql.csproj" />
       <ProjectReference Include="../Late4dTrain.Route66.Outbox.SqlServer/Late4dTrain.Route66.Outbox.SqlServer.csproj" />
       <ProjectReference Include="../Late4dTrain.Route66.Inbox.SqlServer/Late4dTrain.Route66.Inbox.SqlServer.csproj" />
       <ProjectReference Include="../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />

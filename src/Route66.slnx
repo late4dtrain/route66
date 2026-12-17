@@ -35,6 +35,7 @@
     <Project Path="Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection.csproj" />
   </Folder>
   <Folder Name="/Inbox/">
+    <Project Path="Late4dTrain.Route66.Inbox.PostgreSql/Late4dTrain.Route66.Inbox.PostgreSql.csproj" />
     <Project Path="Late4dTrain.Route66.Inbox.SqlServer/Late4dTrain.Route66.Inbox.SqlServer.csproj" />
     <Project Path="Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection.csproj" />
     <Project Path="Late4dTrain.Route66.Inbox.MongoDb/Late4dTrain.Route66.Inbox.MongoDb.csproj" />
@@ -42,6 +43,7 @@
     <Project Path="Late4dTrain.Route66.Inbox/Late4dTrain.Route66.Inbox.csproj" />
   </Folder>
   <Folder Name="/Outbox/">
+    <Project Path="Late4dTrain.Route66.Outbox.PostgreSql/Late4dTrain.Route66.Outbox.PostgreSql.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox.SqlServer/Late4dTrain.Route66.Outbox.SqlServer.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection.csproj" />
     <Project Path="Late4dTrain.Route66.Outbox.MongoDb/Late4dTrain.Route66.Outbox.MongoDb.csproj" />

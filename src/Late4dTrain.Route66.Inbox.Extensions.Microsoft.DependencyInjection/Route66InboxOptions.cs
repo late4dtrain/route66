@@ -1,4 +1,3 @@
-using System.Data.Common;
 using Late4dTrain.Route66.Inbox;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -12,7 +11,6 @@ public sealed class Route66InboxOptions : HandlerStoreOptions<IInboxStore>
     public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromMinutes(1);
     public int BatchSize { get; set; } = 1000;
 
-    public HandlerStoreBuilder UsePostgreSqlStore(Func<DbConnection> factory) => UseStore(_ => new RelationalInboxStore(factory));
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryInboxStore(provider.GetService<TimeProvider>()));
 
     internal InboxSettings RegisterStore() => new(

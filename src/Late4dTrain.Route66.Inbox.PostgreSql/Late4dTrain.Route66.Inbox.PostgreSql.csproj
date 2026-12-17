@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>inbox-postgresql</Route66Component>
+        <Description>PostgreSQL transactional inbox for Route66 command and event handlers.</Description>
+        <PackageTags>route66;messaging;inbox;postgresql</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Npgsql" Version="8.0.9" />
+        <ProjectReference Include="../Late4dTrain.Route66.Inbox/Late4dTrain.Route66.Inbox.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection.csproj" />
+        <Compile Include="../Shared/Relational/*.cs" Link="Relational/%(Filename)%(Extension)" />
+        <Compile Include="../Shared/Relational/PostgreSql/*.cs" Link="Relational/%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>

@@ -2,11 +2,13 @@
 
 Install [the DI package](../Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) for registration, hosted maintenance and the in-memory store.
 
-`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The [SQL Server](../Late4dTrain.Route66.Inbox.SqlServer/README.md) and PostgreSQL stores share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
+`Late4dTrain.Route66.Inbox` saves a receipt for an incoming message in the same database transaction as the handler's business writes. If a broker redelivers after a lost acknowledgement, Route66 finds the committed receipt and skips the ordinary handlers. The [SQL Server](../Late4dTrain.Route66.Inbox.SqlServer/README.md) and [PostgreSQL](../Late4dTrain.Route66.Inbox.PostgreSql/README.md) stores share receipts across application replicas and restarts. [MongoDB](../Late4dTrain.Route66.Inbox.MongoDb/README.md) is available separately.
 
 **Outgoing messages are immediate.** A notification sent before a handler fails can reach its recipient even though the database changes roll back. Choose the [transactional outbox](../Late4dTrain.Route66.Outbox/README.md) for handlers that need to save outgoing commands or events with their writes and dispatch them after commit.
 
 ## PostgreSQL example
+
+Install `Late4dTrain.Route66.Inbox.PostgreSql` to include the driver and registration methods.
 
 Use a .NET console application with implicit usings, `Microsoft.Extensions.Hosting`, `Npgsql`, this package and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). Supply `ConnectionStrings__Orders` privately through the host configuration. Create the business table once with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
 
@@ -129,7 +131,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseInbox` i
 | `CleanupInterval` | Delay after each cleanup pass. It must be at least one millisecond and fit a .NET timer. |
 | `BatchSize` | Positive maximum number of expired receipts removed per pass. Handler concurrency is configured separately. |
 
-For deployment with separate schema permissions, run `await provider.GetRequiredService<IInboxStore>().InitializeAsync(token)` during provisioning, then leave `EnsureCreated` off at runtime. The [SQL definitions](Relational/RelationalInboxSql.cs) create `dbo.route66_inbox` on SQL Server or `public.route66_inbox` on PostgreSQL with a composite primary key and a completed-receipt index. SQL Server uses transaction-owned application locks and `DATEDIFF_BIG`. PostgreSQL uses `ON CONFLICT` and `SKIP LOCKED`.
+For deployment with separate schema permissions, run `await provider.GetRequiredService<IInboxStore>().InitializeAsync(token)` during provisioning, then leave `EnsureCreated` off at runtime. The [PostgreSQL definitions](../Late4dTrain.Route66.Inbox.PostgreSql/PostgreSqlInboxStore.cs) and [SQL Server definitions](../Late4dTrain.Route66.Inbox.SqlServer/SqlServerInboxStore.cs) create `dbo.route66_inbox` on SQL Server or `public.route66_inbox` on PostgreSQL with a composite primary key and a completed-receipt index. SQL Server uses transaction-owned application locks and `DATEDIFF_BIG`. PostgreSQL uses `ON CONFLICT` and `SKIP LOCKED`.
 
 ## Cleanup and monitoring
 

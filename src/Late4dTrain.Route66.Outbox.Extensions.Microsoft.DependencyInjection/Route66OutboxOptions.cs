@@ -1,4 +1,3 @@
-using System.Data.Common;
 using System.Text.Json;
 using Late4dTrain.Route66.Outbox;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,7 +17,6 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     /// <summary>JSON options for the stored message snapshots. Independent of the transport wire format.</summary>
     public JsonSerializerOptions SerializerOptions { get; set; } = new();
 
-    public HandlerStoreBuilder UsePostgreSqlStore(Func<DbConnection> factory) => UseStore(_ => new RelationalOutboxStore(factory));
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryOutboxStore(provider.GetService<TimeProvider>()));
 
     internal OutboxSettings RegisterStore() => new(

@@ -4,11 +4,13 @@ Install [the DI package](../Late4dTrain.Route66.Outbox.Extensions.Microsoft.Depe
 
 `Late4dTrain.Route66.Outbox` lets a command or event handler save application data and outgoing commands and events in one local transaction. The receiver can finish a committed delivery when the broker is unavailable. A worker retries the saved messages after a restart. Dispatch is **at least once**.
 
-Install the [SQL Server provider](../Late4dTrain.Route66.Outbox.SqlServer/README.md), or use PostgreSQL with the Npgsql driver. For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
+Install the [SQL Server provider](../Late4dTrain.Route66.Outbox.SqlServer/README.md), or the [PostgreSQL provider](../Late4dTrain.Route66.Outbox.PostgreSql/README.md). For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
 
 The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
 
 ## PostgreSQL example
+
+Install `Late4dTrain.Route66.Outbox.PostgreSql` to include the driver and registration methods.
 
 Reference this project, `Npgsql` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). The example uses the .NET Generic Host with implicit usings. Supply `ConnectionStrings__Orders` privately and create an application table with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
 
@@ -139,7 +141,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 | `BatchSize` | Positive maximum number of batches claimed and completed receipts purged per sweep. |
 | `SerializerOptions` | Code-only `JsonSerializerOptions` for snapshots. Register converters for types that need them, including polymorphic contracts. Verify round trips before deployment. |
 
-Durations must be at least one millisecond. The poll interval must also fit a .NET timer. For production provisioning, run `await provider.GetRequiredService<IOutboxStore>().InitializeAsync(token)` with schema permissions ahead of the application, then keep `EnsureCreated` off. The SQL providers use `dbo.route66_outbox` or `public.route66_outbox`. The [SQL definitions](Relational/RelationalOutboxSql.cs) include the primary key and pending and completed indexes. Run against SQL Server 2016 or later or PostgreSQL with `SKIP LOCKED` support. Use a dedicated database user with the required read and write access. Protect the stored JSON like business data.
+Durations must be at least one millisecond. The poll interval must also fit a .NET timer. For production provisioning, run `await provider.GetRequiredService<IOutboxStore>().InitializeAsync(token)` with schema permissions ahead of the application, then keep `EnsureCreated` off. The SQL providers use `dbo.route66_outbox` or `public.route66_outbox`. The [PostgreSQL definitions](../Late4dTrain.Route66.Outbox.PostgreSql/PostgreSqlOutboxStore.cs) and [SQL Server definitions](../Late4dTrain.Route66.Outbox.SqlServer/SqlServerOutboxStore.cs) include the primary key and pending and completed indexes. Run against SQL Server 2016 or later or PostgreSQL with `SKIP LOCKED` support. Use a dedicated database user with the required read and write access. Protect the stored JSON like business data.
 
 ## Monitoring and test stores
 
