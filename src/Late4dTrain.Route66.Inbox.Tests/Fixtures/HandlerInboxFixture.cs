@@ -393,7 +393,7 @@ public class HandlerInboxFixture
     }
 
     private InMemoryInboxStore _store = null!;
-    private ICommittedReceiptLookup _lookup = null!;
+    private IInboxReceiptLookup _lookup = null!;
     private readonly List<bool> _visibility = new();
     private readonly TimeSpan _retention = TimeSpan.FromHours(1);
     private bool _visibleAfterPurge;
@@ -545,13 +545,13 @@ public class HandlerInboxFixture
                     }
                     if (shared is null)
                     {
-                        options.UseInMemoryStore();
+                        options.UseInMemoryStore().EnsureCreated();
                     }
                     else
                     {
-                        options.UseStore(shared);
+                        options.UseStore(shared).EnsureCreated();
                     }
-                    options.EnsureCreated = true;
+
                     options.Retention = TimeSpan.FromHours(1);
                     options.BatchSize = 1;
                 });

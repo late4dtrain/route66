@@ -6,6 +6,7 @@ using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Recoverability;
 using Late4dTrain.Route66.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -18,6 +19,7 @@ internal class Route66RouteRegistry
     // Keep only the contracts handled locally. An outgoing broker route alone needs no handler here.
     public HashSet<Type> RequiredCommandHandlers { get; } = new();
     public HashSet<(Type QueryType, Type ResultType)> RequiredQueryHandlers { get; } = new();
+    public HashSet<ServiceDescriptor> RequiredSingletons { get; } = new();
 
     public Uri? Source { get; set; }
     public string? MessageTypePrefix { get; set; }
@@ -52,18 +54,35 @@ internal class Route66RouteRegistry
         AddRoute(_queryRoutes, "query", queryType, transportFactory);
     }
 
-    public Route66Router BuildRouter(IServiceProvider serviceProvider)
+    // Each completed AddRoute66 call publishes a new snapshot. Providers already built
+    // retain their own descriptors even if none of their singletons have run yet.
+    internal sealed class Snapshot
     {
-        return new Route66Router(
-            CreateTransports(_commandRoutes, serviceProvider),
-            CreateTransports(_eventRoutes, serviceProvider),
-            CreateTransports(_queryRoutes, serviceProvider),
-            serviceProvider.GetService(typeof(TimeProvider)) as TimeProvider);
-    }
+        private readonly Dictionary<Type, Func<IServiceProvider, ICommandTransport>> _commands;
+        private readonly Dictionary<Type, Func<IServiceProvider, IEventTransport>> _events;
+        private readonly Dictionary<Type, Func<IServiceProvider, IQueryTransport>> _queries;
+        private readonly Uri _source;
+        private readonly string? _prefix;
 
-    public MessageEnvelopeFactory BuildEnvelopeFactory()
-    {
-        return new MessageEnvelopeFactory(Source ?? DefaultSource(), new MessageTypeNames(MessageTypePrefix));
+        public Snapshot(Route66RouteRegistry routes)
+        {
+            _commands = new(routes._commandRoutes);
+            _events = new(routes._eventRoutes);
+            _queries = new(routes._queryRoutes);
+            _source = routes.Source ?? DefaultSource();
+            _prefix = routes.MessageTypePrefix;
+            PolicyFor = routes.BuildPolicySelector();
+        }
+
+        public Func<Type, RecoverabilityPolicy?>? PolicyFor { get; }
+
+        public Route66Router BuildRouter(IServiceProvider services) => new(
+            CreateTransports(_commands, services),
+            CreateTransports(_events, services),
+            CreateTransports(_queries, services),
+            services.GetService(typeof(TimeProvider)) as TimeProvider);
+
+        public MessageEnvelopeFactory BuildEnvelopeFactory() => new(_source, new MessageTypeNames(_prefix));
     }
 
     private static Uri DefaultSource()

@@ -1,22 +1,34 @@
 # Route66 MongoDB saga store
 
-This package stores saga state and pending messages in a single document. To enlist ordinary handler writes in a MongoDB transaction, opt into the separate [MongoDB handler outbox](../Late4dTrain.Route66.Outbox.MongoDb/README.md).
-
 `Late4dTrain.Route66.Sagas.MongoDb` stores one [saga](../Late4dTrain.Route66.Sagas/README.md) per document. A single write saves the JSON state, pending commands and events, and [duplicate detection keys](../Late4dTrain.Route66.Sagas/README.md#duplicate-delivery). The embedded `_id` combines the saga name and correlation key.
 
+To enlist ordinary handler writes in a separate MongoDB transaction, choose the [MongoDB inbox](../Late4dTrain.Route66.Inbox.MongoDb/README.md) or the [MongoDB outbox](../Late4dTrain.Route66.Outbox.MongoDb/README.md).
+
 ## Usage
+
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
+```sh
+dotnet add package Late4dTrain.Route66.Sagas.MongoDb
+```
+
+The package includes the saga registration layer and database driver. Choose one store per service collection. All replicas of the application must use the same database and collection.
 
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
-sagas.UseMongoDbStore(connectionString, mongo =>
-{
-    mongo.DatabaseName = "dinners";
-    mongo.CollectionName = "sagas";
-}).EnsureCreated();
+sagas.UseMongoDbStore(connectionString);
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseMongoDbStore()`. The `Route66:Sagas:MongoDb` section accepts these settings.
+The console example builds a service provider without starting a host. For initial setup, add this line immediately after `services.BuildServiceProvider()`, before publishing any events.
+
+```csharp
+await provider.EnsureSagaStoreCreatedAsync();
+```
+
+With the .NET Generic Host, use `sagas.UseMongoDbStore(connectionString).EnsureCreated()` for automatic setup at startup. Start the host to run the background resender.
+
+For [configuration binding](../../README.md#store-registration-and-configuration), pass `configuration.GetSection("Route66")` to `AddRoute66` and call `sagas.UseMongoDbStore()`. Supply `Route66__Sagas__Store__ConnectionString` privately. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -25,11 +37,13 @@ For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration
 | `CollectionName` | `route66_sagas` | Collection for all saga types |
 | `EnsureCreated` | `false` | Creates the collection and the resender's index when the host starts |
 
-The store owns one `MongoClient`. With `UseMongoDbStore`, the DI container disposes it. If you construct a `MongoDbSagaStateStore` directly, dispose the store yourself.
+A connection string creates one `MongoClient` per store. The DI container disposes the store and its client. If you construct a `MongoDbSagaStateStore` directly, dispose the store yourself.
+
+For an application-provided `IMongoDatabase` use `sagas.UseMongoDbStore(database)`. The caller owns the client. The supplied database fixes the database name and excludes a connection string. To choose a custom collection, use `sagas.UseMongoDbStore(database, options => options.CollectionName = "sagas")`. Explicit overloads use code settings for the store.
 
 ## The collection
 
-MongoDB can create a collection on first write. For the resender's partial index, use `EnsureCreated()`, call `await provider.EnsureSagaStoreCreatedAsync()` without a Generic Host, or provision the index in a migration. Automatic setup requires permission to create collections and indexes.
+MongoDB can create a collection on first write. The resender also needs a partial index for efficient lookups. Automatic setup requires permission to create collections and indexes. To provision the index separately with the default database and collection, run this command in `mongosh`.
 
 ```js
 db.getSiblingDB("route66").route66_sagas.createIndex(
@@ -38,7 +52,7 @@ db.getSiblingDB("route66").route66_sagas.createIndex(
 )
 ```
 
-If an index named `unsent` already has different options, reconcile the definitions in your migration before enabling automatic setup. The store uses the same string-type predicate when looking up pending messages, so MongoDB can use the partial index.
+If you choose different names, use them in the command too. An index named `unsent` with different options will cause automatic setup to fail. The store uses the same string-type predicate when looking up pending messages, so MongoDB can use the partial index.
 
 ## Limits
 
@@ -46,14 +60,16 @@ The entire BSON document, including the key, timestamps and all pending messages
 
 ## Consistency
 
-- Each insert starts the `version` counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key. Existing documents need no migration.
+The store reads state and pending delivery ownership from the primary. It preserves the configured read and write concerns, including majority acknowledgement. An unacknowledged write concern fails store construction because it cannot confirm a successful insert or a key conflict.
+
+- Each insert starts the `version` counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key.
 - Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`.
 - Completion and cancellation clear `state`. A document with null state and pending messages must stay until delivery succeeds. Deleting it manually loses those messages.
 - The store sets `createdAt` and `updatedAt` with `DateTime.UtcNow` on the writing host. The resender computes its cutoff using the application's `TimeProvider`. Keep host clocks aligned to avoid early or late retries.
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks pending documents for the exact saga name and a matching delivery identity. It reads `InputReceipt` from the existing `unsentMessages` JSON and also considers older batches that lack the field. No collection migration is required.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks pending documents for the exact saga name and a matching delivery identity. The text filter also keeps batches without `InputReceipt` and receipts containing JSON escapes. The runner reloads each candidate and checks ownership and the first pending message before replay.
 
 The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updatedAt` and `version` for failed deliveries so later documents get a turn.
 

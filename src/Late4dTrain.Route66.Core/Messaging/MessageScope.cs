@@ -1,4 +1,4 @@
-using Late4dTrain.Route66.Recoverability;
+using Late4dTrain.Route66.Execution;
 
 namespace Late4dTrain.Route66.Messaging;
 
@@ -15,6 +15,7 @@ public class MessageScope
         CorrelationId = correlationId;
         MessageId = messageId;
         SendingAs = sendingAs;
+        _attempt = Current?._attempt;
     }
 
     // Null outside any handler or conversation.
@@ -22,7 +23,9 @@ public class MessageScope
 
     // A decorator can replace the public context, which does not expose the
     // producer's source or the retry state of this particular dispatch.
-    internal (MessageMetadata Metadata, HandlerAttempts? Attempts)? Delivery { get; private set; }
+    private MessageScope? _attempt;
+    private volatile DeliveryInfo? _delivery;
+    internal DeliveryInfo? Delivery => _attempt?._delivery;
 
     public string CorrelationId { get; }
 
@@ -50,9 +53,11 @@ public class MessageScope
         return Begin(new MessageScope(message.CorrelationId, message.MessageId));
     }
 
-    internal static IDisposable BeginHandlerAttempt(MessageMetadata message, HandlerAttempts? attempts)
+    internal static IDisposable BeginHandlerAttempt(DeliveryInfo delivery)
     {
-        return Begin(new MessageScope(message.CorrelationId, message.MessageId) { Delivery = (message, attempts) });
+        var scope = new MessageScope(delivery.Metadata.CorrelationId, delivery.Metadata.MessageId) { _delivery = delivery };
+        scope._attempt = scope;
+        return Begin(scope);
     }
 
     // A message sent inside the scope goes out as message: with its id, correlation id and causation id, rather than new
@@ -66,7 +71,7 @@ public class MessageScope
     // Disposing the result restores the scope that was current before.
     private static IDisposable Begin(MessageScope scope)
     {
-        var restore = new Restore(CurrentScope.Value);
+        var restore = new Restore(scope, CurrentScope.Value);
         CurrentScope.Value = scope;
 
         return restore;
@@ -76,13 +81,17 @@ public class MessageScope
     {
         private readonly MessageScope? _previous;
 
-        public Restore(MessageScope? previous)
+        private readonly MessageScope _scope;
+
+        public Restore(MessageScope scope, MessageScope? previous)
         {
+            _scope = scope;
             _previous = previous;
         }
 
         public void Dispose()
         {
+            _scope._delivery = null;
             CurrentScope.Value = _previous;
         }
     }

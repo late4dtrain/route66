@@ -12,24 +12,6 @@ internal sealed class RejectedHandlerException : Exception
     public RejectedHandlerException(Exception failure) : base(failure.Message, failure) { }
 }
 
-// State shared only by attempts of this single dispatch. A separate send with the same metadata
-// starts with an empty collection. Event handlers run sequentially.
-internal sealed class HandlerAttempts
-{
-    private Dictionary<object, object>? _items;
-
-    public TState GetOrCreate<TState>(object owner) where TState : class, new()
-    {
-        _items ??= new();
-        if (!_items.TryGetValue(owner, out var state))
-        {
-            _items.Add(owner, state = new TState());
-        }
-
-        return (TState)state;
-    }
-}
-
 internal sealed class HandlerRecovery
 {
     private readonly TimeProvider _clock;

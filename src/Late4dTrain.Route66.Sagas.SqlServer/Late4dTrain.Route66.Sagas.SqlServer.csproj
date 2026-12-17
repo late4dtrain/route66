@@ -16,6 +16,8 @@
     </ItemGroup>
 
     <ItemGroup>
+      <Compile Include="..\Shared\Relational\ConnectionFactory.cs" Link="Relational\ConnectionFactory.cs" />
+      <ProjectReference Include="..\Late4dTrain.Route66.Sagas\Late4dTrain.Route66.Sagas.csproj" />
       <ProjectReference Include="..\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection\Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection.csproj" />
     </ItemGroup>
 

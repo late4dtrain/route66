@@ -32,6 +32,7 @@ public static class ServiceBusRoute66BuilderExtensions
         };
 
         configureOptions(options);
+        options = options.Snapshot();
         builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, options.HandlerRegistrations));
         AddRoutes(builder, options);
 
@@ -80,6 +81,7 @@ public static class ServiceBusRoute66BuilderExtensions
         }
 
         configureOptions?.Invoke(options);
+        options = options.Snapshot();
         builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, options.HandlerRegistrations));
 
         // Routes name message types by their CloudEvents type, which only settles once AddRoute66's callback has finished.

@@ -11,10 +11,10 @@ public interface IMongoDbOutboxSession
 
 internal sealed class MongoDbOutboxSession : IMongoDbOutboxSession
 {
-    private readonly HandlerOutbox _handler;
+    private readonly IOutboxSessionAccessor _accessor;
 
-    public MongoDbOutboxSession(HandlerOutbox handler) => _handler = handler;
+    public MongoDbOutboxSession(IOutboxSessionAccessor accessor) => _accessor = accessor;
 
-    public IClientSessionHandle Session => _handler.Session<IMongoDbOutboxSession>().Session;
-    public IMongoDatabase Database => _handler.Session<IMongoDbOutboxSession>().Database;
+    public IClientSessionHandle Session => _accessor.GetRequired<IMongoDbOutboxSession>().Session;
+    public IMongoDatabase Database => _accessor.GetRequired<IMongoDbOutboxSession>().Database;
 }

@@ -4,17 +4,29 @@
 
 ## Usage
 
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
+```sh
+dotnet add package Late4dTrain.Route66.Sagas.SqlServer
+```
+
+The package includes the saga registration layer and database driver. Choose one store per service collection. All replicas of the application must use the same database, schema and table.
+
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
-sagas.UseSqlServerStore(connectionString, sql =>
-{
-    sql.Schema = "messaging";
-    sql.TableName = "Sagas";
-}).EnsureCreated();
+sagas.UseSqlServerStore(connectionString);
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseSqlServerStore()`. The `Route66:Sagas:SqlServer` section accepts these settings.
+The console example builds a service provider without starting a host. For initial setup, add this line immediately after `services.BuildServiceProvider()`, before publishing any events.
+
+```csharp
+await provider.EnsureSagaStoreCreatedAsync();
+```
+
+With the .NET Generic Host, use `sagas.UseSqlServerStore(connectionString).EnsureCreated()` for automatic setup at startup. Start the host to run the background resender.
+
+For [configuration binding](../../README.md#store-registration-and-configuration), pass `configuration.GetSection("Route66")` to `AddRoute66` and call `sagas.UseSqlServerStore()`. Supply `Route66__Sagas__Store__ConnectionString` privately. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -23,11 +35,13 @@ For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration
 | `TableName` | `Route66Sagas` | Table name and basis for the constraint and index names |
 | `EnsureCreated` | `false` | Creates missing schema objects when the host starts |
 
+You can also supply `Func<SqlConnection>` or `Func<IServiceProvider, SqlConnection>`, for example `sagas.UseSqlServerStore(() => new SqlConnection(connectionString))`. Return a fresh connection for each call. The store opens it if needed and disposes it even after a failed open. Resolve only singleton dependencies in a DI-aware factory. Choose a factory or a connection string. Both forms take store settings from code.
+
 ## The table
 
-`EnsureCreated()` registers a hosted service. Without a Generic Host, call `await provider.EnsureSagaStoreCreatedAsync()` before dispatch. Both approaches need permission to create schemas, tables and indexes.
+Create the database first. Automatic setup requires permission to create schemas, tables and indexes. To choose a schema in code, use `sagas.UseSqlServerStore(connectionString, sql => sql.Schema = "messaging")`.
 
-For migrations, use `SqlServerSagaStateStore.GetCreateTableScript(options)` from `Late4dTrain.Route66.Sagas.SqlServer` with the same options as the application. The script checks for missing objects and leaves existing definitions in place. After provisioning, the store uses `SELECT`, `INSERT`, `UPDATE` and `DELETE`.
+To provision the table separately, run the script returned by `SqlServerSagaStateStore.GetCreateTableScript(options)` from `Late4dTrain.Route66.Sagas.SqlServer` with the same options as the application. The script checks for missing objects and leaves existing definitions in place. After provisioning, the store uses `SELECT`, `INSERT`, `UPDATE` and `DELETE`.
 
 The default schema and table yield this structure, shown without the existence checks.
 
@@ -49,20 +63,22 @@ WHERE [UnsentMessages] IS NOT NULL;
 
 ## Limits
 
+Schema names allow up to 128 UTF-16 code units. Table names allow up to 118 to leave room for the generated index name. Names cannot end in a space.
+
 The store checks the saga name (200 UTF-16 code units) and key (250) before every lookup, insert, update and delete. These limits keep the primary key within 900 bytes. An oversized value throws `InvalidOperationException` before opening a connection. The error gives the key length and limit without printing the key.
 
 Each JSON field uses `NVARCHAR(MAX)`. Choose bounded correlation keys, and keep the state and outgoing messages small enough to load on each step.
 
 ## Consistency
 
-- Each insert starts the `BIGINT` version counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key. Existing rows need no migration.
-- Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`.
+- Each insert starts the `BIGINT` version counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key.
+- Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`. An explicit `@@ROWCOUNT` check detects stale writes even when the session enables `SET NOCOUNT ON`.
 - Completion and cancellation clear `State`. A row with null state and pending messages must stay until delivery succeeds. Deleting it manually loses those messages.
 - SQL Server sets `CreatedAt` and `UpdatedAt` using `SYSUTCDATETIME()`. The resender computes its cutoff using the application's `TimeProvider`. Keep the clocks aligned to avoid early or late retries.
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) searches pending rows by the exact saga name and checks `UnsentMessages` for the original delivery identity. The lookup also includes older batches that lack `InputReceipt`. The existing JSON column needs no migration.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) searches pending rows by the exact saga name and checks `UnsentMessages` for the original delivery identity. The lookup also includes batches that lack `InputReceipt` and receipts containing JSON escapes. The runner reloads each candidate and checks ownership and the first pending message before replay.
 
 The filtered index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `UpdatedAt` and `Version` for failed deliveries so later rows get a turn. Use these queries with the default table to inspect outstanding work and count active sagas separately.
 

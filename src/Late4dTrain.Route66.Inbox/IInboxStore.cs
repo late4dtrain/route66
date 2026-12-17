@@ -26,3 +26,15 @@ public interface IInboxStore
     /// <summary>Remove a bounded number of expired, committed receipts belonging to this application.</summary>
     Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token);
 }
+
+/// <summary>Read-only historical lookup. Include committed pending work without reserving or extending retention.</summary>
+public interface IInboxReceiptLookup
+{
+    Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token);
+}
+
+/// <summary>For provider-specific proxies. Only available during an enrolled callback.</summary>
+public interface IInboxSessionAccessor
+{
+    T GetRequired<T>() where T : class;
+}

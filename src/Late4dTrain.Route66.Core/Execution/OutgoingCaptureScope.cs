@@ -1,0 +1,59 @@
+using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
+
+namespace Late4dTrain.Route66.Execution;
+
+/// <summary>Receives immediate operations after the router has validated their routes.</summary>
+public interface IOutgoingMessageCapture
+{
+    void Send<T>(T message, CancellationToken token) where T : ICommand;
+    void Publish<T>(T message, CancellationToken token) where T : IEvent;
+}
+
+/// <summary>Bind a capture to one router for the duration of an awaited operation.</summary>
+public sealed class OutgoingCaptureScope : IDisposable
+{
+    private static readonly AsyncLocal<OutgoingCaptureScope?> Current = new();
+    private readonly WeakReference<IRoute66Router>? _router;
+    private OutgoingCaptureScope? _previous;
+    private volatile IOutgoingMessageCapture? _capture;
+    private bool _disposed;
+
+    private OutgoingCaptureScope(IRoute66Router? router, IOutgoingMessageCapture? capture)
+    {
+        _previous = Current.Value;
+        _router = router is null ? null : new WeakReference<IRoute66Router>(router);
+        _capture = capture;
+        Current.Value = capture is null ? null : this;
+    }
+
+    public static OutgoingCaptureScope Enter(IRoute66Router router, IOutgoingMessageCapture capture) =>
+        new(router ?? throw new ArgumentNullException(nameof(router)), capture ?? throw new ArgumentNullException(nameof(capture)));
+
+    public static OutgoingCaptureScope? Suppress() => Current.Value is null ? null : new(null, null);
+
+    internal static IOutgoingMessageCapture? For(IRoute66Router router)
+    {
+        var scope = Current.Value;
+        if (scope is null || !scope._router!.TryGetTarget(out var owner) || !ReferenceEquals(owner, router))
+        {
+            return null;
+        }
+
+        return scope._capture ?? throw new InvalidOperationException("The outgoing capture is closed. Await all sends before completing the handler.");
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        // Children that inherited this frame must neither retain the batch nor send outside it.
+        _capture = null;
+        Current.Value = _previous;
+        _previous = null;
+    }
+}

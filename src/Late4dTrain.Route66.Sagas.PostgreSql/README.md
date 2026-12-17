@@ -4,17 +4,29 @@
 
 ## Usage
 
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
+```sh
+dotnet add package Late4dTrain.Route66.Sagas.PostgreSql
+```
+
+The package includes the saga registration layer and database driver. Choose one store per service collection. All replicas of the application must use the same database, schema and table.
+
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
-sagas.UsePostgreSqlStore(connectionString, postgres =>
-{
-    postgres.Schema = "messaging";
-    postgres.TableName = "sagas";
-}).EnsureCreated();
+sagas.UsePostgreSqlStore(connectionString);
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UsePostgreSqlStore()`. The `Route66:Sagas:PostgreSql` section accepts these settings.
+The console example builds a service provider without starting a host. For initial setup, add this line immediately after `services.BuildServiceProvider()`, before publishing any events.
+
+```csharp
+await provider.EnsureSagaStoreCreatedAsync();
+```
+
+With the .NET Generic Host, use `sagas.UsePostgreSqlStore(connectionString).EnsureCreated()` for automatic setup at startup. Start the host to run the background resender.
+
+For [configuration binding](../../README.md#store-registration-and-configuration), pass `configuration.GetSection("Route66")` to `AddRoute66` and call `sagas.UsePostgreSqlStore()`. Supply `Route66__Sagas__Store__ConnectionString` privately. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -23,11 +35,13 @@ For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration
 | `TableName` | `route66_sagas` | Table name and prefix for the partial index |
 | `EnsureCreated` | `false` | Creates missing schema objects when the host starts |
 
+You can also supply `Func<NpgsqlConnection>` or `Func<IServiceProvider, NpgsqlConnection>`, for example `sagas.UsePostgreSqlStore(() => new NpgsqlConnection(connectionString))`. Return a fresh connection for each call. The store opens it if needed and disposes it even after a failed open. Resolve only singleton dependencies in a DI-aware factory. Choose a factory or a connection string. Both forms take store settings from code.
+
 ## The table
 
-`EnsureCreated()` registers a hosted service. Without a Generic Host, call `await provider.EnsureSagaStoreCreatedAsync()` before dispatch. Both approaches need permission to create schemas, tables and indexes.
+Create the database first. Automatic setup requires permission to create schemas, tables and indexes. To choose a schema in code, use `sagas.UsePostgreSqlStore(connectionString, postgres => postgres.Schema = "messaging")`.
 
-For migrations, use `PostgreSqlSagaStateStore.GetCreateTableScript(options)` from `Late4dTrain.Route66.Sagas.PostgreSql` with the same options as the application. The generated script leaves existing definitions in place. It quotes identifiers, so preserve case in custom migrations. With the defaults it creates the following objects.
+To provision the table separately, run the script returned by `PostgreSqlSagaStateStore.GetCreateTableScript(options)` from `Late4dTrain.Route66.Sagas.PostgreSql` with the same options as the application. The script leaves existing definitions in place. It quotes identifiers, so preserve case when referring to the objects. With the defaults it creates the following objects.
 
 ```sql
 CREATE SCHEMA IF NOT EXISTS "public";
@@ -48,20 +62,22 @@ WHERE unsent_messages IS NOT NULL;
 
 ## Limits
 
+Schema names allow up to 63 UTF-8 bytes. Table names allow up to 56 to leave space for the generated `_unsent` index suffix.
+
 - The table allows 200 characters for a saga name and 250 for a key. PostgreSQL enforces these limits on insert.
 - `jsonb` can change whitespace and object key order when the store reads data back. Compare parsed values in tests. A JSON string containing `\u0000` cannot be stored in these columns.
 - Keep the state and outgoing messages small enough to load on each step. Every update replaces all three JSON values.
 
 ## Consistency
 
-- Each insert starts the `bigint` version counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key. Existing rows need no migration.
+- Each insert starts the `bigint` version counter at a random offset. This protects a new saga from stale writes when it reuses a deleted saga's key.
 - Each update checks and increments the version, and each delete checks it. Duplicate inserts, invalid versions and stale writes raise `SagaConflictException`.
 - Completion and cancellation clear `state`. A row with null state and pending messages must stay until delivery succeeds. Deleting it manually loses those messages.
 - PostgreSQL sets `created_at` and `updated_at` using `now()`. The resender computes its cutoff using the application's `TimeProvider`. Keep the clocks aligned to avoid early or late retries.
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) searches pending rows by the exact saga name. It checks the `InputReceipt` property in `unsent_messages` to recognize older batches even when `jsonb` reorders the fields. The existing column needs no migration.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) examines pending rows for the exact saga name. PostgreSQL compares the first envelope's `InputReceipt` in `unsent_messages` using the `C` collation. It also returns batches with a missing or null receipt for verification. This avoids reloading a saga when only a message body or a later envelope contains the receipt.
 
 The partial index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updated_at` and `version` for failed deliveries so later rows get a turn. Use these queries with the default table to check the backlog and inspect active checkout sagas.
 

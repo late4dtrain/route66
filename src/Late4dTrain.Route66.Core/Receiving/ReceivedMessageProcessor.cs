@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
@@ -71,39 +70,12 @@ public class ReceivedMessageProcessor
             return await RejectAsync(envelope, $"The content type \"{envelope.DataContentType}\" can't be read here; expected \"{_serializer.ContentType}\".", isQuery, cancellationToken);
         }
 
-        var metadata = isQuery ? null : new MessageMetadata(envelope);
-        var mode = isQuery ? ReceiptMode.None : _handlerRunner.ReceiptsFor(messageType);
-        var hasSaga = mode is ReceiptMode.InboxWithSaga or ReceiptMode.OutboxWithSaga;
-        // Only the resolved handler list can distinguish saga-only deliveries from
-        // mixed groups. Defer that check and reuse its result across local retries.
-        Task<bool>? cacheRead = null;
-        Func<Task<bool>>? checkSagaCache = null;
-        if (metadata is not null && _handledMessages is not null)
-        {
-            if (mode == ReceiptMode.None)
-            {
-                cacheRead = WasHandledAsync(metadata, messageType, cancellationToken);
-                if (await cacheRead)
-                {
-                    return ReceiveResult.Handled;
-                }
-            }
-            else if (hasSaga)
-            {
-                checkSagaCache = () => cacheRead ??= WasHandledAsync(metadata, messageType, cancellationToken);
-            }
-        }
-
-        // A saga duplicate only needs the envelope identity. Defer reading the
-        // body until the receipt check and read once across handler retries.
-        Task<object>? body = null;
-        Task<object> ReadAsync() => body ??= DeserializeAsync(envelope, messageType, cancellationToken);
-        if (metadata is null)
+        if (isQuery)
         {
             object query;
             try
             {
-                query = await ReadAsync();
+                query = await DeserializeAsync(envelope, messageType, cancellationToken);
             }
             catch (DeadLetterMessageException exception)
             {
@@ -113,28 +85,25 @@ public class ReceivedMessageProcessor
             return await AnswerAsync(query, messageType, envelope, cancellationToken);
         }
 
+        var delivery = new BrokerDelivery(this, envelope, messageType, cancellationToken);
         try
         {
-            if (!hasSaga)
-            {
-                await ReadAsync();
-            }
-            await _handlerRunner.RunAsync(messageType, ReadAsync, metadata, cancellationToken, checkSagaCache);
+            await _handlerRunner.RunAsync(delivery);
         }
         catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
             return ReceiveResult.Rejected(exception.Message);
         }
 
-        if (cacheRead is not null && !await cacheRead)
+        if (delivery.ShouldRemember)
         {
-            await RememberAsync(metadata, messageType, cancellationToken);
+            await RememberAsync(delivery.Metadata, messageType, cancellationToken);
         }
 
         return ReceiveResult.Handled;
     }
 
-    private async Task<object> DeserializeAsync(MessageEnvelope envelope, Type messageType, CancellationToken token)
+    internal async Task<object> DeserializeAsync(MessageEnvelope envelope, Type messageType, CancellationToken token)
     {
         object message;
         try
@@ -143,17 +112,17 @@ public class ReceivedMessageProcessor
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            token.ThrowIfCancellationRequested();
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: {exception.Message}", exception);
         }
 
+        token.ThrowIfCancellationRequested();
         if (!messageType.IsInstanceOfType(message))
         {
             var actualType = message?.GetType().FullName ?? "null";
             throw new DeadLetterMessageException($"The data couldn't be read as {messageType.FullName}: the serializer returned {actualType}.");
         }
 
-        // A serializer can return a valid message even after cancellation.
-        token.ThrowIfCancellationRequested();
         return message;
     }
 
@@ -226,8 +195,10 @@ public class ReceivedMessageProcessor
         return await processor._answerFactory.CreateAnswerAsync(envelope, result, processor._serializer, cancellationToken);
     }
 
+    internal bool HasCache => _handledMessages is not null;
+
     // A store that can't be reached doesn't stop messages being handled: the message is handled, as it would be without one.
-    private async Task<bool> WasHandledAsync(MessageMetadata metadata, Type messageType, CancellationToken cancellationToken)
+    internal async Task<bool> WasHandledAsync(MessageMetadata metadata, Type messageType, CancellationToken cancellationToken)
     {
         if (_handledMessages is null)
         {
@@ -236,7 +207,7 @@ public class ReceivedMessageProcessor
 
         try
         {
-            if (!await _handledMessages.WasHandledAsync(metadata.HandledKey, cancellationToken))
+            if (!await _handledMessages.WasHandledAsync(metadata.Identity.HandledKey, cancellationToken))
             {
                 return false;
             }
@@ -248,8 +219,7 @@ public class ReceivedMessageProcessor
         }
 
         CoreLog.MessageAlreadyHandled(_logger, messageType.FullName, metadata.MessageId);
-        _metrics.SkippedMessages.Add(1, new TagList { { "route66.message.type", messageType.FullName }, { "route66.skip_reason", AlreadyHandled } });
-        Activity.Current?.SetTag("route66.skip_reason", AlreadyHandled);
+        _metrics.RecordSkipped(messageType, AlreadyHandled);
         return true;
     }
 
@@ -263,7 +233,7 @@ public class ReceivedMessageProcessor
 
         try
         {
-            await _handledMessages.RememberAsync(metadata.HandledKey, cancellationToken);
+            await _handledMessages.RememberAsync(metadata.Identity.HandledKey, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -274,7 +244,7 @@ public class ReceivedMessageProcessor
     // "application/json; charset=utf-8" is still application/json. A message without a content type is assumed to match.
     private static bool IsSameMediaType(string contentType, string expectedContentType)
     {
-        if (string.IsNullOrEmpty(contentType))
+        if (string.IsNullOrEmpty(contentType) || string.Equals(contentType, expectedContentType, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

@@ -28,7 +28,15 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
 
     public AzureTableSagaStateStore(AzureTableSagaStoreOptions options)
     {
-        _table = new TableClient(options.ConnectionString, options.TableName);
+        var settings = options.Snapshot("Sagas:Store");
+        try
+        {
+            _table = new TableClient(settings.ConnectionString, settings.TableName);
+        }
+        catch (Exception error) when (error is ArgumentException or FormatException)
+        {
+            throw new ArgumentException("Invalid Sagas:Store:ConnectionString.");
+        }
     }
 
     // Creates the table if it doesn't exist yet.
@@ -59,11 +67,22 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         }
     }
 
+    // The Table service treats a wildcard as an unconditional write. A saga change
+    // always requires a concrete version from the record that was read.
+    private static ETag ExpectedVersion(string sagaName, string sagaKey, string version)
+    {
+        if (string.IsNullOrWhiteSpace(version) || version.Trim() == "*")
+        {
+            throw new SagaConflictException(sagaName, sagaKey);
+        }
+        return new ETag(version);
+    }
+
     public async Task<string> UpdateAsync(string sagaName, string sagaKey, SagaRecord record, string version, CancellationToken cancellationToken = default)
     {
         try
         {
-            var response = await _table.UpdateEntityAsync(Entity(sagaName, sagaKey, record), new ETag(version), TableUpdateMode.Replace, cancellationToken);
+            var response = await _table.UpdateEntityAsync(Entity(sagaName, sagaKey, record), ExpectedVersion(sagaName, sagaKey, version), TableUpdateMode.Replace, cancellationToken);
             return response.Headers.ETag.ToString()!;
         }
         catch (RequestFailedException exception) when (exception.Status is PreconditionFailed or NotFound)
@@ -77,7 +96,7 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         Response response;
         try
         {
-            response = await _table.DeleteEntityAsync(Escape(sagaName), Escape(sagaKey), new ETag(version), cancellationToken);
+            response = await _table.DeleteEntityAsync(Escape(sagaName), Escape(sagaKey), ExpectedVersion(sagaName, sagaKey, version), cancellationToken);
         }
         catch (RequestFailedException exception) when (exception.Status == PreconditionFailed)
         {
@@ -108,21 +127,32 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         string sagaName, string receiptId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // Table Storage cannot search inside the JSON. Read only pending payloads in this partition.
-        var query = _table.QueryAsync<TableEntity>(
+        // Table Storage cannot inspect the JSON. Project just the key and batch,
+        // and consume every continuation before returning the candidate list.
+        var query = _table.QueryAsync<PendingBatch>(
             TableClient.CreateQueryFilter($"PartitionKey eq {Escape(sagaName)} and HasUnsentMessages eq {true}"),
             select: new[] { "RowKey", UnsentMessagesProperty },
             cancellationToken: cancellationToken);
         var keys = new List<string>();
         await foreach (var entity in query)
         {
-            if (PendingDeliveryFilter.MayMatch(entity.GetString(UnsentMessagesProperty), receiptId))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (PendingDeliveryFilter.MayMatch(entity.UnsentMessages, receiptId))
             {
                 keys.Add(Uri.UnescapeDataString(entity.RowKey));
             }
         }
 
         return keys;
+    }
+
+    private sealed class PendingBatch : ITableEntity
+    {
+        public string PartitionKey { get; set; } = string.Empty;
+        public string RowKey { get; set; } = string.Empty;
+        public DateTimeOffset? Timestamp { get; set; }
+        public ETag ETag { get; set; }
+        public string? UnsentMessages { get; set; }
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

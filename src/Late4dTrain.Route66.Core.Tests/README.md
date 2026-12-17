@@ -1,5 +1,7 @@
 # Route66 Core tests
 
+[Delivery identity vectors](DeliveryIdentityTests.cs) cover persisted keys for Direct, absent broker sources and Unicode. [Provider isolation](ProviderIsolationTests.cs) checks settings and routes before and after additional registrations. [Outgoing capture](OutgoingCaptureTests.cs) checks restoration across awaits and rejects escaped sends.
+
 These tests exercise the shared [Core](../Late4dTrain.Route66.Core/README.md) messaging contracts and the code that processes incoming messages. They run locally without a broker, database or credentials.
 
 Run from the repository root with the .NET 10 SDK.

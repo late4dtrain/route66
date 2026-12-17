@@ -2,6 +2,8 @@
 
 `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` adds `UseSagas` to `AddRoute66`. It registers the state store, the message handlers that invoke each saga and a background service that retries unsent messages. Choose routes separately with [Direct](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md), [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md).
 
+For in-memory or custom stores, [reference](../../README.md#installing) `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`. Each durable saga provider includes this registration layer as a dependency.
+
 ## Automatic completion and cancellation
 
 Use `EndsWith` and `CancelsWith` when each message always ends the workflow. If a handler sometimes keeps the saga alive, use [a continuation with explicit Finish and Cancel calls](../Late4dTrain.Route66.Sagas/README.md#finish-or-cancel-from-a-handler) instead.
@@ -93,19 +95,21 @@ The program prints `Paid 42` and `Abandoned 19`, then `True` twice. Both termina
 
 ## Store and hosting choices
 
-All sagas in the container share one singleton `ISagaStateStore`. Configure it once. The last store selection replaces the earlier one.
+All sagas in the container share one singleton `ISagaStateStore`. Choose it once. Additional `UseSagas` calls can add mappings and share the same worker. Repeated store selections and conflicting settings fail at registration.
 
 | Choose | Use |
 |---|---|
 | Tests or a single disposable process | `UseInMemoryStore()` |
 | Relational storage | [`UseSqlServerStore()`](../Late4dTrain.Route66.Sagas.SqlServer/README.md) or [`UsePostgreSqlStore()`](../Late4dTrain.Route66.Sagas.PostgreSql/README.md) |
-| Document or table storage | [`UseMongoDbStore()`](../Late4dTrain.Route66.Sagas.MongoDb/README.md) or [`UseAzureTableStore()`](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) |
-| Custom storage | `UseStore<TStore>()` or `UseStore(sp => new MyStore(...))` implementing the [store contract](../Late4dTrain.Route66.Sagas/README.md#writing-a-store) |
+| Document or table storage | [`UseMongoDbStore()`](../Late4dTrain.Route66.Sagas.MongoDb/README.md) or [`UseAzureTableStorageStore()`](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) |
+| Custom storage | `UseStore(instance)`, `UseStore<TStore>()` or `UseStore(sp => new MyStore(...))` implementing the [store contract](../Late4dTrain.Route66.Sagas/README.md#writing-a-store) |
 
-Pass `configuration.GetSection("Route66")` to `AddRoute66` to read [saga settings](../Late4dTrain.Route66.Sagas/README.md#configuration). A parameterless durable store registration reads its own subsection. Supply secrets privately. Configure the store and mappings in code even when settings come from configuration.
+Pass `configuration.GetSection("Route66")` to `AddRoute66` to read [saga settings](../Late4dTrain.Route66.Sagas/README.md#configuration). Choose the store and define the mappings in code. A call such as `sagas.UsePostgreSqlStore()` reads `Route66:Sagas:Store`. Supply `Route66__Sagas__Store__ConnectionString` privately. The options callback runs after binding. A supplied connection string, factory or MongoDB database uses code settings for the store. See [store registration and configuration](../../README.md#store-registration-and-configuration).
 
+- `UseStore(instance)` leaves disposal to the caller. The generic and factory overloads register one singleton per provider. The provider disposes it. A null factory fails at registration and a null result fails at first resolution.
+- Custom DI extensions can read `Route66SagaOptions.StoreConfiguration`, or use `BindStoreSettings(settings, ...)` to validate supported keys and bind the options. Apply overrides, validate, and capture a private snapshot before registering the store.
 - `HandledMessageIdsToKeep` defaults to 100 and must be positive. It bounds duplicate recognition for each active record. Deleting a record removes that history.
-- `UnsentMessageResendInterval` defaults to 30 seconds. The hosted service waits this long between sweeps and looks for messages older than that interval. Use a positive interval and start the host for background delivery.
+- `UnsentMessageResendInterval` defaults to 30 seconds and must be between 1 and 4,294,967,294 milliseconds. The hosted service waits this long between sweeps and looks for messages older than that interval. Start the host for background delivery.
 - Chain `.EnsureCreated()` on a store to register schema creation before the receiving services start. A custom store must implement `ISagaStoreSchema` for this. Without a running Generic Host, call `await provider.EnsureSagaStoreCreatedAsync()` for schema setup. Building a provider alone does not start the resender.
 
 ## Troubleshooting

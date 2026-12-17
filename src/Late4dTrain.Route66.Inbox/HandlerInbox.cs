@@ -1,21 +1,17 @@
 using System.Data.Common;
-using System.Diagnostics;
 using Late4dTrain.Route66.Diagnostics;
-using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Execution;
+using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Messaging;
-using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Inbox;
 
 // One scoped session per attempt. An exception returns to recoverability only after rollback.
-internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerReceiptProbe
+internal sealed class HandlerInbox : IHandlerExecutionPolicy, IInboxSession, IInboxSessionAccessor
 {
-    private static readonly AsyncLocal<HandlerInbox?> Current = new();
     private readonly InboxMaintenance _inbox;
     private readonly Route66Metrics _metrics;
     private IInboxTransaction? _active;
-    private HandlerInbox? _parent;
-    private string? _receipt;
 
     public HandlerInbox(InboxMaintenance inbox, Route66Metrics metrics)
     {
@@ -23,104 +19,80 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
         _metrics = metrics;
     }
 
-    public T Session<T>() where T : class => _active as T ?? throw new InvalidOperationException(
+    public T GetRequired<T>() where T : class => _active as T ?? throw new InvalidOperationException(
         $"No active {typeof(T).Name}. Use a matching inbox store and access the session inside an enrolled handler.");
 
-    public DbConnection Connection => Session<IInboxSession>().Connection;
-    public DbTransaction Transaction => Session<IInboxSession>().Transaction;
+    public DbConnection Connection => GetRequired<IInboxSession>().Connection;
+    public DbTransaction Transaction => GetRequired<IInboxSession>().Transaction;
 
-    public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
+    public async ValueTask<ProbeResult> ProbeAsync(DeliveryInfo delivery, ProbePurpose purpose, CancellationToken token)
     {
-        if (_inbox.Store is not ICommittedReceiptLookup lookup)
-        {
-            return false;
-        }
-
-        await _inbox.EnsureReadyAsync(token);
-        return await lookup.IsCommittedAsync(_inbox.Owner, metadata.ReceiptId, token);
-    }
-
-    public async Task<bool> IsDuplicateAsync(Type contract, MessageMetadata metadata, CancellationToken token)
-    {
+        var metadata = delivery.Metadata;
+        var ordinary = purpose == ProbePurpose.BeforeMaterialization;
         token.ThrowIfCancellationRequested();
-        EnsureNotReservedByCaller(metadata.ReceiptId);
-        if (_inbox.Store is ICommittedReceiptLookup)
+        DeliveryReservation.CheckAvailable(DeliveryReservation.DomainFor(_inbox.Store), _inbox.Owner, metadata.Identity.StorageKey);
+        if (_inbox.Store is IInboxReceiptLookup lookup)
         {
-            if (!await WasCommittedAsync(metadata, token))
+            await _inbox.EnsureReadyAsync(token);
+            if (!await lookup.IsCommittedAsync(_inbox.Owner, metadata.Identity.StorageKey, token))
             {
-                return false;
+                return ProbeResult.Unknown;
+            }
+        }
+        else if (ordinary)
+        {
+            // Reservation-only stores signal duplicates only through BeginAsync. Release a
+            // fresh reservation before the serializer can request a connection.
+            await _inbox.EnsureReadyAsync(token);
+            await using var reservation = await _inbox.Store.BeginAsync(_inbox.Owner, metadata.Identity.StorageKey, token);
+            if (reservation is not null)
+            {
+                return ProbeResult.Unknown;
             }
         }
         else
         {
-            // Older stores signal duplicates only through BeginAsync. Release a
-            // fresh reservation before the serializer can request a connection.
-            await _inbox.EnsureReadyAsync(token);
-            await using var reservation = await _inbox.Store.BeginAsync(_inbox.Owner, metadata.ReceiptId, token);
-            if (reservation is not null)
-            {
-                return false;
-            }
+            return ProbeResult.Unsupported;
         }
 
-        RecordDuplicate(contract, metadata);
-        return true;
-    }
-
-    private void EnsureNotReservedByCaller(string id)
-    {
-        // A nested Direct send that explicitly reuses its caller's identity would
-        // otherwise wait for the very transaction that is awaiting this send.
-        for (var parent = Current.Value; parent is not null; parent = parent._parent)
-        {
-            if (parent._receipt == id && parent._inbox.Owner == _inbox.Owner)
-            {
-                throw new InvalidOperationException("A nested delivery cannot reuse a message ID reserved by its caller.");
-            }
-        }
+        // Either kind of positive probe skips this delivery before ExecuteAsync.
+        RecordDuplicate(delivery.Contract, metadata);
+        return ProbeResult.Committed;
     }
 
     private void RecordDuplicate(Type contract, MessageMetadata metadata)
     {
         InboxLog.Duplicate(_inbox.Logger, contract.FullName, metadata.MessageId);
-        _metrics.SkippedMessages.Add(1, new TagList
-        {
-            { "route66.message.type", contract.FullName },
-            { "route66.skip_reason", "inbox_duplicate" }
-        });
-        Activity.Current?.SetTag("route66.skip_reason", "inbox_duplicate");
+        _metrics.RecordSkipped(contract, "inbox_duplicate");
     }
 
-    public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
+    public async Task<ExecutionOutcome> ExecuteAsync<T>(HandlerAttempt<T> attempt, CancellationToken token) where T : IMessage
     {
+        var metadata = attempt.Delivery.Metadata;
+        var contract = attempt.Delivery.Contract;
         token.ThrowIfCancellationRequested();
-        var id = metadata.ReceiptId;
-        EnsureNotReservedByCaller(id);
+        var id = metadata.Identity.StorageKey;
+        DeliveryReservation.CheckAvailable(DeliveryReservation.DomainFor(_inbox.Store), _inbox.Owner, id);
         await _inbox.EnsureReadyAsync(token);
         var transaction = await _inbox.Store.BeginAsync(_inbox.Owner, id, token);
         if (transaction is null)
         {
             RecordDuplicate(contract, metadata);
-            return;
+            return ExecutionOutcome.Duplicate;
         }
 
-        _parent = Current.Value;
-        _receipt = id;
-        Current.Value = this;
         try
         {
             token.ThrowIfCancellationRequested();
+            using var reservation = new DeliveryReservation(DeliveryReservation.DomainFor(_inbox.Store), _inbox.Owner, id);
             _active = transaction;
-            await handle();
+            await attempt.InvokeAsync(token);
             token.ThrowIfCancellationRequested();
             await transaction.CommitAsync(token);
             InboxLog.Committed(_inbox.Logger, contract.FullName, metadata.MessageId);
         }
         finally
         {
-            Current.Value = _parent;
-            _parent = null;
-            _receipt = null;
             _active = null;
             try
             {
@@ -132,5 +104,7 @@ internal sealed class HandlerInbox : IHandlerInbox, IInboxSession, IHandlerRecei
                 InboxLog.CleanupFailed(_inbox.Logger, exception, metadata.MessageId);
             }
         }
+
+        return ExecutionOutcome.Handled;
     }
 }

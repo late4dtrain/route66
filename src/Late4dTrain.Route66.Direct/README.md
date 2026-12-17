@@ -98,7 +98,11 @@ See [Configuration](../../README.md#configuration-appsettingsjson-and-environmen
 
 ## How dispatch works
 
-With the optional [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md), `SendAsync` and `PublishAsync` inside an enrolled handler finish when buffered. Direct handlers for those messages run after commit. If a child fails, the worker can resume delivery later. Queries still run inline.
+With the optional [ordinary handler outbox](../Late4dTrain.Route66.Outbox/README.md), `SendAsync` and `PublishAsync` inside an enrolled handler finish when buffered. Direct handlers for those messages run after commit. If a child fails, the worker can resume delivery later. Calls through the handler context and the injected router share the same capture across awaits. A nested Direct dispatch has its own scope and capture. Queries, scheduling and scheduled-message withdrawal remain immediate.
+
+With the [inbox](../Late4dTrain.Route66.Inbox/README.md), sends and publishes still run immediately. A failed parent can roll back its enlisted writes and receipt while its child has already completed. A nested delivery that would wait on a receipt reserved by its caller fails with `InvalidOperationException`. Let the router assign a fresh message ID to each new message. A distinct nested write may need another pooled database connection while the parent remains open.
+
+Direct bypasses the broker cache. It uses the original message ID for durable duplicate detection. On a repeated delivery protected by an ordinary receipt, [saga recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) retries only pending sends belonging to that input.
 
 - **Scope** — Each dispatch attempt creates a DI scope. Scoped dependencies such as a `DbContext` are disposed before the next attempt.
 - **Completion:** the call completes when the handler does, and the cancellation token is passed to the handler.

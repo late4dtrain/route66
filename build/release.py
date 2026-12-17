@@ -5,6 +5,7 @@ Each library declares its component in its project file (<Route66Component>), so
 projects, and the components they depend on, there. A component is released with the version in its tag; every other
 component it depends on goes into its packages' dependencies at that component's latest release.
 
+  release.py check                      Checks the project and component graphs offline, without release tags.
   release.py plan <tag>                 Prints the release: component, version, versions and projects; in GitHub Actions,
                                         also as the step's outputs and summary. Fails when a component it depends on has
                                         no release yet, or has changed since it was released, or is a prerelease under a
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -26,11 +28,13 @@ import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from xml.etree import ElementTree
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 SOURCE = REPOSITORY / "src"
+PREFIX = "Late4dTrain.Route66."
 
 # The pattern semver.org gives for a semantic version.
 SEMANTIC_VERSION = (
@@ -52,11 +56,13 @@ class Project:
     path: Path
     component: str
     references: tuple[str, ...]
+    linked_inputs: tuple[str, ...]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check")
     plan_command = commands.add_parser("plan")
     plan_command.add_argument("tag")
     verify_command = commands.add_parser("verify")
@@ -66,6 +72,12 @@ def main() -> int:
     arguments = parser.parse_args()
 
     try:
+        if arguments.command == "check":
+            projects = read_projects()
+            components = {project.component for project in projects.values()}
+            print(f"Checked {len(projects)} packages in {len(components)} release components.")
+            return 0
+
         release = plan(arguments.tag)
         if arguments.command == "plan":
             write_plan(release)
@@ -134,13 +146,25 @@ def verify(release: dict[str, str], directory: Path, online: bool) -> None:
     projects = read_projects()
     planned = dict(entry.split("=", 1) for entry in release["versions"].split())
     expected_ids = {project.name for project in projects.values() if project.component == release["component"]}
+    verify_packages(directory, projects, planned, expected_ids, online)
 
-    packages = {}
+
+def verify_packages(directory: Path, projects: dict[str, Project], planned: dict[str, str],
+                    expected_ids: set[str], online: bool) -> None:
+    packages = set()
     for package in sorted(directory.glob("*.nupkg")):
         package_id, package_version, dependencies, has_license = read_nuspec(package)
-        packages[package_id] = package_version
-        if package_version != release["version"]:
-            raise ReleaseError(f"{package.name} is version {package_version}, not {release['version']}.")
+        if package_id not in expected_ids or package_id in packages:
+            raise ReleaseError(f"Unexpected or duplicate package {package_id} in {package.name}.")
+        packages.add(package_id)
+        project = projects[package_id]
+        expected_version = planned[project.component]
+        if package_version != expected_version:
+            raise ReleaseError(f"{package.name} is version {package_version}, not {expected_version}.")
+
+        actual = sorted(name for name, _ in dependencies if name.lower().startswith(PREFIX.lower()))
+        if actual != sorted(project.references):
+            raise ReleaseError(f"{package_id} should depend on {sorted(project.references)}, found {actual}.")
 
         for dependency_id, dependency_version in dependencies:
             if dependency_id not in projects:
@@ -152,7 +176,7 @@ def verify(release: dict[str, str], directory: Path, online: bool) -> None:
                     f"{package_id} depends on {dependency_id} {dependency_version}, but the plan has {dependency_component} at "
                     f"{planned.get(dependency_component)}.")
 
-            if online and dependency_component != release["component"] and not is_on_nuget_org(dependency_id, dependency_version):
+            if online and dependency_component != project.component and not is_on_nuget_org(dependency_id, dependency_version):
                 raise ReleaseError(
                     f"{package_id} depends on {dependency_id} {dependency_version}, which isn't on nuget.org yet. If that "
                     f"release is still running, re-run this job once it has published.")
@@ -162,23 +186,76 @@ def verify(release: dict[str, str], directory: Path, online: bool) -> None:
 
         print(f"{package_id} {package_version}: {', '.join(f'{name} {version}' for name, version in dependencies) or 'no dependencies'}")
 
-    missing = expected_ids - packages.keys()
-    unexpected = packages.keys() - expected_ids
-    if missing or unexpected:
+    if packages != expected_ids:
         raise ReleaseError(f"Expected packages {sorted(expected_ids)}, found {sorted(packages)}.")
 
 
 def read_projects() -> dict[str, Project]:
     projects = {}
     for path in sorted(SOURCE.glob("*/*.csproj")):
-        content = path.read_text(encoding="utf-8-sig")
-        component = re.search(r"<Route66Component>([^<]+)</Route66Component>", content)
-        if component is None:
+        try:
+            root = ElementTree.parse(path).getroot()
+        except ElementTree.ParseError as error:
+            raise ReleaseError(f"Cannot parse {path.name}: {error}") from error
+
+        if root.findtext("PropertyGroup/IsPackable", "").strip().lower() == "false":
+            if root.find("PropertyGroup/Route66Component") is not None:
+                raise ReleaseError(f"Non-packable {path.name} declares a release component.")
             continue
 
-        references = tuple(Path(reference.replace("\\", "/")).stem for reference in re.findall(r'<ProjectReference Include="([^"]+)"', content))
-        projects[path.stem] = Project(path.stem, path, component[1].strip(), references)
+        component = root.findtext("PropertyGroup/Route66Component", "").strip()
+        if len(root.findall("PropertyGroup/Route66Component")) != 1 or not re.fullmatch("[a-z0-9-]+", component):
+            raise ReleaseError(f"{path.name} needs one valid Route66Component.")
+        if not path.stem.startswith(PREFIX) or root.findtext("PropertyGroup/PackageId", path.stem) != path.stem:
+            raise ReleaseError(f"{path.name} must name its Route66 package.")
+        if path.parent.name != path.stem:
+            raise ReleaseError(f"Expected {path.name} inside a directory called {path.stem}.")
+        for field in ("Description", "PackageTags"):
+            if not root.findtext(f"PropertyGroup/{field}", "").strip():
+                raise ReleaseError(f"Missing {field} in {path.name}.")
 
+        # The repository uses literal, unconditional project references. Never guess which package
+        # would result from a conditional reference, a property expression or a private dependency.
+        references = []
+        linked_inputs = []
+        for group in root.iter("ItemGroup"):
+            for item in group:
+                include = item.get("Include", "").replace("\\", "/")
+                if item.tag == "PackageReference" and include.lower().startswith(PREFIX.lower()):
+                    raise ReleaseError(f"Use a ProjectReference for {include} in {path.name}.")
+                if item.tag == "ProjectReference":
+                    name = Path(include).stem
+                    if (set(item.attrib) != {"Include"} or len(item) or group not in root
+                            or "Condition" in group.attrib or include != f"../{name}/{name}.csproj"):
+                        raise ReleaseError(f"Unsupported ProjectReference '{include}' in {path.name}.")
+                    if name in references:
+                        raise ReleaseError(f"Duplicate reference to {name} in {path.name}.")
+                    references.append(name)
+                if item.tag == "Compile" and include:
+                    # Keep the glob itself. Expanding it against today's files misses deletions.
+                    relative = posixpath.normpath(f"{path.parent.name}/{include}")
+                    if relative.startswith("../") or include.startswith("/") or any(c in include for c in "$@%;:[]"):
+                        raise ReleaseError(f"Unsupported Compile input '{include}' in {path.name}.")
+                    linked_inputs.append(f":(glob)src/{relative}")
+
+        projects[path.stem] = Project(path.stem, path, component, tuple(references), tuple(linked_inputs))
+
+    if not projects:
+        raise ReleaseError("No packable Route66 projects found.")
+    components = {project.component: set() for project in projects.values()}
+    for project in projects.values():
+        for reference in project.references:
+            if reference not in projects:
+                raise ReleaseError(f"{project.name} references unknown or unpackaged project {reference}.")
+            dependency = projects[reference].component
+            if dependency != project.component:
+                components[project.component].add(dependency)
+
+    try:
+        TopologicalSorter({name: p.references for name, p in projects.items()}).prepare()
+        TopologicalSorter(components).prepare()
+    except CycleError as error:
+        raise ReleaseError(f"Release dependency cycle: {' -> '.join(error.args[1])}.") from error
     return projects
 
 
@@ -194,10 +271,7 @@ def dependencies_of(component: str, projects: dict[str, Project]) -> set[str]:
 
         seen.add(project.name)
         for reference in project.references:
-            referenced = projects.get(reference)
-            if referenced is None:
-                continue
-
+            referenced = projects[reference]
             if referenced.component != component:
                 found.add(referenced.component)
 
@@ -222,12 +296,13 @@ def latest_release(component: str) -> tuple[str, str]:
 
 # The paths of the component's projects that differ from the release, ignoring their READMEs.
 def changed_since(tag: str, projects: list[Project]) -> list[str]:
-    pathspecs = []
+    pathspecs = ["src/Directory.Build.props", "src/Directory.Build.targets"]
     for project in projects:
         directory = project.path.parent.relative_to(REPOSITORY).as_posix()
         pathspecs += [directory, f":(exclude){directory}/README.md"]
+        pathspecs.extend(project.linked_inputs)
 
-    return git("diff", "--name-only", tag, "HEAD", "--", *pathspecs).split()
+    return git("diff", "--name-only", tag, "HEAD", "--", *pathspecs).splitlines()
 
 
 def read_nuspec(package: Path) -> tuple[str, str, list[tuple[str, str]], bool]:

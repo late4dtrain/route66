@@ -42,6 +42,10 @@ builder.Services.AddRoute66(route66 =>
         direct.ScheduleSend<CheckOnDinner>();
     });
 
+#if POSTGRESQL_INBOX_DEMO
+    Route66.Demo.Direct.Tickets.TicketDemo.Register(route66, builder.Configuration);
+#endif
+
     route66.UseSagas(sagas =>
     {
         // State is lost when the demo stops; see the Sagas guide for durable stores.

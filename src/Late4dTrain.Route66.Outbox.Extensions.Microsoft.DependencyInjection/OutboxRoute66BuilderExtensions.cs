@@ -1,0 +1,40 @@
+using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Outbox;
+using Late4dTrain.Route66.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Late4dTrain.Route66.DependencyInjection;
+
+public static class OutboxRoute66BuilderExtensions
+{
+    public static void UseOutbox(this Route66Builder builder, Action<Route66OutboxOptions> configure)
+    {
+        var services = builder.Services;
+        var options = new Route66OutboxOptions(builder);
+        var section = builder.Configuration?.GetSection("Outbox");
+        if (section is not null)
+        {
+            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize");
+            section.Bind(options);
+        }
+
+        configure(options);
+        services.AddScoped(provider => new HandlerOutbox(provider.GetRequiredService<OutboxSettings>(), provider.GetRequiredService<OutboxDispatcher>));
+        var settings = options.RegisterStore();
+        services.AddSingleton(settings);
+        services.AddSingleton(provider => new OutboxDispatcher(
+            provider.GetRequiredService<IOutboxStore>(),
+            provider.GetRequiredService<OutboxSettings>(),
+            provider.GetRequiredService<Route66Router>(),
+            provider.GetRequiredService<MessageEnvelopeFactory>(),
+            provider.GetService<ILoggerFactory>()?.CreateLogger<OutboxDispatcher>() ?? (ILogger)NullLogger.Instance));
+        services.AddScoped<IOutboxSessionAccessor>(provider => provider.GetRequiredService<HandlerOutbox>());
+        services.AddScoped<IOutboxSession>(provider => provider.GetRequiredService<HandlerOutbox>());
+        services.AddSingleton<IHostedService>(provider => new OutboxWorker(
+            provider.GetRequiredService<OutboxDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));
+    }
+}

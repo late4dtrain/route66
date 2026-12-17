@@ -1,29 +1,47 @@
 using System;
 using Late4dTrain.Route66.Sagas.PostgreSql;
+using Npgsql;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
 public static class PostgreSqlSagaStoreExtensions
 {
-    // Keeps saga state in a PostgreSQL table, by default "public"."route66_sagas". Create it first (see
-    // PostgreSqlSagaStateStore.GetCreateTableScript), or call EnsureCreated() on the result to have it created at startup.
-    public static SagaStoreBuilder UsePostgreSqlStore(this Route66SagaOptions options, string connectionString, Action<PostgreSqlSagaStoreOptions>? configure = null)
-    {
-        var storeOptions = new PostgreSqlSagaStoreOptions { ConnectionString = connectionString };
-        configure?.Invoke(storeOptions);
-
-        return options.UseStore(_ => new PostgreSqlSagaStateStore(storeOptions));
-    }
-
-    // Reads the store's settings from the PostgreSql section of the sagas' configuration, e.g. Route66:Sagas:PostgreSql:
-    // ConnectionString (required), Schema, TableName and EnsureCreated. configure can change them in code.
+    /// <summary>Read the selected store's settings from Sagas:Store and apply code overrides.</summary>
     public static SagaStoreBuilder UsePostgreSqlStore(this Route66SagaOptions options, Action<PostgreSqlSagaStoreOptions>? configure = null)
     {
-        var storeOptions = new PostgreSqlSagaStoreOptions();
-        var ensureCreated = options.BindStoreSettings("PostgreSql", storeOptions, "Schema", "TableName");
-        configure?.Invoke(storeOptions);
+        var settings = new PostgreSqlSagaStoreOptions();
+        options.BindStoreSettings(settings, "ConnectionString", "Schema", "TableName", "EnsureCreated");
+        return Register(options, settings, configure);
+    }
 
-        var store = options.UseStore(_ => new PostgreSqlSagaStateStore(storeOptions));
-        return ensureCreated ? store.EnsureCreated() : store;
+    /// <summary>Configure the store in code.</summary>
+    public static SagaStoreBuilder UsePostgreSqlStore(this Route66SagaOptions options, string connectionString,
+        Action<PostgreSqlSagaStoreOptions>? configure = null) =>
+        Register(options, new PostgreSqlSagaStoreOptions { ConnectionString = connectionString }, configure);
+
+    /// <summary>Each call transfers a fresh connection to the store, which disposes it after the operation.</summary>
+    public static SagaStoreBuilder UsePostgreSqlStore(this Route66SagaOptions options, Func<NpgsqlConnection> connectionFactory,
+        Action<PostgreSqlSagaStoreOptions>? configure = null)
+    {
+        if (connectionFactory is null)
+        {
+            throw new ArgumentNullException(nameof(connectionFactory));
+        }
+
+        return Register(options, new PostgreSqlSagaStoreOptions(), configure, _ => connectionFactory());
+    }
+
+    /// <summary>Resolve singleton dependencies from the provider when creating a fresh connection.</summary>
+    public static SagaStoreBuilder UsePostgreSqlStore(this Route66SagaOptions options, Func<IServiceProvider, NpgsqlConnection> connectionFactory,
+        Action<PostgreSqlSagaStoreOptions>? configure = null) =>
+        Register(options, new PostgreSqlSagaStoreOptions(), configure, connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory)));
+
+    private static SagaStoreBuilder Register(Route66SagaOptions options, PostgreSqlSagaStoreOptions settings,
+        Action<PostgreSqlSagaStoreOptions>? configure, Func<IServiceProvider, NpgsqlConnection>? factory = null)
+    {
+        configure?.Invoke(settings);
+        var snapshot = settings.Snapshot(factory is not null, options.StoreConfiguration?.Path ?? "Sagas:Store");
+        var store = options.UseStore(provider => new PostgreSqlSagaStateStore(snapshot, factory is null ? null : () => factory(provider)));
+        return snapshot.EnsureCreated ? store.EnsureCreated() : store;
     }
 }

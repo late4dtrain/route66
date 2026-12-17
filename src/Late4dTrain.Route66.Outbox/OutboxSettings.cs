@@ -1,12 +1,9 @@
 using System.Text.Json;
-using Late4dTrain.Route66.DependencyInjection;
 
 namespace Late4dTrain.Route66.Outbox;
 
 internal sealed class OutboxSettings
 {
-    private readonly HashSet<Type> _contracts;
-    public bool AppliesTo(Type contract) => _contracts.Count == 0 || _contracts.Contains(contract);
     public bool EnsureCreated { get; }
     public TimeSpan PollInterval { get; }
     public TimeSpan RetryDelay { get; }
@@ -15,21 +12,20 @@ internal sealed class OutboxSettings
     public int BatchSize { get; }
     public JsonSerializerOptions Json { get; }
 
-    public OutboxSettings(Route66OutboxOptions options)
+    public OutboxSettings(bool ensureCreated, TimeSpan pollInterval, TimeSpan retryDelay, TimeSpan leaseDuration, TimeSpan retention, int batchSize, JsonSerializerOptions serializerOptions)
     {
-        _contracts = new HashSet<Type>(options.Contracts);
-        EnsureCreated = options.EnsureCreated;
-        PollInterval = Positive(options.PollInterval, nameof(options.PollInterval));
+        EnsureCreated = ensureCreated;
+        PollInterval = Positive(pollInterval, nameof(PollInterval));
         if (PollInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
         {
-            throw new ArgumentOutOfRangeException(nameof(options.PollInterval));
+            throw new ArgumentOutOfRangeException(nameof(PollInterval));
         }
 
-        RetryDelay = Positive(options.RetryDelay, nameof(options.RetryDelay));
-        LeaseDuration = Positive(options.LeaseDuration, nameof(options.LeaseDuration));
-        Retention = Positive(options.Retention, nameof(options.Retention));
-        BatchSize = options.BatchSize > 0 ? options.BatchSize : throw new ArgumentOutOfRangeException(nameof(options.BatchSize));
-        Json = new JsonSerializerOptions(options.SerializerOptions);
+        RetryDelay = Positive(retryDelay, nameof(RetryDelay));
+        LeaseDuration = Positive(leaseDuration, nameof(LeaseDuration));
+        Retention = Positive(retention, nameof(Retention));
+        BatchSize = batchSize > 0 ? batchSize : throw new ArgumentOutOfRangeException(nameof(BatchSize));
+        Json = new JsonSerializerOptions(serializerOptions);
     }
 
     private static TimeSpan Positive(TimeSpan value, string name)

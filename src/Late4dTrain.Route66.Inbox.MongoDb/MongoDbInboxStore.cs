@@ -1,35 +1,64 @@
+using Late4dTrain.Route66.Execution;
 using System.Diagnostics;
-using Late4dTrain.Route66.Receiving;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Late4dTrain.Route66.Inbox.MongoDb;
 
-/// <summary>Transaction-backed receipts for a replica set or sharded cluster. The caller owns the client.</summary>
-public sealed class MongoDbInboxStore : IInboxStore, ICommittedReceiptLookup
+/// <summary>Transaction-backed receipts for a replica set or sharded cluster. An injected database remains caller-owned.</summary>
+public sealed class MongoDbInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain, IDisposable
 {
+    public object ReservationDomain { get; }
+
     private const int DuplicateKey = 11000;
     private const int WriteConflict = 112;
     private static readonly FilterDefinitionBuilder<BsonDocument> Filter = Builders<BsonDocument>.Filter;
     private static readonly TransactionOptions Options = new(
         readConcern: ReadConcern.Snapshot, readPreference: ReadPreference.Primary, writeConcern: WriteConcern.WMajority);
 
+    private readonly MongoClient? _ownedClient;
     private readonly IMongoDatabase _database;
     private readonly IMongoCollection<BsonDocument> _receipts;
 
-    public MongoDbInboxStore(IMongoDatabase database, string collectionName = "route66_inbox")
+    public MongoDbInboxStore(IMongoDatabase database, string collectionName = "route66_inbox", string? reservationDomain = null)
+        : this(new MongoDbInboxStoreOptions { CollectionName = collectionName, ReservationDomain = reservationDomain }, database ?? throw new ArgumentNullException(nameof(database)))
     {
-        _database = database ?? throw new ArgumentNullException(nameof(database));
-        if (string.IsNullOrWhiteSpace(collectionName))
+    }
+
+    internal MongoDbInboxStore(MongoDbInboxStoreOptions settings, IMongoDatabase? database)
+    {
+        if (string.IsNullOrWhiteSpace(settings.CollectionName))
         {
-            throw new ArgumentException("An inbox collection name is required.", nameof(collectionName));
+            throw new ArgumentException("An inbox collection name is required.", nameof(settings.CollectionName));
         }
 
-        _receipts = database.GetCollection<BsonDocument>(collectionName)
-            .WithReadPreference(ReadPreference.Primary)
-            .WithReadConcern(ReadConcern.Majority)
-            .WithWriteConcern(WriteConcern.WMajority);
+        try
+        {
+            if (database is null)
+            {
+                _ownedClient = new MongoClient(settings.ConnectionString);
+                database = _ownedClient.GetDatabase(settings.DatabaseName);
+            }
+
+            _database = database;
+            var servers = database.Client.Settings.Servers.Select(server => server.ToString().ToUpperInvariant())
+                .OrderBy(server => server, StringComparer.Ordinal);
+            ReservationDomain = DeliveryReservation.ForResource(
+                (typeof(IMongoDatabase), database.DatabaseNamespace.DatabaseName, settings.CollectionName),
+                string.Join(",", servers), settings.ReservationDomain);
+            _receipts = database.GetCollection<BsonDocument>(settings.CollectionName)
+                .WithReadPreference(ReadPreference.Primary)
+                .WithReadConcern(ReadConcern.Majority)
+                .WithWriteConcern(WriteConcern.WMajority);
+        }
+        catch
+        {
+            _ownedClient?.Dispose();
+            throw;
+        }
     }
+
+    public void Dispose() => _ownedClient?.Dispose();
 
     public async Task InitializeAsync(CancellationToken token)
     {

@@ -1,5 +1,7 @@
 # Ordinary handler outbox tests
 
+The [MongoDB contention suite](MongoDbOutboxConcurrencyTests.cs) uses a replica set to verify delayed majority reads, cleanup racing a replacement and unrelated uniqueness errors. The [Inbox test project](../Late4dTrain.Route66.Inbox.Tests/README.md) runs shared provider contracts, including cursor fencing, payloads longer than 4,000 characters and the PostgreSQL single-connection serializer cases.
+
 Run `dotnet test src/Late4dTrain.Route66.Outbox.Tests` from the repository root. Database tests skip when their environment setting is absent. Supply settings privately to the test process and use isolated databases.
 
 | Tests | Coverage |
@@ -21,6 +23,6 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName~Mix
 
 Set `ROUTE66_SQLSERVER_CONNECTION_STRING` or `ROUTE66_POSTGRESQL_CONNECTION_STRING` for a dedicated test database. The tests create a shared `route66_outbox` table and temporary order tables. They remove their business tables and receipts. The outbox schema remains.
 
-Set `ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING` to opt into the [MongoDB provider](../Late4dTrain.Route66.Outbox.MongoDb/README.md) tests. The deployment must support transactions. The tests use one client and create and drop uniquely named databases. The existing saga-only MongoDB setting does not enable these tests.
+Set `ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING` to opt into the [MongoDB provider](../Late4dTrain.Route66.Outbox.MongoDb/README.md) tests. The deployment must support transactions. The tests use one client and create and drop uniquely named databases. The saga and inbox settings do not enable these tests.
 
 The [integration workflow](../../.github/workflows/integration-tests.yml) starts a single-member MongoDB replica set for these tests. The [outbox guide](../Late4dTrain.Route66.Outbox/README.md) describes the guarantees each provider must preserve.

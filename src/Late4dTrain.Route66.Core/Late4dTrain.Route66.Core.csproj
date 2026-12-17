@@ -13,11 +13,6 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Outbox" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Inbox" />
-      <InternalsVisibleTo Include="Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection" />
       <InternalsVisibleTo Include="Late4dTrain.Route66.Core.Tests" />
       <PackageReference Include="Microsoft.Bcl.TimeProvider" Version="8.0.1" />
       <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />

@@ -8,6 +8,28 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 
 public class ServiceBusFluentReceiveTests
 {
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void Receive_SelectingASourceAfterTheCallbackCannotRegisterAHandler(bool configured, ServiceBusFluentReceiveFixture fixture, string queue)
+    {
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenUsingARetainedBuilder(configured, false))
+            .Then(_ => fixture.ThenTheIncompleteDeclarationIsRejected())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void Receive_ARetainedBuilderCannotAddAnotherReceiver(bool configured, ServiceBusFluentReceiveFixture fixture, string queue)
+    {
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenUsingARetainedBuilder(configured, true))
+            .Then(_ => fixture.ThenOneReceiverAndHandlerAreRegistered())
+            .BDDfy();
+    }
+
     internal const string ConnectionString =
         "Endpoint=sb://route66-tests.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=cm91dGU2Ng==";
 

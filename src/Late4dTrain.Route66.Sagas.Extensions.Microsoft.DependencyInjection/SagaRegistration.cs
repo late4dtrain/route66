@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -15,6 +16,17 @@ public class SagaRegistration<TSaga, TState>
 {
     private readonly SagaDefinition<TSaga, TState> _definition;
     private readonly IServiceCollection _services;
+    private bool _complete;
+
+    internal void Complete() => _complete = true;
+
+    private void EnsureConfiguring()
+    {
+        if (_complete)
+        {
+            throw new InvalidOperationException("Saga mappings cannot change after registration.");
+        }
+    }
 
     internal SagaRegistration(SagaDefinition<TSaga, TState> definition, IServiceCollection services)
     {
@@ -25,6 +37,7 @@ public class SagaRegistration<TSaga, TState>
     // The saga's name in the store, kept stable when the class is renamed. Defaults to the class's full name.
     public SagaRegistration<TSaga, TState> Named(string sagaName)
     {
+        EnsureConfiguring();
         if (string.IsNullOrWhiteSpace(sagaName))
         {
             throw new ArgumentException("A saga name can't be empty.", nameof(sagaName));
@@ -60,6 +73,7 @@ public class SagaRegistration<TSaga, TState>
 
     private SagaRegistration<TSaga, TState> Map<TMessage>(Func<TMessage, object> sagaKey, SagaLifecycleRole role) where TMessage : IMessage
     {
+        EnsureConfiguring();
         var messageType = typeof(TMessage);
         if (sagaKey is null)
         {
@@ -124,7 +138,7 @@ public class SagaRegistration<TSaga, TState>
 
         _definition.Map(messageType, message => sagaKey((TMessage)message), role);
         _services.AddTransient(handlerType, adapterType);
-        _services.AddTransient<ISagaMessageRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
+        _services.AddTransient<IDuplicateRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
 
         return this;
     }

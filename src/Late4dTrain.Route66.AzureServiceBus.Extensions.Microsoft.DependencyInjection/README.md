@@ -46,11 +46,27 @@ In the sending application, use the same contracts and prefix, configure `bus.Se
 
 ## Registration and lifetime
 
+Finish route declarations and set concurrency and timeout options inside `UseAzureServiceBus`. Route66 snapshots these values when that callback returns. Later edits to a retained options object do not change a provider's routes or provisioning. Keep a supplied serializer safe for concurrent use.
+
 - For development, append `.EnsureCreated()` to the `UseAzureServiceBus(…)` call. It needs Manage permission and creates missing entities for that call at host startup. Add a subscription receive route in the subscriber to include its subscription.
 - `UseAzureServiceBus()` reads `Route66:AzureServiceBus` when `AddRoute66` receives `builder.Configuration.GetSection("Route66")`. Set `Route66__AzureServiceBus__ConnectionString` privately for this overload. To use another namespace, pass a separate configuration section. [See all settings](../Late4dTrain.Route66.AzureServiceBus/README.md#configuration).
 - Each outgoing message kind and type has one route across transports. A receive declaration is independent. Each received command or query needs exactly one handler by the end of `AddRoute66`. Events allow zero or more. Chain `WithHandler` calls before `From` for event fan-out.
-- `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each message gets a fresh scope shared by all its event handlers.
+- `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches a client per connection string. A hosted service starts and stops one processor per queue or topic subscription in each namespace. `MaxConcurrentMessages` defaults to 1 per processor. When running without a host, call `EnsureServiceBusEntitiesCreatedAsync()` on the provider if you opted in to creation, then start and stop the resolved `ServiceBusReceiveLoop` instances. Dispose the provider asynchronously.
+
+## Protecting handler writes
+
+To buffer `DinnerIsReady` with database changes, reference [`Late4dTrain.Route66.Outbox.SqlServer`](../Late4dTrain.Route66.Outbox.SqlServer/README.md). Add a store in the receiving application's `AddRoute66` callback. Supply the database connection separately from Service Bus credentials.
+
+```csharp
+routes.UseOutbox(outbox =>
+{
+    outbox.For<MakeDinner>();
+    outbox.UseSqlServerStore(ordersConnection);
+});
+```
+
+Provision the database schema separately. For development, chain `.EnsureCreated()` on `UseSqlServerStore`. Service Bus provisioning covers broker entities only. Use the injected `IOutboxSession` connection and transaction for participating database writes. `PublishAsync` buffers the event until commit. The worker can retry pending sends after the input message has been completed. [Store settings](../../README.md#store-registration-and-configuration) apply across transports.
 
 ## Troubleshooting
 
