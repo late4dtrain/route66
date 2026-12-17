@@ -160,10 +160,12 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         // Keep the indexed name predicate and verify the exact bytes, including trailing spaces.
+        // A JSON escape within the leading digest can hide a match from the literal search.
         command.CommandText = $@"SELECT [SagaKey] FROM {_table}
 WHERE [SagaName] = @SagaName AND CONVERT(VARBINARY(MAX), [SagaName]) = CONVERT(VARBINARY(MAX), @SagaName)
   AND [UnsentMessages] IS NOT NULL
   AND (LEFT([UnsentMessages], LEN(@Prefix)) COLLATE Latin1_General_100_BIN2 <> @Prefix
+       OR CHARINDEX(N'\', SUBSTRING([UnsentMessages], LEN(@Prefix) + 1, 64) COLLATE Latin1_General_100_BIN2) > 0
        OR CHARINDEX(@ReceiptId, [UnsentMessages] COLLATE Latin1_General_100_BIN2) > 0)";
         command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
         command.Parameters.Add("@Prefix", SqlDbType.NVarChar, PendingDeliveryFilter.Prefix.Length).Value = PendingDeliveryFilter.Prefix;

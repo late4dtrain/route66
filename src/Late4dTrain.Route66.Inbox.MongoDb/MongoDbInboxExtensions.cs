@@ -12,7 +12,7 @@ public static class MongoDbInboxExtensions
         var settings = new MongoDbInboxStoreOptions();
         var section = options.StoreConfiguration
             ?? throw new InvalidOperationException("Inbox:Store requires configuration, a connection string or a database.");
-        section.EnsureOnlyKnownSettings("ConnectionString", "DatabaseName", "CollectionName", "EnsureCreated");
+        section.EnsureOnlyKnownSettings("ConnectionString", "DatabaseName", "CollectionName", "EnsureCreated", "ReservationDomain");
         section.Bind(settings);
         return Register(options, settings, configure);
     }

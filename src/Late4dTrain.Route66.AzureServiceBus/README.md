@@ -206,16 +206,21 @@ A command or query needs exactly one handler by the end of `AddRoute66`. Events 
 
 [Handler retries](../../README.md#handler-retries-and-recoverability) run inside the processor callback and keep one delivery locked. Include handling and backoff time in your lock-renewal budget. By default an enabled policy dead-letters exhausted messages as `Route66.Rejected`. A rejected query also gets a best-effort failure reply. These settings are independent of Service Bus client retries on sends.
 
+A receiving application can opt into a [transactional inbox or outbox](../../README.md#store-registration-and-configuration). The ordinary receipt and participating business writes commit before settlement. A lost acknowledgement can cause redelivery. A committed duplicate skips ordinary callbacks and permits recovery of saved sends for that delivery. The broker settlement and database commit remain independent.
+
+On a selected shared event or decorated saga command, the receiver validates the wire name and media type, checks the committed receipt, then releases the lookup connection before decoding fresh input. It reads the body at most once across local retries. A competing commit during decoding wins the final reservation, even if that payload became unreadable. Recovery runs without reevaluating the saga key.
+
 The following table describes the default behavior without a policy and the fallback for `RetryExhaustionAction.TransportDefault`.
 
 | Result | What Route66 does |
 |---|---|
 | Successful handling | Completes the message. For queries it sends the answer to `ReplyTo` in the `ReplyToSessionId` session first. A missing `ReplyTo` logs event 3015. |
 | Remembered command or event | A [cache hit](../../README.md#messages-delivered-more-than-once) for the producer's CloudEvents `source` and `id` skips handler callbacks. For saga-only contracts selected by `UseInbox` or `UseOutbox`, it still allows recovery of pending sends. Queries, deliveries protected by inbox receipts and outbox events shared by ordinary and saga subscribers bypass the cache. |
+| Committed duplicate | Skips handler callbacks, runs any applicable [recovery](../../README.md#messages-delivered-more-than-once), then completes the message on success. A recovery failure leaves the receipt committed. |
 | Command or event handler throws | Abandons the message for redelivery. Repeated failures can reach `MaxDeliveryCount` and end up in the dead-letter queue. |
 | Query handler throws | Sends a failure answer and completes the request. If publishing an answer fails, Route66 abandons the request and the handler can run again. |
 | Handler throws `DeadLetterMessageException` | Attempts a failure reply for a query, then dead-letters with reason `Route66.Rejected` and the exception message as its description. |
-| Invalid envelope, unknown type, incompatible media type or unreadable body | Dead-letters the message as `Route66.Rejected`. For a readable query envelope or unknown type with `ReplyTo`, Route66 attempts a failure reply. |
+| Invalid envelope, unknown type, incompatible media type or unreadable fresh body | Dead-letters the message as `Route66.Rejected`. For a readable query envelope or unknown type with `ReplyTo`, Route66 attempts a failure reply. |
 
 Route66 accepts AMQP Data bodies. It dead-letters Value and Sequence deliveries and logs and ignores such replies. When a message is permanently rejected, a failure to create or send its reply is logged and the message is still dead-lettered. The caller may time out.
 

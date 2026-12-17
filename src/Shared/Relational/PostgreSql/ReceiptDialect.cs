@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Data.Common;
 using System.Text;
 using Npgsql;
@@ -13,8 +14,10 @@ internal sealed class ReceiptDialect
     public string CompletedIndex { get; }
     public string PendingIndex { get; }
     public string Resource { get; }
+    public object ReservationDomain { get; }
 
-    public ReceiptDialect(string schema, string table, string path = "Store")
+    public ReceiptDialect(string schema, string table, string path = "Store", string? connectionString = null,
+        string? reservationDomain = null)
     {
         Table = Quote(schema, $"{path}:Schema") + "." + Quote(table, $"{path}:TableName");
         CompletedIndex = Quote(table + "_completed", $"{path}:TableName");
@@ -22,6 +25,8 @@ internal sealed class ReceiptDialect
         // PostgreSQL E literals treat backslashes specially. Keep the lock key identical
         // to previous deployments, independent of standard_conforming_strings.
         Resource = (schema + "." + table).Replace("\\", "\\\\").Replace("'", "''");
+        ReservationDomain = DeliveryReservation.ForResource((typeof(NpgsqlConnection), Table),
+            Location(connectionString, path), reservationDomain);
     }
 
     private static string Quote(string name, string setting)
@@ -42,17 +47,31 @@ internal sealed class ReceiptDialect
             throw new InvalidOperationException($"{path}:ConnectionString is required.");
         }
 
+        return () => new NpgsqlConnection(connectionString);
+    }
+
+    private static object? Location(string? connectionString, string path)
+    {
+        if (connectionString is null)
+        {
+            return null;
+        }
+
         try
         {
-            _ = new NpgsqlConnectionStringBuilder(connectionString);
+            var settings = new NpgsqlConnectionStringBuilder(connectionString);
+            if (string.IsNullOrWhiteSpace(settings.Host) || string.IsNullOrWhiteSpace(settings.Database))
+            {
+                return null;
+            }
+
+            return (settings.Host!.ToUpperInvariant(), settings.Port, settings.Database);
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or NotSupportedException)
         {
             // Driver parse errors can echo private configuration.
             throw new ArgumentException($"Invalid {path}:ConnectionString.");
         }
-
-        return () => new NpgsqlConnection(connectionString);
     }
 
     public static Task<NpgsqlConnection> OpenAsync(Func<DbConnection> factory, CancellationToken token) =>

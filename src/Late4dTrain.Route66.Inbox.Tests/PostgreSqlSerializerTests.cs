@@ -21,41 +21,43 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 [Trait("Category", "Integration")]
 public class PostgreSqlSerializerTests
 {
+    // Keep pooled socket I/O on the thread pool through BDDfy steps and asynchronous cleanup.
     [SkippableTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates(
-        bool useOutbox, bool decoratedCommand)
-    {
-        const string variable = RelationalInboxFixture.PostgreSql;
-        var value = Environment.GetEnvironmentVariable(variable);
-        Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this PostgreSQL integration test.");
-        var settings = new NpgsqlConnectionStringBuilder(value!)
+    public Task MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates(
+        bool useOutbox, bool decoratedCommand) =>
+        Task.Run(async () =>
         {
-            Pooling = true,
-            Multiplexing = false,
-            MinPoolSize = 0,
-            MaxPoolSize = 1,
-            Timeout = 2
-        };
-        await using var pool = NpgsqlDataSource.Create(settings);
-        var scenario = new Scenario(pool, decoratedCommand);
-        await using var provider = scenario.BuildProvider(useOutbox);
-        try
-        {
-            this.Given(_ => scenario.GivenAReceiptProtectedReceiver(provider))
-                .When(_ => scenario.WhenTheBrokerDeliversTheMessageTwice())
-                .Then(_ => scenario.ThenBothDeliveriesShouldSucceed())
-                .And(_ => scenario.ThenOnlyTheFirstDeliveryShouldReadTheBodyAndRunSubscribers())
-                .BDDfy();
-        }
-        finally
-        {
-            await scenario.PurgeReceiptAsync(provider);
-        }
-    }
+            const string variable = RelationalInboxFixture.PostgreSql;
+            var value = Environment.GetEnvironmentVariable(variable);
+            Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this PostgreSQL integration test.");
+            var settings = new NpgsqlConnectionStringBuilder(value!)
+            {
+                Pooling = true,
+                Multiplexing = false,
+                MinPoolSize = 0,
+                MaxPoolSize = 1,
+                Timeout = 2
+            };
+            await using var pool = NpgsqlDataSource.Create(settings);
+            var scenario = new Scenario(pool, decoratedCommand);
+            await using var provider = scenario.BuildProvider(useOutbox);
+            try
+            {
+                this.Given(_ => scenario.GivenAReceiptProtectedReceiver(provider))
+                    .When(_ => scenario.WhenTheBrokerDeliversTheMessageTwice())
+                    .Then(_ => scenario.ThenBothDeliveriesShouldSucceed())
+                    .And(_ => scenario.ThenOnlyTheFirstDeliveryShouldReadTheBodyAndRunSubscribers())
+                    .BDDfy();
+            }
+            finally
+            {
+                await scenario.PurgeReceiptAsync(provider);
+            }
+        });
 
     public sealed record Submit : ICommand;
     public sealed record Submitted : IEvent;

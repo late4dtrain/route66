@@ -1,11 +1,14 @@
+using Late4dTrain.Route66.Execution;
 using System.Data.Common;
 using Late4dTrain.Route66.Relational;
 
 namespace Late4dTrain.Route66.Inbox.SqlServer;
 
 /// <summary>SQL Server inbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup
+public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain
 {
+    public object ReservationDomain { get; }
+
     private readonly ReceiptDatabase _database;
     private readonly string _initialize;
     private readonly string _lookup;
@@ -15,11 +18,11 @@ public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup
 
     public SqlServerInboxStore(SqlServerInboxStoreOptions options)
         : this(ReceiptDialect.CreateFactory((options ?? throw new ArgumentNullException(nameof(options))).ConnectionString),
-            options.Names)
+            options.GetNames())
     { }
 
     public SqlServerInboxStore(Func<DbConnection> factory, SqlServerInboxStoreOptions? options = null)
-        : this(factory, (options ?? new SqlServerInboxStoreOptions()).Names)
+        : this(factory, (options ?? new SqlServerInboxStoreOptions()).GetNames())
     {
         if (options?.ConnectionString is not null)
         {
@@ -31,6 +34,7 @@ public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup
     {
         _database = new ReceiptDatabase(factory);
         var table = names.Table;
+        ReservationDomain = names.ReservationDomain;
         _initialize = CreateTableScript(names);
         _lookup = $@"SELECT 1 FROM {table} WITH (READCOMMITTED)
 WHERE owner_id = @owner AND receipt_id = @id AND completed_at_ms IS NOT NULL;";
@@ -51,7 +55,7 @@ WHERE owner_id = @owner AND receipt_id = @id AND completed_at_ms IS NULL;";
 
     /// <summary>Run the script in one transaction, including the schema lock.</summary>
     public static string GetCreateTableScript(SqlServerInboxStoreOptions options) =>
-        CreateTableScript((options ?? throw new ArgumentNullException(nameof(options))).Names);
+        CreateTableScript((options ?? throw new ArgumentNullException(nameof(options))).GetNames());
 
     private static string CreateTableScript(ReceiptDialect names) =>
         $@"DECLARE @result int;

@@ -9,11 +9,11 @@ namespace Late4dTrain.Route66.Handling;
 internal static class HandlerGroup
 {
     public static async Task RunAsync<T>(IServiceProvider services, DeliveryInfo delivery, ExecutionPolicy? selection,
-        bool independent, T direct, BrokerDelivery? broker, Func<T, Task> invoke, CancellationToken token) where T : IMessage
+        bool independent, T direct, BrokerDelivery? broker, Func<T, CancellationToken, Task> invoke, CancellationToken token) where T : IMessage
     {
         if (selection is null)
         {
-            await invoke(broker is null ? direct : (T)await broker.ReadAsync());
+            await invoke(broker is null ? direct : (T)await broker.ReadAsync(), token);
             return;
         }
 
@@ -27,7 +27,7 @@ internal static class HandlerGroup
                 return;
             }
 
-            await invoke(broker is null ? direct : (T)await broker.ReadAsync());
+            await invoke(broker is null ? direct : (T)await broker.ReadAsync(), token);
             return;
         }
 
@@ -41,21 +41,23 @@ internal static class HandlerGroup
 
         // A serializer may need the same connection pool. Complete reading before reserving.
         // If reading fails, a replica that committed during the read must still win.
-        Task<object>? body = broker?.ReadAsync();
-        if (body is not null)
+        var message = direct;
+        DeadLetterMessageException? readFailure = null;
+        if (broker is not null)
         {
             try
             {
-                await body;
+                message = (T)await broker.ReadAsync();
             }
-            catch (DeadLetterMessageException) when (selection.HasRecovery)
+            catch (DeadLetterMessageException error) when (selection.HasRecovery)
             {
-                // Replay the saved error only if our reservation succeeds.
+                readFailure = error;
             }
         }
 
         token.ThrowIfCancellationRequested();
-        var attempt = new HandlerAttempt<T>(delivery, async () => await invoke(body is null ? direct : (T)await body));
+        var attempt = new HandlerAttempt<T>(delivery, token, invocationToken =>
+            readFailure is null ? invoke(message, invocationToken) : Task.FromException(readFailure));
         if (await attempt.RunAsync(policy, token) == ExecutionOutcome.Duplicate && selection.HasRecovery)
         {
             await RecoverAsync<T>(services, delivery, token);

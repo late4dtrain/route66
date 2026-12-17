@@ -140,11 +140,11 @@ CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages
     {
         cancellationToken.ThrowIfCancellationRequested();
         await using var connection = await OpenAsync(cancellationToken);
-        // jsonb reorders properties. Inspect the first envelope directly to recognize older batches.
+        // Only the head can be replayed. Missing or null receipts are legacy candidates.
+        // Extract the field once instead of formatting and searching the entire jsonb batch.
         await using var command = new NpgsqlCommand($@"SELECT saga_key FROM {_table}
 WHERE saga_name COLLATE ""C"" = @saga_name AND unsent_messages IS NOT NULL
-  AND (unsent_messages -> 0 ->> 'InputReceipt' IS NULL
-       OR strpos(unsent_messages::text COLLATE ""C"", @receipt_id) > 0)", connection);
+  AND COALESCE(unsent_messages -> 0 ->> 'InputReceipt', @receipt_id) COLLATE ""C"" = @receipt_id", connection);
         command.Parameters.Add(new NpgsqlParameter("saga_name", NpgsqlDbType.Varchar) { Value = sagaName });
         command.Parameters.Add(new NpgsqlParameter("receipt_id", NpgsqlDbType.Text) { Value = receiptId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

@@ -12,7 +12,7 @@ public static class MongoDbOutboxExtensions
         var settings = new MongoDbOutboxStoreOptions();
         var section = options.StoreConfiguration
             ?? throw new InvalidOperationException("Outbox:Store requires configuration, a connection string or a database.");
-        section.EnsureOnlyKnownSettings("ConnectionString", "DatabaseName", "CollectionName", "EnsureCreated");
+        section.EnsureOnlyKnownSettings("ConnectionString", "DatabaseName", "CollectionName", "EnsureCreated", "ReservationDomain");
         section.Bind(settings);
         return Register(options, settings, configure);
     }

@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Diagnostics;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -5,8 +6,10 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
 /// <summary>Transactional outbox for a MongoDB replica set or sharded cluster. An injected database remains caller-owned.</summary>
-public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup, IDisposable
+public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup, IReservationDomain, IDisposable
 {
+    public object ReservationDomain { get; }
+
     private const int DuplicateKey = 11000;
     private const int WriteConflict = 112;
 
@@ -19,8 +22,8 @@ public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup, IDi
     private readonly IMongoDatabase _database;
     private readonly IMongoCollection<BsonDocument> _receipts;
 
-    public MongoDbOutboxStore(IMongoDatabase database, string collectionName = "route66_outbox")
-        : this(new MongoDbOutboxStoreOptions { CollectionName = collectionName }, database ?? throw new ArgumentNullException(nameof(database)))
+    public MongoDbOutboxStore(IMongoDatabase database, string collectionName = "route66_outbox", string? reservationDomain = null)
+        : this(new MongoDbOutboxStoreOptions { CollectionName = collectionName, ReservationDomain = reservationDomain }, database ?? throw new ArgumentNullException(nameof(database)))
     {
     }
 
@@ -40,6 +43,11 @@ public sealed class MongoDbOutboxStore : IOutboxStore, IOutboxReceiptLookup, IDi
             }
 
             _database = database;
+            var servers = database.Client.Settings.Servers.Select(server => server.ToString().ToUpperInvariant())
+                .OrderBy(server => server, StringComparer.Ordinal);
+            ReservationDomain = DeliveryReservation.ForResource(
+                (typeof(IMongoDatabase), database.DatabaseNamespace.DatabaseName, settings.CollectionName),
+                string.Join(",", servers), settings.ReservationDomain);
             _receipts = database.GetCollection<BsonDocument>(settings.CollectionName)
                 .WithReadPreference(ReadPreference.Primary)
                 .WithReadConcern(ReadConcern.Majority)

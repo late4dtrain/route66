@@ -40,6 +40,18 @@ public abstract class RelationalRegistrationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void EmptyReservationDomainsAreRejectedDuringBinding(bool useOutbox)
+    {
+        using var scenario = new Scenario(useOutbox, Register);
+        this.Given(_ => scenario.GivenASetting("ReservationDomain", "  "))
+            .When(_ => scenario.WhenRegisteringTheConfiguredStore())
+            .Then(_ => scenario.ThenTheDomainIsRejected())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void TheProviderRejectsNamesThatWouldTruncateTheIndex(bool useOutbox)
     {
         using var scenario = new Scenario(useOutbox, Register);
@@ -111,6 +123,9 @@ public abstract class RelationalRegistrationTests
             _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain(_path);
             _error!.ToString().ShouldNotContain(value);
         }
+
+        public void ThenTheDomainIsRejected() =>
+            _error.ShouldBeOfType<ArgumentException>().Message.ShouldContain("ReservationDomain");
 
         public void ThenTheTableNameIsRejected() =>
             _error.ShouldBeOfType<ArgumentException>().Message.ShouldContain("TableName");

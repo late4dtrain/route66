@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Data;
 using System.Data.Common;
 using Late4dTrain.Route66.Relational;
@@ -5,8 +6,10 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.SqlServer;
 
 /// <summary>SQL Server outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class SqlServerOutboxStore : IOutboxStore, IOutboxReceiptLookup
+public sealed class SqlServerOutboxStore : IOutboxStore, IOutboxReceiptLookup, IReservationDomain
 {
+    public object ReservationDomain { get; }
+
     private readonly ReceiptDatabase _database;
     private readonly string _initialize;
     private readonly string _lookup;
@@ -22,11 +25,11 @@ public sealed class SqlServerOutboxStore : IOutboxStore, IOutboxReceiptLookup
 
     public SqlServerOutboxStore(SqlServerOutboxStoreOptions options)
         : this(ReceiptDialect.CreateFactory((options ?? throw new ArgumentNullException(nameof(options))).ConnectionString),
-            options.Names)
+            options.GetNames())
     { }
 
     public SqlServerOutboxStore(Func<DbConnection> factory, SqlServerOutboxStoreOptions? options = null)
-        : this(factory, (options ?? new SqlServerOutboxStoreOptions()).Names)
+        : this(factory, (options ?? new SqlServerOutboxStoreOptions()).GetNames())
     {
         if (options?.ConnectionString is not null)
         {
@@ -38,6 +41,7 @@ public sealed class SqlServerOutboxStore : IOutboxStore, IOutboxReceiptLookup
     {
         _database = new ReceiptDatabase(factory);
         var table = names.Table;
+        ReservationDomain = names.ReservationDomain;
         _initialize = CreateTableScript(names);
         _lookup = $@"SELECT 1 FROM {table} WITH (READCOMMITTED)
 WHERE owner_id = @owner AND receipt_id = @id AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL);";
@@ -66,13 +70,14 @@ available_at_ms = NULL, completed_at_ms = {ReceiptDialect.Now} WHERE {owned} AND
 
     /// <summary>Run the script in one transaction, including the schema lock.</summary>
     public static string GetCreateTableScript(SqlServerOutboxStoreOptions options) =>
-        CreateTableScript((options ?? throw new ArgumentNullException(nameof(options))).Names);
+        CreateTableScript((options ?? throw new ArgumentNullException(nameof(options))).GetNames());
 
     private static string CreateTableScript(ReceiptDialect names) =>
         $@"DECLARE @result int;
 EXEC @result = sys.sp_getapplock @Resource = N'{names.Resource}', @LockMode = 'Exclusive', @LockOwner = 'Transaction';
 IF @result < 0 THROW 50000, 'Could not acquire the Route66 outbox schema lock.', 1;
-IF OBJECT_ID(N'{names.Table.Replace("'", "''")}', N'U') IS NULL
+DECLARE @outbox nvarchar(max) = N'{names.Table.Replace("'", "''")}';
+IF OBJECT_ID(@outbox, N'U') IS NULL
 BEGIN
     CREATE TABLE {names.Table} (
         owner_id nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
@@ -84,11 +89,15 @@ BEGIN
         completed_at_ms bigint NULL,
         PRIMARY KEY (owner_id, receipt_id)
     );
+END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'U')
+    AND QUOTENAME(name) = N'{names.PendingIndex.Replace("'", "''")}')
     CREATE INDEX {names.PendingIndex} ON {names.Table}
         (owner_id, available_at_ms, receipt_id) WHERE available_at_ms IS NOT NULL;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'U')
+    AND QUOTENAME(name) = N'{names.CompletedIndex.Replace("'", "''")}')
     CREATE INDEX {names.CompletedIndex} ON {names.Table}
-        (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;
-END;";
+        (owner_id, completed_at_ms, receipt_id) WHERE completed_at_ms IS NOT NULL;";
 
     public Task InitializeAsync(CancellationToken token) => _database.InitializeAsync(_initialize, token);
 

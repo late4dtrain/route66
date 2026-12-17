@@ -1,18 +1,18 @@
 # Transactional outbox for ordinary handlers
 
-Install [the DI package](../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) for registration, hosted maintenance and the in-memory store.
+For registration, hosted maintenance and the in-memory store, reference [the DI package](../Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md). See [installation options](../../README.md#installing) for project references and package feeds.
 
 `Late4dTrain.Route66.Outbox` lets a command or event handler save application data and outgoing commands and events in one local transaction. The receiver can finish a committed delivery when the broker is unavailable. A worker retries the saved messages after a restart. Dispatch is **at least once**.
 
-Install the [SQL Server provider](../Late4dTrain.Route66.Outbox.SqlServer/README.md), or the [PostgreSQL provider](../Late4dTrain.Route66.Outbox.PostgreSql/README.md). For MongoDB, see the [optional MongoDB package](../Late4dTrain.Route66.Outbox.MongoDb/README.md). The in-memory store is for tests.
+For durable storage, choose the [SQL Server](../Late4dTrain.Route66.Outbox.SqlServer/README.md), [PostgreSQL](../Late4dTrain.Route66.Outbox.PostgreSql/README.md) or [MongoDB](../Late4dTrain.Route66.Outbox.MongoDb/README.md) provider. The in-memory store is for tests.
 
 The outbox includes its own duplicate receipt. Choose the [standalone inbox](../Late4dTrain.Route66.Inbox/README.md) when a handler needs transactional duplicate detection with immediate sends. To use both in one application, give each a disjoint `For<T>()` selection. Each store has its own receipt history. Before switching a contract, drain any pending outbox work and account for older messages that may run again.
 
 ## PostgreSQL example
 
-Install `Late4dTrain.Route66.Outbox.PostgreSql` to include the driver and registration methods.
+Reference `Late4dTrain.Route66.Outbox.PostgreSql` to include the driver and registration methods.
 
-Reference this project, `Npgsql` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). The example uses the .NET Generic Host with implicit usings. Supply `ConnectionStrings__Orders` privately and create an application table with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
+Also reference `Microsoft.Extensions.Hosting` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). The example uses the .NET Generic Host with implicit usings. Supply `ConnectionStrings__Orders` privately and create an application table with `CREATE TABLE orders (id uuid PRIMARY KEY)`.
 
 ```csharp
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -79,7 +79,7 @@ public sealed class NotifyKitchen : IEventHandler<OrderPlaced>
 }
 ```
 
-For **SQL Server**, install `Late4dTrain.Route66.Outbox.SqlServer`, change the factory to `outbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection))` and use `uniqueidentifier` for the order ID. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
+For **SQL Server**, reference `Late4dTrain.Route66.Outbox.SqlServer`, use `uniqueidentifier` for the order ID and remove the `Npgsql` import. Set the store registration to `outbox.UseSqlServerStore(() => new Microsoft.Data.SqlClient.SqlConnection(connection)).EnsureCreated()`. The same handler works. Each factory call must return a fresh connection. Route66 opens it and owns both the transaction and connection.
 
 To send to a broker, replace the outgoing Direct event route with a [Service Bus](../Late4dTrain.Route66.AzureServiceBus/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq/README.md) publish route. Leave the handler and its database code unchanged. The incoming message can also arrive from either broker.
 
@@ -100,7 +100,7 @@ An outbox event shared by ordinary subscribers and sagas bypasses [handled-messa
 
 The saga runner suspends the ordinary outbox while it runs a command or event, even when a decorator calls the adapter. The decorator's sends before and after the call remain in the surrounding ordinary batch. A rollback can discard those sends while the saga's saved messages remain available for delivery. If a committed receipt skips the decorator on redelivery, [saga recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) can retry saved messages without invoking the decorator again.
 
-If a later deployment removes the last ordinary subscriber or decorator, built-in outbox stores still check for a committed receipt before running a saga-only step on a cache miss or when no cache is configured. Both pending and completed receipts count. A matching receipt allows dispatch of a due ordinary batch and recovery of saved saga sends. Custom stores can implement [`IOutboxReceiptLookup`](../Late4dTrain.Route66.Outbox/IOutboxStore.cs) to support this check.
+If you remove the last ordinary subscriber or decorator, built-in outbox stores still check for a committed receipt before running a saga-only step on a cache miss or when no cache is configured. Both pending and completed receipts count. A matching receipt allows dispatch of a due ordinary batch and recovery of saved saga sends. Custom stores can implement [`IOutboxReceiptLookup`](../Late4dTrain.Route66.Outbox/IOutboxStore.cs) to support this check.
 
 ## Recovery and duplicates
 
@@ -153,3 +153,9 @@ Check [outbox logs](../../README.md#log-events) for duplicates (6001), pending s
 |---|---|
 | `outbox.UseStore(store)` | The caller, after every provider sharing that instance has stopped. |
 | `outbox.UseStore(provider => new MyOutboxStore(...))` | Each service provider disposes its own singleton when it shuts down. |
+
+## Nested Direct deliveries
+
+A nested call cannot reuse an active ancestor’s reservation. The guard checks the consumer, delivery key and storage resource before it opens a connection. Both features share this check. Keep their tables or collections separate because they have different storage contracts. Direct sends normally get a fresh ID.
+
+For memory stores the resource is the store instance. For SQL it is the table or lock resource in the configured database. MongoDB uses the configured servers, database and collection. A connection factory can hide its target. Give independent databases distinct `ReservationDomain` values when they use the same resource names, and give aliases of one database the same value. See [nested deliveries](../../README.md#nested-deliveries-and-reservations). Wrappers should forward `IReservationDomain.ReservationDomain` and read-only lookup. Other custom stores share a conservative domain per feature unless they provide a stable key.

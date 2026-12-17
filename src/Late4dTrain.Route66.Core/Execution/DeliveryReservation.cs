@@ -1,6 +1,6 @@
 namespace Late4dTrain.Route66.Execution;
 
-/// <summary>Optional stable reference shared by wrappers for the same underlying reservation space.</summary>
+/// <summary>Optional stable key shared by wrappers for the same underlying reservation space.</summary>
 public interface IReservationDomain
 {
     object ReservationDomain { get; }
@@ -19,6 +19,51 @@ public sealed class DeliveryReservation : IDisposable
     public static object DomainFor<TStore>(TStore store) where TStore : class =>
         store is IReservationDomain custom ? custom.ReservationDomain : typeof(TStore);
 
+    /// <summary>
+    /// Identify a resource across providers sharing a lock. Supply the same explicit domain for all
+    /// aliases of a location. Unknown locations cannot safely be treated as independent.
+    /// </summary>
+    public static object ForResource(object resource, object? location, string? reservationDomain = null)
+    {
+        if (reservationDomain is not null && string.IsNullOrWhiteSpace(reservationDomain))
+        {
+            throw new ArgumentException("ReservationDomain cannot be blank.", nameof(reservationDomain));
+        }
+
+        return new Resource(resource, location, reservationDomain);
+    }
+
+    private sealed class Resource
+    {
+        private readonly object _key;
+        private readonly object? _location;
+        private readonly string? _domain;
+
+        public Resource(object key, object? location, string? domain)
+        {
+            _key = key;
+            _location = location;
+            _domain = domain;
+        }
+
+        // An unknown location overlaps every location of the same resource. This is
+        // deliberately a conflict check, since that relation is not transitive.
+        public bool ConflictsWith(Resource other)
+        {
+            if (!Equals(_key, other._key))
+            {
+                return false;
+            }
+
+            if (_domain is not null && other._domain is not null)
+            {
+                return _domain == other._domain;
+            }
+
+            return _location is null || other._location is null || Equals(_location, other._location);
+        }
+    }
+
     public DeliveryReservation(object domain, string owner, string id)
     {
         _parent = Current.Value;
@@ -32,7 +77,13 @@ public sealed class DeliveryReservation : IDisposable
     {
         for (var entry = Current.Value; entry is not null; entry = entry._parent)
         {
-            if (ReferenceEquals(entry._domain, domain) && entry._owner == owner && entry._id == id)
+            if (entry._owner != owner || entry._id != id)
+            {
+                continue;
+            }
+
+            var active = entry._domain;
+            if (active is Resource current && domain is Resource next ? current.ConflictsWith(next) : Equals(active, domain))
             {
                 throw new InvalidOperationException("A nested delivery cannot reuse a message ID reserved by its caller.");
             }

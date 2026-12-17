@@ -82,7 +82,7 @@ public abstract class SagaStateStoreContractFixture
         var other = new UnsentMessage { InputReceipt = ReceiptId.ToLowerInvariant(), Kind = "command", MessageId = "m-2", Message = body };
         var terminal = new SagaRecord(null, PendingBatch.Append(null, [matching]), null);
         Store.InsertAsync(_checkout, TerminalKey, terminal).GetAwaiter().GetResult();
-        Store.InsertAsync(_checkout, _sagaKey, new SagaRecord("{}", PendingBatch.Append(null, [other, matching]), null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, _sagaKey, new SagaRecord("{}", PendingBatch.Append(null, [matching, other]), null)).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout, "different", new SagaRecord("{}", PendingBatch.Append(null, [other]), null)).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout, "sent", new SagaRecord("{}", null, $"[\"{ReceiptId}\"]")).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout.ToUpperInvariant(), "case", terminal).GetAwaiter().GetResult();
@@ -92,6 +92,28 @@ public abstract class SagaStateStoreContractFixture
         const string legacy = """[{"Kind":"event","Message":{"InputReceipt":"business value"}}]""";
         Store.InsertAsync(_checkout, _otherSagaKey, new SagaRecord("{}", UnsentMessages, null)).GetAwaiter().GetResult();
         Store.InsertAsync(_checkout, "legacy-body", new SagaRecord(null, legacy, null)).GetAwaiter().GetResult();
+        Store.InsertAsync(_checkout, "legacy-null", new SagaRecord(null, """[{"InputReceipt":null}]""", null)).GetAwaiter().GetResult();
+    }
+
+    public async Task GivenEquivalentReceiptEncodings()
+    {
+        GivenAnEmptyStore();
+        // The same digest with a JSON escape inside its first string. A text search cannot find it.
+        var escaped = ReceiptId.Replace("ABC", @"A\u0042C", StringComparison.Ordinal);
+        var pending = $$"""[{"InputReceipt":"{{escaped}}","Kind":"command"}]""";
+        var reordered = $$"""[{"Kind":"event","InputReceipt":"{{ReceiptId}}"}]""";
+        await Store.InsertAsync(_checkout, "escaped", new SagaRecord(null, pending, null));
+        await Store.InsertAsync(_checkout, "reordered", new SagaRecord("{}", reordered, null));
+    }
+
+    public async Task GivenTheReceiptOnlyOccursInTheBodyOrTail()
+    {
+        GivenAnEmptyStore();
+        var other = ReceiptId.ToLowerInvariant();
+        var body = JsonSerializer.Serialize(new[] { new { InputReceipt = other, Message = new { InputReceipt = ReceiptId } } });
+        var tail = $$"""[{"InputReceipt":"{{other}}"},{"InputReceipt":"{{ReceiptId}}"}]""";
+        await Store.InsertAsync(_checkout, "body", new SagaRecord("{}", body, null));
+        await Store.InsertAsync(_checkout, "tail", new SagaRecord(null, tail, null));
     }
 
     public void WhenFindingTheSaga()
@@ -328,8 +350,13 @@ public abstract class SagaStateStoreContractFixture
 
     public void ThenOnlyTheMatchingAndLegacyKeysShouldBeFound()
     {
-        _pendingKeys.ShouldBe(new[] { TerminalKey, _sagaKey, _otherSagaKey, "legacy-body" }, ignoreOrder: true);
+        _pendingKeys.ShouldBe(new[] { TerminalKey, _sagaKey, _otherSagaKey, "legacy-body", "legacy-null" }, ignoreOrder: true);
     }
+
+    public void ThenBothEncodingsShouldBeFound() =>
+        _pendingKeys.ShouldBe(new[] { "escaped", "reordered" }, ignoreOrder: true);
+
+    public void ThenNoCandidatesShouldNeedReloading() => _pendingKeys.ShouldBeEmpty();
 
     public void ThenTheLookupShouldBeCancelled()
     {

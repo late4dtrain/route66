@@ -66,13 +66,13 @@ public class HandlerRunner
             return HandlerGroup.RunAsync<T>(services, delivery, selection, handler is IIndependentHandler,
                 direct, broker, InvokeAsync, token);
 
-            Task InvokeAsync(T message)
+            Task InvokeAsync(T message, CancellationToken invocationToken)
             {
-                token.ThrowIfCancellationRequested();
+                invocationToken.ThrowIfCancellationRequested();
                 handler ??= services.GetRequiredService<ICommandHandler<T>>();
                 var context = new MessageContext<T>(message, metadata, services.GetRequiredService<IRoute66Router>());
-                token.ThrowIfCancellationRequested();
-                return handler.HandleAsync(context, token);
+                invocationToken.ThrowIfCancellationRequested();
+                return handler.HandleAsync(context, invocationToken);
             }
         });
     }
@@ -95,14 +95,14 @@ public class HandlerRunner
             var independent = selection is not null && handlers.All(handler => handler is IIndependentHandler);
             return HandlerGroup.RunAsync<T>(services, delivery, selection, independent, direct, broker, InvokeAsync, token);
 
-            async Task InvokeAsync(T message)
+            async Task InvokeAsync(T message, CancellationToken invocationToken)
             {
                 var context = new MessageContext<T>(message, metadata, services.GetRequiredService<IRoute66Router>());
                 foreach (var handler in handlers)
                 {
                     using var isolation = handler is IIndependentHandler ? OutgoingCaptureScope.Suppress() : null;
-                    token.ThrowIfCancellationRequested();
-                    await handler.HandleAsync(context, token);
+                    invocationToken.ThrowIfCancellationRequested();
+                    await handler.HandleAsync(context, invocationToken);
                 }
             }
         });
@@ -198,12 +198,13 @@ public class HandlerRunner
         return RunnersByType.GetOrAdd(type, CreateRunner)(this, message, null, _select?.Invoke(type), metadata, cancellationToken);
     }
 
-    internal async Task RunAsync(Type contract, BrokerDelivery broker, MessageMetadata metadata, CancellationToken token)
+    internal async Task RunAsync(BrokerDelivery broker)
     {
+        var contract = broker.Contract;
         var selection = _select?.Invoke(contract);
         if (await broker.PrepareAsync(selection))
         {
-            await RunnersByType.GetOrAdd(contract, CreateRunner)(this, null, broker, selection, metadata, token);
+            await RunnersByType.GetOrAdd(contract, CreateRunner)(this, null, broker, selection, broker.Metadata, broker.Token);
         }
     }
 

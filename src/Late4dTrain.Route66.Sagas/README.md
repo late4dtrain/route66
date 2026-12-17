@@ -1,7 +1,5 @@
 # Route66 sagas
 
-Custom routers used for saga replay must implement `IOutgoingRouteCatalog` and list their registered command and event types. Replay matches saved names only against those routes. The built-in router supplies this catalog. Keep the original message types and routes registered until pending work drains.
-
 A saga coordinates a process that spans several messages, such as an order that waits for payment before it is confirmed. It keeps state between those messages. Each message it handles is a step: Route66 finds the saga's state by a key taken from the message, runs the step, and saves the state.
 
 | Package | Contains |
@@ -21,7 +19,7 @@ Messages, handlers and routing are described in the [main README](../../README.m
 
 A checkout starts when the customer places an order. A payment review can leave it pending, approve it or decline it. Use `IContinueSagaHandler` for that decision. Call **`context.Finish()`** on approval and **`context.Cancel()`** on decline. Returning without either call keeps this checkout active.
 
-Run this as `Program.cs` in a .NET 10 console app with implicit usings enabled. Reference [Direct registration](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md), [saga registration](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) and `Microsoft.Extensions.DependencyInjection`. The example runs in memory with no broker or database.
+Run this as `Program.cs` in a .NET 10 console app with implicit usings enabled. [Add references](../../README.md#installing) to [Direct registration](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md), [saga registration](../Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/README.md) and `Microsoft.Extensions.DependencyInjection`. The example runs in memory with no broker or database.
 
 ```csharp
 using Late4dTrain.Route66.Abstractions.Handlers;
@@ -162,14 +160,14 @@ Route66 registers the saga as transient unless it already has a registration. A 
 
 State is stored as JSON, serialized with System.Text.Json's **default** settings. That isn't the serializer you may have chosen for messages, and it can't be configured. `TState` needs a parameterless constructor — the type constraint requires one — and public settable properties.
 
-What that means as a saga's state changes over releases:
+Plan for records that remain active while the application changes. With the default JSON mapping, the following rules apply.
 
 | Change | What happens to a saga already running |
 |---|---|
-| A property added | It takes its `new TState()` value, not `null`, when the old JSON is read |
+| An optional property added | If the JSON omits the property, it keeps its initializer or default value, which can be `null` |
 | A property removed | Its stored value is dropped at the next save |
-| A property renamed | The old value is lost, silently; the new property takes its default |
-| A property's type changed | Reading throws, and the step fails |
+| A property renamed | The stored name no longer matches. The new property takes its initializer or default value |
+| A property's type changed | Compatible values can still load. An incompatible value causes deserialization to fail before the handler runs |
 | An enum's numbers changed | Enums are stored as numbers, so the meaning of stored values changes |
 
 Matching is case-sensitive, and the state is serialized as the declared `TState`, so a derived state's extra properties are never written. For a long-running saga, treat its state like any other stored schema: add properties, don't rename or repurpose them, and give the saga an explicit `Named(…)` so the class can be moved.
@@ -237,7 +235,7 @@ Use the saga context for buffered messages. The saga runner suspends any [ordina
 
 **At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
 
-**Don't rename or move a message class while any are stored unsent.** A stored message keeps its .NET type name and assembly, and is resolved by that name when it's sent. If the type can no longer be found, the saga can never get past sending its leftovers: every later step fails first, and the resender logs a failure each sweep, forever. Before renaming or moving a message type, or retiring its assembly, let the stored messages drain — and remember that a saga waiting on a reminder may hold them for as long as that reminder.
+**Keep outgoing message types and routes available until pending messages drain.** Replay matches the saved .NET type and assembly names against registered outgoing routes. A missing match blocks later steps for that key and causes repeated delivery failures. The built-in router supplies the route catalog. Custom routers used for replay must implement `IOutgoingRouteCatalog` and list their registered command and event types.
 
 **If the handler throws**, the runner leaves this attempt’s state changes, buffered messages and incoming message ID unsaved. Direct propagates the exception. A broker receiver applies its own retry and settlement rules. External side effects performed by the handler may already have happened.
 
@@ -273,19 +271,21 @@ public async Task HandleAsync(ISagaContext<CheckoutState, PaymentDeadlinePassed>
 
 Use `CancelScheduledSendAsync<PaymentDeadlinePassed>(scheduled.Id, token)` to attempt withdrawal if the transport supports it. The scheduled message ID identifies a scheduled delivery. The deadline ID identifies the business decision and protects against an old delivery even after a new saga starts under the same order ID.
 
-### Outbox ownership and upgrades
+### Outbox ownership and recovery
 
 Set a stable [`Source`](../../README.md#setting-the-source) for each application. All replicas sharing saga work need the same source, saga names and outgoing routes. The default source is the entry assembly name. A background sweep only considers registered saga names, then checks the owning source before sending. A handler that encounters another source's record for the same name and key fails before changing that record. Keep storage names unique across independent applications or provision separate stores.
 
-The engine stores the instance ID, owning source and recent delivery keys together in the existing `HandledMessageIds` JSON field. The reader accepts earlier ID arrays and adds the metadata when it next saves a step or clears pending messages on an active saga. Pending legacy records have no owner and are matched by registered saga name alone. **Upgrade all writers and resenders together** because older runners expect an array and cannot read the new JSON object. Drain old outboxes before changing the source, and keep the source stable while any active saga still belongs to it.
+The engine stores the instance ID, owning source and recent delivery keys together in the `HandledMessageIds` JSON field. Keep the source stable while sagas are active or have pending messages. Changing it can prevent the application from finding work it owns.
 
-Route66 saves the original delivery identity as `InputReceipt` on each pending message in `UnsentMessages`. A durable store preserves that association across restarts without a schema migration. For older messages without this field, duplicate recovery requires a matching causation ID and exactly one retained history entry matching the incoming delivery. Keep the hosted resender running for ambiguous legacy batches and for inputs that never arrive again.
+The reader also accepts a null history or an array of delivery keys. These records have no owner, so a resender selects them by registered saga name alone. Route66 records ownership when it next saves a step or clears pending messages on an active saga.
+
+Route66 saves the original delivery identity as `InputReceipt` on each pending message in `UnsentMessages`. A durable store preserves that association across restarts. If the field is missing or null, duplicate recovery requires a matching causation ID and exactly one retained history entry matching the incoming delivery. Keep the hosted resender running for ambiguous batches and for inputs that never arrive again.
 
 ### Duplicate delivery
 
 Each saga remembers the last `HandledMessageIdsToKeep` deliveries in the same write as its state. Direct deliveries use the message ID. Broker deliveries use CloudEvents `source` and `id` together, so different producers can reuse an ID. Handlers and logs still see the original ID.
 
-When upgrading from ID-only detection, existing saga records lack producer information for earlier broker deliveries. Redelivery of one of those messages can run the step again. No store schema change is needed.
+A history containing only message IDs cannot identify the producer of a broker delivery. Redelivery in that case can run the step again.
 
 Duplicate detection has several limits.
 
@@ -323,26 +323,26 @@ Select exactly one store across all `UseSagas` calls in the service collection. 
 | `UseInMemoryStore()` | Memory | A counter | Nothing; there is nothing to create |
 | `UseSqlServerStore(connectionString)` | Table `[dbo].[Route66Sagas]` | A `BIGINT` counter | The schema if it isn't `dbo` and is missing, the table, and its filtered index |
 | `UsePostgreSqlStore(connectionString)` | Table `"public"."route66_sagas"`, state as `jsonb` | A `bigint` counter | The schema if missing, the table, and its partial index |
-| `UseMongoDbStore(connectionString)` | Collection `route66_sagas` in database `route66` | A `version` field | The collection, and a partial index on `updatedAt` for the resender. The saga's name and key are the document's `_id`, so MongoDB keeps them unique without an index. |
+| `UseMongoDbStore(connectionString)` | Collection `route66_sagas` in database `route66` | A `version` field | The collection and a partial index on `updatedAt` for the resender. The built-in `_id` index keeps the saga name and key pair unique. |
 | `UseAzureTableStorageStore(connectionString)` | Table `Route66Sagas`: saga name as partition key, saga key as row key | The entity's ETag | The table |
 
 ### Creating the schema
 
-Each `Use…Store` returns a `SagaStoreBuilder`. Call `EnsureCreated()` on it to have the store create what it needs when the application starts:
+Each `Use…Store` returns a `SagaStoreBuilder`. With the .NET Generic Host, call `EnsureCreated()` on the builder for automatic setup at startup.
 
 ```csharp
 sagas.UseSqlServerStore(connectionString).EnsureCreated();
 ```
 
-- **Startup order:** it runs in a hosted service registered first among the hosted services, so the tables exist before anything starts receiving.
-- **Safe to repeat:** it only creates what is missing and leaves existing tables, indexes and data alone, so it can run on every start.
-- **Permissions:** the application's credentials need permission to create schemas, tables and indexes. Where they shouldn't have that, as is common in production, leave `EnsureCreated()` out and create the schema in your migrations. `SqlServerSagaStateStore.GetCreateTableScript(options)` and `PostgreSqlSagaStateStore.GetCreateTableScript(options)` return the same idempotent scripts it runs.
-- **Without the Generic Host,** for example in a console application or a test, call `await serviceProvider.EnsureSagaStoreCreatedAsync()` instead.
-- **Your own store:** it can take part by implementing `ISagaStoreSchema`. Calling `EnsureCreated()` for a store that doesn't implement it fails at startup.
+- **Startup order.** Route66 registers the schema service ahead of its receiving services. Keep hosted service startup sequential if the receivers depend on this order.
+- **Repeated setup.** The store creates missing objects and leaves existing data in place. Ensure that any objects you provisioned separately have the expected names and definitions.
+- **Permissions.** Automatic setup requires permission to create the store's schema objects. To provision them separately, omit `EnsureCreated()` and create the objects before dispatch. `SqlServerSagaStateStore.GetCreateTableScript(options)` and `PostgreSqlSagaStateStore.GetCreateTableScript(options)` return the same idempotent scripts used during automatic setup.
+- **Console apps and tests without a host.** In the [quick start](#quick-start), add `await provider.EnsureSagaStoreCreatedAsync();` immediately after `services.BuildServiceProvider()` when using a durable store that needs setup. Building the provider alone does not start the background resender.
+- **Custom stores.** Implement `ISagaStoreSchema` to support automatic setup. Calling `EnsureCreated()` for a store that lacks this interface fails at startup.
 
 ### Options
 
-Each durable `Use…Store` takes an optional `configure` callback to change the defaults:
+Each durable `Use…Store` takes an optional `configure` callback. This example selects a custom SQL Server schema and table.
 
 ```csharp
 sagas.UseSqlServerStore(connectionString, sqlServer =>
@@ -354,12 +354,12 @@ sagas.UseSqlServerStore(connectionString, sqlServer =>
 
 | Options | Members |
 |---|---|
-| `SqlServerSagaStoreOptions` | `ConnectionString`, `Schema` (`dbo`), `TableName` (`Route66Sagas`) |
-| `PostgreSqlSagaStoreOptions` | `ConnectionString`, `Schema` (`public`), `TableName` (`route66_sagas`) |
-| `MongoDbSagaStoreOptions` | `ConnectionString`, `DatabaseName` (`route66`), `CollectionName` (`route66_sagas`) |
-| `AzureTableSagaStoreOptions` | `ConnectionString`, `TableName` (`Route66Sagas`) |
+| `SqlServerSagaStoreOptions` | `ConnectionString`, `Schema` (`dbo`), `TableName` (`Route66Sagas`), `EnsureCreated` (`false`) |
+| `PostgreSqlSagaStoreOptions` | `ConnectionString`, `Schema` (`public`), `TableName` (`route66_sagas`), `EnsureCreated` (`false`) |
+| `MongoDbSagaStoreOptions` | `ConnectionString`, `DatabaseName` (`route66`), `CollectionName` (`route66_sagas`), `EnsureCreated` (`false`) |
+| `AzureTableSagaStoreOptions` | `ConnectionString`, `TableName` (`Route66Sagas`), `EnsureCreated` (`false`) |
 
-The SQL Server table, as `GetCreateTableScript` and `EnsureCreated()` create it:
+With the default options, `GetCreateTableScript` and `EnsureCreated()` produce the following SQL Server table and index.
 
 ```sql
 CREATE TABLE [dbo].[Route66Sagas] (
@@ -404,13 +404,13 @@ SQL Server and PostgreSQL accept connection strings, typed factories, or factori
 | `DeleteAsync(name, key, version)` | Throw `SagaConflictException` unless the stored version is still `version` |
 | `FindWithUnsentMessagesAsync(changedBefore, maxCount)` | Return up to `maxCount` sagas that have unsent messages and were last changed before `changedBefore`, for the resender |
 
-Providers can use `SagaVersion.NewCounter()` for an initial 64-bit counter. `PendingDeliveryFilter.MayMatch` conservatively selects candidates from JSON text, including legacy batches. The saga runtime checks the stored identity and ownership before sending. Treat versions as opaque. After deleting a saga and creating another with the same name and key, an update or delete using the old version must fail. The in-memory store uses one counter across all keys. SQL Server, PostgreSQL and MongoDB start each new counter at a random 62-bit offset, so existing records and schemas need no migration. Azure Table Storage uses its own ETag.
+Providers can use `SagaVersion.NewCounter()` for an initial 64-bit counter. Treat versions as opaque. After deleting a saga and creating another with the same name and key, an update or delete using the deleted saga's version must fail. The in-memory store uses one counter across all keys. SQL Server, PostgreSQL and MongoDB start each new counter at a random 62-bit offset. Azure Table Storage uses its own ETag.
 
 A store may reformat JSON if the values read back the same. Deleting an already removed record is a conflict. A record with null state and pending messages must remain discoverable by `FindWithUnsentMessagesAsync`. Refresh the modification time on every successful write, even if the contents are unchanged, so the resender can defer failed deliveries.
 
 The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
 
-For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and return candidate keys whose first pending message has the requested `InputReceipt` or predates that field. Include terminal records and apply no resender age cutoff. Route66 reloads each candidate and checks ownership and delivery identity before sending.
+For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and include every key whose first pending message has the requested `InputReceipt` or a missing or null receipt. Include terminal records and apply no resender age cutoff. `PendingDeliveryFilter.MayMatch` conservatively selects candidates from JSON text. Route66 reloads each candidate and checks ownership and delivery identity before sending.
 
 Without this lookup, each duplicate checks **one page of up to 100 pending records per saga mapping** through `FindWithUnsentMessagesAsync`. Route66 requests the saga name filter when the store supports `ISagaOutboxQuery`. Otherwise unrelated saga names count toward the limit. This bounds the reads on redelivery. Matching work beyond that page stays pending for the [hosted resender](#consistency), so keep it running or implement the targeted lookup.
 
@@ -442,9 +442,9 @@ For example, supply `Route66__Sagas__Store__ConnectionString` through a private 
 | `Store` for MongoDB | `ConnectionString`, `DatabaseName`, `CollectionName`, `EnsureCreated` |
 | `Store` for Azure Tables | `ConnectionString`, `TableName`, `EnsureCreated` |
 
-### Migrating registration
+### Choosing the store
 
-Move only the selected provider's settings from `Sagas:SqlServer`, `Sagas:PostgreSql`, `Sagas:MongoDb` or `Sagas:AzureTables` into `Sagas:Store`. Update environment keys too. Replace `UseAzureTableStore` with `UseAzureTableStorageStore`. Preserve the database, object names, application source, saga names and keys. The change requires no data migration. Remove any duplicate store selections, including earlier calls whose settings a later call used to replace.
+Choose the provider in code and set only its supported keys under `Route66:Sagas:Store`. See [store registration and configuration](../../README.md#store-registration-and-configuration) for the shared rules. Configure the same database or storage account, object names, [application source](#outbox-ownership-and-recovery), saga names and key selectors on every replica. Other `UseSagas` calls can add mappings without selecting another store.
 
 ## Logging
 

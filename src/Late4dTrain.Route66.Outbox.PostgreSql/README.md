@@ -2,13 +2,17 @@
 
 Install `Late4dTrain.Route66.Outbox.PostgreSql` in the receiving application. It brings the outbox runtime, Microsoft DI registration and `Npgsql`. Use this provider to commit a receipt, business writes and buffered sends or publishes in one transaction. Dispatch after commit is at least once.
 
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
 ```sh
 dotnet add package Late4dTrain.Route66.Outbox.PostgreSql
 ```
 
 ## Register the store
 
-Import `Late4dTrain.Route66.DependencyInjection`. The example assumes a registered incoming handler for `PlaceOrder` and a private setting named `Orders`. Give all replicas the same application source.
+Import `Late4dTrain.Route66.DependencyInjection` and `Microsoft.Extensions.Configuration`. Supply the `Orders` connection string privately.
+
+Register an incoming `PlaceOrder` handler and one outgoing route for `OrderPlaced`. The [Direct example](../Late4dTrain.Route66.Outbox/README.md#postgresql-example) shows both registrations. Route66 checks the outgoing route before buffering the event, so a missing route causes the transaction to roll back.
 
 ```csharp
 var orders = configuration.GetConnectionString("Orders")
@@ -32,6 +36,7 @@ For configuration binding, pass `configuration.GetSection("Route66")` to `AddRou
 | `ConnectionString` | Required when binding | Connect to an existing PostgreSQL database |
 | `Schema` | `public` | Existing schema containing the table |
 | `TableName` | `route66_outbox` | Receipt table and prefix for its indexes |
+| `ReservationDomain` | Automatic | Optional stable database label for [nested deliveries](../../README.md#nested-deliveries-and-reservations) through aliases or factories |
 | `EnsureCreated` | `false` | Provision on first use or maintenance |
 
 Alternatively, supply a factory to `UsePostgreSqlStore`. A `Func<DbConnection>` or `Func<IServiceProvider, DbConnection>` must return a fresh `Npgsql.NpgsqlConnection` on every call. Route66 opens it when necessary and disposes it even on failure or cancellation. Use singleton dependencies from the service provider. An explicit connection string or factory uses code-based settings. Choose only one source for connections.
@@ -56,11 +61,11 @@ Route66 commits after the ordinary handlers succeed. Failure or cancellation bef
 
 ## Provisioning and recovery
 
-- Use `PostgreSqlOutboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Outbox.PostgreSql` namespace for migrations. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IOutboxStore` with schema permissions. Provision business tables separately.
+- To provision the outbox before startup, generate the SQL with `PostgreSqlOutboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Outbox.PostgreSql` namespace. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IOutboxStore` with schema permissions. Provision business tables separately.
 - Identifiers are quoted and checked before any connection opens. Each identifier, including the table name plus the derived `_completed` suffix, must fit 63 UTF-8 bytes.
 - PostgreSQL uses an advisory transaction lock during initialization. `ON CONFLICT DO NOTHING` waits for a competing reservation, and `FOR UPDATE SKIP LOCKED` avoids blocked rows during cleanup. A receipt suppresses a duplicate only once committed.
 - A pending batch also counts as committed. Ordered dispatch saves a cursor after each send. Lease and cursor checks fence stale workers, but a crash between sending and saving progress can repeat a message with its original ID. Cleanup never removes pending batches. Keep the hosted worker running and make consumers idempotent.
 
-When migrating from the combined package, replace `UsePostgreSql(factory)` with `UsePostgreSqlStore(factory)`. Keep the source, database, schema, table name and selection unchanged to reuse existing receipts and pending batches. Custom names select another resource. No data is moved.
+Give all replicas the same application `Source`, database, schema, table name and `For<T>()` selection. Keep these settings stable while receipts or pending batches are in use. Changing a table name directs the store to a different table and leaves receipts and pending batches in the original table.
 
 See the [outbox guide](../Late4dTrain.Route66.Outbox/README.md) and [provider tests](../Late4dTrain.Route66.Outbox.Tests/README.md).

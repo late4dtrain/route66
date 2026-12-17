@@ -7,7 +7,10 @@ public sealed class SqlServerOutboxStoreOptions
     public string? ConnectionString { get; set; }
     public string Schema { get; set; } = "dbo";
     public string TableName { get; set; } = "route66_outbox";
+    /// <summary>Optional stable database identity for nested calls through connection factories or aliases.</summary>
+    public string? ReservationDomain { get; set; }
     public bool EnsureCreated { get; set; }
 
-    internal ReceiptDialect Names => new(Schema, TableName);
+    internal ReceiptDialect GetNames(string path = "Store") =>
+        new(Schema, TableName, path, ConnectionString, ReservationDomain);
 }

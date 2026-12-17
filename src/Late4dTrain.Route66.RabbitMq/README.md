@@ -175,16 +175,21 @@ A command or query needs exactly one handler by the end of `AddRoute66`. Events 
 
 [Handler retries](../../README.md#handler-retries-and-recoverability) run on one unacknowledged delivery and occupy one consumer slot during backoff. By default an enabled policy rejects an exhausted delivery without requeue, so configure a dead-letter exchange to retain it. A rejected query also gets a best-effort failure reply. Each broker redelivery has a fresh local retry budget.
 
+A receiving application can opt into a [transactional inbox or outbox](../../README.md#store-registration-and-configuration). The ordinary receipt and participating business writes commit before settlement. A lost acknowledgement can cause redelivery. A committed duplicate skips ordinary callbacks and permits recovery of saved sends for that delivery. The broker settlement and database commit remain independent.
+
+On a selected shared event or decorated saga command, the receiver validates the wire name and media type, checks the committed receipt, then releases the lookup connection before decoding fresh input. It reads the body at most once across local retries. A competing commit during decoding wins the final reservation, even if that payload became unreadable. Recovery runs without reevaluating the saga key.
+
 The following table describes the default behavior without a policy and the fallback for `RetryExhaustionAction.TransportDefault`.
 
 | Result | What Route66 does |
 |---|---|
 | Successful handling | Acknowledges the delivery. For queries it first publishes the answer to `reply_to` through the default exchange. A missing `reply_to` logs a warning. |
 | Remembered command or event | A [cache hit](../../README.md#messages-delivered-more-than-once) for the producer's CloudEvents `source` and `id` skips handler callbacks. For saga-only contracts selected by `UseInbox` or `UseOutbox`, it still allows recovery of pending sends. Queries, deliveries protected by inbox receipts and outbox events shared by ordinary and saga subscribers bypass the cache. |
+| Committed duplicate | Skips handler callbacks, runs any applicable [recovery](../../README.md#messages-delivered-more-than-once), then acknowledges the delivery on success. A recovery failure leaves the receipt committed. |
 | Command or event handler throws | Calls `BasicRejectAsync` with `requeue: true`. On RabbitMQ 4.3 and later, each such rejection counts towards a quorum queue's delivery limit. |
 | Query handler throws | Sends a failure answer and acknowledges the request. If publishing an answer fails, Route66 requeues the request and the handler can run again. |
 | Handler throws `DeadLetterMessageException` | Attempts a failure reply for a query, then rejects the delivery without requeue. |
-| Invalid envelope, unknown type, incompatible media type or unreadable body | Rejects the delivery without requeue. For a readable query envelope or unknown type with `reply_to`, Route66 attempts a failure reply. |
+| Invalid envelope, unknown type, incompatible media type or unreadable fresh body | Rejects the delivery without requeue. For a readable query envelope or unknown type with `reply_to`, Route66 attempts a failure reply. |
 
 When a message is permanently rejected, Route66 logs any failure to create or send its reply and still rejects the delivery without requeue. The caller may time out.
 
@@ -239,7 +244,7 @@ options.UseRabbitMq(connectionString, rabbitMq =>
 - **Queues** — `EnsureCreated()` creates durable quorum queues with a dedicated `<queue>.dead-letter` queue for each. It sets the default exchange as the dead-letter exchange and uses the dead-letter queue name as the routing key. Broker policy determines delivery limits.
 - **Exchanges:** durable topic exchanges. They route on the whole routing key, or on binding patterns such as `table.*`. The default binding key, `#`, matches every routing key.
 - **Bindings** — Explicit `BoundTo` calls override the inferred binding for that receive route. `BoundTo` can be repeated and applies to any received message kind. With no binding and no matching publish route in the same call, a newly created event queue logs warning 4030. Existing queues and queues that already have another binding do not trigger that warning.
-- **Existing queues** — Provisioning leaves their arguments untouched. Check the dead-letter settings on queues created manually or by an earlier release.
+- **Existing queues** — Provisioning leaves their arguments untouched. Verify the dead-letter settings on any pre-provisioned queue.
 - **Startup** — Under the default sequential Generic Host startup, provisioning runs before the receive loops. Failure stops startup. Without a host, call `await serviceProvider.EnsureRabbitMqEntitiesCreatedAsync()` for calls that opted in with `EnsureCreated()`.
 - **Permissions:** the user needs the configure permission on the queues and exchanges. Binding also needs write permission on the queue and read permission on the exchange.
 - **Existing exchanges and bindings** — Route66 checks exchanges with a passive declare and preserves existing settings. It submits bindings on each run. RabbitMQ ignores duplicate bindings.

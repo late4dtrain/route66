@@ -1,3 +1,4 @@
+using AutoFixture.Xunit2;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Inbox.Tests.Fixtures;
 using Late4dTrain.Route66.Outbox.SqlServer;
@@ -11,16 +12,20 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 public class SqlServerReceiptTests
 {
     [SkippableTheory]
-    [AutoFixture.Xunit2.AutoData]
-    public async Task ReinitializingAnExistingOutboxLeavesMissingIndexesForExplicitProvisioning(Guid id)
+    [InlineAutoData(false, false)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, true)]
+    public async Task ConcurrentOutboxInitializersCreateOnlyMissingIndexes(bool dropPending, bool dropCompleted, Guid id)
     {
         const string variable = RelationalInboxFixture.SqlServer;
         var value = Environment.GetEnvironmentVariable(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this SQL Server integration test.");
-        await using var fixture = new ExistingOutbox(value!, $"r66_{id:N}");
-        this.Given(_ => fixture.GivenAnOutboxMissingThePendingIndex())
-            .When(_ => fixture.WhenInitializingTheExistingTable())
-            .Then(_ => fixture.ThenTheProviderLeavesTheExistingIndexesAlone())
+        await using var fixture = new ExistingOutbox(value!, $"r66_]'{id:N}");
+        this.Given(_ => fixture.GivenAnOutboxWithReceipts(dropPending, dropCompleted))
+            .When(_ => fixture.WhenInitializingConcurrentlyAndAgain())
+            .Then(_ => fixture.ThenBothIndexesExistAndRetainedIndexesAreUnchanged())
+            .And(_ => fixture.ThenThePendingBatchAndCompletedReceiptSurvive())
             .BDDfy();
     }
 
@@ -75,34 +80,86 @@ public class SqlServerReceiptTests
 
     private sealed class ExistingOutbox(string connection, string name) : IAsyncDisposable
     {
-        private readonly SqlServerOutboxStore _store = new(new SqlServerOutboxStoreOptions
+        private readonly string _table = $"[dbo].{Quote(name)}";
+        private Dictionary<string, long> _retained = null!;
+
+        private static string Quote(string identifier) => $"[{identifier.Replace("]", "]]")}]";
+
+        private SqlServerOutboxStore CreateStore() => new(new SqlServerOutboxStoreOptions
         {
             ConnectionString = connection,
             TableName = name
         });
 
-        public async Task GivenAnOutboxMissingThePendingIndex()
+        public async Task GivenAnOutboxWithReceipts(bool dropPending, bool dropCompleted)
         {
-            await _store.InitializeAsync(default);
-            await ExecuteAsync($"DROP INDEX [{name}_pending] ON [dbo].[{name}]");
+            var store = CreateStore();
+            await store.InitializeAsync(default);
+            await using (var pending = await store.BeginAsync("owner", "pending", default))
+                await pending!.CommitAsync("batch", default);
+            await using (var completed = await store.BeginAsync("owner", "completed", default))
+                await completed!.CommitAsync(null, default);
+
+            if (dropPending)
+                await ExecuteAsync($"DROP INDEX {Quote(name + "_pending")} ON {_table}");
+            if (dropCompleted)
+                await ExecuteAsync($"DROP INDEX {Quote(name + "_completed")} ON {_table}");
+            _retained = await IndexPartitionsAsync();
         }
 
-        public Task WhenInitializingTheExistingTable() => _store.InitializeAsync(default);
-
-        public async Task ThenTheProviderLeavesTheExistingIndexesAlone()
+        public async Task WhenInitializingConcurrentlyAndAgain()
         {
-            var count = await ExecuteAsync($"SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.{name}') AND name = N'{name}_pending'");
-            count.ShouldBe(0);
+            await Task.WhenAll(CreateStore().InitializeAsync(default), CreateStore().InitializeAsync(default));
+            await CreateStore().InitializeAsync(default);
         }
 
-        private async Task<object?> ExecuteAsync(string sql)
+        public async Task ThenBothIndexesExistAndRetainedIndexesAreUnchanged()
+        {
+            var indexes = await IndexPartitionsAsync();
+            indexes.Keys.ShouldBe(new[] { name + "_completed", name + "_pending" }, ignoreOrder: true);
+            foreach (var (index, partition) in _retained)
+                indexes[index].ShouldBe(partition);
+        }
+
+        public async Task ThenThePendingBatchAndCompletedReceiptSurvive()
+        {
+            var store = CreateStore();
+            (await store.IsCommittedAsync("owner", "completed", default)).ShouldBeTrue();
+            (await store.PurgeAsync("owner", TimeSpan.Zero, 10, default)).ShouldBe(1);
+            var batch = await store.ClaimAsync("owner", null, TimeSpan.FromMinutes(1), default);
+            batch.ShouldNotBeNull();
+            batch.Id.ShouldBe("pending");
+            batch.Payload.ShouldBe("batch");
+        }
+
+        private async Task<Dictionary<string, long>> IndexPartitionsAsync()
+        {
+            // Rebuilding a retained index would change its partition identity.
+            const string sql = """
+                SELECT i.name, p.partition_id
+                FROM sys.indexes i
+                JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id
+                WHERE i.object_id = OBJECT_ID(@table, N'U') AND i.has_filter = 1 AND i.is_disabled = 0
+                """;
+            await using var observer = new SqlConnection(connection);
+            await observer.OpenAsync();
+            await using var command = new SqlCommand(sql, observer);
+            command.Parameters.AddWithValue("@table", _table);
+            await using var reader = await command.ExecuteReaderAsync();
+            var partitions = new Dictionary<string, long>();
+            while (await reader.ReadAsync())
+                partitions.Add(reader.GetString(0), reader.GetInt64(1));
+            return partitions;
+        }
+
+        private async Task ExecuteAsync(string sql)
         {
             await using var observer = new SqlConnection(connection);
             await observer.OpenAsync();
             await using var command = new SqlCommand(sql, observer);
-            return await command.ExecuteScalarAsync();
+            await command.ExecuteNonQueryAsync();
         }
 
-        public async ValueTask DisposeAsync() => await ExecuteAsync($"DROP TABLE IF EXISTS [dbo].[{name}]");
+        public async ValueTask DisposeAsync() => await ExecuteAsync($"DROP TABLE IF EXISTS {_table}");
     }
 }

@@ -74,9 +74,71 @@ public static class Consumer
     elif directory.name in FEATURES:
         code += f"        routes.Use{directory.name}(options => options.UseInMemoryStore());\n"
     else:
-        feature = directory.name.split(".")[0]
-        code += f"        routes.Use{feature}(options => {{ }});\n"
-    (directory / "Consumer.cs").write_text(code + "    }\n}\n", encoding="utf-8")
+        feature, provider = directory.name.split(".")
+        configure = '' if feature == 'Sagas' else 'store => store.ReservationDomain = "orders"'
+        code += f"        routes.Use{feature}(options => options.Use{provider}Store({configure}));\n"
+    code += "    }\n}\n"
+    if directory.name == "Inbox":
+        code += """
+public sealed class CustomStore : IInboxStore, IInboxReceiptLookup, IReservationDomain
+{
+    private readonly InMemoryInboxStore store = new();
+    public object ReservationDomain => DeliveryReservation.DomainFor(store);
+    public Task InitializeAsync(CancellationToken token) => store.InitializeAsync(token);
+    public Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
+        store.BeginAsync(owner, id, token);
+    public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token) =>
+        store.IsCommittedAsync(owner, id, token);
+    public Task<int> PurgeAsync(string owner, TimeSpan retention, int count, CancellationToken token) =>
+        store.PurgeAsync(owner, retention, count, token);
+}
+
+public interface ICustomSession { string Id { get; } }
+public sealed class SessionProxy(IInboxSessionAccessor accessor) : ICustomSession
+{
+    public string Id => accessor.GetRequired<ICustomSession>().Id;
+}
+
+public sealed class Policy : IHandlerExecutionPolicy
+{
+    public ValueTask<ProbeResult> ProbeAsync(DeliveryInfo delivery, ProbePurpose purpose, CancellationToken token)
+        => new(ProbeResult.Unknown);
+    public async Task<ExecutionOutcome> ExecuteAsync<T>(HandlerAttempt<T> attempt, CancellationToken token)
+        where T : IMessage
+    {
+        await attempt.InvokeAsync(token);
+        return ExecutionOutcome.Handled;
+    }
+}
+
+public sealed class Recovery : IDuplicateRecovery<Dispatch>
+{
+    public Task RecoverAsync(DeliveryInfo delivery, CancellationToken token) => Task.CompletedTask;
+}
+
+public static class Extension
+{
+    public static void Register(Route66Builder routes)
+    {
+        routes.AddExecutionPolicy<Policy>(new[] { typeof(Dispatch) });
+        routes.AddDuplicateRecovery<Dispatch, Recovery>();
+        routes.UseInbox(options =>
+        {
+            options.For<Accept>();
+            options.UseStore<CustomStore>();
+            options.AddSession<ICustomSession, SessionProxy>();
+        });
+    }
+}
+"""
+        code = """#nullable enable
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Late4dTrain.Route66.Inbox;
+using Late4dTrain.Route66.Execution;
+""" + code
+    (directory / "Consumer.cs").write_text(code, encoding="utf-8")
 
 
 def check_consumer(name, references, drivers, libraries, projects, versions):

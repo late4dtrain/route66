@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Data;
 using System.Data.Common;
 using Late4dTrain.Route66.Relational;
@@ -5,8 +6,10 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.PostgreSql;
 
 /// <summary>PostgreSQL outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxReceiptLookup
+public sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxReceiptLookup, IReservationDomain
 {
+    public object ReservationDomain { get; }
+
     private readonly ReceiptDatabase _database;
     private readonly string _initialize;
     private readonly string _lookup;
@@ -22,11 +25,11 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxReceiptLookup
 
     public PostgreSqlOutboxStore(PostgreSqlOutboxStoreOptions options)
         : this(ReceiptDialect.CreateFactory((options ?? throw new ArgumentNullException(nameof(options))).ConnectionString),
-            options.Names)
+            options.GetNames())
     { }
 
     public PostgreSqlOutboxStore(Func<DbConnection> factory, PostgreSqlOutboxStoreOptions? options = null)
-        : this(factory, (options ?? new PostgreSqlOutboxStoreOptions()).Names)
+        : this(factory, (options ?? new PostgreSqlOutboxStoreOptions()).GetNames())
     {
         if (options?.ConnectionString is not null)
         {
@@ -38,6 +41,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxReceiptLookup
     {
         _database = new ReceiptDatabase(factory);
         var table = names.Table;
+        ReservationDomain = names.ReservationDomain;
         _initialize = CreateTableScript(names);
         _lookup = $@"SELECT 1 FROM {table}
 WHERE owner_id = @owner AND receipt_id = @id AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL);";
@@ -64,7 +68,7 @@ available_at_ms = NULL, completed_at_ms = {ReceiptDialect.Now} WHERE {owned} AND
 
     /// <summary>Run the script in one transaction, including the schema lock.</summary>
     public static string GetCreateTableScript(PostgreSqlOutboxStoreOptions options) =>
-        CreateTableScript((options ?? throw new ArgumentNullException(nameof(options))).Names);
+        CreateTableScript((options ?? throw new ArgumentNullException(nameof(options))).GetNames());
 
     private static string CreateTableScript(ReceiptDialect names) =>
         $@"SELECT pg_advisory_xact_lock(hashtext(E'{names.Resource}'));

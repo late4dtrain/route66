@@ -18,12 +18,21 @@ required = {
 }
 if not options.azurite:
     required["ServiceBusNamespaceTests"] = []
+# These classes also contain component tests. Only their integration methods count.
+mixed = {
+    "RabbitMqTelemetryTests": "SendingAndReceiving_ThroughTheBroker_IsOneTrace",
+    "MongoDbSagaStoreIndexTests": "TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
+}
 if options.integration:
     for name in ("RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
+                 "RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests",
                  "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
                  "MongoDbOutboxConcurrencyTests",
-                 "PostgreSqlReceiptTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
+                 "PostgreSqlReceiptTests", "PostgreSqlNestedDeliveryTests", "PostgreSqlSagaStateStoreTests",
+                 "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests"):
         required[name] = []
+    for suite, method in mixed.items():
+        required[suite + "/" + method] = []
 if options.sql_server:
     required["SqlServerSagaWriteTests"] = []
     required["SqlServerReceiptTests"] = []
@@ -45,7 +54,10 @@ for path in options.directory.glob("*.trx"):
     for test in root.findall(".//{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.get("id")] = method.get("className", "").split(",", 1)[0].split(".")[-1]
+            name = method.get("className", "").split(",", 1)[0].split(".")[-1]
+            if name in mixed:
+                name += "/" + method.get("name", "").partition("(")[0]
+            definitions[test.get("id")] = name
     for result in root.findall(".//{*}UnitTestResult"):
         name = definitions.get(result.get("testId"), "")
         if name in relational:

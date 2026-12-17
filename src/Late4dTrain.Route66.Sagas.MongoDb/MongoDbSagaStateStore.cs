@@ -158,7 +158,8 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
     {
         cancellationToken.ThrowIfCancellationRequested();
         var filter = Builders<BsonDocument>.Filter;
-        var prefix = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix));
+        // A literal search can rule out only a plain, unescaped leading receipt.
+        var prefix = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix) + @"[^""\\]*""");
         var receipt = new BsonRegularExpression(Regex.Escape(receiptId));
         var candidates = HasUnsentMessages & filter.Eq("_id.sagaName", sagaName)
             & (filter.Not(filter.Regex("unsentMessages", prefix)) | filter.Regex("unsentMessages", receipt));

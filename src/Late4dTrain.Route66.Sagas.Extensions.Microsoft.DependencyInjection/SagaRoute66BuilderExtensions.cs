@@ -41,26 +41,13 @@ public static class SagaRoute66BuilderExtensions
 
         configureOptions(options);
 
-        if (options.HandledMessageIdsToKeep < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options.HandledMessageIdsToKeep), options.HandledMessageIdsToKeep, "A saga has to remember at least the last message it handled.");
-        }
-
-        // A sub-millisecond delay can complete synchronously. An unsupported delay can throw on
-        // every iteration of the hosted service. Either would leave the resender in a tight loop.
-        var resendInterval = options.UnsentMessageResendInterval;
-        if (resendInterval < TimeSpan.FromMilliseconds(1) || resendInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
-        {
-            throw new ArgumentOutOfRangeException(nameof(options.UnsentMessageResendInterval), resendInterval,
-                "The saga resend interval must be between 1 and 4,294,967,294 milliseconds.");
-        }
-
         // Snapshot explicit choices separately from defaults. A mapping-only contribution must work
         // both before and after the call that supplies the store and settings.
         var previous = builder.Services.Where(d => d.ServiceType == typeof(SharedSettings))
             .Select(d => d.ImplementationInstance).OfType<SharedSettings>().SingleOrDefault();
         var settings = new SharedSettings(previous, options);
-        builder.Services.Replace(ServiceDescriptor.Singleton(settings));
+        var registration = ServiceDescriptor.Singleton(settings);
+        builder.Services.Replace(registration);
 
         // Resolve after all AddRoute66 calls so Named() and the final application source have taken effect.
         builder.Services.TryAddSingleton(serviceProvider => new SagaSettings(
@@ -83,6 +70,12 @@ public static class SagaRoute66BuilderExtensions
 
         builder.AddRegistrationCheck(() =>
         {
+            // A later UseSagas can replace this snapshot with one that corrects configured values.
+            if (builder.Services.Contains(registration))
+            {
+                settings.Validate();
+            }
+
             var stores = builder.Services.Where(d => !d.IsKeyedService && d.ServiceType == typeof(ISagaStateStore)).ToArray();
             if (stores.Length == 0)
             {
@@ -115,6 +108,23 @@ public static class SagaRoute66BuilderExtensions
         private readonly TimeSpan? _interval;
         public int? HistorySize { get; }
         public TimeSpan? ResendInterval { get; }
+
+        public void Validate()
+        {
+            if (HistorySize < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(Route66SagaOptions.HandledMessageIdsToKeep), HistorySize,
+                    "A saga has to remember at least the last message it handled.");
+            }
+
+            // A sub-millisecond delay can complete synchronously. An unsupported delay can throw on
+            // every iteration of the hosted service. Either would leave the resender in a tight loop.
+            if (ResendInterval < TimeSpan.FromMilliseconds(1) || ResendInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+            {
+                throw new ArgumentOutOfRangeException(nameof(Route66SagaOptions.UnsentMessageResendInterval), ResendInterval,
+                    "The saga resend interval must be between 1 and 4,294,967,294 milliseconds.");
+            }
+        }
 
         private static T? Merge<T>(T? previous, T? value, string name) where T : struct
         {

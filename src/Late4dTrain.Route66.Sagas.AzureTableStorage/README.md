@@ -4,22 +4,29 @@
 
 ## Usage
 
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
 ```sh
 dotnet add package Late4dTrain.Route66.Sagas.AzureTableStorage
 ```
 
-The package includes the saga registration layer and database driver. Move the selected provider settings and environment keys to `Route66:Sagas:Store`. Choose only one store per service collection. Keep existing object names to reuse stored data.
+The package includes the saga registration layer and database driver. Choose one store per service collection. All replicas of the application must use the same storage account and table.
 
 Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
 
 ```csharp
-sagas.UseAzureTableStorageStore(connectionString, tables =>
-{
-    tables.TableName = "DinnerSagas";
-}).EnsureCreated();
+sagas.UseAzureTableStorageStore(connectionString);
 ```
 
-For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration), pass the `Route66` section to `AddRoute66` and call `sagas.UseAzureTableStorageStore()`. The `Route66:Sagas:Store` section accepts these settings.
+The console example builds a service provider without starting a host. For initial setup, add this line immediately after `services.BuildServiceProvider()`, before publishing any events.
+
+```csharp
+await provider.EnsureSagaStoreCreatedAsync();
+```
+
+With the .NET Generic Host, use `sagas.UseAzureTableStorageStore(connectionString).EnsureCreated()` for automatic setup at startup. Start the host to run the background resender.
+
+For [configuration binding](../../README.md#store-registration-and-configuration), pass `configuration.GetSection("Route66")` to `AddRoute66` and call `sagas.UseAzureTableStorageStore()`. Supply `Route66__Sagas__Store__ConnectionString` privately. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -27,11 +34,11 @@ For [configuration binding](../Late4dTrain.Route66.Sagas/README.md#configuration
 | `TableName` | `Route66Sagas` | Use 3 to 63 letters or digits, starting with a letter |
 | `EnsureCreated` | `false` | Creates the table if missing when the host starts |
 
-The previous method name was `UseAzureTableStore`. Change it to `UseAzureTableStorageStore`. This package saves state, pending sends and delivery history in one saga entity. It cannot enlist ordinary business writes. Route66 defers separate Azure Tables Inbox and Outbox providers pending a transactional API with explicit table, partition and batch limits.
+To choose a table in code, use `sagas.UseAzureTableStorageStore(connectionString, tables => tables.TableName = "DinnerSagas")`. The store saves state, pending sends and delivery history in one saga entity. It cannot enlist ordinary business writes. Route66 has no Azure Tables Inbox or Outbox provider for ordinary handlers.
 
 ## The table
 
-Create the table before dispatch. Use `EnsureCreated()` with the Generic Host, call `await provider.EnsureSagaStoreCreatedAsync()` without a host, or provision the table separately. Automatic setup needs permission to create tables.
+Automatic setup needs permission to create tables. To provision the table separately, create a table matching `TableName` in the selected storage account before dispatch.
 
 | Property | Stored value |
 |---|---|
@@ -52,7 +59,7 @@ Every update replaces the entity. Additional properties added by hand disappear 
 
 ## Operating it
 
-[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) reads pending payloads in the matching saga partition and checks their `InputReceipt` values locally. Table Storage cannot filter inside the JSON. The existing property needs no migration, and its size limit includes this metadata.
+[Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) selects the row key and pending JSON for every pending entity in the matching saga partition, across all pages. Table Storage cannot filter inside this JSON. The client checks the first envelope's `InputReceipt` before reloading a candidate. A match in the body or a later message cannot move the queue forward. Escaped fields and batches with a missing or null receipt remain eligible for verification. Lookup cost grows with the total pending payload in the partition. The 100-record resender limit does not apply here.
 
 The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) uses the application's clock for the cutoff and the service's `Timestamp` for each entity. On a full sweep, it tries to rewrite failed entries with the same pending messages and a matching ETag. This refreshes the timestamp so later keys can be reached during the same pass.
 

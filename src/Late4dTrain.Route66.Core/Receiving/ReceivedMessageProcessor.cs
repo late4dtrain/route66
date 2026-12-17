@@ -85,13 +85,10 @@ public class ReceivedMessageProcessor
             return await AnswerAsync(query, messageType, envelope, cancellationToken);
         }
 
-        var metadata = new MessageMetadata(envelope);
-        var delivery = new BrokerDelivery(
-            () => DeserializeAsync(envelope, messageType, cancellationToken),
-            _handledMessages is null ? null : () => WasHandledAsync(metadata, messageType, cancellationToken));
+        var delivery = new BrokerDelivery(this, envelope, messageType, cancellationToken);
         try
         {
-            await _handlerRunner.RunAsync(messageType, delivery, metadata, cancellationToken);
+            await _handlerRunner.RunAsync(delivery);
         }
         catch (Exception exception) when (exception is DeadLetterMessageException or RejectedHandlerException)
         {
@@ -100,13 +97,13 @@ public class ReceivedMessageProcessor
 
         if (delivery.ShouldRemember)
         {
-            await RememberAsync(metadata, messageType, cancellationToken);
+            await RememberAsync(delivery.Metadata, messageType, cancellationToken);
         }
 
         return ReceiveResult.Handled;
     }
 
-    private async Task<object> DeserializeAsync(MessageEnvelope envelope, Type messageType, CancellationToken token)
+    internal async Task<object> DeserializeAsync(MessageEnvelope envelope, Type messageType, CancellationToken token)
     {
         object message;
         try
@@ -198,8 +195,10 @@ public class ReceivedMessageProcessor
         return await processor._answerFactory.CreateAnswerAsync(envelope, result, processor._serializer, cancellationToken);
     }
 
+    internal bool HasCache => _handledMessages is not null;
+
     // A store that can't be reached doesn't stop messages being handled: the message is handled, as it would be without one.
-    private async Task<bool> WasHandledAsync(MessageMetadata metadata, Type messageType, CancellationToken cancellationToken)
+    internal async Task<bool> WasHandledAsync(MessageMetadata metadata, Type messageType, CancellationToken cancellationToken)
     {
         if (_handledMessages is null)
         {
@@ -245,7 +244,7 @@ public class ReceivedMessageProcessor
     // "application/json; charset=utf-8" is still application/json. A message without a content type is assumed to match.
     private static bool IsSameMediaType(string contentType, string expectedContentType)
     {
-        if (string.IsNullOrEmpty(contentType))
+        if (string.IsNullOrEmpty(contentType) || string.Equals(contentType, expectedContentType, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

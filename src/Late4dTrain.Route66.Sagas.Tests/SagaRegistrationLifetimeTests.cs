@@ -23,14 +23,28 @@ public class SagaRegistrationLifetimeTests
     }
 
     [Theory]
-    [InlineAutoData(true)]
-    [InlineAutoData(false)]
-    public void ACodeOverrideSurvivesAMappingOnlyContribution(bool mappingFirst, Guid id)
+    [InlineAutoData(true, "3", "00:00:10")]
+    [InlineAutoData(false, "3", "00:00:10")]
+    [InlineAutoData(true, "0", "00:00:00")]
+    [InlineAutoData(false, "0", "00:00:00")]
+    public void ACodeOverrideSurvivesAMappingOnlyContribution(bool mappingFirst, string history, string interval, Guid id)
     {
         using var scenario = new Scenario();
-        this.Given(_ => scenario.GivenConfiguredDefaults())
+        this.Given(_ => scenario.GivenConfiguredDefaults(history, interval))
             .When(_ => scenario.WhenAddingTwoContributions(mappingFirst, id))
             .Then(_ => scenario.ThenTheOverrideApplies())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData("0", 0)]
+    [InlineAutoData("-1", -1)]
+    public void AHistorySizeLeftInvalidAfterMergingIsRejected(string history, int expected, Guid id)
+    {
+        using var scenario = new Scenario();
+        this.Given(_ => scenario.GivenConfiguredDefaults(history, "00:00:10"))
+            .When(_ => scenario.WhenAddingWithoutAnOverride(id))
+            .Then(_ => scenario.ThenTheInvalidHistoryIsRejected(expected))
             .BDDfy();
     }
 
@@ -65,10 +79,11 @@ public class SagaRegistrationLifetimeTests
             _provider.GetRequiredService<SagaDefinition<TableSaga, TableState>>().Name.ShouldBe(id.ToString());
         }
 
-        public void GivenConfiguredDefaults() =>
+        public void GivenConfiguredDefaults(string history, string interval) =>
             _config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Sagas:HandledMessageIdsToKeep"] = "3"
+                ["Sagas:HandledMessageIdsToKeep"] = history,
+                ["Sagas:UnsentMessageResendInterval"] = interval
             }).Build();
 
         public void WhenAddingTwoContributions(bool mappingFirst, Guid id)
@@ -85,6 +100,7 @@ public class SagaRegistrationLifetimeTests
                 {
                     s.UseInMemoryStore();
                     s.HandledMessageIdsToKeep = 4;
+                    s.UnsentMessageResendInterval = TimeSpan.FromSeconds(12);
                 });
                 if (!mappingFirst)
                 {
@@ -94,7 +110,29 @@ public class SagaRegistrationLifetimeTests
             _provider = _services.BuildServiceProvider();
         }
 
-        public void ThenTheOverrideApplies() => _provider.GetRequiredService<SagaSettings>().HandledMessageIdsToKeep.ShouldBe(4);
+        public void WhenAddingWithoutAnOverride(Guid id) =>
+            _failure = Record.Exception(() =>
+            {
+                _services.AddRoute66(_config, routes =>
+                {
+                    routes.UseSagas(s => s.UseInMemoryStore());
+                    routes.UseSagas(s => s.Add<TableSaga, TableState>()
+                        .Named(id.ToString()).StartsWith<GuestSeated>(m => m.TableNumber));
+                });
+            });
+
+        public void ThenTheInvalidHistoryIsRejected(int expected)
+        {
+            var error = _failure.ShouldBeOfType<ArgumentOutOfRangeException>();
+            error.ParamName.ShouldBe(nameof(Route66SagaOptions.HandledMessageIdsToKeep));
+            error.ActualValue.ShouldBe(expected);
+        }
+
+        public void ThenTheOverrideApplies()
+        {
+            _provider.GetRequiredService<SagaSettings>().HandledMessageIdsToKeep.ShouldBe(4);
+            _provider.GetRequiredService<SagaUnsentMessageResender>().ResendAfter.ShouldBe(TimeSpan.FromSeconds(12));
+        }
 
         public void Dispose() => _provider?.Dispose();
     }

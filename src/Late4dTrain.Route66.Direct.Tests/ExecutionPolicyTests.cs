@@ -16,6 +16,7 @@ public class ExecutionPolicyTests
     [Theory]
     [InlineAutoData("handled")]
     [InlineAutoData("duplicate")]
+    [InlineAutoData("linked")]
     [InlineAutoData("missing")]
     [InlineAutoData("twice")]
     [InlineAutoData("contradictory")]
@@ -53,6 +54,7 @@ public class ExecutionPolicyTests
     {
         private readonly ServiceCollection _services = new();
         private readonly List<string> _trace = new();
+        private CancellationToken _invocationToken;
         private string _behaviour = null!;
         private Func<Task> _late = null!;
         private Exception? _failure;
@@ -100,7 +102,7 @@ public class ExecutionPolicyTests
 
         public void ThenTheOutcomeAndOrderAreEnforced(string behaviour)
         {
-            if (behaviour is "handled" or "duplicate")
+            if (behaviour is "handled" or "duplicate" or "linked")
             {
                 _failure.ShouldBeNull();
                 _trace.ShouldBe(behaviour == "duplicate"
@@ -133,9 +135,11 @@ public class ExecutionPolicyTests
             {
                 return ExecutionOutcome.Duplicate;
             }
+            using var timeout = new CancellationTokenSource();
+            _invocationToken = _behaviour == "linked" ? timeout.Token : token;
             if (_behaviour != "missing")
             {
-                await attempt.InvokeAsync(token);
+                await attempt.InvokeAsync(_invocationToken);
             }
             if (_behaviour == "twice")
             {
@@ -145,7 +149,11 @@ public class ExecutionPolicyTests
             return _behaviour == "contradictory" ? ExecutionOutcome.Duplicate : ExecutionOutcome.Handled;
         }
 
-        public Task HandleAsync(IMessageContext<Notice> context, CancellationToken token) => RecordHandlerAsync();
+        public Task HandleAsync(IMessageContext<Notice> context, CancellationToken token)
+        {
+            token.ShouldBe(_invocationToken);
+            return RecordHandlerAsync();
+        }
 
         public Task RecordHandlerAsync()
         {

@@ -7,11 +7,16 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("verify_azure_test_results.py")
 CLASSES = ("ServiceBusNamespaceTests", "AzureTableSagaStateStoreTests", "AzureTableSagaStoreSchemaTests")
+BROKER_SUITES = ("RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests")
+MIXED = (
+    "RabbitMqTelemetryTests/SendingAndReceiving_ThroughTheBroker_IsOneTrace",
+    "MongoDbSagaStoreIndexTests/TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
+)
 SERVICES = (
-    *CLASSES[1:], "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
+    *CLASSES[1:], *BROKER_SUITES, *MIXED, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
     "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
-                 "MongoDbOutboxConcurrencyTests",
-    "PostgreSqlReceiptTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests",
+    "MongoDbOutboxConcurrencyTests",
+    "PostgreSqlReceiptTests", "PostgreSqlNestedDeliveryTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests",
     "RelationalInboxTests/ROUTE66_POSTGRESQL", "RelationalOutboxTests/ROUTE66_POSTGRESQL",
     "SqlServerSagaWriteTests", "SqlServerReceiptTests", "SqlServerSagaStateStoreTests", "SqlServerSagaStoreSchemaTests",
     "RelationalInboxTests/ROUTE66_SQLSERVER", "RelationalOutboxTests/ROUTE66_SQLSERVER",
@@ -22,7 +27,8 @@ class VerifyAzureResultsTests(unittest.TestCase):
     def check_results(self, outcomes, classes=CLASSES, *args):
         with tempfile.TemporaryDirectory() as directory:
             definitions = "".join(
-                f'<UnitTest id="{i}"><TestMethod className="Example.{name.split("/")[0]}, Assembly"/></UnitTest>'
+                f'<UnitTest id="{i}"><TestMethod className="Example.{name.partition("/")[0]}, Assembly" '
+                f'name="{name.partition("/")[2]}"/></UnitTest>'
                 for i, name in enumerate(classes)
             )
             results = "".join(
@@ -61,6 +67,27 @@ class VerifyAzureResultsTests(unittest.TestCase):
         self.assertIn("ServiceBusNamespaceTests", failed.stderr)
         passed = self.check_results(outcomes + ["Passed"], (*SERVICES, CLASSES[0]), "--integration", "--sql-server")
         self.assertEqual(0, passed.returncode, passed.stderr)
+
+    def test_broker_setup_and_logging_are_required(self):
+        classes = [name for name in SERVICES if name not in BROKER_SUITES]
+        failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--azurite")
+        self.assertNotEqual(0, failed.returncode)
+        for name in BROKER_SUITES:
+            self.assertIn(name, failed.stderr)
+
+    def test_passing_component_method_cannot_mask_missing_or_skipped_integration_method(self):
+        for method in MIXED:
+            for skipped in (False, True):
+                with self.subTest(method=method, skipped=skipped):
+                    classes = [name for name in SERVICES if name != method]
+                    classes.append(method.partition("/")[0] + "/ComponentMethod")
+                    outcomes = ["Passed"] * len(classes)
+                    if skipped:
+                        classes.append(method)
+                        outcomes.append("NotExecuted")
+                    failed = self.check_results(outcomes, classes, "--integration", "--azurite")
+                    self.assertNotEqual(0, failed.returncode)
+                    self.assertIn(method, failed.stderr)
 
 
 if __name__ == "__main__":

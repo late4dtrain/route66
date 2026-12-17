@@ -1,32 +1,39 @@
 using Late4dTrain.Route66.Execution;
+using Late4dTrain.Route66.Messaging;
 
 namespace Late4dTrain.Route66.Receiving;
 
 // Shared by all attempts of one broker delivery. Only the dispatcher advances these operations.
 internal sealed class BrokerDelivery
 {
-    private readonly Func<Task<object>> _read;
-    private readonly Func<Task<bool>>? _check;
+    private readonly ReceivedMessageProcessor _processor;
+    private readonly MessageEnvelope _envelope;
     private Task<object>? _body;
     private bool? _hit;
 
-    public BrokerDelivery(Func<Task<object>> read, Func<Task<bool>>? check)
+    public BrokerDelivery(ReceivedMessageProcessor processor, MessageEnvelope envelope, Type contract, CancellationToken token)
     {
-        _read = read;
-        _check = check;
+        _processor = processor;
+        _envelope = envelope;
+        Contract = contract;
+        Token = token;
+        Metadata = new MessageMetadata(envelope);
     }
 
+    public Type Contract { get; }
+    public CancellationToken Token { get; }
+    public MessageMetadata Metadata { get; }
     public bool ShouldRemember => _hit == false;
-    public Task<object> ReadAsync() => _body ??= _read();
+    public Task<object> ReadAsync() => _body ??= _processor.DeserializeAsync(_envelope, Contract, Token);
 
     public async ValueTask<bool> CheckCacheAsync()
     {
-        if (_check is null)
+        if (!_processor.HasCache)
         {
             return false;
         }
 
-        return _hit ??= await _check();
+        return _hit ??= await _processor.WasHandledAsync(Metadata, Contract, Token);
     }
 
     // Recovery participants need the scoped handler list before deciding whether to consult the cache.

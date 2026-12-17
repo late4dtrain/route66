@@ -19,11 +19,13 @@ public interface IHandlerExecutionPolicy
 /// <summary>A single-use invocation. A deferred decoding failure is surfaced only on invocation.</summary>
 public sealed class HandlerAttempt<T> where T : IMessage
 {
-    private Func<Task>? _invoke;
+    private Func<CancellationToken, Task>? _invoke;
+    private readonly CancellationToken _deliveryToken;
     private int _completed;
 
-    internal HandlerAttempt(DeliveryInfo delivery, Func<Task> invoke)
+    internal HandlerAttempt(DeliveryInfo delivery, CancellationToken token, Func<CancellationToken, Task> invoke)
     {
+        _deliveryToken = token;
         Delivery = delivery;
         _invoke = invoke;
     }
@@ -35,7 +37,10 @@ public sealed class HandlerAttempt<T> where T : IMessage
         token.ThrowIfCancellationRequested();
         var invoke = Interlocked.Exchange(ref _invoke, null)
             ?? throw new InvalidOperationException("A handler attempt can only be invoked once while the policy is active.");
-        await invoke();
+        _deliveryToken.ThrowIfCancellationRequested();
+        using var linked = token != _deliveryToken && token.CanBeCanceled && _deliveryToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(token, _deliveryToken) : null;
+        await invoke(linked?.Token ?? (token.CanBeCanceled ? token : _deliveryToken));
         Volatile.Write(ref _completed, 1);
     }
 

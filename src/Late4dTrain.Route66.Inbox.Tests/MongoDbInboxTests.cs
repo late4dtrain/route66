@@ -4,8 +4,10 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Inbox.MongoDb;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Outbox.MongoDb;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
@@ -201,6 +203,69 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
                 .Then(_ => scenario.ThenOnlyTheOtherApplicationStillSkipsTheMessage())
                 .BDDfy();
         });
+
+    [SkippableTheory]
+    [AutoData]
+    public Task AnInboxCannotWaitForItsParentOutboxOnTheSameCollection(Guid id) =>
+        WithDatabaseAsync(async database =>
+        {
+            await using var scenario = new SharedCollection(database, id.ToString("N"));
+            this.Given(_ => scenario.GivenAnUncommittedOutboxReceipt())
+                .When(_ => scenario.WhenAnInboxTriesToReserveIt())
+                .Then(_ => scenario.ThenTheGuardRejectsTheNestedCall())
+                .And(_ => scenario.ThenRedeliveryAfterRollbackCanCommit())
+                .BDDfy();
+        });
+
+    private sealed class SharedCollection(IMongoDatabase database, string id) : IAsyncDisposable
+    {
+        private const string Owner = "consumer";
+        private readonly MongoDbInboxStore _inbox = new(database, Receipts);
+        private readonly MongoDbOutboxStore _outbox = new(database, Receipts);
+        private Outbox.IOutboxTransaction? _parent;
+        private Exception? _error;
+
+        public async Task GivenAnUncommittedOutboxReceipt()
+        {
+            await _outbox.InitializeAsync(default);
+            await _inbox.InitializeAsync(default);
+            _parent = await _outbox.BeginAsync(Owner, id, default);
+            _parent.ShouldNotBeNull();
+        }
+
+        public async Task WhenAnInboxTriesToReserveIt()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var reservation = new DeliveryReservation(_outbox.ReservationDomain, Owner, id);
+            _error = await Record.ExceptionAsync(async () =>
+            {
+                DeliveryReservation.CheckAvailable(_inbox.ReservationDomain, Owner, id);
+                await using var child = await _inbox.BeginAsync(Owner, id, deadline.Token);
+            });
+        }
+
+        public void ThenTheGuardRejectsTheNestedCall() =>
+            _error.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("reserved by its caller");
+
+        public async Task ThenRedeliveryAfterRollbackCanCommit()
+        {
+            await _parent!.DisposeAsync();
+            _parent = null;
+            await using var next = await _inbox.BeginAsync(Owner, id, default);
+            await next.ShouldNotBeNull().CommitAsync(default);
+            (await _inbox.IsCommittedAsync(Owner, id, default)).ShouldBeTrue();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_parent is not null)
+            {
+                await _parent.DisposeAsync();
+            }
+            _inbox.Dispose();
+            _outbox.Dispose();
+        }
+    }
 
     public sealed class DatabaseFixture : IAsyncDisposable
     {

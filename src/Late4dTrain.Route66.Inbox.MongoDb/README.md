@@ -6,6 +6,8 @@ Use a **transaction-capable replica set or sharded cluster**. A single-member re
 
 ## Register the provider
 
+For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
+
 ```sh
 dotnet add package Late4dTrain.Route66.Inbox.MongoDb
 ```
@@ -16,7 +18,9 @@ The package brings in the Inbox registration layer and MongoDB driver. Choose on
 - `inbox.UseMongoDbStore(connectionString, options => options.DatabaseName = "orders")` creates a client for the provider. The provider disposes the client. Supply credentials privately.
 - `inbox.UseMongoDbStore()` reads `Route66:Inbox:Store` when you pass the `Route66` configuration section to `AddRoute66`. Set `ConnectionString` privately and optionally configure `DatabaseName` (default `route66`), `CollectionName` (default `route66_inbox`) and `EnsureCreated` (default `false`). A callback can override settings after binding. The explicit overloads use code settings.
 
-When migrating, replace `UseMongoDb(database, collectionName)` with `UseMongoDbStore(database, options => options.CollectionName = collectionName)`. Move automatic setup to `Store:EnsureCreated` or chain `.EnsureCreated()`. Keep the original database, collection and application source to preserve receipts.
+Set `Store:ReservationDomain` or `options.ReservationDomain` to the same stable cluster label when different seed lists point at one cluster. Use distinct labels for independent clusters that share database and collection names. See [nested deliveries](../../README.md#nested-deliveries-and-reservations).
+
+Choose a dedicated receipt collection before processing messages. Set `Store:EnsureCreated` to `true` when binding configuration or chain `.EnsureCreated()` in code to provision it automatically. Keep the application `Source`, database and collection name stable so replicas can recognize committed deliveries.
 
 Reference this package, `Microsoft.Extensions.Hosting` and the [Direct DI package](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md). This example uses the .NET Generic Host with implicit usings and a private `ConnectionStrings__Orders` setting. Create the `orders` collection in the `orders` database before running the example. Keep one `MongoClient` alive for the lifetime of the host. The application owns it.
 

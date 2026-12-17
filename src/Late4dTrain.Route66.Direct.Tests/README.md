@@ -1,5 +1,7 @@
 # Route66 Direct tests
 
+[Execution policy tests](ExecutionPolicyTests.cs) implement a third-party policy and recovery participant without friend access. They exercise single invocation, activation, independent handlers, policy cancellation and the ordered subscriber group.
+
 These tests exercise [Direct](../Late4dTrain.Route66.Direct/README.md) dispatch inside one process. All tests run locally without a broker, database or credentials.
 
 Run from the repository root with the .NET 10 SDK.

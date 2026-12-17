@@ -12,7 +12,7 @@ public static class SqlServerInboxStoreExtensions
     {
         var section = options.StoreConfiguration
             ?? throw new InvalidOperationException("Inbox:Store requires configuration or an explicit connection.");
-        section.EnsureOnlyKnownSettings("ConnectionString", "Schema", "TableName", "EnsureCreated");
+        section.EnsureOnlyKnownSettings("ConnectionString", "Schema", "TableName", "EnsureCreated", "ReservationDomain");
         var settings = new SqlServerInboxStoreOptions();
         section.Bind(settings);
         return Register(options, settings, configure);
@@ -42,7 +42,7 @@ public static class SqlServerInboxStoreExtensions
     {
         configure?.Invoke(settings);
         var path = (options.StoreConfiguration as IConfigurationSection)?.Path ?? "Inbox:Store";
-        var names = new ReceiptDialect(settings.Schema, settings.TableName, path);
+        var names = settings.GetNames(path);
         HandlerStoreBuilder builder;
         if (factory is null)
         {

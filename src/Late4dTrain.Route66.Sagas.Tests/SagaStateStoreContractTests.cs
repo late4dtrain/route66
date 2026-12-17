@@ -337,6 +337,18 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 
     [SkippableTheory]
     [AutoData]
+    public void FindPendingKeysAsync_KeepsEquivalentJsonEncodings(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenEquivalentReceiptEncodings())
+            .When(_ => fixture.WhenLookingForPendingKeysByReceipt())
+            .Then(_ => fixture.ThenBothEncodingsShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void FindPendingKeysAsync_WithACancelledToken_CancelsTheLookup(TFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();
@@ -360,7 +372,24 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
     }
 }
 
-public class InMemorySagaStateStoreTests : SagaStateStoreContractTests<InMemorySagaStateStoreFixture>
+// Only providers that inspect the head directly promise to avoid these false positives.
+public abstract class HeadReceiptTests<TFixture> : SagaStateStoreContractTests<TFixture>
+    where TFixture : SagaStateStoreContractFixture
+{
+    [SkippableTheory]
+    [AutoData]
+    public void FindPendingKeysAsync_IgnoresTheMessageBodyAndLaterDeliveries(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenTheReceiptOnlyOccursInTheBodyOrTail())
+            .When(_ => fixture.WhenLookingForPendingKeysByReceipt())
+            .Then(_ => fixture.ThenNoCandidatesShouldNeedReloading())
+            .BDDfy();
+    }
+}
+
+public class InMemorySagaStateStoreTests : HeadReceiptTests<InMemorySagaStateStoreFixture>
 {
 }
 
@@ -370,7 +399,7 @@ public class SqlServerSagaStateStoreTests : SagaStateStoreContractTests<SqlServe
 }
 
 [Trait("Category", "Integration")]
-public class PostgreSqlSagaStateStoreTests : SagaStateStoreContractTests<PostgreSqlSagaStateStoreFixture>
+public class PostgreSqlSagaStateStoreTests : HeadReceiptTests<PostgreSqlSagaStateStoreFixture>
 {
 }
 
@@ -380,6 +409,19 @@ public class MongoDbSagaStateStoreTests : SagaStateStoreContractTests<MongoDbSag
 }
 
 [Trait("Category", "Integration")]
-public class AzureTableSagaStateStoreTests : SagaStateStoreContractTests<AzureTableSagaStateStoreFixture>
+public class AzureTableSagaStateStoreTests : HeadReceiptTests<AzureTableSagaStateStoreFixture>
 {
+    [SkippableTheory]
+    [AutoData]
+    public async Task FindPendingKeysAsync_IncludesTerminalAndLegacyCandidatesAcrossPages(AzurePendingPagesFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenMoreThanOnePageOfPendingRecords())
+                .When(_ => fixture.WhenLookingForPendingKeysByReceipt())
+                .Then(_ => fixture.ThenEveryPendingKeyIsReturnedOnce())
+                .BDDfy();
+        }
+    }
 }

@@ -5,6 +5,8 @@ namespace Late4dTrain.Route66.Inbox.MongoDb;
 
 public sealed class MongoDbInboxStoreOptions
 {
+    /// <summary>Optional stable database identity for nested calls through connection factories or aliases.</summary>
+    public string? ReservationDomain { get; set; }
     public bool EnsureCreated { get; set; }
     public string ConnectionString { get; set; } = string.Empty;
     public string DatabaseName { get; set; } = "route66";
@@ -12,6 +14,11 @@ public sealed class MongoDbInboxStoreOptions
 
     internal MongoDbInboxStoreOptions Snapshot(string? database, string path)
     {
+        if (ReservationDomain is not null && string.IsNullOrWhiteSpace(ReservationDomain))
+        {
+            throw new ArgumentException($"{path}:ReservationDomain cannot be blank.");
+        }
+
         if (database is null && string.IsNullOrWhiteSpace(ConnectionString))
         {
             throw new InvalidOperationException($"{path}:ConnectionString is required.");

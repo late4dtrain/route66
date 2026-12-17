@@ -17,3 +17,11 @@ This ASP.NET Core project contains the entire [Direct demo](../README.md). Run `
 | `ScheduledCheckId` in the saga | The saga uses this internally to withdraw the next reminder when dinner is served. |
 
 All three types of data live in process memory. For the expected HTTP responses, see [the walkthrough](../README.md#trying-it).
+
+## Optional ticket copies
+
+The [PostgreSQL inbox walkthrough](../README.md#optional-postgresql-inbox) enables an extra route at build time. The default app excludes its source files and database provider.
+
+- [TicketDemo](Tickets/TicketDemo.cs) selects only `RecordTicketCopy` for the inbox. All other handlers and saga state remain in memory.
+- [RecordTicketCopyHandler](Tickets/RecordTicketCopyHandler.cs) enlists a counter increment in the receipt transaction using the scoped session's connection and transaction.
+- [TicketCopiesController](Tickets/TicketCopiesController.cs) derives a stable Direct message ID from the dinner and request IDs. It reads the committed count on a separate connection after dispatch, so a retry can return the existing count.

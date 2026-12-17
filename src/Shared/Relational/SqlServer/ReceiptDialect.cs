@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Execution;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
@@ -14,7 +15,12 @@ internal sealed class ReceiptDialect
     public string PendingIndex { get; }
     public string Resource { get; }
 
-    public ReceiptDialect(string schema, string table, string path = "Store")
+    // Both features take the same application lock for a given resource. Also guard
+    // against a row lock on databases with case-insensitive identifiers.
+    public object ReservationDomain { get; }
+
+    public ReceiptDialect(string schema, string table, string path = "Store", string? connectionString = null,
+        string? reservationDomain = null)
     {
         Table = Quote(schema, $"{path}:Schema") + "." + Quote(table, $"{path}:TableName");
         CompletedIndex = Quote(table + "_completed", $"{path}:TableName");
@@ -28,6 +34,8 @@ internal sealed class ReceiptDialect
         }
 
         Resource = resource.Replace("'", "''");
+        ReservationDomain = DeliveryReservation.ForResource((typeof(SqlConnection), Resource.ToUpperInvariant()),
+            Location(connectionString, path), reservationDomain);
     }
 
     private static string Quote(string name, string setting)
@@ -48,17 +56,42 @@ internal sealed class ReceiptDialect
             throw new InvalidOperationException($"{path}:ConnectionString is required.");
         }
 
+        return () => new SqlConnection(connectionString);
+    }
+
+    private static object? Location(string? connectionString, string path)
+    {
+        if (connectionString is null)
+        {
+            return null;
+        }
+
         try
         {
-            _ = new SqlConnectionStringBuilder(connectionString);
+            var settings = new SqlConnectionStringBuilder(connectionString);
+            if (string.IsNullOrWhiteSpace(settings.DataSource) || string.IsNullOrWhiteSpace(settings.InitialCatalog))
+            {
+                return null;
+            }
+
+            var server = settings.DataSource.Trim().ToUpperInvariant();
+            if (server.StartsWith("TCP:", StringComparison.Ordinal))
+            {
+                server = server.Substring(4);
+            }
+
+            if (server.EndsWith(",1433", StringComparison.Ordinal))
+            {
+                server = server.Substring(0, server.Length - 5);
+            }
+
+            return (server, settings.InitialCatalog.ToUpperInvariant());
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or NotSupportedException)
         {
             // Driver parse errors can echo private configuration.
             throw new ArgumentException($"Invalid {path}:ConnectionString.");
         }
-
-        return () => new SqlConnection(connectionString);
     }
 
     public static Task<SqlConnection> OpenAsync(Func<DbConnection> factory, CancellationToken token) =>

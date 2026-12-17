@@ -127,21 +127,32 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         string sagaName, string receiptId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // Table Storage cannot search inside the JSON. Read only pending payloads in this partition.
-        var query = _table.QueryAsync<TableEntity>(
+        // Table Storage cannot inspect the JSON. Project just the key and batch,
+        // and consume every continuation before returning the candidate list.
+        var query = _table.QueryAsync<PendingBatch>(
             TableClient.CreateQueryFilter($"PartitionKey eq {Escape(sagaName)} and HasUnsentMessages eq {true}"),
             select: new[] { "RowKey", UnsentMessagesProperty },
             cancellationToken: cancellationToken);
         var keys = new List<string>();
         await foreach (var entity in query)
         {
-            if (PendingDeliveryFilter.MayMatch(entity.GetString(UnsentMessagesProperty), receiptId))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (PendingDeliveryFilter.MayMatch(entity.UnsentMessages, receiptId))
             {
                 keys.Add(Uri.UnescapeDataString(entity.RowKey));
             }
         }
 
         return keys;
+    }
+
+    private sealed class PendingBatch : ITableEntity
+    {
+        public string PartitionKey { get; set; } = string.Empty;
+        public string RowKey { get; set; } = string.Empty;
+        public DateTimeOffset? Timestamp { get; set; }
+        public ETag ETag { get; set; }
+        public string? UnsentMessages { get; set; }
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
