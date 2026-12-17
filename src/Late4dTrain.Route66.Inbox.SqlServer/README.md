@@ -60,6 +60,8 @@ Route66 commits after the ordinary handlers succeed. Failure or cancellation bef
 
 ## Provisioning and recovery
 
+Use [bounded worker cleanup](../../README.md#receipt-cleanup) to catch up expired Inbox receipts. Watch the oldest expired age alongside blocking, deadlocks and transaction log growth. Reduce `Cleanup.PageSize` if a single delete delays reservations. Retain the existing schema and verify the query plan against your owner and retention distribution before adding an index.
+
 - To provision the inbox before startup, generate the SQL with `SqlServerInboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Inbox.SqlServer` namespace. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IInboxStore` with schema permissions. Provision business tables separately.
 - Identifiers are quoted and checked before any connection opens. The schema and table joined by a dot must fit 125 UTF-16 code units to leave room in the receipt lock. Derived index names must fit 128 units.
 - SQL Server uses transaction-owned application locks for initialization and individual receipts, checks row counts explicitly under `NOCOUNT`, and skips locked rows during cleanup. A receipt suppresses a duplicate only once committed.

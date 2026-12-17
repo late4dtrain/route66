@@ -91,9 +91,11 @@ Inject the scoped `IMongoDbInboxSession` and use its properties inside `HandleAs
 
 ## Provisioning and cleanup
 
+Use [bounded worker cleanup](../../README.md#receipt-cleanup) to catch up expired Inbox receipts. Watch the oldest expired age alongside collection scans, replication lag and write latency. Reduce `Cleanup.PageSize` if a single delete delays reservations. Retain the existing schema and verify the query plan against your owner and retention distribution before adding an index.
+
 `UseMongoDbStore(database)` defaults to `route66_inbox`. Use `inbox.UseMongoDbStore(database, o => o.CollectionName = "receipts")` for a custom collection. `EnsureCreated` defaults to `false`. Enabling it creates the collection and `route66_inbox_completed` index at first use or cleanup. For deployment with separate schema permissions, run `await new MongoDbInboxStore(database, "route66_inbox").InitializeAsync(token)` ahead of the application using the configured collection name.
 
-Cleanup uses the server clock and matches the original reservation when deleting expired receipts. This protects a new delivery that reused a key during a concurrent purge. Each pass removes up to `BatchSize` receipts, capped at 10,000 by this provider. The default worker retains receipts for seven days and removes up to 1,000 per pass with a one-minute delay between passes.
+Cleanup uses the server clock and matches the original reservation when deleting expired receipts. This protects a new delivery that reused a key during a concurrent purge. Manual and default worker passes use `BatchSize`. Catch-up passes use `Cleanup.PageSize` and can remove several pages. This provider caps each page at 10,000 receipts. The default worker retains receipts for seven days and removes up to 1,000 per pass with a one-minute delay between passes.
 
 The read-only expiry probe and cleanup both require scalar owner, receipt ID, reservation and completion fields. An array in any of those fields cannot count as another application's receipt or make a malformed row eligible for deletion. Inspect such rows separately before repairing them.
 

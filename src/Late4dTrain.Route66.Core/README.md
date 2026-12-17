@@ -2,6 +2,12 @@
 
 Reference `Late4dTrain.Route66.Core` from a shared contracts library or a project that implements handlers. The application chooses where messages go with [Microsoft DI registration](../Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md). Core targets .NET Standard 2.1.
 
+## Optional publisher capabilities
+
+The [batch contract](../../README.md#immediate-batches) is independent of the single-message transports. Existing custom implementations can continue to support one message at a time. An `IBatchTransport` must preflight all encoded groups, use `BatchDispatch<T>.CreateEnvelopeAsync` for each identity and call `AddEncodedBytes` before any send. Mark every item handed to the broker with `BeginSend`, then call `Confirm` or `Fail` only on a definite response. Leave an uncertain item unresolved and stop. The router returns its status as `Unknown`.
+
+For [publisher limits](../../README.md#publisher-admission), keep one `DestinationGate` per configured destination, enter before serialization and dispose the lease on every path. Report only confirmed success and classified transient dependency failures. Dispose the gate with the owning transport.
+
 ## Define a message and its handler
 
 A command asks for one action, an event reports something that happened, and a query requests one result. Keep the wire contracts independent of the handlers so another application can reference them.
@@ -169,7 +175,7 @@ Register independent recovery via `routes.AddDuplicateRecovery<PlaceOrder, MyRec
 
 `DeliveryInfo.Current` follows the execution context of the handler attempt. Use `DeliveryInfo.ForContext(context)` when an awaited worker receives the original message context without that flow. Both provide the original delivery identity and the state shared across sequential retries. Access through the original context ends with its attempt. A new dispatch gets separate state even if its message ID is identical.
 
-The [capture scope](Execution/OutgoingCaptureScope.cs) binds an `IOutgoingMessageCapture` to one router. Use a disposable scope and await each send or publish. Queries, scheduling and withdrawal stay immediate. `Suppress()` restores the previous capture when disposed. A nested delivery can establish its own capture.
+The [capture scope](Execution/OutgoingCaptureScope.cs) binds an `IOutgoingMessageCapture` to one router. Use a disposable scope and await each send or publish. Queries, scheduling and withdrawal stay immediate. `Suppress()` temporarily bypasses individual capture and restores it on disposal. A nested delivery can establish its own capture. A suppressed capture still prevents explicit batch dispatch until its outer scope ends. Starting a conversation inside a handler or restored send also preserves the batch restriction.
 
 ## Diagnostics and testing
 

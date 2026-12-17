@@ -15,6 +15,8 @@ services.AddRoute66(routes =>
 
 Select one store for the service collection. The in-memory implementation is local to the process and cannot enlist database writes. With no handler filters, the default policy covers all ordinary commands and events. Use `For<T>("notifications")` for one event on a named receiver, or `ForEndpoint("notifications")` for every event there. Use [disjoint handler selections](../Late4dTrain.Route66.Inbox/README.md#isolate-event-subscribers) if both features run in the same provider. Queries always bypass this boundary.
 
+To catch up aged receipts, set `options.Cleanup = new CleanupOptions { PageSize = 250, MaxPages = 4, TimeBudget = TimeSpan.FromSeconds(2) };` or bind `Route66:Outbox:Cleanup`. The [cleanup budgets](../../README.md#receipt-cleanup) apply to the hosted worker. Manual `DrainAsync` returns the number claimed and purges one page using `BatchSize`.
+
 For [saved sends](../Late4dTrain.Route66.Outbox/README.md#replay-a-retired-contract), register `MapSavedEvent<T>` or `MapSavedCommand<T>` in code with the retired wire name and, if needed, a pure JSON converter. These mappings apply to replay only.
 
 - Use `UseStore(instance)` for a borrowed store or `UseStore<TStore>()` and `UseStore(provider => new MyStore(...))` for a container-owned singleton.

@@ -4,6 +4,7 @@ using Azure.Messaging.ServiceBus;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
@@ -48,6 +49,48 @@ public sealed class ServiceBusReceiverLifecycleTests
     }
 
     [Theory]
+    [InlineAutoData("resume")]
+    [InlineAutoData("circuit")]
+    [InlineAutoData("pause")]
+    [InlineAutoData("stop")]
+    [InlineAutoData("dispose")]
+    public async Task PressurePausesIntakeUntilTheDrainAndCooldownFinish(string action, Guid id)
+    {
+        await using var fixture = new Scenario(id);
+        this.Given(_ => fixture.GivenAnOverloadedDestinationAsync(action))
+            .When(_ => fixture.WhenReceivingAsync())
+            .Then(_ => fixture.ThenTheProcessorShouldDrainBeforeCoolingDownAsync())
+            .And(_ => fixture.AndOnlyTheOriginalPressurePauseCanResumeAsync(action))
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData("pause")]
+    [InlineAutoData("stop")]
+    [InlineAutoData("dispose")]
+    public async Task OperatorCancelsBlockedAutomaticStartup(string action, Guid id)
+    {
+        await using var fixture = new Scenario(id);
+        this.Given(_ => fixture.GivenAnOverloadedDestinationAsync(action))
+            .When(_ => fixture.WhenReceivingAsync())
+            .Then(_ => fixture.ThenTheProcessorShouldDrainBeforeCoolingDownAsync())
+            .And(_ => fixture.AndOperatorInterventionShouldCancelBlockedStartupAsync(action))
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task OperatorPauseJoinsTheAutomaticDrain(bool cancel, Guid id)
+    {
+        await using var fixture = new Scenario(id);
+        this.Given(_ => fixture.GivenAnOverloadedDestinationAsync("pause"))
+            .When(_ => fixture.WhenReceivingAsync())
+            .Then(_ => fixture.ThenAnExplicitPauseShouldWaitForTheDrainAsync(cancel))
+            .BDDfy();
+    }
+
+    [Theory]
     [AutoData]
     public async Task HealthTracksProcessorLifecycleIndependentlyOfTransientErrors(Guid id)
     {
@@ -75,6 +118,7 @@ public sealed class ServiceBusReceiverLifecycleTests
     private sealed class Scenario : IAsyncDisposable
     {
         private readonly Processor _processor = new();
+        private readonly Clock _clock = new();
         private readonly Receiver _receiver = new();
         private readonly ServiceProvider _provider;
         private readonly ServiceBusReceiveLoop _loop;
@@ -83,6 +127,7 @@ public sealed class ServiceBusReceiverLifecycleTests
         private bool _broken;
         private bool _reject;
         private bool _fail;
+        private BrokerOverloadedException? _overload;
         private Exception? _error;
         private ActivityTraceId _trace;
         private ReceiverSnapshot? _active;
@@ -104,7 +149,7 @@ public sealed class ServiceBusReceiverLifecycleTests
                 new SystemTextJsonMessageSerializer(), _provider.GetRequiredService<HandlerRunner>(), null, null, null, null, [typeof(Notice)]);
             var metrics = _provider.GetRequiredService<Route66Metrics>();
             _settlements = new MetricCollector<long>(metrics.Meter, "route66.settlements");
-            _loop = new ServiceBusReceiveLoop(_processor, messages, NullLogger.Instance, metrics);
+            _loop = new ServiceBusReceiveLoop(_processor, messages, NullLogger.Instance, metrics, null, _clock);
         }
 
         private sealed class NoticeHandler(Scenario scenario) : IEventHandler<Notice>
@@ -112,6 +157,7 @@ public sealed class ServiceBusReceiverLifecycleTests
             public Task HandleAsync(IMessageContext<Notice> context, CancellationToken cancellationToken)
             {
                 scenario._calls++;
+                if (scenario._overload is { } error) throw error;
                 return scenario._fail ? Task.FromException(new IOException()) : Task.CompletedTask;
             }
         }
@@ -134,6 +180,123 @@ public sealed class ServiceBusReceiverLifecycleTests
                 await _processor.DeliverAsync(new ProcessMessageEventArgs(message, _receiver, default));
                 _processor.Stopped.Task.IsCompleted.ShouldBeFalse();
             };
+        }
+
+        public async Task GivenAnOverloadedDestinationAsync(string action)
+        {
+            _overload = new BrokerOverloadedException("queue_full");
+            if (action == "circuit")
+            {
+                var options = new BrokerCapacityOptions { FailureThreshold = 1, BreakDuration = TimeSpan.FromMinutes(1), JitterFraction = 0 };
+                using var gate = new DestinationGate("servicebus", "orders", options, Route66Metrics.Shared, TimeProvider.System);
+                using (var lease = await gate.EnterAsync(default)) lease.Failure();
+                _overload = await Assert.ThrowsAsync<BrokerOverloadedException>(() => gate.EnterAsync(default));
+                _overload.RetryAfter.ShouldNotBeNull().ShouldBeGreaterThan(TimeSpan.FromSeconds(5));
+            }
+            _processor.Drain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _receiver.BeforeAbandonReturns = async message =>
+            {
+                _receiver.BeforeAbandonReturns = null;
+                _loop.Snapshot.Cause.ShouldBe(ReceiverCause.Pressure);
+                _loop.ActiveCallbacks.ShouldBe(1);
+                await _processor.DeliverAsync(new ProcessMessageEventArgs(message, _receiver, default));
+                _calls.ShouldBe(1);
+                _processor.Stopped.Task.IsCompleted.ShouldBeFalse();
+            };
+        }
+
+        public async Task ThenTheProcessorShouldDrainBeforeCoolingDownAsync()
+        {
+            try
+            {
+                _error.ShouldBeNull();
+                _receiver.Operations.ShouldHaveSingleItem().ShouldBe("abandon");
+                _loop.ActiveCallbacks.ShouldBe(0);
+                _clock.Timer.Task.IsCompleted.ShouldBeFalse();
+            }
+            finally
+            {
+                _processor.Drain!.TrySetResult();
+            }
+            await _clock.Timer.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            _loop.Snapshot.State.ShouldBe(ReceiverState.Paused);
+            _processor.IsProcessing.ShouldBeFalse();
+        }
+
+        public async Task ThenAnExplicitPauseShouldWaitForTheDrainAsync(bool cancel)
+        {
+            using var deadline = new CancellationTokenSource();
+            var pause = _loop.PauseAsync(deadline.Token);
+            try
+            {
+                _processor.IsProcessing.ShouldBeTrue();
+                pause.IsCompleted.ShouldBeFalse();
+                if (cancel)
+                {
+                    deadline.Cancel();
+                    await Assert.ThrowsAsync<OperationCanceledException>(() => pause.WaitAsync(TimeSpan.FromSeconds(5)));
+                    pause = _loop.PauseAsync();
+                    pause.IsCompleted.ShouldBeFalse();
+                }
+            }
+            finally
+            {
+                _processor.Drain!.TrySetResult();
+            }
+            await pause.WaitAsync(TimeSpan.FromSeconds(5));
+            _processor.IsProcessing.ShouldBeFalse();
+            _loop.Snapshot.State.ShouldBe(ReceiverState.Paused);
+            _clock.Timer.Task.IsCompleted.ShouldBeFalse();
+        }
+
+        public async Task AndOnlyTheOriginalPressurePauseCanResumeAsync(string action)
+        {
+            var (delay, advance) = await _clock.Timer.Task;
+            delay.ShouldBe(_overload?.RetryAfter ?? TimeSpan.FromSeconds(5));
+            _overload = null;
+            if (action == "pause") await _loop.PauseAsync();
+            if (action == "stop") await _loop.StopAsync();
+            if (action == "dispose") await _loop.DisposeAsync();
+            advance();
+            if (action is "resume" or "circuit")
+            {
+                await _processor.Restarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                _processor.RestartActivity.ShouldBeNull();
+                await WhenReceivingAsync();
+                _receiver.Operations.ShouldBe(new[] { "abandon", "complete" });
+                _loop.Snapshot.State.ShouldBe(ReceiverState.Active);
+            }
+            else
+            {
+                _loop.Snapshot.State.ShouldBe(action == "pause" ? ReceiverState.Paused : ReceiverState.Stopped);
+                _processor.Restarted.Task.IsCompleted.ShouldBeFalse();
+            }
+        }
+
+        public async Task AndOperatorInterventionShouldCancelBlockedStartupAsync(string action)
+        {
+            _processor.BlockRestart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var (_, advance) = await _clock.Timer.Task;
+                advance();
+                await _processor.Restarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                _processor.RestartToken.IsCancellationRequested.ShouldBeFalse();
+                _loop.Snapshot.State.ShouldBe(ReceiverState.Starting);
+                var operation = action switch
+                {
+                    "pause" => _loop.PauseAsync(),
+                    "stop" => _loop.StopAsync(),
+                    _ => _loop.DisposeAsync().AsTask()
+                };
+                _processor.RestartToken.IsCancellationRequested.ShouldBeTrue();
+                await operation.WaitAsync(TimeSpan.FromSeconds(5));
+                _loop.Snapshot.State.ShouldBe(action == "pause" ? ReceiverState.Paused : ReceiverState.Stopped);
+            }
+            finally
+            {
+                _processor.BlockRestart.TrySetResult();
+            }
         }
 
         public async Task GivenARunningProcessorAsync()
@@ -286,6 +449,18 @@ public sealed class ServiceBusReceiverLifecycleTests
 
     private sealed record Notice : IEvent;
 
+    private sealed class Clock : TimeProvider
+    {
+        public TaskCompletionSource<(TimeSpan Delay, Action Advance)> Timer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Timer.SetResult((dueTime, () => callback(state)));
+            return timer;
+        }
+    }
+
     private sealed class Processor : ServiceBusProcessor
     {
         private bool _active;
@@ -294,11 +469,22 @@ public sealed class ServiceBusReceiverLifecycleTests
         public override string EntityPath => "orders/Subscriptions/board";
         public override bool IsProcessing => _active;
         public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Restarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string? RestartActivity { get; private set; }
+        public CancellationToken RestartToken { get; private set; }
+        public TaskCompletionSource? BlockRestart { get; set; }
         public TaskCompletionSource? Drain { get; set; }
 
         public override Task StartProcessingAsync(CancellationToken cancellationToken = default)
         {
             _active = true;
+            if (Stopped.Task.IsCompleted)
+            {
+                RestartActivity = Activity.Current?.Id;
+                RestartToken = cancellationToken;
+                Restarted.TrySetResult();
+                if (BlockRestart is not null) return BlockRestart.Task.WaitAsync(cancellationToken);
+            }
             return Task.CompletedTask;
         }
 

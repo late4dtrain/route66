@@ -76,7 +76,7 @@ public static class ServiceBusRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second namespace, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages, AnswerQueue, QueryTimeout and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, Capacity, AnswerQueue, QueryTimeout and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType and Topic;
     // - Query: entries of MessageType and Queue;
@@ -84,15 +84,21 @@ public static class ServiceBusRoute66BuilderExtensions
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, IConfiguration section, Action<Route66AzureServiceBusOptions>? configureOptions = null)
     {
-        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "AnswerQueue", "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
+        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "Capacity", "AnswerQueue", "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66AzureServiceBusOptions
         {
-            ConnectionString = section.GetRequiredSetting("ConnectionString")
+            ConnectionString = section.GetRequiredSetting("ConnectionString"),
+            Capacity = section.GetBrokerCapacity()
         };
 
-        if (section.GetValue<int?>("MaxConcurrentMessages") is { } maxConcurrentMessages)
+        if (section.GetOptionalSetting("PrefetchCount") is not null)
         {
-            options.MaxConcurrentMessages = maxConcurrentMessages;
+            options.PrefetchCount = section.GetValue<int>("PrefetchCount");
+        }
+
+        if (section.GetOptionalSetting("MaxConcurrentMessages") is not null)
+        {
+            options.MaxConcurrentMessages = section.GetValue<int>("MaxConcurrentMessages");
         }
 
         if (section["AnswerQueue"] is { Length: > 0 } answerQueue)
@@ -210,13 +216,16 @@ public static class ServiceBusRoute66BuilderExtensions
         foreach (var commandRoute in options.CommandRoutes)
         {
             builder.AddCommandRoute(commandRoute.CommandType, serviceProvider =>
-                new ServiceBusCommandTransport(
-                    serviceProvider.GetRequiredService<ServiceBusClientCache>()
-                        .CreateSender(options, commandRoute.QueueName, commandRoute.CommandType.Name),
+            {
+                var clients = serviceProvider.GetRequiredService<ServiceBusClientCache>();
+                return new ServiceBusCommandTransport(
+                    clients.CreateSender(options, commandRoute.QueueName, commandRoute.CommandType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(commandRoute.CommandType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusCommandTransport>(),
-                    serviceProvider.GetRequiredService<Route66Metrics>()));
+                    serviceProvider.GetRequiredService<Route66Metrics>(),
+                    clients.GetGate(options, commandRoute.QueueName));
+            });
         }
 
         foreach (var eventRoute in options.EventRoutes)
@@ -224,14 +233,15 @@ public static class ServiceBusRoute66BuilderExtensions
             builder.AddEventRoute(eventRoute.EventType, serviceProvider =>
             {
                 ValidateSessionContracts(serviceProvider);
+                var clients = serviceProvider.GetRequiredService<ServiceBusClientCache>();
                 return new ServiceBusEventTransport(
-                    serviceProvider.GetRequiredService<ServiceBusClientCache>()
-                        .CreateSender(options, eventRoute.TopicName, eventRoute.EventType.Name),
+                    clients.CreateSender(options, eventRoute.TopicName, eventRoute.EventType.Name),
                     serviceProvider.GetEnvelopeFactoryFor(eventRoute.EventType),
                     serializer,
                     serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<ServiceBusEventTransport>(),
                     serviceProvider.GetRequiredService<Route66Metrics>(),
-                    eventRoute.UseSessions);
+                    eventRoute.UseSessions,
+                    clients.GetGate(options, eventRoute.TopicName));
             });
         }
 
@@ -274,7 +284,8 @@ public static class ServiceBusRoute66BuilderExtensions
                     serializer,
                     options.QueryTimeout,
                     loggerFactory?.CreateLogger<ServiceBusQueryTransport>(),
-                    metrics);
+                    metrics,
+                    clients.GetGate(options, queryRoute.QueueName));
             });
         }
     }

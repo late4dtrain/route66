@@ -5,6 +5,7 @@ using Azure.Messaging.ServiceBus.Administration;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Batching;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,6 +28,7 @@ public class ServiceBusNamespaceFixture
     private ServiceProvider? _serviceProvider;
     private Exception? _settlementFailure;
     private string? _settlementOutcome;
+    private string[] _commandIds = [];
 
     public void GivenAQueueWithAManualReceiver()
     {
@@ -40,6 +42,38 @@ public class ServiceBusNamespaceFixture
         }));
         _serviceProvider = services.BuildServiceProvider();
     }
+
+    public async Task WhenSendingAndReceivingABatchAsync()
+    {
+        var admin = new ServiceBusAdministrationClient(_connectionString);
+        await using var provider = _serviceProvider!;
+        await admin.CreateQueueAsync(_queueName);
+        try
+        {
+            var items = Enumerable.Range(0, 3).Select(_ => new BatchItem<MakeDinner>(new MakeDinner(Guid.NewGuid()))).ToArray();
+            _commandIds = items.Select(i => i.Metadata.MessageId).ToArray();
+            using var timeout = new CancellationTokenSource(WaitLimit);
+            var results = await provider.GetRequiredService<IBatchRouter>().SendBatchAsync(items, cancellationToken: timeout.Token);
+            results.Select(r => r.MessageId).ShouldBe(_commandIds);
+            results.ShouldAllBe(r => r.Status == BatchStatus.Confirmed);
+
+            await using var client = new ServiceBusClient(_connectionString);
+            await using var receiver = client.CreateReceiver(_queueName);
+            var loop = provider.GetRequiredService<ServiceBusReceiveLoop>();
+            foreach (var _ in items)
+            {
+                var received = (await receiver.ReceiveMessageAsync(WaitLimit, timeout.Token)).ShouldNotBeNull();
+                await loop.HandleAsync(new ProcessMessageEventArgs(received, receiver, timeout.Token));
+            }
+        }
+        finally
+        {
+            await admin.DeleteQueueAsync(_queueName);
+        }
+    }
+
+    public void ThenEachCommandShouldBeHandledWithItsOriginalId() =>
+        _handled.Commands.ShouldBe(_commandIds, ignoreOrder: true);
 
     public async Task WhenProcessingTheFirstDeliveryAfterItsLockExpires()
     {

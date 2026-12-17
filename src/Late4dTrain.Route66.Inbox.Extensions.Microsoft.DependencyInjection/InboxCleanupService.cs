@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 namespace Late4dTrain.Route66.Inbox;
@@ -6,11 +7,13 @@ internal sealed class InboxCleanupService : BackgroundService
 {
     private readonly InboxMaintenance _inbox;
     private readonly TimeProvider _clock;
+    private readonly CleanupSweep? _cleanup;
 
-    public InboxCleanupService(InboxMaintenance inbox, TimeProvider clock)
+    public InboxCleanupService(InboxMaintenance inbox, TimeProvider clock, CleanupOptions? cleanup)
     {
         _inbox = inbox;
         _clock = clock;
+        _cleanup = cleanup is null ? null : new CleanupSweep(cleanup, clock);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -20,8 +23,9 @@ internal sealed class InboxCleanupService : BackgroundService
         {
             try
             {
-                await _inbox.PurgeAsync(stoppingToken);
-                _inbox.Worker.Succeeded(_clock.GetUtcNow());
+                if (_cleanup is null) await _inbox.PurgeAsync(stoppingToken);
+                else await _cleanup.RunAsync(_inbox.PurgePageAsync, _inbox.Settings.CleanupInterval, stoppingToken);
+                if (_cleanup?.BackingOff != true) _inbox.Worker.Succeeded(_clock.GetUtcNow());
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

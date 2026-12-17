@@ -2,6 +2,7 @@ using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Batching;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Outbox;
 using Microsoft.Extensions.Configuration;
@@ -22,8 +23,14 @@ internal sealed class RabbitMqRequiredRouteFixture : IAsyncDisposable
     private IChannel? _channel;
     private ServiceProvider? _app;
     private Exception? _error;
+    private BatchItem<Completed>[] _items = null!;
+    private IReadOnlyList<BatchOutcome> _unrouted = null!;
+    private IReadOnlyList<BatchOutcome> _retried = null!;
 
-    public async Task GivenAnExchange(bool configured, bool alternate)
+    public Task GivenAPooledExchange() => CreateExchangeAsync(false, false, 1);
+    public Task GivenAnExchange(bool configured, bool alternate) => CreateExchangeAsync(configured, alternate, 0);
+
+    private async Task CreateExchangeAsync(bool configured, bool alternate, int poolSize)
     {
         var settings = Environment.GetEnvironmentVariable(RabbitMqBrokerTheoryAttribute.ConnectionStringVariable)!;
         _connection = await new ConnectionFactory { Uri = new Uri(settings) }.CreateConnectionAsync();
@@ -56,7 +63,11 @@ internal sealed class RabbitMqRequiredRouteFixture : IAsyncDisposable
             }
             else
             {
-                routes.UseRabbitMq(settings, broker => broker.Publish<Completed>().RequireRoute().To(_exchange, "complete"));
+                routes.UseRabbitMq(settings, broker =>
+                {
+                    broker.PublisherPool.Size = poolSize;
+                    broker.Publish<Completed>().RequireRoute().To(_exchange, "complete");
+                });
             }
         });
         _app = services.BuildServiceProvider(validateScopes: true);
@@ -70,6 +81,37 @@ internal sealed class RabbitMqRequiredRouteFixture : IAsyncDisposable
             _queues.Add(queue.QueueName);
             await _channel.QueueBindAsync(queue.QueueName, _alternate ?? _exchange, "complete");
         }
+    }
+
+    public async Task WhenSendingAnUnroutableBatchAndRestoringItsBinding(Guid id)
+    {
+        var router = _app!.GetRequiredService<IBatchRouter>();
+        _items = [new(new Completed(id)), new(new Completed(Guid.NewGuid()))];
+        _unrouted = await router.PublishBatchAsync(_items);
+        await GivenBoundQueues(1);
+        _retried = await router.PublishBatchAsync(_items);
+        await _app!.GetRequiredService<IEventRouter>().PublishAsync(new Completed(id));
+    }
+
+    public void ThenTheBatchStoppedAtTheReturn()
+    {
+        _unrouted[0].Status.ShouldBe(BatchStatus.Failed);
+        _unrouted[0].Error.ShouldBeOfType<PublishReturnException>();
+        _unrouted[1].Status.ShouldBe(BatchStatus.Unattempted);
+    }
+
+    public async Task ThenTheBrokerConfirmedTheRetriedBatchInOrder()
+    {
+        var queue = _queues.Single();
+        for (var i = 0; i < _items.Length; i++)
+        {
+            _retried[i].Status.ShouldBe(BatchStatus.Confirmed);
+            var item = (await _channel!.BasicGetAsync(queue, autoAck: true)).ShouldNotBeNull();
+            item.BasicProperties.MessageId.ShouldBe(_items[i].Metadata.MessageId);
+            JsonSerializer.Deserialize<Completed>(item.Body.Span).ShouldBe(_items[i].Message);
+        }
+        (await _channel!.BasicGetAsync(queue, autoAck: true)).ShouldNotBeNull();
+        (await _channel.BasicGetAsync(queue, autoAck: true)).ShouldBeNull();
     }
 
     public async Task WhenPublishing(Guid id, bool scheduled)

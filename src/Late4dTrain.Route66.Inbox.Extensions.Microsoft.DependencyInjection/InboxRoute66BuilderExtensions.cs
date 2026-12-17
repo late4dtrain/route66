@@ -19,23 +19,25 @@ public static class InboxRoute66BuilderExtensions
         var section = builder.Configuration?.GetSection("Inbox");
         if (section is not null)
         {
-            section.EnsureOnlyKnownSettings("Store", "Retention", "CleanupInterval", "BatchSize");
+            section.EnsureOnlyKnownSettings("Store", "Cleanup", "Retention", "CleanupInterval", "BatchSize");
             section.Bind(options);
+            options.Cleanup = CleanupOptions.Read(section);
         }
 
         configure(options);
+        var cleanup = options.Cleanup?.Snapshot();
         var settings = options.RegisterStore();
         services.AddSingleton(settings);
         services.AddSingleton(provider => new InboxMaintenance(
             provider.GetRequiredService<IInboxStore>(), settings,
             provider.GetRequiredService<MessageEnvelopeFactory>(),
             provider.GetService<ILoggerFactory>()?.CreateLogger<InboxMaintenance>() ?? (ILogger)NullLogger.Instance,
-            provider.GetService<TimeProvider>() ?? TimeProvider.System));
+            provider.GetService<TimeProvider>() ?? TimeProvider.System, provider.GetRequiredService<Route66Metrics>()));
         services.AddSingleton<IWorkerProbe>(provider => provider.GetRequiredService<InboxMaintenance>().Worker);
         services.AddSingleton<IWorkProbe>(provider => provider.GetRequiredService<InboxMaintenance>());
         services.AddScoped<IInboxSessionAccessor>(provider => provider.GetRequiredService<HandlerInbox>());
         services.AddScoped<IInboxSession>(provider => provider.GetRequiredService<HandlerInbox>());
         services.AddSingleton<IHostedService>(provider => new InboxCleanupService(
-            provider.GetRequiredService<InboxMaintenance>(), provider.GetService<TimeProvider>() ?? TimeProvider.System));
+            provider.GetRequiredService<InboxMaintenance>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, cleanup));
     }
 }

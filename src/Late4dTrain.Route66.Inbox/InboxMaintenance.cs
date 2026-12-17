@@ -11,14 +11,16 @@ public sealed class InboxMaintenance : IWorkProbe
     private volatile bool _ready;
 
     private readonly TimeProvider _clock;
+    private readonly Route66Metrics _metrics;
 
-    internal InboxMaintenance(IInboxStore store, InboxSettings settings, MessageEnvelopeFactory factory, ILogger logger, TimeProvider clock)
+    internal InboxMaintenance(IInboxStore store, InboxSettings settings, MessageEnvelopeFactory factory, ILogger logger, TimeProvider clock, Route66Metrics metrics)
     {
         Store = store;
         Settings = settings;
         Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         Logger = logger;
         _clock = clock;
+        _metrics = metrics;
         Worker = new WorkerProbe("inbox", settings.CleanupInterval);
         _ready = !settings.EnsureCreated;
     }
@@ -59,12 +61,24 @@ public sealed class InboxMaintenance : IWorkProbe
     }
 
     /// <summary>Remove one bounded page of completed receipts older than the configured retention period.</summary>
-    public async Task<int> PurgeAsync(CancellationToken cancellationToken = default)
+    public Task<int> PurgeAsync(CancellationToken cancellationToken = default) =>
+        PurgePageAsync(Settings.BatchSize, cancellationToken);
+
+    internal async Task<int> PurgePageAsync(int pageSize, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         await EnsureReadyAsync(cancellationToken);
         Worker.Attempt();
-        var count = await Store.PurgeAsync(Owner, Settings.Retention, Settings.BatchSize, cancellationToken);
+        var start = _clock.GetTimestamp();
+        int count;
+        try
+        {
+            count = await Store.PurgeAsync(Owner, Settings.Retention, pageSize, cancellationToken);
+        }
+        finally
+        {
+            _metrics.RecordPurgeDuration(Worker.Kind, _clock.GetElapsedTime(start));
+        }
         if (count > 0)
         {
             Worker.Progress(_clock.GetUtcNow(), count);

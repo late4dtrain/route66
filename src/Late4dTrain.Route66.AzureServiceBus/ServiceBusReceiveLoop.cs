@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
+using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Receiving;
 using Microsoft.Extensions.Logging;
@@ -31,6 +32,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly object _state = new();
     private volatile ReceiverSnapshot _snapshot;
+    private CancellationTokenSource? _cooldown;
     private int _stops;
     private bool _disposed;
 
@@ -113,9 +115,14 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
     private void Transition(ReceiverState state, ReceiverCause cause = ReceiverCause.None)
     {
         _snapshot = new ReceiverSnapshot(EntityPath, state, _clock.GetUtcNow(), cause);
+        // The cooldown token also governs automatic SDK startup. Only a competing
+        // lifecycle request should cancel it, not the restart's own transitions.
+        if (state is ReceiverState.Paused or ReceiverState.Stopping) _cooldown?.Cancel();
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public Task StartAsync(CancellationToken cancellationToken = default) => StartCoreAsync(cancellationToken, null);
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken, ReceiverSnapshot? resume)
     {
         if (Snapshot.State == ReceiverState.Stopping)
         {
@@ -126,11 +133,13 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
         {
             lock (_state)
             {
+                // A manual pause, stop, start or disposal supersedes this automatic resume.
+                if (resume is not null && Snapshot != resume) return;
                 if (_disposed)
                 {
                     throw new ObjectDisposedException(nameof(ServiceBusReceiveLoop));
                 }
-                if (_stops != 0 || Snapshot.State == ReceiverState.Active)
+                if (_stops != 0 || Snapshot.State is ReceiverState.Active or ReceiverState.Stopping)
                 {
                     return;
                 }
@@ -138,6 +147,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
                 {
                     throw new InvalidOperationException($"Complete StopAsync for {EntityPath} before restarting the processor.");
                 }
+                if (resume is null) _cooldown?.Cancel();
                 Transition(ReceiverState.Starting);
             }
 
@@ -150,7 +160,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
             {
                 lock (_state)
                 {
-                    if (_stops == 0)
+                    if (_stops == 0 && Snapshot.State == ReceiverState.Starting)
                     {
                         Transition(ReceiverState.Faulted, exception is RequiredHandlerUnavailableException
                             ? ReceiverCause.InvalidHandler : ReceiverCause.StartFailed);
@@ -182,28 +192,51 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
     public Task StopAsync(CancellationToken cancellationToken = default) =>
         HaltAsync(ReceiverCause.None, cancellationToken);
 
-    private async Task HaltAsync(ReceiverCause cause, CancellationToken token, Task? settlement = null)
+    private async Task HaltAsync(ReceiverCause cause, CancellationToken token, Task? settlement = null, TimeSpan? retryAfter = null)
     {
         Task enter;
+        ReceiverSnapshot? resume = null;
+        bool joinDrain;
         lock (_state)
         {
-            if (_disposed || Snapshot.State == ReceiverState.Stopped ||
+            joinDrain = Snapshot.State == ReceiverState.Paused && cause == ReceiverCause.Pressure && settlement is null;
+            if (joinDrain)
+            {
+                // An operator takes ownership of a pressure pause. Wait for the existing SDK
+                // drain, even when the delivery which triggered it is still settling.
+                if (Snapshot.Cause == ReceiverCause.Pressure) Transition(ReceiverState.Paused, cause);
+                if (_stops == 0) return;
+            }
+            else if (Snapshot is { State: ReceiverState.Paused, Cause: ReceiverCause.Pressure } && cause == ReceiverCause.InvalidHandler)
+            {
+                Transition(ReceiverState.Paused, cause);
+                return;
+            }
+            else if (_disposed || Snapshot.State == ReceiverState.Stopped ||
+                settlement is not null && Snapshot.State == ReceiverState.Faulted ||
                 cause != ReceiverCause.None && Snapshot.State is ReceiverState.Paused or ReceiverState.Stopping)
             {
                 return;
             }
             _stops++;
-            enter = _lifecycle.WaitAsync();
-            Transition(cause == ReceiverCause.None ? ReceiverState.Stopping : ReceiverState.Paused, cause);
+            enter = _lifecycle.WaitAsync(joinDrain ? token : CancellationToken.None);
+            if (!joinDrain) Transition(cause == ReceiverCause.None ? ReceiverState.Stopping : ReceiverState.Paused, cause);
+            if (cause == ReceiverCause.Pressure && settlement is not null) resume = Snapshot;
         }
 
         if (settlement is not null)
         {
-            await settlement;
+            await settlement.ConfigureAwait(false);
         }
-        await enter;
         try
         {
+            await enter;
+            if (joinDrain)
+            {
+                if (Snapshot.Cause == ReceiverCause.RetirementFailed)
+                    throw new InvalidOperationException($"The processor for {EntityPath} failed to drain. Complete StopAsync before restarting.");
+                return;
+            }
             if (_disposed || Snapshot.State == ReceiverState.Stopped)
             {
                 return;
@@ -218,7 +251,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
             }
             ServiceBusLog.ReceivingStopped(_logger, EntityPath);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!joinDrain)
         {
             lock (_state)
             {
@@ -227,11 +260,12 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
                     Transition(ReceiverState.Faulted, ReceiverCause.RetirementFailed);
                 }
             }
-            if (cause != ReceiverCause.InvalidHandler)
+            if (settlement is null)
             {
                 throw;
             }
             ServiceBusLog.ReceivingFailed(_logger, exception, EntityPath, "pause");
+            return;
         }
         finally
         {
@@ -239,13 +273,50 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
             {
                 _stops--;
             }
-            _lifecycle.Release();
+            if (enter.IsCompletedSuccessfully) _lifecycle.Release();
+        }
+        if (resume is not null) await ResumeAfterPressureAsync(resume, retryAfter);
+    }
+
+    private async Task ResumeAfterPressureAsync(ReceiverSnapshot paused, TimeSpan? retryAfter)
+    {
+        // Delay only after SDK shutdown has drained callbacks and released the lifecycle semaphore.
+        using var cooldown = new CancellationTokenSource();
+        lock (_state)
+        {
+            if (Snapshot != paused) return;
+            _cooldown = cooldown;
+        }
+        try
+        {
+            var minimum = TimeSpan.FromSeconds(5);
+            await _clock.Delay(retryAfter > minimum ? retryAfter.Value : minimum, cooldown.Token);
+            await StartCoreAsync(cooldown.Token, paused);
+        }
+        catch (OperationCanceledException) when (cooldown.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            ServiceBusLog.ReceivingFailed(_logger, exception, EntityPath, "resume");
+        }
+        finally
+        {
+            lock (_state)
+            {
+                if (_cooldown == cooldown) _cooldown = null;
+            }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        await _lifecycle.WaitAsync();
+        Task enter;
+        lock (_state)
+        {
+            // Cancel an automatic restart before waiting for its lifecycle turn.
+            enter = _lifecycle.WaitAsync();
+            if (!_disposed) Transition(ReceiverState.Stopping);
+        }
+        await enter;
         try
         {
             lock (_state)
@@ -255,14 +326,13 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
                     return;
                 }
                 _disposed = true;
-                Transition(ReceiverState.Stopping);
             }
             await (_processor?.DisposeAsync() ?? _sessions!.DisposeAsync());
-            Transition(ReceiverState.Stopped);
+            lock (_state) Transition(ReceiverState.Stopped);
         }
         catch
         {
-            Transition(ReceiverState.Faulted, ReceiverCause.RetirementFailed);
+            lock (_state) Transition(ReceiverState.Faulted, ReceiverCause.RetirementFailed);
             throw;
         }
         finally
@@ -379,12 +449,16 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
         catch (Exception exception)
         {
             TaskCompletionSource<bool>? settled = null;
-            if (exception is RequiredHandlerUnavailableException)
+            if (exception is RequiredHandlerUnavailableException or BrokerOverloadedException)
             {
                 // Reject new callbacks before abandoning the message. StopProcessingAsync must
                 // run outside this callback and must leave its settlement token usable.
                 settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _ = HaltAsync(ReceiverCause.InvalidHandler, CancellationToken.None, settled.Task);
+                var cause = exception is BrokerOverloadedException ? ReceiverCause.Pressure : ReceiverCause.InvalidHandler;
+                // The suspended drain and a new processor must not inherit this delivery's
+                // activity, message scope or request-local state. Restore flow before settlement.
+                using var detached = ExecutionContext.IsFlowSuppressed() ? (AsyncFlowControl?)null : ExecutionContext.SuppressFlow();
+                _ = HaltAsync(cause, CancellationToken.None, settled.Task, (exception as BrokerOverloadedException)?.RetryAfter);
             }
             try
             {

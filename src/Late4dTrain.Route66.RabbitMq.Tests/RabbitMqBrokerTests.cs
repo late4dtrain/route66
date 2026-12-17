@@ -8,6 +8,18 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqBrokerTests
 {
     [RabbitMqBrokerTheory]
+    [AutoData]
+    public async Task PooledBatchesStopAtMandatoryReturnsAndRecoverAfterBinding(Guid id)
+    {
+        await using var fixture = new RabbitMqRequiredRouteFixture();
+        this.Given(_ => fixture.GivenAPooledExchange())
+            .When(_ => fixture.WhenSendingAnUnroutableBatchAndRestoringItsBinding(id))
+            .Then(_ => fixture.ThenTheBatchStoppedAtTheReturn())
+            .And(_ => fixture.ThenTheBrokerConfirmedTheRetriedBatchInOrder())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
     [InlineAutoData(false, false)]
     [InlineAutoData(false, true)]
     [InlineAutoData(true, false)]

@@ -37,6 +37,22 @@ public sealed class Route66Metrics
             "route66.settlements", "{settlement}", "Broker settlement calls by operation, processing result and local completion status.");
         QueryDuration = CreateDurationHistogram(
             "route66.query.duration", "How long a query sent over a broker took to be answered, from sending it to reading its answer.");
+        AdmissionDuration = CreateDurationHistogram(
+            "route66.admission.wait.duration", "Time waiting for broker admission, including rejected and cancelled calls.");
+        AdmissionQueued = Meter.CreateUpDownCounter<long>(
+            "route66.admission.queued", "{caller}", "Callers waiting for capacity.");
+        AdmissionInFlight = Meter.CreateUpDownCounter<long>(
+            "route66.admission.inflight", "{operation}", "Admitted operations awaiting disposal.");
+        AdmissionAvailable = Meter.CreateUpDownCounter<long>(
+            "route66.admission.available", "{permit}", "Free concurrency permits for the current circuit state.");
+        AdmissionRejected = Meter.CreateCounter<long>(
+            "route66.admission.rejected", "{operation}", "Rejected admissions.");
+        CircuitTransitions = Meter.CreateCounter<long>(
+            "route66.circuit.transitions", "{transition}", "Circuit transitions to open, probing or closed.");
+        BrokerThrottled = Meter.CreateCounter<long>(
+            "route66.broker.throttled", "{operation}", "Broker throttling responses.");
+        PurgeDuration = CreateDurationHistogram(
+            "route66.receipts.purge.duration", "Duration of one receipt purge page, including failures.");
     }
 
     public static Route66Metrics Shared { get; } = new();
@@ -51,6 +67,10 @@ public sealed class Route66Metrics
         Activity.Current?.SetTag("route66.skip_reason", reason);
     }
 
+    /// <summary>Measure a single purge page without letting a listener mask its result.</summary>
+    public void RecordPurgeDuration(string feature, TimeSpan elapsed) =>
+        PurgeDuration.TryRecord(elapsed.TotalSeconds, new TagList { { "route66.feature", feature } });
+
     internal Counter<long> SentMessages { get; }
     internal Histogram<double> OperationDuration { get; }
     internal Counter<long> ConsumedMessages { get; }
@@ -61,6 +81,14 @@ public sealed class Route66Metrics
     internal Counter<long> UnhandledEvents { get; }
     internal Counter<long> Settlements { get; }
     internal Histogram<double> QueryDuration { get; }
+    internal Histogram<double> AdmissionDuration { get; }
+    internal UpDownCounter<long> AdmissionQueued { get; }
+    internal UpDownCounter<long> AdmissionInFlight { get; }
+    internal UpDownCounter<long> AdmissionAvailable { get; }
+    internal Counter<long> AdmissionRejected { get; }
+    internal Counter<long> CircuitTransitions { get; }
+    internal Counter<long> BrokerThrottled { get; }
+    public Histogram<double> PurgeDuration { get; }
 
     private Histogram<double> CreateDurationHistogram(string name, string description)
     {

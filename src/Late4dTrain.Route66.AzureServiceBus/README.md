@@ -61,6 +61,8 @@ Pass the fully qualified namespace and either a `TokenCredential` or a credentia
 | `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage`, a command or event, when it arrives on the topic's subscription |
 | `Receive<TMessage>().WithHandler<THandler>().From(…)` | | Registers the specified handler as transient for the received message; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `MaxConcurrentMessages` | `1` | How many received messages each queue or subscription handles at once |
+| `PrefetchCount` | `0` | Maximum locked deliveries buffered per business receiver, from 0 to 65,535. Zero disables prefetch. |
+| `Capacity` | Off | [Bound outgoing requests](#capacity-and-prefetch) per destination with `BrokerCapacityOptions` |
 | `UseAzureServiceBus(…).EnsureCreated()` | Off | Creates the queues, topics and subscriptions this call's routes use at startup, if they don't exist; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions) |
 
 Use a namespace-level connection string without `EntityPath`. Route66 creates senders and processors for different entities on the same client. Grant Send for outgoing messages, Listen for receiving and Manage for `EnsureCreated()`. Both sides of a query send and receive.
@@ -120,6 +122,8 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 |---|---|
 | `ConnectionString` | The `connectionString` argument; required |
 | `MaxConcurrentMessages` | `MaxConcurrentMessages` |
+| `PrefetchCount` | `PrefetchCount` |
+| `Capacity` | Object with the property names of `BrokerCapacityOptions` |
 | `AnswerQueue` | `AnswerQueue` |
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
@@ -129,6 +133,33 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Receive` | Specify either `Queue` alone or both `Topic` and `Subscription`. A query requires `Queue` alone. Registration rejects blank names and mixed sources. For events set `Endpoint` to [isolate a subscriber](#named-event-subscribers) and `UseSessions` to `true` to receive by stream. Set `RequireHandler` to `true` to check for a subscriber at startup. Use [`RecoveryEndpoint` and optional `ImportDeadLetters`](#durable-retry-and-dead-letter-import) for durable retry. |
 
 `MessageType` is the CloudEvents type name. The callback can override scalar settings and set `Serializer`. Route66 adds configured routes after the callback, so a duplicate outgoing route in code and configuration fails registration.
+
+## Capacity and prefetch
+
+Set `Capacity` inside [the registration callback](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md#capacity-settings) to limit each queue or topic independently. A destination shares one limit across message types in that registration, including scheduled sends and queries. Each registration, provider and replica adds its own budget even when two registrations reuse an SDK client. Queries acquire a permit before starting the answer receiver and release it before waiting for a reply. Answer senders, settlement and schedule cancellation use separate paths.
+
+Admission runs before serialization. `MaxInFlight` bounds simultaneous operations, `QueueLimit` caps waiting callers and `AdmissionTimeout` bounds each wait. Configure `RatePerSecond` and `Burst` together for a token bucket. A batch needs one operation slot and one token per item. A full queue, timeout, open circuit or batch larger than the burst raises `BrokerOverloadedException`. Inspect its `Reason` and use a bounded retry policy or durable handoff. Admission rejections count towards `route66.admission.rejected` and leave `messaging.client.sent.messages` unchanged. Include admission and SDK retries in the caller's deadline.
+
+The circuit counts transient connection, timeout and throttling failures after SDK retries. Caller cancellation, serialization errors and missing entities leave it unchanged. `FailureThreshold` failures within `FailureWindow` open the circuit for `BreakDuration` plus bounded jitter. One probe can then succeed and restore capacity gradually. Watch admission delay, throttling, in-flight operations and settlement failures when tuning.
+
+Prefetch and handler concurrency have independent budgets. For an ordinary queue with four workers and eight prefetched records, allow memory for at least twelve deliveries plus decoding, object and SDK overhead. For sessions, budget a buffer per active session, with one callback at a time per session. Locks age in the buffer. Leave room in the lock duration for queueing behind slow handlers, retries and settlement. Lower prefetch first if lock loss increases. Query answer sessions retain their own settings.
+
+When `BrokerOverloadedException` reaches the receiver, it closes intake before abandoning the affected message, drains the processor and waits five seconds or the remaining circuit cooldown, whichever is longer, before attempting to restart. A manual pause, stop or disposal supersedes that restart even during SDK startup. A manual `PauseAsync` waits for any current drain. Cancelling that wait leaves intake paused until an explicit restart. Sustained pressure can still exhaust the broker delivery count. Use [durable retry](#durable-retry-and-dead-letter-import) for longer outages. To revert tuning, drain and restart with `Capacity` omitted and `PrefetchCount` set to zero.
+
+## Explicit batches
+
+Inject `IBatchRouter` from `Late4dTrain.Route66.Batching` for immediate top-level commands or events. Supply one message contract and route per call. Keep the original items for reconciliation.
+
+```csharp
+var items = dinnerIds.Select(id => new BatchItem<MakeDinner>(new MakeDinner(id))).ToArray();
+var outcomes = await batches.SendBatchAsync(items, new BatchLimits(maxItems: 50, maxBytes: 256 * 1024),
+    cancellationToken);
+var unresolved = outcomes.Where(item => item.Status != BatchStatus.Confirmed).ToArray();
+```
+
+Use `PublishBatchAsync` for events. One CloudEvent and trace context travel with each item. Route66 preflights every SDK batch before sending, charging encoded bytes including batch overhead against the whole call. A record that cannot fit an empty SDK batch rejects the entire request before publication. Contiguous records split at SDK size, session and partition boundaries. The default limits are 100 items and 1 MiB total. Allow for up to `MaxInFlight × MaxBytes` of encoded batches per destination plus original objects, serializer buffers and SDK overhead.
+
+Publication can make partial progress. Each indexed outcome retains its original metadata. An acknowledged group is `Confirmed`, a definite rejection is `Failed`, uncertain progress is `Unknown` and later groups remain `Unattempted`. Cancellation before sending propagates normally. After sending starts, inspect `BatchCanceledException.Outcomes`. Reconcile uncertain items using their original IDs and idempotent consumers. Each delivery still has its own handler scope and settlement. Use the ordinary transactional APIs inside handlers, outbox capture and sagas.
 
 ## What a message looks like
 
@@ -431,7 +462,6 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 - Sessions for command or query requests and retrieval of broker-deferred messages
 - Changing or deleting existing queues, topics, subscriptions or rules
 - Arbitrary per-message SDK settings for `PartitionKey`, `TimeToLive` and native `Subject`. Event subjects use `cloudEvents_subject`.
-- Sending in batches
 
 ## Errors
 

@@ -134,7 +134,8 @@ public class RabbitMqReceiveBrokerFixture
         // connection shuts down its channel without deleting the queue or stopping the loop.
         var connections = _serviceProvider!.GetRequiredService<RabbitMqConnectionCache>();
         _loss.Restart();
-        await connections.GetReceivingConnection(new Route66RabbitMqOptions { ConnectionString = _connectionString }).DisposeAsync();
+        var receiver = connections.GetReceivingConnection(new Route66RabbitMqOptions { ConnectionString = _connectionString });
+        await receiver.CloseConnectionAsync();
     }
 
     public void ThenOneConsumerShouldReturnAndProcessAProbe()

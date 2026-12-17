@@ -162,7 +162,8 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseInbox` i
 | `Store:EnsureCreated` | Provision the inbox schema on first handling or cleanup. Provision business tables separately. |
 | `Retention` | Minimum age of a completed receipt before removal, at least one millisecond. Choose a period longer than expected retries, broker redeliveries and manual replays. |
 | `CleanupInterval` | Delay after each cleanup pass. It must be at least one millisecond and fit a .NET timer. |
-| `BatchSize` | Positive maximum number of expired receipts removed per pass. Handler concurrency is configured separately. |
+| `BatchSize` | Maximum expired receipts per manual purge and per default worker pass. Handler concurrency is independent. |
+| `Cleanup` | Optional [worker catch-up limits](../../README.md#receipt-cleanup) for page size, number of pages, duration, jitter and error backoff. |
 
 For deployment with separate schema permissions, run `await provider.GetRequiredService<IInboxStore>().InitializeAsync(token)` during provisioning, then leave `EnsureCreated` off at runtime. The [PostgreSQL definitions](../Late4dTrain.Route66.Inbox.PostgreSql/PostgreSqlInboxStore.cs) and [SQL Server definitions](../Late4dTrain.Route66.Inbox.SqlServer/SqlServerInboxStore.cs) create `dbo.route66_inbox` on SQL Server or `public.route66_inbox` on PostgreSQL with a composite primary key and a completed-receipt index. SQL Server uses transaction-owned application locks and `DATEDIFF_BIG`. PostgreSQL uses `ON CONFLICT` and `SKIP LOCKED`.
 
@@ -172,7 +173,7 @@ With [Operations](../Late4dTrain.Route66.Operations/README.md), select `Worker("
 
 The [optional store query](IInboxStore.cs) uses the same clock and retention cutoff as cleanup. `OldestExpired` marks the instant the oldest remaining receipt became eligible for removal. Reading a sample never creates a table, reserves a receipt or changes retention. A custom store without `IInboxWorkQuery` reports unavailable. Count one observation per shared owner when combining replicas.
 
-The Generic Host starts a cleanup worker that removes one page of expired receipts at startup and waits `CleanupInterval` after each pass, including failures. The default ceiling is **1,000 receipts per minute per worker**. Database latency reduces the actual rate. If 2,000 receipts become eligible each minute, one worker at the defaults will fall behind. Increase the batch size or shorten the interval to allow for peak traffic and recovery after downtime. Use the same retention policy on all replicas.
+By default the Generic Host starts a cleanup worker that removes one page of expired receipts at startup and waits `CleanupInterval` after each pass, including failures. The default ceiling is **1,000 receipts per minute per worker**. Database latency reduces the actual rate. If 2,000 receipts become eligible each minute, one worker at the defaults will fall behind. To raise the ceiling, configure [worker catch-up](../../README.md#receipt-cleanup), increase the default batch size or shorten the interval. Use the same retention policy on all replicas.
 
 Expiry only makes a receipt eligible for removal. Until cleanup deletes it, a duplicate still skips the ordinary handlers. After deletion the same delivery can run again. Without a running host, call `InboxMaintenance.PurgeAsync` periodically. It initializes the schema if enabled and returns the number removed for this application. This example bounds a catch-up job to ten pages.
 

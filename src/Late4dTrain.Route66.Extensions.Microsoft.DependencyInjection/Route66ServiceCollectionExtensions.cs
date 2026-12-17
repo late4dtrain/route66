@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Diagnostics.Metrics;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Batching;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Routing;
@@ -120,6 +121,7 @@ public static class Route66ServiceCollectionExtensions
         services.AddSingleton<ICommandRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<IEventRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
         services.AddSingleton<IQueryRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
+        services.AddSingleton<IBatchRouter>(serviceProvider => serviceProvider.GetRequiredService<Route66Router>());
 
         return routes;
     }
