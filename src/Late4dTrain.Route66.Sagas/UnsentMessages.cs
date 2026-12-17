@@ -185,6 +185,7 @@ internal static class UnsentMessages
             }
 
             var delivery = new OutboxDelivery(store, sagaName, sagaKey, history, stored.Version, head);
+            settings?.Worker.Attempt();
             try
             {
                 using (delivery)
@@ -230,11 +231,13 @@ internal static class UnsentMessages
                 if (record.State is null && record.UnsentMessages is null && record.MaintenanceAt is null)
                 {
                     await store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
+                    settings?.Worker.Progress(clock.GetUtcNow());
                     return;
                 }
 
                 var version = await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
                 stored = new StoredSagaState(record.State, record.UnsentMessages, record.HandledMessageIds, version, record.MaintenanceAt);
+                settings?.Worker.Progress(clock.GetUtcNow());
             }
             catch (SagaConflictException)
             {

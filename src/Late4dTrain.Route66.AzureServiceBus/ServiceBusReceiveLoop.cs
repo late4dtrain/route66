@@ -12,7 +12,7 @@ namespace Late4dTrain.Route66.AzureServiceBus;
 // dead-lettered when it can never be handled, and abandoned for redelivery when a handler throws. Service Bus moves a
 // message to the dead-letter queue itself once it has been delivered MaxDeliveryCount times. A query is answered to its
 // ReplyTo and ReplyToSessionId before it is completed.
-public class ServiceBusReceiveLoop : IAsyncDisposable
+public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
 {
     // The dead-letter reason Route66 gives a message it rejects; the description says why.
     public const string RejectedDeadLetterReason = "Route66.Rejected";
@@ -102,6 +102,9 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
     internal bool UsesSessions => _sessions is not null;
 
     public ReceiverSnapshot Snapshot => _snapshot;
+    public string? EndpointId => _messages.Endpoint ?? _endpoint?.Id;
+    public int ActiveCallbacks => Volatile.Read(ref _callbacks);
+    private int _callbacks;
 
     public void ValidateHandlers() => _messages.ValidateHandlers(EntityPath);
 
@@ -315,6 +318,19 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
     private async Task HandleAsync(Delivery args)
     {
+        Interlocked.Increment(ref _callbacks);
+        try
+        {
+            await ProcessAsync(args);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _callbacks);
+        }
+    }
+
+    private async Task ProcessAsync(Delivery args)
+    {
         var message = args.Message;
         var envelope = ServiceBusMessageReader.TryRead(message, out var unreadableReason, UsesSessions);
         using var telemetry = MessageProcessTelemetry.Start(_metrics, ServiceBusTelemetry.MessagingSystem, _destinationName, _subscriptionName, envelope);
@@ -329,8 +345,14 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
         ReceiveResult result;
         try
         {
+            // Use the same address for validation and sending, even across an asynchronous callback.
+            var validate = envelope is not null && _messages.RequiresReplyValidation(envelope);
+            var queue = validate ? message.ReplyTo : null;
+            var session = validate ? message.ReplyToSessionId : null;
             result = envelope is null
                 ? ReceiveResult.Rejected(unreadableReason!)
+                : validate && !_messages.Replies!.Allows(queue, session)
+                    ? ReceiveResult.Rejected("Query reply destination is not allowed.")
                 : _handoff is not null && _messages.IsRecoverable(envelope)
                     ? await _handoff.ProcessAsync(_endpoint!, envelope, args.CancellationToken)
                     : await _messages.ProcessAsync(envelope, args.CancellationToken);
@@ -339,12 +361,18 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             {
                 try
                 {
-                    await SendAnswerAsync(message, result, args.CancellationToken);
+                    await SendAnswerAsync(message, result, validate ? queue : message.ReplyTo,
+                        validate ? session : message.ReplyToSessionId, args.CancellationToken);
                 }
                 catch (Exception exception) when (!result.IsHandled)
                 {
                     // A failed reply must not turn a permanent rejection into a retry.
                     ServiceBusLog.RejectionReplyFailed(_logger, exception, message.MessageId, EntityPath);
+                }
+                catch (Exception exception) when (_messages.Replies is not null && !args.CancellationToken.IsCancellationRequested &&
+                    exception is ArgumentException or ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
+                {
+                    result = ReceiveResult.Rejected("Query reply destination is unavailable.");
                 }
             }
         }
@@ -362,7 +390,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             {
                 telemetry.Failed(exception);
                 ServiceBusLog.MessageHandlingFailed(_logger, exception, message.MessageId, EntityPath);
-                await telemetry.SettleAsync(EntityPath, "abandon", args.AbandonAsync);
+                await telemetry.SettleAsync(EndpointId ?? EntityPath, "abandon", args.AbandonAsync);
             }
             finally
             {
@@ -373,21 +401,22 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
 
         if (result.IsHandled)
         {
-            await telemetry.SettleAsync(EntityPath, "complete", args.CompleteAsync);
+            await telemetry.SettleAsync(EndpointId ?? EntityPath, "complete", args.CompleteAsync);
             return;
         }
 
         telemetry.Rejected(result.RejectionReason!);
-        await telemetry.SettleAsync(EntityPath, "dead_letter", () => args.RejectAsync(result.RejectionReason));
+        await telemetry.SettleAsync(EndpointId ?? EntityPath, "dead_letter", () => args.RejectAsync(result.RejectionReason));
         ServiceBusLog.MessageDeadLettered(_logger, message.MessageId, EntityPath, result.RejectionReason);
     }
 
     // A query without a ReplyTo has nowhere to send its answer. A rejected message may be a query too: if it has a
     // ReplyTo, its sender gets the failure instead of waiting until it times out. The answer lives as long as the query.
-    private async Task SendAnswerAsync(ServiceBusReceivedMessage query, ReceiveResult result, CancellationToken cancellationToken)
+    private async Task SendAnswerAsync(ServiceBusReceivedMessage query, ReceiveResult result, string? queue,
+        string? session, CancellationToken cancellationToken)
     {
         var answer = result.Answer!;
-        if (string.IsNullOrEmpty(query.ReplyTo) || _answerSenders is null)
+        if (string.IsNullOrEmpty(queue) || _answerSenders is null)
         {
             if (result.IsHandled)
             {
@@ -397,19 +426,19 @@ public class ServiceBusReceiveLoop : IAsyncDisposable
             return;
         }
 
-        var sender = _answerSenders(query.ReplyTo);
-        await MessageSendTelemetry.RecordAsync(_metrics, ServiceBusTelemetry.MessagingSystem, "send", query.ReplyTo, async telemetry =>
+        var sender = _answerSenders(queue);
+        await MessageSendTelemetry.RecordAsync(_metrics, ServiceBusTelemetry.MessagingSystem, "send", queue, async telemetry =>
         {
             telemetry.SetMessage(answer);
             var answerMessage = ServiceBusMessageFactory.Create(answer);
-            answerMessage.SessionId = query.ReplyToSessionId;
+            answerMessage.SessionId = session;
             if (query.TimeToLive < TimeSpan.MaxValue)
             {
                 answerMessage.TimeToLive = query.TimeToLive;
             }
 
             await sender.SendMessageAsync(answerMessage, cancellationToken);
-            ServiceBusLog.AnswerSent(_logger, answer.CausationId!, EntityPath, query.ReplyTo, query.ReplyToSessionId);
+            ServiceBusLog.AnswerSent(_logger, answer.CausationId!, EntityPath, queue, session);
         });
     }
 

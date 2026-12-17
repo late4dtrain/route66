@@ -42,6 +42,10 @@ Call `UseAzureServiceBus` separately for each namespace. `Send`, `Publish` and `
 
 Returns a `Route66AzureServiceBusBuilder`, whose `EnsureCreated()` creates the queues, topics and subscriptions the routes use; see [Creating queues, topics and subscriptions](#creating-queues-topics-and-subscriptions).
 
+### Namespace and credential
+
+Pass the fully qualified namespace and either a `TokenCredential` or a credential factory to `UseAzureServiceBus`. See [managed identity and client settings](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md#managed-identity-and-client-settings) for setup, credential ownership and separate provisioning.
+
 ### `Route66AzureServiceBusOptions`
 
 | Member | Default | What it does |
@@ -343,6 +347,14 @@ The caller needs a session-enabled `AnswerQueue` in the namespace used by the an
 - **Late or repeated answers** — Route66 matches the answer's causation ID to a pending query. It discards answers after timeout, caller cancellation or the first answer.
 - **Shutdown** — The host stops incoming processors. The answer receiver closes when the service provider is disposed. Pass a shutdown token to `QueryAsync` if the caller should stop waiting during shutdown.
 
+### Restrict query replies
+
+The opt-in reply policy rejects malformed Unicode in queue and session names. An invalid public error mapping falls back to the built-in failure code and message.
+
+On a receiving registration, set `bus.Replies = ServiceBusQueryReplies.Allow(new[] { "kitchen-answers" })` from `Late4dTrain.Route66.AzureServiceBus`. This snapshots an exact, case-sensitive queue list and requires the 32-digit GUID session used by Route66 callers. Supply `allowSession` for a different trusted session convention. The session must still be nonblank, at most 128 characters and free of control characters.
+
+An unapproved address rejects the request before the handler runs and creates no sender. A deleted reply queue produces a permanent rejection. Transient send failures retain the broker retry path. When the policy is enabled the default public failure is `route66.query_failed`. Use `mapFailure` to return a `Late4dTrain.Route66.Querying.QueryFailure` with a public code and message. A null exception denotes an unreadable or unrecognised request. Do not return exception text. Omitting `Replies` retains the existing query behaviour.
+
 ## Creating queues, topics and subscriptions
 
 ```csharp
@@ -387,6 +399,8 @@ Message contents are never logged. A received message's handlers run inside a lo
 
 ## Receiver lifecycle
 
+Resolve `IEnumerable<IReceiverProbe>` from `Late4dTrain.Route66.Receiving` to observe each local receiver without starting a processor or resolving its credentials. `EndpointId` is the configured subscriber or recovery ID. Assign a stable monitoring alias to unnamed receivers. `ActiveCallbacks` includes outstanding settlements. The `route66.endpoint` label on `route66.settlements` uses the configured ID when available and otherwise the physical path. Manual importers are also available through `IEnumerable<IDeadLetterImporter>`.
+
 Inspect each registered `ServiceBusReceiveLoop.Snapshot` for its queue or subscription path (`Endpoint`), `State`, `ChangedAtUtc` and bounded `Cause`. An idle processor remains `Active`. A transient SDK error on a running processor is logged separately. An error reported after processing has unexpectedly stopped changes the state to `Faulted`. Check the entity, permissions and processor errors before restarting.
 
 Call `PauseAsync` to pause for pressure and drain in-flight callbacks. If a required event handler fails to resolve, the receiver pauses with cause `InvalidHandler` before requesting abandonment. Call `StartAsync` after correcting the problem to validate the registrations and resume. `StopAsync` takes precedence over a pending pause. Keep long-running handlers within the broker lock budget. A successful callback can still be followed by a failed completion and redelivery.
@@ -405,18 +419,17 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 
 ## Connections and lifetime
 
-- **Clients:** one `ServiceBusClient` per connection string, shared by all routes that use it. A sending application creates it when the router is first resolved, so a malformed connection string fails then; an application that only receives creates it when the host starts the receive loops, and fails there instead. Either way it connects on first use.
+- **Clients** — Routes share a `ServiceBusClient` for each uncustomised connection string. Supplying a credential or `ConfigureClient` isolates the registration. The router or receive loop resolves the client and it connects on first use.
 - **Senders:** one `ServiceBusSender` per route. Its identifier is the message type's class name, which shows up in Service Bus SDK logs. Answers go out through one sender per answer queue, identified as `answers`.
 - **Answer receivers:** one per answer queue, started on the first query.
 - **Disposal** — The container owns the client cache and receive loops. Use `await using` for a manually built service provider with receive routes because `ServiceBusReceiveLoop` implements `IAsyncDisposable`.
-- **Retries:** a failed send is retried with the client's default retry policy, then thrown as a `ServiceBusException`.
+- **Retries** — The configured SDK client retry policy applies to sends.
 - **Tracing:** the SDK adds W3C trace context (`Diagnostic-Id`, `traceparent`) to messages when tracing is enabled.
 
 ## Not supported yet
 
 - Sessions for command or query requests and retrieval of broker-deferred messages
 - Changing or deleting existing queues, topics, subscriptions or rules
-- Microsoft Entra ID (`TokenCredential`, managed identity) and custom `ServiceBusClientOptions`, such as AMQP over WebSockets or a different retry policy
 - Arbitrary per-message SDK settings for `PartitionKey`, `TimeToLive` and native `Subject`. Event subjects use `cloudEvents_subject`.
 - Sending in batches
 

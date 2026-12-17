@@ -168,6 +168,14 @@ With both brokers still running, stop only the bar. Place another order, wait fo
 
 Request `GET /menu/drinks` while the bar is stopped to exercise the five-second timeout. `GET /menu/dishes` should still work. Restart the bar and watch the outstanding order progress to `served`. Keep the API running throughout, since its board and saga store are in memory.
 
+## Operations exercise
+
+The API explicitly maps two status-only probes. `GET /health/live` checks the process. `GET /health/ready` checks the two local subscriptions and the saga worker. Wait for the first complete worker sweep. No management API is mapped.
+
+Use a synthetic order from the example above. Stop only the bar process and place an order. The local API subscription can stay healthy while the drinks command waits in the bar queue. Check the bar's own health and native backlog separately. Restart the bar and verify one served order. In a disposable environment, interrupt just the API's RabbitMQ connection to exercise its local receiver. Expect degraded readiness during the ten-second recovery window and HTTP 503 on persistent loss. Liveness should stay healthy. Restore connectivity and verify readiness and the original order before placing another.
+
+The [incident guide](../../docs/operations.md) also covers an isolated board outage, single-item repair and restart with durable storage. The mixed demo uses volatile storage. Keep all test data synthetic.
+
 ## Afterwards
 
 Stop the three processes. If the RabbitMQ demo is also running, wait until it has finished before stopping the shared broker.

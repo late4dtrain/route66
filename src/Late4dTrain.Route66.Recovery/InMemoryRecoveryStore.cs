@@ -1,7 +1,7 @@
 namespace Late4dTrain.Route66.Recovery;
 
 /// <summary>For deterministic tests only. All handoffs are lost when the process exits.</summary>
-public sealed class InMemoryRecoveryStore : IRecoveryStore
+public sealed class InMemoryRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
 {
     private readonly Dictionary<(string Owner, string Key), RecoveryRow> _rows = new();
 
@@ -36,6 +36,19 @@ public sealed class InMemoryRecoveryStore : IRecoveryStore
             }
             _rows[key] = row;
             return Task.FromResult(true);
+        }
+    }
+
+    public Task<IReadOnlyList<RecoveryWorkGroup>> ReadWorkAsync(string owner, long now, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            return Task.FromResult<IReadOnlyList<RecoveryWorkGroup>>(_rows.Values
+                .Where(row => row.Owner == owner)
+                .GroupBy(row => (row.Status, Ready: row.AvailableAt <= now))
+                .Select(group => new RecoveryWorkGroup(group.Key.Status, group.Key.Ready, group.LongCount(),
+                    group.Min(row => row.AvailableAt))).ToArray());
         }
     }
 

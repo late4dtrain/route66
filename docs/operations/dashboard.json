@@ -1,0 +1,381 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "uid": "route66-operations",
+  "title": "Route66 operations",
+  "tags": [
+    "route66"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "utc",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Order to served · p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(demo_order_duration_seconds_bucket[5m])))",
+          "legendFormat": "Mixed demo"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Active consumers",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route66_owner,route66_component) (route66_receiver_active)",
+          "legendFormat": "{{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Callback and settlement failures",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(route66_handler_duration_seconds_count{error_type!=\"\"}[5m]))",
+          "legendFormat": "Handler"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (route66_endpoint) (rate(route66_settlements_total{route66_settlement_outcome=\"failed\"}[5m]))",
+          "legendFormat": "Settlement {{route66_endpoint}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Oldest eligible and overdue work",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (route66_owner,route66_component) (route66_work_oldest_due_age_seconds)",
+          "legendFormat": "Due {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route66_owner,route66_component) (route66_work_oldest_retry_age_seconds)",
+          "legendFormat": "Retry {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "C",
+          "expr": "max by (route66_owner,route66_component) (route66_work_oldest_overdue_schedule_age_seconds)",
+          "legendFormat": "Schedule {{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Shared backlog and quarantines",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (route66_owner,route66_component) (route66_work_due)",
+          "legendFormat": "Due {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route66_owner,route66_component) (route66_work_quarantined)",
+          "legendFormat": "Quarantined {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "C",
+          "expr": "max by (route66_owner,route66_component) (route66_work_eligible_retries)",
+          "legendFormat": "Eligible retries {{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Saga conflicts and handler retries",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(route66_saga_conflicts_total[5m]))",
+          "legendFormat": "Conflicts"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(route66_handler_retries_total[5m]))",
+          "legendFormat": "Retries"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Oldest expired receipt",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (route66_owner,route66_component) (route66_receipts_oldest_expired_age_seconds)",
+          "legendFormat": "{{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Worker sweep and progress ages",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (route66_owner,route66_component) (route66_worker_last_success_age_seconds)",
+          "legendFormat": "Sweep {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route66_owner,route66_component) (route66_worker_last_progress_age_seconds)",
+          "legendFormat": "Progress {{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Missing and stale samples",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - min by (route66_owner,route66_component) (route66_observation_available)",
+          "legendFormat": "Missing {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route66_owner,route66_component) (route66_observation_stale)",
+          "legendFormat": "Stale {{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Broker queues and dead letters",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (route66_owner,route66_component) (route66_broker_backlog)",
+          "legendFormat": "Native {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route66_owner,route66_component) (route66_broker_dead_letters)",
+          "legendFormat": "Dead letters {{route66_owner}} / {{route66_component}}"
+        }
+      ]
+    }
+  ]
+}

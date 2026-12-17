@@ -13,7 +13,7 @@ namespace Late4dTrain.Route66.DependencyInjection;
 public class Route66SagaOptions
 {
     internal const int DefaultHistorySize = 100;
-    internal static readonly TimeSpan DefaultResendInterval = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan DefaultResendInterval = SagaSettings.DefaultResendInterval;
     private readonly IServiceCollection _services;
     private readonly Route66Builder? _builder;
 

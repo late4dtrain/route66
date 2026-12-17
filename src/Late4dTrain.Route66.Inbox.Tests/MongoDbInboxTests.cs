@@ -194,6 +194,36 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
     });
 
     [SkippableTheory]
+    [InlineData("completedAt")]
+    [InlineData("owner")]
+    [InlineData("id")]
+    [InlineData("reservation")]
+    public Task MalformedReceiptsDoNotDistortExpiryOrBlockCleanup(string field) => WithDatabaseAsync(async database =>
+    {
+        using var store = new MongoDbInboxStore(database, Receipts);
+        await store.InitializeAsync(default);
+        await using var valid = (await store.BeginAsync("owner", "valid", default)).ShouldNotBeNull();
+        await valid.CommitAsync(default);
+        var receipts = database.GetCollection<BsonDocument>(Receipts);
+        await receipts.InsertOneAsync(new BsonDocument
+        {
+            ["_id"] = new BsonDocument
+            {
+                ["owner"] = field == "owner" ? new BsonArray { "owner", "foreign" } : new BsonString("owner"),
+                ["id"] = field == "id" ? new BsonArray { "broken" } : new BsonString("broken")
+            },
+            ["reservation"] = field == "reservation" ? new BsonArray { ObjectId.GenerateNewId() } : new BsonObjectId(ObjectId.GenerateNewId()),
+            ["completedAt"] = field == "completedAt" ? new BsonArray { DateTime.UnixEpoch } : new BsonDateTime(DateTime.UnixEpoch)
+        });
+        var sample = await store.ReadWorkAsync("owner", TimeSpan.Zero, default);
+        sample.Expired.ShouldBe(1);
+        sample.OldestExpired.ShouldNotBe(DateTimeOffset.UnixEpoch);
+        (await store.PurgeAsync("owner", TimeSpan.Zero, 10, default)).ShouldBe(1);
+        (await store.IsCommittedAsync("owner", "valid", default)).ShouldBeFalse();
+        (await receipts.CountDocumentsAsync(Builders<BsonDocument>.Filter.Eq("_id.id", "broken"))).ShouldBe(1L);
+    });
+
+    [SkippableTheory]
     [AutoData]
     public Task Purge_RespectsRetentionBatchSizeAndApplicationOwnership(DatabaseFixture scenario) =>
         WithDatabaseAsync(scenario, () =>
@@ -481,6 +511,9 @@ public class MongoDbInboxTests(MongoDbInboxTests.ClientFixture fixture) : IClass
         {
             var owner = _provider.GetRequiredService<InboxMaintenance>().Owner;
             var store = _provider.GetRequiredService<IInboxStore>();
+            var sample = await ((IInboxWorkQuery)store).ReadWorkAsync(owner, TimeSpan.Zero, default);
+            sample.Expired.ShouldBe(2);
+            sample.OldestExpired.ShouldNotBeNull();
             _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.FromHours(1), 10, default));
             _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.Zero, 1, default));
             _pageSizes.Add(await store.PurgeAsync(owner, TimeSpan.Zero, 10, default));

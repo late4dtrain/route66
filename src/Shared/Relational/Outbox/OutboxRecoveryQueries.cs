@@ -13,11 +13,28 @@ internal sealed class OutboxRecoveryQueries
     private readonly string _list;
     private readonly string _find;
     private readonly string _resume;
+    private readonly string _work;
 
     public OutboxRecoveryQueries(ReceiptDatabase database, string table, string list)
     {
         _database = database;
         _list = list;
+        // Availability moves with each lease and retry. A scheduled child's original deadline
+        // stays fixed until delivery, including when the child is in quarantine.
+        const string count = ReceiptDialect.Count;
+        _work = $@"WITH clock AS (SELECT {ReceiptDialect.Now} AS now_ms)
+SELECT {count}(CASE WHEN available_at_ms <= now_ms THEN 1 END),
+       MIN(CASE WHEN available_at_ms <= now_ms THEN available_at_ms END),
+       {count}(CASE WHEN available_at_ms <= now_ms AND recovery_data IS NOT NULL THEN 1 END),
+       MIN(CASE WHEN available_at_ms <= now_ms AND recovery_data IS NOT NULL THEN available_at_ms END),
+       MIN(CASE WHEN due_at_ms <= now_ms AND completed_at_ms IS NULL THEN due_at_ms END),
+       {count}(CASE WHEN lease_id IS NOT NULL AND available_at_ms > now_ms THEN 1 END),
+       {count}(quarantine_revision),
+       {count}(CASE WHEN completed_at_ms <= now_ms - @duration THEN 1 END),
+       MIN(CASE WHEN completed_at_ms <= now_ms - @duration THEN completed_at_ms END) + @duration
+FROM {table} CROSS JOIN clock
+WHERE owner_id = @owner AND (available_at_ms IS NOT NULL OR quarantine_revision IS NOT NULL
+    OR completed_at_ms <= now_ms - @duration);";
         _fail = $@"UPDATE {table} SET recovery_data = @data, quarantine_revision = @revision,
     lease_id = NULL, available_at_ms = CASE WHEN @revision IS NULL THEN {ReceiptDialect.Now} + @duration END
 WHERE owner_id = @owner AND receipt_id = @id AND lease_id = @lease AND next_index = @cursor
@@ -28,6 +45,27 @@ WHERE owner_id = @owner AND receipt_id = @id AND (recovery_data IS NOT NULL OR q
     available_at_ms = {ReceiptDialect.Now}
 WHERE owner_id = @owner AND receipt_id = @id AND quarantine_revision = @revision
     AND payload IS NOT NULL AND lease_id IS NULL AND completed_at_ms IS NULL AND available_at_ms IS NULL;";
+    }
+
+    public async Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token)
+    {
+        await using var connection = await _database.OpenAsync(token);
+        await using var command = ReceiptDatabase.Command(connection, _work, owner);
+        ReceiptDatabase.AddDuration(command, retention);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) throw new InvalidOperationException("Missing outbox aggregate.");
+        return new Diagnostics.WorkSample
+        {
+            Due = reader.GetInt64(0),
+            OldestDue = ReceiptDatabase.Instant(reader, 1),
+            EligibleRetries = reader.GetInt64(2),
+            OldestEligibleRetry = ReceiptDatabase.Instant(reader, 3),
+            OldestOverdueSchedule = ReceiptDatabase.Instant(reader, 4),
+            Leased = reader.GetInt64(5),
+            Quarantined = reader.GetInt64(6),
+            Expired = reader.GetInt64(7),
+            OldestExpired = ReceiptDatabase.Instant(reader, 8)
+        };
     }
 
     public async Task<bool> TryFailAsync(OutboxBatch batch, int cursor, string recoveryData, Guid? quarantineRevision,

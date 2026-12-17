@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
 // Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
 // the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
 // keys. The entity's ETag is the version, so Azure itself rejects stale updates.
-public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
 {
     // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
     // separate properties, so each has this limit.
@@ -154,6 +154,24 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         public DateTimeOffset? Timestamp { get; set; }
         public ETag ETag { get; set; }
         public string? UnsentMessages { get; set; }
+    }
+
+    async Task<IReadOnlyList<SagaWorkRow>> ISagaWorkQuery.ReadWorkAsync(string sagaName, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit < 1) return Array.Empty<SagaWorkRow>();
+        var filter = TableClient.CreateQueryFilter(
+            $"PartitionKey eq {Escape(sagaName)} and (HasUnsentMessages eq {true} or MaintenanceTicks ge {0L})");
+        var fields = new[] { "Timestamp", "HasUnsentMessages", HandledMessageIdsProperty };
+        var rows = new List<SagaWorkRow>();
+        await foreach (var row in _table.QueryAsync<TableEntity>(filter, Math.Min(limit, 1000), fields, token))
+        {
+            rows.Add(new SagaWorkRow(row.GetString(HandledMessageIdsProperty),
+                row.GetBoolean("HasUnsentMessages") == true
+                    ? row.Timestamp ?? throw new InvalidOperationException("Missing saga timestamp.") : null));
+            if (rows.Count == limit) break;
+        }
+        return rows;
     }
 
     async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(

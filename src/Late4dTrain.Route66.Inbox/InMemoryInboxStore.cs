@@ -1,10 +1,11 @@
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Receiving;
 
 namespace Late4dTrain.Route66.Inbox;
 
 /// <summary>Single-process receipts for tests. This store cannot enlist business writes or survive a restart.</summary>
-public sealed class InMemoryInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain
+public sealed class InMemoryInboxStore : IInboxStore, IInboxReceiptLookup, IInboxWorkQuery, IReservationDomain
 {
     object IReservationDomain.ReservationDomain => this;
 
@@ -54,6 +55,26 @@ public sealed class InMemoryInboxStore : IInboxStore, IInboxReceiptLookup, IRese
 
             // A reservation is not proof of success. Retry the lookup if the other attempt rolled back.
             await pending.WaitAsync(Timeout.InfiniteTimeSpan, _clock, token);
+        }
+    }
+
+    public Task<WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_entries)
+        {
+            var now = _clock.GetUtcNow();
+            long count = 0;
+            DateTimeOffset? oldest = null;
+            foreach (var pair in _entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (pair.Key.Owner != owner || pair.Value.Completed is not { } completed || now - completed < retention)
+                    continue;
+                count++;
+                if (oldest is null || completed < oldest) oldest = completed;
+            }
+            return Task.FromResult(new WorkSample { Expired = count, OldestExpired = oldest + retention });
         }
     }
 

@@ -36,7 +36,7 @@ class PackageBoundaries(unittest.TestCase):
 
     def test_feature_runtimes_only_reference_core(self):
         drivers = set(smoke_packages.DRIVERS.values())
-        for feature in ("Inbox", "Outbox", "Sagas", "Recovery"):
+        for feature in ("Inbox", "Outbox", "Sagas", "Recovery", "Operations"):
             with self.subTest(feature=feature):
                 project = self.projects[release.PREFIX + feature]
                 self.assertEqual((release.PREFIX + "Core",), project.references)
@@ -66,10 +66,38 @@ class PackageBoundaries(unittest.TestCase):
                 self.assertEqual(expected, project.linked_inputs)
         recovery_packages = {runtime, di} | {runtime + "." + provider for provider in providers}
         for name, project in self.projects.items():
-            if name not in recovery_packages:
+            if name not in recovery_packages and name != release.PREFIX + "Operations.Recovery":
                 with self.subTest(package=name):
                     self.assertFalse(recovery_packages & set(project.references))
                     self.assertFalse(any("/Relational/Recovery/" in path for path in project.linked_inputs))
+
+    def test_operations_is_opt_in_and_the_web_adapter_alone_requires_aspnet(self):
+        runtime = release.PREFIX + "Operations"
+        di = runtime + ".Extensions.Microsoft.DependencyInjection"
+        web = runtime + ".AspNetCore"
+        bridge = runtime + ".Recovery"
+        self.assertEqual("operations", self.projects[runtime].component)
+        self.assertEqual("operations", self.projects[di].component)
+        self.assertEqual("operations-aspnetcore", self.projects[web].component)
+        self.assertEqual("operations-recovery", self.projects[bridge].component)
+        self.assertEqual((runtime,), self.projects[web].references)
+        self.assertEqual((runtime,), self.projects[di].references)
+        self.assertEqual({runtime, release.PREFIX + "Recovery"}, set(self.projects[bridge].references))
+        for name, project in self.projects.items():
+            with self.subTest(package=name):
+                xml = ElementTree.parse(project.path)
+                frameworks = {i.attrib["Include"] for i in xml.findall(".//FrameworkReference")}
+                self.assertEqual({"Microsoft.AspNetCore.App"} if name == web else set(), frameworks)
+                if name not in (web, di, bridge):
+                    self.assertFalse(any(r.startswith(runtime) for r in project.references))
+                if name in (runtime, bridge):
+                    self.assertFalse(xml.findall(".//PackageReference"))
+        consumers = {n: set(refs) for n, refs, _ in smoke_packages.consumers(self.projects)}
+        self.assertEqual({web}, consumers["Operations.Web"])
+        self.assertEqual({runtime}, consumers["Operations.Runtime"])
+        self.assertEqual({di, release.PREFIX + "Outbox.PostgreSql"}, consumers["Operations.Provider"])
+        self.assertEqual({di, web, bridge, smoke_packages.RECOVERY + ".PostgreSql", smoke_packages.RECOVERY_BROKER},
+                         consumers["Operations.Host"])
 
     def test_smoke_consumers_cover_recovery_in_isolation_and_in_a_broker_application(self):
         consumers = {name: (set(references), drivers)

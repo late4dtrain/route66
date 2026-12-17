@@ -4,7 +4,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Recovery.MongoDb;
 
 /// <summary>One document per delivery. All transitions compare the current revision in the same write.</summary>
-public sealed class MongoDbRecoveryStore : IRecoveryStore
+public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
 {
     private static readonly FilterDefinitionBuilder<BsonDocument> Filter = Builders<BsonDocument>.Filter;
     // MongoDB otherwise matches scalar predicates against elements of a BSON array.
@@ -92,6 +92,33 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore
             filter &= Filter.Eq("status", (int)RecoveryStatus.Leased) & Filter.Gt("available", leaseCutoff.Value);
         var result = await _rows.ReplaceOneAsync(filter, document, new ReplaceOptions { Collation = Collation.Simple }, token);
         return result.MatchedCount == 1;
+    }
+
+    public async Task<IReadOnlyList<RecoveryWorkGroup>> ReadWorkAsync(string owner, long now, CancellationToken token)
+    {
+        // ScanAsync excludes inconsistent binary IDs. A server-side group over the indexed fields
+        // alone would count another owner's work after damage to the owner or key field.
+        var active = Filter.In("status", new[] { (int)RecoveryStatus.Leased, (int)RecoveryStatus.Quarantined });
+        var timed = Filter.In("status", new[] { (int)RecoveryStatus.Pending, (int)RecoveryStatus.Completed });
+        var filter = Valid & Filter.Eq("owner", owner) & (active | (timed & Filter.Lte("available", now)));
+        using var cursor = await _rows.Find(filter, new FindOptions { Collation = Collation.Simple, BatchSize = 256 })
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("key").Include("status").Include("available"))
+            .ToCursorAsync(token);
+        var groups = new Dictionary<(RecoveryStatus Status, bool Ready), (long Count, long First)>();
+        while (await cursor.MoveNextAsync(token))
+        {
+            foreach (var row in cursor.Current)
+            {
+                var key = row["key"].AsString;
+                if (key.Length == 0 || !row["_id"].Equals(Id(owner, key))) continue;
+                var available = row["available"].AsInt64;
+                var group = ((RecoveryStatus)row["status"].AsInt32, available <= now);
+                groups[group] = groups.TryGetValue(group, out var prior)
+                    ? (prior.Count + 1, Math.Min(prior.First, available)) : (1L, available);
+            }
+        }
+        return groups.Select(pair => new RecoveryWorkGroup(pair.Key.Status, pair.Key.Ready,
+            pair.Value.Count, pair.Value.First)).ToArray();
     }
 
     public async Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after,

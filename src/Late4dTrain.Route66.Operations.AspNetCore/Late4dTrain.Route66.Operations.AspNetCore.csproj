@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <Route66Component>operations-aspnetcore</Route66Component>
+        <Description>Map optional, policy-protected management endpoints for Route66 on ASP.NET Core.</Description>
+        <PackageTags>route66;messaging;operations;monitoring</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+        <ProjectReference Include="../Late4dTrain.Route66.Operations/Late4dTrain.Route66.Operations.csproj" />
+    </ItemGroup>
+</Project>

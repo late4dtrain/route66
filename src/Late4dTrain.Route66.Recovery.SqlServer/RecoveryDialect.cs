@@ -4,6 +4,7 @@ namespace Late4dTrain.Route66.Recovery.Relational;
 
 internal static class RecoveryDialect
 {
+    public const string Count = "COUNT_BIG";
     public const int PayloadSize = -1;
     public const string Top = "TOP (@count)";
     public const string Limit = "";

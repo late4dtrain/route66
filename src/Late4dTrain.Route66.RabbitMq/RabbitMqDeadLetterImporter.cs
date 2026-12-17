@@ -11,7 +11,7 @@ using RabbitMQ.Client;
 namespace Late4dTrain.Route66.RabbitMq;
 
 /// <summary>Manually quarantine deliveries from a dedicated dead-letter queue for one logical receiver.</summary>
-public sealed class RabbitMqDeadLetterImporter
+public sealed class RabbitMqDeadLetterImporter : IDeadLetterImporter
 {
     private readonly RabbitMqConnection _connection;
     private readonly string _queue;
@@ -36,6 +36,7 @@ public sealed class RabbitMqDeadLetterImporter
     }
 
     public string EndpointId => _endpoint.Id;
+    IBrokerRecovery IDeadLetterImporter.Recovery => _recovery;
 
     /// <summary>Import at most 100 deliveries per call. Count only confirmed handoffs acknowledged by this client.</summary>
     public async Task<int> ImportAsync(int maximum, CancellationToken cancellationToken = default)

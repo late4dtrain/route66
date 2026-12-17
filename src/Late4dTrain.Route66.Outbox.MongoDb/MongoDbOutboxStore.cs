@@ -6,7 +6,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
 /// <summary>Transactional outbox for a MongoDB replica set or sharded cluster. An injected database remains caller-owned.</summary>
-public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain, IDisposable
+public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain, IDisposable
 {
     public object ReservationDomain { get; }
 
@@ -83,7 +83,15 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         await _receipts.Indexes.CreateManyAsync(new[]
         {
             Index("availableAt", "route66_pending"),
-            Index("completedAt", "route66_completed")
+            Index("completedAt", "route66_completed"),
+            new CreateIndexModel<BsonDocument>(
+                Builders<BsonDocument>.IndexKeys.Ascending("_id.owner").Ascending("_id.id"),
+                new CreateIndexOptions<BsonDocument>
+                {
+                    Name = "route66_quarantine",
+                    PartialFilterExpression = Filter.Exists("quarantineRevision"),
+                    Collation = Collation.Simple
+                })
         }, cancellationToken: token);
     }
 
@@ -95,6 +103,11 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
     // delivery but fail the arithmetic checkpoint, causing every retry to send again.
     private static FilterDefinition<BsonDocument> Scalar(string field, BsonType type) =>
         Filter.Type(field, type) & Filter.Not(Filter.Type(field, BsonType.Array));
+
+    // An array such as ["orders", "billing"] matches either individual owner in MongoDB.
+    // Reject malformed keys consistently before measuring, claiming or deleting any row.
+    private static FilterDefinition<BsonDocument> ForOwner(string owner) =>
+        Filter.Eq("_id.owner", owner) & Scalar("_id.owner", BsonType.String) & Scalar("_id.id", BsonType.String);
 
     public Task<bool> IsCommittedAsync(string owner, string id, CancellationToken token)
     {
@@ -229,12 +242,13 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
 
     public async Task<OutboxBatch?> ClaimAsync(string owner, string? id, TimeSpan leaseDuration, CancellationToken token)
     {
-        var identity = id is null ? Filter.Eq("_id.owner", owner) : Filter.Eq("_id", Key(owner, id));
+        var identity = id is null ? ForOwner(owner) : Filter.Eq("_id", Key(owner, id));
         var leaseId = Guid.NewGuid().ToString("N");
         var receipt = await _receipts.FindOneAndUpdateAsync(
             identity & Due("availableAt", TimeSpan.Zero) & Claimable, AvailableAfter(leaseDuration, leaseId),
             new FindOneAndUpdateOptions<BsonDocument>
             {
+                Collation = Collation.Simple,
                 Sort = Builders<BsonDocument>.Sort.Ascending("availableAt").Ascending("_id.id"),
                 ReturnDocument = ReturnDocument.After
             }, token);
@@ -364,8 +378,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         {
             return Array.Empty<OutboxRecoveryRow>();
         }
-        var match = Filter.Eq("_id.owner", owner) & Scalar("_id.owner", BsonType.String) & Filter.Exists("quarantineRevision")
-            & Scalar("_id.id", BsonType.String) & Filter.Gt("_id.id", afterId ?? string.Empty);
+        var match = ForOwner(owner) & Filter.Exists("quarantineRevision") & Filter.Gt("_id.id", afterId ?? string.Empty);
         var rows = await _receipts.Find(match, new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("_id.id")).Limit(count)
             .Project(RecoveryFields).ToListAsync(token);
@@ -390,6 +403,63 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         return result.MatchedCount == 1;
     }
 
+    public async Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token)
+    {
+        // Reuse the worker's scalar checks and server clock. Only aggregate results leave the database.
+        static BsonDocument Is(string field, string type) =>
+            new("$eq", new BsonArray { new BsonDocument("$type", field), type });
+        static BsonDocument And(params BsonDocument[] conditions) => new("$and", new BsonArray(conditions));
+        static BsonDocument Count(BsonDocument test) =>
+            new("$sum", new BsonDocument("$cond", new BsonArray { test, 1, 0 }));
+        static BsonDocument First(BsonDocument test, string field) =>
+            new("$min", new BsonDocument("$cond", new BsonArray { test, field, BsonNull.Value }));
+
+        // The quarantine marker wins even if an inconsistent record retains a stale
+        // lease or completion time. Neither worker nor cleanup can claim that row.
+        var active = Is("$quarantineRevision", "missing");
+        var dispatchable = And(active, Is("$availableAt", "date"), Is("$payload", "string"));
+        var due = And(dispatchable,
+            new BsonDocument("$lte", new BsonArray { "$availableAt", "$$NOW" }));
+        var retries = And(due, Is("$recoveryData", "string"));
+        var overdue = And(Is("$dueAt", "date"), Is("$completedAt", "missing"),
+            new BsonDocument("$lte", new BsonArray { "$dueAt", "$$NOW" }));
+        var leased = And(dispatchable, Is("$leaseId", "string"), new BsonDocument("$gt", new BsonArray { "$availableAt", "$$NOW" }));
+        var expired = And(active, Is("$completedAt", "date"), new BsonDocument("$eq", new BsonArray { "$outstanding", 0 }));
+        var match = ForOwner(owner)
+            & ((Claimable & Scalar("availableAt", BsonType.DateTime)) | Filter.Exists("quarantineRevision")
+                | (CompletedParent & NotQuarantined & Due("completedAt", retention)));
+        var sample = await _receipts.Aggregate(new AggregateOptions { Collation = Collation.Simple })
+            .Match(match).Group<BsonDocument>(new BsonDocument
+            {
+                ["_id"] = BsonNull.Value,
+                ["due"] = Count(due),
+                ["first"] = First(due, "$availableAt"),
+                ["retry"] = Count(retries),
+                ["firstRetry"] = First(retries, "$availableAt"),
+                ["overdue"] = First(overdue, "$dueAt"),
+                ["leased"] = Count(leased),
+                ["active"] = Count(active),
+                ["total"] = new BsonDocument("$sum", 1),
+                ["expired"] = Count(expired),
+                ["completed"] = First(expired, "$completedAt")
+            }).FirstOrDefaultAsync(token);
+        long Number(string field) => sample?[field].ToInt64() ?? 0;
+        DateTimeOffset? Time(string field) => sample?[field] is BsonDateTime time
+            ? DateTimeOffset.FromUnixTimeMilliseconds(time.MillisecondsSinceEpoch) : null;
+        return new Diagnostics.WorkSample
+        {
+            Due = Number("due"),
+            OldestDue = Time("first"),
+            EligibleRetries = Number("retry"),
+            OldestEligibleRetry = Time("firstRetry"),
+            OldestOverdueSchedule = Time("overdue"),
+            Leased = Number("leased"),
+            Quarantined = Number("total") - Number("active"),
+            Expired = Number("expired"),
+            OldestExpired = Time("completed")?.AddMilliseconds(Milliseconds(retention))
+        };
+    }
+
     public async Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -398,9 +468,9 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
             return 0;
         }
 
-        var expired = Filter.Eq("_id.owner", owner) & CompletedParent & NotQuarantined & Due("completedAt", retention);
+        var expired = ForOwner(owner) & CompletedParent & NotQuarantined & Due("completedAt", retention);
         // Keep the subsequent $in command below MongoDB's BSON limit even for large batch sizes.
-        var candidates = await _receipts.Find(expired)
+        var candidates = await _receipts.Find(expired, new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("completedAt").Ascending("_id.id"))
             .Limit(Math.Min(maxCount, 10_000))
             .Project(Builders<BsonDocument>.Projection.Include("_id").Include("reservationId"))
@@ -413,7 +483,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         // A concurrent purge can remove the original receipt and a new transaction
         // can commit under the same key before this delete. Fence by reservation too.
         var result = await _receipts.DeleteManyAsync(expired & Filter.In("_id", candidates.Select(c => c["_id"]))
-            & Filter.In("reservationId", candidates.Select(c => c["reservationId"])), token);
+            & Filter.In("reservationId", candidates.Select(c => c["reservationId"])), new DeleteOptions { Collation = Collation.Simple }, token);
         return (int)result.DeletedCount;
     }
 

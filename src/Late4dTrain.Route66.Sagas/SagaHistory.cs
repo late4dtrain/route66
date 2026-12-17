@@ -33,9 +33,12 @@ internal sealed class SagaHistory
     public static bool IsUnreadable(Exception error) =>
         error is JsonException or ArgumentException { InnerException: EncoderFallbackException };
 
-    public static SagaHistory Read(StoredSagaState stored)
+    public static SagaHistory Read(StoredSagaState stored) =>
+        Read(stored.HandledMessageIds, stored.UnsentMessages is not null, stored.State is not null);
+
+    internal static SagaHistory Read(string? handledMessageIds, bool pending, bool hasState)
     {
-        var json = stored.HandledMessageIds ?? throw new JsonException("Missing saga delivery history.");
+        var json = handledMessageIds ?? throw new JsonException("Missing saga delivery history.");
         SagaHistory? history;
         try
         {
@@ -52,12 +55,12 @@ internal sealed class SagaHistory
         }
 
         if (history.Failure is { } failure && (failure.Version != 1 || failure.Attempts < 1 ||
-            string.IsNullOrWhiteSpace(failure.MessageId) || stored.UnsentMessages is null))
+            string.IsNullOrWhiteSpace(failure.MessageId) || !pending))
         {
             throw new JsonException("Invalid saga failure metadata.");
         }
 
-        if (history.Deadlines?.Exists(deadline => deadline is null || stored.State is null || deadline.Version is not (0 or 1) ||
+        if (history.Deadlines?.Exists(deadline => deadline is null || !hasState || deadline.Version is not (0 or 1) ||
             (deadline.Version == 1 && deadline.Kind is not ("event" or "command")) ||
             deadline.InstanceId != history.InstanceId || string.IsNullOrWhiteSpace(deadline.Name) ||
             string.IsNullOrWhiteSpace(deadline.Generation) || string.IsNullOrWhiteSpace(deadline.MessageId) ||

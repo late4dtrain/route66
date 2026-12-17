@@ -60,7 +60,14 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetRequiredService<SharedSettings>().SendRetryPolicy,
             serviceProvider.GetService<Route66Metrics>(),
             serviceProvider.GetServices<RegisteredSaga>().ToDictionary(saga => saga.Name, saga => saga.Mapping, StringComparer.Ordinal),
-            Contracts(serviceProvider)));
+            Contracts(serviceProvider),
+            serviceProvider.GetRequiredService<SharedSettings>().ResendInterval ?? Route66SagaOptions.DefaultResendInterval));
+
+        if (previous is null)
+        {
+            builder.Services.AddSingleton<IWorkerProbe>(sp => sp.GetRequiredService<SagaSettings>().Worker);
+            builder.Services.AddSingleton<IWorkProbe>(sp => sp.GetRequiredService<SagaRecoveryOperations>());
+        }
 
         // Sends what sagas stored but couldn't send, while the host runs.
         builder.Services.TryAddSingleton(serviceProvider => new SagaUnsentMessageResender(

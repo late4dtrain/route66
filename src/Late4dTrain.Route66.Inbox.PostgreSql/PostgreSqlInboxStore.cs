@@ -5,7 +5,7 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Inbox.PostgreSql;
 
 /// <summary>PostgreSQL inbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class PostgreSqlInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain
+public sealed class PostgreSqlInboxStore : IInboxStore, IInboxReceiptLookup, IInboxWorkQuery, IReservationDomain
 {
     public object ReservationDomain { get; }
 
@@ -15,6 +15,7 @@ public sealed class PostgreSqlInboxStore : IInboxStore, IInboxReceiptLookup, IRe
     private readonly string _reserve;
     private readonly string _complete;
     private readonly string _purge;
+    private readonly string _expired;
 
     public PostgreSqlInboxStore(PostgreSqlInboxStoreOptions options)
         : this(ReceiptDialect.CreateFactory((options ?? throw new ArgumentNullException(nameof(options))).ConnectionString),
@@ -36,6 +37,8 @@ public sealed class PostgreSqlInboxStore : IInboxStore, IInboxReceiptLookup, IRe
         var table = names.Table;
         ReservationDomain = names.ReservationDomain;
         _initialize = CreateTableScript(names);
+        _expired = $@"SELECT {ReceiptDialect.Count}(*), MIN(completed_at_ms) + @duration FROM {table}
+WHERE owner_id = @owner AND completed_at_ms <= {ReceiptDialect.Now} - @duration;";
         _lookup = $@"SELECT 1 FROM {table}
 WHERE owner_id = @owner AND receipt_id = @id AND completed_at_ms IS NOT NULL;";
         _reserve = $@"INSERT INTO {table} (owner_id, receipt_id) VALUES (@owner, @id)
@@ -74,6 +77,9 @@ CREATE INDEX IF NOT EXISTS {names.CompletedIndex} ON {names.Table}
     public Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
         _database.ReserveAsync<IInboxTransaction>(_reserve, owner, id,
             (connection, transaction) => new Session(this, owner, id, connection, transaction), token);
+
+    public Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token) =>
+        _database.ReadExpiredAsync(_expired, owner, retention, token);
 
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
         _database.PurgeAsync(_purge, owner, retention, maxCount, token);

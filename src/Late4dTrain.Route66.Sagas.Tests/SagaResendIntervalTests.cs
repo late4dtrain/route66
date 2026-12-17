@@ -1,5 +1,6 @@
 using System.Globalization;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Sagas.Tests.Fixtures;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +57,8 @@ public class SagaResendIntervalTests
         }));
         await using var provider = services.BuildServiceProvider();
         var service = provider.GetRequiredService<IHostedService>();
+        var probe = provider.GetRequiredService<IWorkerProbe>();
+        Assert.Equal(interval, probe.Interval);
 
         await service.StartAsync(CancellationToken.None);
         try
@@ -63,8 +66,12 @@ public class SagaResendIntervalTests
             var delay = await clock.FirstDelay.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(interval, delay.Duration);
             Assert.False(store.FirstCutoff.Task.IsCompleted);
+            Assert.Null(probe.Read().LastSuccess);
             delay.Elapse();
             Assert.Equal(DateTimeOffset.UnixEpoch, await store.FirstCutoff.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            await clock.SecondDelay.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(clock.GetUtcNow(), probe.Read().LastSuccess);
+            Assert.Null(probe.Read().LastProgress);
         }
         finally
         {
@@ -76,6 +83,7 @@ public class SagaResendIntervalTests
     {
         private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
         public TaskCompletionSource<(TimeSpan Duration, Action Elapse)> FirstDelay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SecondDelay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override DateTimeOffset GetUtcNow() => _now;
 
@@ -83,6 +91,7 @@ public class SagaResendIntervalTests
         {
             // Keep the timer dormant until the test advances the clock.
             var timer = TimeProvider.System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (FirstDelay.Task.IsCompleted) SecondDelay.TrySetResult();
             FirstDelay.TrySetResult((dueTime, () =>
             {
                 _now += dueTime;

@@ -92,6 +92,7 @@ internal static class SagaRunner
             if (deadline is not null && (stored?.State is null || history.InstanceId != deadline.InstanceId ||
                 history.Deadlines?.RemoveAll(entry => deadline.Owns(entry, now)) != 1))
             {
+                settings.Worker.LeaseLost();
                 settings.Metrics.Recovery("lease_lost");
                 return;
             }
@@ -216,6 +217,7 @@ internal static class SagaRunner
                 cancellationToken.ThrowIfCancellationRequested();
                 if (deadline?.LeaseUntil <= settings.Clock.GetUtcNow())
                 {
+                    settings.Worker.LeaseLost();
                     settings.Metrics.Recovery("lease_lost");
                     return;
                 }
@@ -227,6 +229,7 @@ internal static class SagaRunner
                 attempts.Completed = true;
                 if (deadline is not null)
                 {
+                    settings.Worker.Progress(settings.Clock.GetUtcNow());
                     settings.Metrics.Recovery("deadline_executed");
                 }
             }

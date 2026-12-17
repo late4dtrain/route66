@@ -29,6 +29,8 @@ public static class RecoveryRoute66BuilderExtensions
             sp.GetService<TimeProvider>() ?? TimeProvider.System, sp.GetRequiredService<Route66Metrics>(),
             sp.GetService<ILoggerFactory>()?.CreateLogger<RecoveryDispatcher>() ?? (ILogger)NullLogger.Instance, volatileTest));
         services.AddSingleton<IBrokerRecovery>(sp => sp.GetRequiredService<RecoveryDispatcher>());
+        services.AddSingleton<IWorkerProbe>(sp => sp.GetRequiredService<RecoveryDispatcher>().Worker);
+        services.AddSingleton<IWorkProbe>(sp => sp.GetRequiredService<RecoveryDispatcher>());
         services.AddSingleton<IHostedService>(sp => new RecoveryWorker(sp.GetRequiredService<RecoveryDispatcher>(),
             sp.GetService<TimeProvider>() ?? TimeProvider.System, policy.PollInterval,
             sp.GetService<ILoggerFactory>()?.CreateLogger<RecoveryWorker>() ?? (ILogger)NullLogger.Instance));
@@ -64,6 +66,7 @@ internal sealed class RecoveryWorker : BackgroundService
             try
             {
                 await _dispatcher.DrainAsync(stoppingToken);
+                _dispatcher.Worker.Succeeded(_clock.GetUtcNow());
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -71,6 +74,7 @@ internal sealed class RecoveryWorker : BackgroundService
             }
             catch (Exception)
             {
+                _dispatcher.Worker.Failed(_clock.GetUtcNow());
                 _logger.LogError("Recovery sweep failed. Inspect storage connectivity and pending leases before retrying.");
             }
             await _clock.Delay(_interval, stoppingToken);

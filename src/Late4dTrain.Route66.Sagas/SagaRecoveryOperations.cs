@@ -73,7 +73,7 @@ public sealed class SagaRecoveryPage
 }
 
 /// <summary>Owner-scoped saga recovery and maintenance. Enforce operator authorisation before calling these methods.</summary>
-public sealed class SagaRecoveryOperations
+public sealed partial class SagaRecoveryOperations
 {
     private readonly ISagaStateStore _store;
     private readonly SagaSettings _settings;
@@ -263,6 +263,7 @@ public sealed class SagaRecoveryOperations
                 }
                 catch (SagaConflictException)
                 {
+                    Worker.LeaseLost();
                     _settings.Metrics.Recovery("lease_lost");
                 }
                 catch (Exception error) when (!token.IsCancellationRequested)
@@ -286,17 +287,20 @@ public sealed class SagaRecoveryOperations
             return false;
         }
         var (stored, history) = owned;
+        var expired = history.Markers?.Count(marker => marker.ExpiresAt <= now) ?? 0;
         history.Prune(now);
         var deadline = history.Deadlines?.Where(item => item.InstanceId == history.InstanceId &&
                 (item.LeaseUntil ?? item.DueAt) <= now)
             .OrderBy(item => item.DueAt).FirstOrDefault();
         if (deadline is not null)
         {
+            Worker.Attempt();
             var (handler, convert) = _settings.Contracts.Resolve(name, deadline, _handlers);
             // Claim atomically with the instance. The continuation checks this lease on every optimistic retry.
             deadline.LeaseId = Guid.NewGuid().ToString("N");
             deadline.LeaseUntil = _settings.Clock.GetUtcNow().AddMinutes(2);
             await _store.UpdateAsync(name, key, history.Record(stored.State, null), stored.Version, token);
+            if (expired > 0) Worker.Progress(_settings.Clock.GetUtcNow(), expired);
             await handler.Invoke(deadline, key, convert, token);
             return true;
         }
@@ -310,6 +314,7 @@ public sealed class SagaRecoveryOperations
         {
             await _store.UpdateAsync(name, key, record, stored.Version, token);
         }
+        Worker.Progress(_settings.Clock.GetUtcNow(), expired);
         return true;
     }
 }

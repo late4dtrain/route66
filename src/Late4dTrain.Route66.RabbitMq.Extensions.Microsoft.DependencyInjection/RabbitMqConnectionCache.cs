@@ -13,52 +13,65 @@ namespace Late4dTrain.Route66.DependencyInjection;
 // one query channel on it.
 internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 {
-    private readonly Dictionary<(string ConnectionString, bool Receiving), RabbitMqConnection> _connections = new();
-    private readonly Dictionary<string, RabbitMqQueryChannel> _queryChannels = new();
+    private readonly Dictionary<(object Client, bool Receiving), RabbitMqConnection> _connections = new();
+    private readonly Dictionary<object, RabbitMqQueryChannel> _queryChannels = new();
 
-    public RabbitMqConnection GetConnection(string connectionString)
+    public RabbitMqConnection GetConnection(Route66RabbitMqOptions registration)
     {
-        return GetConnection(connectionString, receiving: false);
+        return GetConnection(registration, receiving: false);
     }
 
     // A separate connection for consuming, as RabbitMQ recommends: flow control that blocks a publishing connection
     // then can't hold up consumers too.
-    public RabbitMqConnection GetReceivingConnection(string connectionString)
+    public RabbitMqConnection GetReceivingConnection(Route66RabbitMqOptions registration)
     {
-        return GetConnection(connectionString, receiving: true);
+        return GetConnection(registration, receiving: true);
     }
 
     // On the publishing connection: the answers come back to the channel that published the queries.
-    public RabbitMqQueryChannel GetQueryChannel(string connectionString, ILoggerFactory? loggerFactory, Route66Metrics metrics)
+    public RabbitMqQueryChannel GetQueryChannel(Route66RabbitMqOptions registration, ILoggerFactory? loggerFactory, Route66Metrics metrics)
     {
-        var connection = GetConnection(connectionString);
+        var connection = GetConnection(registration);
         lock (_queryChannels)
         {
-            if (!_queryChannels.TryGetValue(connectionString, out var queryChannel))
+            if (!_queryChannels.TryGetValue(registration.ClientKey, out var queryChannel))
             {
                 queryChannel = new RabbitMqQueryChannel(
                     connection,
                     new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics),
                     loggerFactory?.CreateLogger<RabbitMqQueryChannel>());
-                _queryChannels.Add(connectionString, queryChannel);
+                _queryChannels.Add(registration.ClientKey, queryChannel);
             }
 
             return queryChannel;
         }
     }
 
-    private RabbitMqConnection GetConnection(string connectionString, bool receiving)
+    private RabbitMqConnection GetConnection(Route66RabbitMqOptions registration, bool receiving)
     {
         lock (_connections)
         {
-            if (!_connections.TryGetValue((connectionString, receiving), out var connection))
+            if (!_connections.TryGetValue((registration.ClientKey, receiving), out var connection))
             {
-                connection = new RabbitMqConnection(new ConnectionFactory
+                if (registration.Factory is { } configured)
                 {
-                    Uri = new Uri(connectionString),
-                    ClientProvidedName = receiving ? "Route66 (receiving)" : "Route66"
-                });
-                _connections.Add((connectionString, receiving), connection);
+                    void ValidateEndpoint()
+                    {
+                        if (Route66RabbitMqOptions.EndpointOf(configured) != registration.FactoryEndpoint)
+                            throw new InvalidOperationException("The RabbitMQ factory changed its broker or virtual host after registration.");
+                    }
+                    ValidateEndpoint();
+                    connection = new RabbitMqConnection(configured, ValidateEndpoint, configured.AutomaticRecoveryEnabled);
+                }
+                else
+                {
+                    connection = new RabbitMqConnection(new ConnectionFactory
+                    {
+                        Uri = new Uri(registration.ConnectionString),
+                        ClientProvidedName = receiving ? "Route66 (receiving)" : "Route66"
+                    });
+                }
+                _connections.Add((registration.ClientKey, receiving), connection);
             }
 
             return connection;

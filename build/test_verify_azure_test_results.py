@@ -27,7 +27,9 @@ SERVICE_BUS_IMPORTS = tuple(
     for subscription in (False, True)
 ) + ("ServiceBusEndpointNamespaceTests/NamedSessionSubscribersReceiveOnlyMatchingVersionsInOrder",)
 RECOVERY_STORES = tuple(
-    f"RecoveryStoreTests/HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish(ROUTE66_{engine})"
+    f"{case}(ROUTE66_{engine})"
+    for case in ("RecoveryStoreTests/HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish",
+                 "IncidentTests/AuthorizedResumeSurvivesRestartAndPreservesEndpointIsolation")
     for engine in ("SQLSERVER", "POSTGRESQL", "MONGODB")
 )
 BROKER_SUITES = ("RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests")
@@ -41,7 +43,12 @@ MIXED = (
     "MongoDbSagaStoreIndexTests/TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
     "MongoDbSagaStoreIndexTests/PendingLookup_SkipsAnArrayContainingAStringAndFindsTheMatchingBatch",
 )
+MONGO_OWNERSHIP = (
+    "MongoDbInboxTests/MalformedReceiptsDoNotDistortExpiryOrBlockCleanup",
+    "MongoDbOutboxTests/AnArrayOwnerCannotBeObservedClaimedOrPurgedAsAnIndividualOwner",
+)
 MONGO_PRODUCERS = (
+    "MongoDbOutboxTests/TwoReplicasReadTheSameDueWorkWithoutClaimingIt",
     "MongoDbOutboxTests/BorrowedProducer_StagesWithoutOwningTheSession",
     "MongoDbOutboxTests/ProducerSchedules_RetainTheLedgerUntilTheLastChildFinishes",
     "MongoDbOutboxTests/ProducerReservations_RequireAnActiveTransactionOnTheConfiguredClient",
@@ -52,6 +59,7 @@ MONGO_PRODUCERS = (
     "MongoDbOutboxTests/QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
 )
 RELATIONAL_PRODUCERS = (
+    "RelationalProducerTests/TwoReplicasReadTheSameDueWorkWithoutClaimingIt",
     "RelationalProducerTests/BorrowedTransactionsLeaveCommitAndRollbackToTheCaller",
     "RelationalProducerTests/InactiveOrUnrelatedTransactionsCannotReserveAnOperation",
     "RelationalProducerTests/OwnedOperationsReserveOnceAndRetainSchedulesUntilCancellation",
@@ -73,7 +81,7 @@ SERVICES = (
       for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
     *CLASSES[1:], *BROKER_SUITES, *MIXED, *RABBITMQ_SCENARIOS, "RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
     "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
-    "MongoDbOutboxConcurrencyTests", *MONGO_PRODUCERS,
+    "MongoDbOutboxConcurrencyTests", *MONGO_PRODUCERS, *MONGO_OWNERSHIP,
     "PostgreSqlReceiptTests", "PostgreSqlNestedDeliveryTests", "PostgreSqlSagaStateStoreTests", "PostgreSqlSagaStoreSchemaTests", "PostgreSqlSerializerTests",
     "RelationalInboxTests/ROUTE66_POSTGRESQL", "RelationalOutboxTests/ROUTE66_POSTGRESQL",
     "SqlServerSagaWriteTests", *SAGA_IDENTITY_SCENARIOS, "SqlServerReceiptTests", "SqlServerSagaStateStoreTests", "SqlServerSagaStoreSchemaTests",
@@ -90,13 +98,15 @@ class VerifyAzureResultsTests(unittest.TestCase):
                 return "Late4dTrain.Route66.RabbitMq.Tests." + suite
             if suite.startswith("ServiceBus"):
                 return "Late4dTrain.Route66.AzureServiceBus.Tests." + suite
+            if suite == "IncidentTests":
+                return "Late4dTrain.Route66.Operations.Tests.Management." + suite
             if suite in ("RecoveryStoreTests", "MongoRecoveryShapeTests"):
                 return "Late4dTrain.Route66.Recovery.Tests." + suite
             if suite in ("SqlServerSagaIdentityTests", "MongoDbSagaStoreIndexTests") or suite.endswith("SagaStateStoreTests"):
                 return "Late4dTrain.Route66.Sagas.Tests." + suite
             if suite in ("MongoDbOutboxTests", "RelationalProducerTests"):
                 return "Late4dTrain.Route66.Outbox.Tests." + suite
-            if suite == "RelationalInboxTests":
+            if suite in ("RelationalInboxTests", "MongoDbInboxTests"):
                 return "Late4dTrain.Route66.Inbox.Tests." + suite
             if suite == "EntityFrameworkProducerTests":
                 return "Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests." + suite
@@ -153,6 +163,14 @@ class VerifyAzureResultsTests(unittest.TestCase):
                 failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--sql-server")
                 self.assertNotEqual(0, failed.returncode)
                 self.assertIn(dropped.partition("(")[0], failed.stderr)
+
+    def test_other_mongodb_cases_cannot_mask_missing_owner_checks(self):
+        for dropped in MONGO_OWNERSHIP:
+            with self.subTest(dropped=dropped):
+                classes = [name for name in SERVICES if name != dropped]
+                failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--azurite")
+                self.assertNotEqual(0, failed.returncode)
+                self.assertIn(dropped, failed.stderr)
 
     def test_other_providers_cannot_mask_missing_producer_scenarios(self):
         dropped = [MONGO_PRODUCERS[0], RELATIONAL_PRODUCERS[0] + "(ROUTE66_SQLSERVER)",

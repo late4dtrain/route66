@@ -54,6 +54,35 @@ Finish route declarations and set concurrency and timeout options inside `UseAzu
 - `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches a client per connection string. A hosted service starts and stops one processor per queue or topic subscription in each namespace. `MaxConcurrentMessages` defaults to 1 per processor. When running without a host, call `EnsureServiceBusEntitiesCreatedAsync()` on the provider if you opted in to creation, then start and stop the resolved `ServiceBusReceiveLoop` instances. Dispose the provider asynchronously.
 
+### Managed identity and client settings
+
+Install `Azure.Identity` in the host. Pass the namespace host without a URI scheme or path. This example assumes the application already has permission to receive from the provisioned queue and send to the topic.
+
+```csharp
+using Azure.Core;
+using Azure.Identity;
+using Azure.Messaging.ServiceBus;
+using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddSingleton<TokenCredential>(_ =>
+    new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned));
+builder.Services.AddRoute66(routes =>
+{
+    routes.UseAzureServiceBus("kitchen.servicebus.windows.net",
+        sp => sp.GetRequiredService<TokenCredential>(), bus =>
+        {
+            bus.ConfigureClient = client => client.TransportType = ServiceBusTransportType.AmqpWebSockets;
+            bus.Receive<MakeDinner>().WithHandler<KitchenHandler>().From("make-dinner");
+            bus.Publish<DinnerIsReady>().To("dinner-events");
+        });
+});
+```
+
+You can also pass an existing `TokenCredential` directly. The application owns supplied credentials. A credential factory runs on initial client construction for each provider and should resolve singleton dependencies. Every credential or custom client-options registration gets its own client, senders and answer sessions. A duplicate receive path on the same namespace fails registration even when authentication modes differ.
+
+Omit provisioning for ordinary delivery. If the host must create entities under token authentication, explicitly call `.EnsureCreated(administrationCredential)` or `.EnsureCreated(sp => ...)` with a management credential. The plain `.EnsureCreated()` overload remains available for connection-string registrations. Data client settings do not configure the administration client.
+
 ### Named subscribers
 
 Set `Endpoint("order-board")` before `From` and add the event handlers with `WithHandler<T>()`, a scoped factory or keyed DI registrations using that exact name. Set an explicit application `Source`. For configuration, use the receive entry's `Endpoint` setting. Separate queues or subscriptions can consume the same event without sharing a callback group or receipt. See [named event subscribers](../Late4dTrain.Route66.AzureServiceBus/README.md#named-event-subscribers) and [event sessions](../Late4dTrain.Route66.AzureServiceBus/README.md#event-sessions).

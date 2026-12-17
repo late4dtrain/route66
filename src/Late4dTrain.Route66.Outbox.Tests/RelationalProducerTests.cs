@@ -34,12 +34,23 @@ public class OutboxSchemaScriptTests
         create.ShouldContain("due_at_ms");
         create.ShouldContain("recovery_data");
         create.ShouldContain("quarantine_revision");
+        script.ShouldContain("_parked");
+        script.ShouldContain("WHERE quarantine_revision IS NOT NULL");
     }
 }
 
 [Trait("Category", "Integration")]
 public class RelationalProducerTests
 {
+    [SkippableTheory]
+    [InlineAutoData(RelationalOutboxFixture.PostgreSql)]
+    [InlineAutoData(RelationalOutboxFixture.SqlServer)]
+    public async Task TwoReplicasReadTheSameDueWorkWithoutClaimingIt(string variable, Guid id)
+    {
+        await using var scenario = new Scenario(variable, id);
+        new OutboxWorkFixture(scenario.Open).Run();
+    }
+
     [SkippableTheory]
     [InlineAutoData(RelationalOutboxFixture.PostgreSql)]
     [InlineAutoData(RelationalOutboxFixture.SqlServer)]

@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
@@ -248,6 +249,8 @@ public class SagaDurableRecoveryTests
         private SagaPendingSend _quarantined = null!;
         private ServiceProvider App => _providers.Last();
         private SagaRecoveryOperations Recovery => App.GetRequiredService<SagaRecoveryOperations>();
+        private async Task<WorkSample> WorkAsync() =>
+            (await App.GetRequiredService<IWorkProbe>().ReadAsync(Now, default)).ShouldNotBeNull();
         internal DateTimeOffset Now { get; private set; } = DateTimeOffset.UnixEpoch;
         public override DateTimeOffset GetUtcNow() => Now;
         internal int Starts;
@@ -405,6 +408,15 @@ public class SagaDurableRecoveryTests
             var second = await Recovery.ListAsync("orders", first.AfterKey);
             second.Items.ShouldHaveSingleItem().Quarantined.ShouldBeTrue();
             second.AfterKey.ShouldBeNull();
+            var before = await WorkAsync();
+            before.Quarantined.ShouldBe(101);
+            before.Estimated.ShouldBeFalse();
+            var blocked = (await _store.FindAsync("orders", "one")).ShouldNotBeNull();
+            for (var i = 0; i < 160; i++)
+                await _store.InsertAsync("orders", $"extra-{i:D3}", blocked);
+            var bounded = await WorkAsync();
+            bounded.Estimated.ShouldBeTrue();
+            bounded.Quarantined.ShouldBe(256);
         }
 
         public async Task ThenOnlyTheSecondNoticeIsQuarantined()
@@ -415,6 +427,9 @@ public class SagaDurableRecoveryTests
             var foreign = SagaHistory.Read(record);
             foreign.Owner = "urn:unrelated";
             await _store.InsertAsync("orders", "foreign", foreign.Record(record.State, record.UnsentMessages));
+            var sample = await WorkAsync();
+            sample.Estimated.ShouldBeTrue();
+            sample.Quarantined.ShouldBe(1);
             var page = await Recovery.ListAsync("orders", pageSize: 1);
             page.AfterKey.ShouldBe("one");
             _quarantined = page.Items.ShouldHaveSingleItem();
@@ -450,14 +465,22 @@ public class SagaDurableRecoveryTests
             await SendAsync(new Open(Timer: true));
             Build();
             Block = true;
+            (await WorkAsync()).Due.ShouldBe(0);
             (await Recovery.DrainAsync()).ShouldBe(0);
             Now = Now.AddMinutes(1);
+            var due = await WorkAsync();
+            due.Due.ShouldBe(1);
+            due.OldestOverdueSchedule.ShouldBe(Now);
         }
 
         public async Task WhenAnotherReplicaCancelsOrReplacesDuringTheCallback(bool replace)
         {
             var active = Recovery.DrainAsync();
             await Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var claimed = await WorkAsync();
+            claimed.Leased.ShouldBe(1);
+            claimed.Due.ShouldBe(0);
+            claimed.OldestOverdueSchedule.ShouldBe(Now);
             await SendAsync(new Change(replace), "change");
             Release.SetResult();
             await active;
@@ -537,6 +560,10 @@ public class SagaDurableRecoveryTests
 
         public async Task ThenOnlyTheSecondLeaseCommits()
         {
+            var stale = App.GetRequiredService<IWorkerProbe>().Read();
+            stale.LeaseLosses.ShouldBe(1);
+            stale.LastProgress.ShouldBeNull();
+            _providers.First().GetRequiredService<IWorkerProbe>().Read().LastProgress.ShouldBe(Now);
             Payments.Count.ShouldBe(2);
             Payments[0].Id.ShouldBe(Payments[1].Id);
             Payments[0].Workflow.ShouldNotBeSameAs(Payments[1].Workflow);

@@ -283,8 +283,10 @@ public class ServiceBusEndpointTests
     [InlineData(false)]
     public async Task SessionProcessorRenewsTheLockAndSerialisesEachStream(bool subscription)
     {
-        await using var clients = new ServiceBusClientCache();
-        await using var sessions = clients.CreateEventSessionProcessor(ServiceBusReceiveFixture.ReceiverSettings,
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        await using var clients = new ServiceBusClientCache(provider);
+        var registration = new Route66AzureServiceBusOptions { ConnectionString = ServiceBusReceiveFixture.ReceiverSettings };
+        await using var sessions = clients.CreateEventSessionProcessor(registration,
             "orders", subscription ? "board" : null, 4);
         sessions.ReceiveMode.ShouldBe(ServiceBusReceiveMode.PeekLock);
         sessions.AutoCompleteMessages.ShouldBeFalse();

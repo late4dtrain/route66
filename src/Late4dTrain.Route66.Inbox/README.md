@@ -168,6 +168,10 @@ For deployment with separate schema permissions, run `await provider.GetRequired
 
 ## Cleanup and monitoring
 
+With [Operations](../Late4dTrain.Route66.Operations/README.md), select `Worker("receipt-cleaner", "inbox")` for local sweep health and `Work("expired-receipts", "inbox")` for this application's shared receipts. Each successful sweep updates its heartbeat even on an empty store. The attempt count tracks purge calls and the purge counter advances only after confirmed removal.
+
+The [optional store query](IInboxStore.cs) uses the same clock and retention cutoff as cleanup. `OldestExpired` marks the instant the oldest remaining receipt became eligible for removal. Reading a sample never creates a table, reserves a receipt or changes retention. A custom store without `IInboxWorkQuery` reports unavailable. Count one observation per shared owner when combining replicas.
+
 The Generic Host starts a cleanup worker that removes one page of expired receipts at startup and waits `CleanupInterval` after each pass, including failures. The default ceiling is **1,000 receipts per minute per worker**. Database latency reduces the actual rate. If 2,000 receipts become eligible each minute, one worker at the defaults will fall behind. Increase the batch size or shorten the interval to allow for peak traffic and recovery after downtime. Use the same retention policy on all replicas.
 
 Expiry only makes a receipt eligible for removal. Until cleanup deletes it, a duplicate still skips the ordinary handlers. After deletion the same delivery can run again. Without a running host, call `InboxMaintenance.PurgeAsync` periodically. It initializes the schema if enabled and returns the number removed for this application. This example bounds a catch-up job to ten pages.

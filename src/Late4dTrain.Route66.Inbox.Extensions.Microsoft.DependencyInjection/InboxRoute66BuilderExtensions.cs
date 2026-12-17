@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Inbox;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Configuration;
@@ -28,7 +29,10 @@ public static class InboxRoute66BuilderExtensions
         services.AddSingleton(provider => new InboxMaintenance(
             provider.GetRequiredService<IInboxStore>(), settings,
             provider.GetRequiredService<MessageEnvelopeFactory>(),
-            provider.GetService<ILoggerFactory>()?.CreateLogger<InboxMaintenance>() ?? (ILogger)NullLogger.Instance));
+            provider.GetService<ILoggerFactory>()?.CreateLogger<InboxMaintenance>() ?? (ILogger)NullLogger.Instance,
+            provider.GetService<TimeProvider>() ?? TimeProvider.System));
+        services.AddSingleton<IWorkerProbe>(provider => provider.GetRequiredService<InboxMaintenance>().Worker);
+        services.AddSingleton<IWorkProbe>(provider => provider.GetRequiredService<InboxMaintenance>());
         services.AddScoped<IInboxSessionAccessor>(provider => provider.GetRequiredService<HandlerInbox>());
         services.AddScoped<IInboxSession>(provider => provider.GetRequiredService<HandlerInbox>());
         services.AddSingleton<IHostedService>(provider => new InboxCleanupService(

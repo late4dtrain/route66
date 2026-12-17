@@ -2,6 +2,12 @@ using System.Data.Common;
 
 namespace Late4dTrain.Route66.Outbox;
 
+/// <summary>Optional owner-scoped availability and retention aggregates. Never claim or renew a lease here.</summary>
+public interface IOutboxWorkQuery
+{
+    Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token);
+}
+
 /// <summary>The active provider session. Assign both properties to application commands inside the callback.</summary>
 public interface IOutboxSession
 {

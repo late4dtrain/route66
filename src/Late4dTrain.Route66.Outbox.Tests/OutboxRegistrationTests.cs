@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -259,6 +260,7 @@ public class OutboxRegistrationTests
 
         public void ThenOnlyTheReplicaDeliversTheOriginalMessage()
         {
+            _app!.GetServices<IWorkerProbe>().Single(p => p.Kind == "outbox").Read().Attempts.ShouldBe(1);
             _drained.ShouldBe(0);
             _replica.Sent.ShouldBe(_probe.Sent);
             _replica.Calls.ShouldBe(0);

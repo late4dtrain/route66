@@ -1,0 +1,85 @@
+groups:
+  - name: route66
+    interval: 30s
+    rules:
+      - alert: Route66NoActiveConsumer
+        expr: 'sum by (route66_owner,route66_component) (route66_receiver_active{route66_required=~"(?i:true)"}) == 0'
+        for: 1m
+        keep_firing_for: 2m
+        labels:
+          severity: page
+          team: messaging
+        annotations:
+          summary: "Restore receiver connectivity and verify one subscription per replica."
+      - alert: Route66OverdueWork
+        expr: 'max by (route66_owner,route66_component) (route66_work_oldest_due_age_seconds) > 300 or max by (route66_owner,route66_component) (route66_work_oldest_overdue_schedule_age_seconds) > 300'
+        for: 2m
+        keep_firing_for: 2m
+        labels:
+          severity: page
+          team: service
+        annotations:
+          summary: "Check due work, dispatch progress and the original schedule time."
+      - alert: Route66BacklogGrowing
+        expr: 'deriv((max by (route66_owner,route66_component) (route66_work_due))[10m:30s]) > 0.1'
+        for: 5m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: service
+        annotations:
+          summary: "Compare worker progress to arrivals and inspect downstream availability."
+      - alert: Route66MissedSweeps
+        expr: 'max by (route66_owner,route66_component) (route66_worker_last_success_age_seconds) > 180 or max by (route66_owner,route66_component) ((route66_observation_available{route66_role="Worker"} == 1) unless route66_worker_last_success_age_seconds)'
+        for: 2m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: service
+        annotations:
+          summary: "Check worker startup, cadence and last complete sweep."
+      - alert: Route66LeaseLoss
+        expr: 'sum by (route66_owner,route66_component) (increase(route66_worker_lease_losses_total[10m])) > 2'
+        for: 1m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: storage
+        annotations:
+          summary: "Check lease duration, commits and worker capacity before retrying."
+      - alert: Route66CleanupDelayed
+        expr: 'max by (route66_owner,route66_component) (route66_receipts_oldest_expired_age_seconds) > 3600'
+        for: 5m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: storage
+        annotations:
+          summary: "Check purge permissions, retention and the oldest eligible receipt."
+      - alert: Route66Quarantine
+        expr: 'max by (route66_owner,route66_component) (route66_work_quarantined) > 0'
+        for: 1m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: service
+        annotations:
+          summary: "Review new quarantines and preview the affected record."
+      - alert: Route66ObservationMissing
+        expr: 'max by (route66_owner,route66_component) (route66_observation_available) == 0'
+        for: 2m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: monitoring
+        annotations:
+          summary: "Check probe access and timeout before interpreting backlog."
+      - alert: Route66ScrapeUnavailable
+        expr: 'up{job="route66"} == 0'
+        for: 2m
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          team: monitoring
+        annotations:
+          summary: "Restore exporter access and verify target discovery."

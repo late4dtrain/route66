@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Route66Component>operations-recovery</Route66Component>
+        <Description>Inspect and conditionally resume quarantined broker deliveries through Route66 Recovery.</Description>
+        <PackageTags>route66;messaging;operations;monitoring</PackageTags>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="../Late4dTrain.Route66.Operations/Late4dTrain.Route66.Operations.csproj" />
+        <ProjectReference Include="../Late4dTrain.Route66.Recovery/Late4dTrain.Route66.Recovery.csproj" />
+    </ItemGroup>
+</Project>

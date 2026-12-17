@@ -4,6 +4,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -13,6 +14,77 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaOutboxOwnershipTests
 {
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task InMemoryBacklogAndResendUseTheSameHostClock(bool update, Guid key)
+    {
+        await using var scenario = new ClockScenario(key.ToString());
+        this.Given(_ => scenario.GivenPendingWork(update))
+            .When(_ => scenario.WhenTheResendDelayElapses())
+            .Then(_ => scenario.ThenTheProbeAndWorkerAgree())
+            .BDDfy();
+    }
+
+    private sealed class ClockScenario(string key) : TimeProvider, IAsyncDisposable
+    {
+        private readonly Sink _sink = new();
+        private ServiceProvider _app = null!;
+        private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+        private DateTimeOffset _eligible;
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public async Task GivenPendingWork(bool update)
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<TimeProvider>(this);
+            services.AddSingleton<IEventHandler<Notice>>(_sink);
+            services.AddRoute66(routes =>
+            {
+                routes.Source = new Uri("urn:orders");
+                routes.UseDirect(direct => direct.Publish<Notice>());
+                routes.UseSagas(options =>
+                {
+                    options.UseInMemoryStore();
+                    options.UnsentMessageResendInterval = TimeSpan.FromSeconds(30);
+                    options.Add<Workflow, State>().StartsWith<Start>(m => m.Key).Named("orders");
+                });
+            });
+            _app = services.BuildServiceProvider();
+            var store = _app.GetRequiredService<ISagaStateStore>();
+            var version = await store.InsertAsync("orders", key, LocalRecord());
+            if (update)
+            {
+                _now = _now.AddSeconds(20);
+                await store.UpdateAsync("orders", key, LocalRecord(), version);
+            }
+            _eligible = _now.AddSeconds(30);
+        }
+
+        public async Task WhenTheResendDelayElapses()
+        {
+            _now = _eligible.AddSeconds(-1);
+            (await SampleAsync()).Due.ShouldBe(0);
+            (await SweepAsync(_app)).ShouldBe(0);
+            _now = _eligible.AddSeconds(1);
+        }
+
+        public async Task ThenTheProbeAndWorkerAgree()
+        {
+            var sample = await SampleAsync();
+            sample.Due.ShouldBe(1);
+            sample.OldestDue.ShouldBe(_eligible);
+            (await SweepAsync(_app)).ShouldBe(1);
+            _sink.Attempts.ShouldHaveSingleItem().ShouldBe("ours");
+            (await SampleAsync()).Due.ShouldBe(0);
+        }
+
+        private async Task<WorkSample> SampleAsync() =>
+            (await _app.GetRequiredService<IWorkProbe>().ReadAsync(_now, default)).ShouldNotBeNull();
+
+        public ValueTask DisposeAsync() => _app?.DisposeAsync() ?? default;
+    }
+
     [Theory]
     [InlineData("urn:billing", "orders")]
     [InlineData("urn:orders", "billing")]

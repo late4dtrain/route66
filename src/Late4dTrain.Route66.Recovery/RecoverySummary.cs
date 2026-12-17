@@ -72,6 +72,9 @@ public sealed class RecoveryAudit
     }
 
     public string OperationId { get; }
+    /// <summary>Stable actor ID when the resume was authorised through a management endpoint.</summary>
+    [System.Text.Json.Serialization.JsonInclude]
+    public string? OperatorId { get; internal set; }
     public string Reason { get; }
     public string PreviousRevision { get; }
     public string Revision { get; }

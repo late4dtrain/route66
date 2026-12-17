@@ -8,10 +8,11 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqQueryBrokerTests
 {
     [RabbitMqBrokerTheory]
-    [AutoData]
-    public void Query_AnsweredByAnotherApplication_ReturnsItsResultThroughDirectReplyTo(RabbitMqQueryBrokerFixture fixture)
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
+    public void Query_AnsweredByAnotherApplication_ReturnsItsResultThroughDirectReplyTo(bool restricted, RabbitMqQueryBrokerFixture fixture)
     {
-        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueue())
+        this.Given(_ => fixture.GivenAKitchenThatAnswersGetDinnerFromAQueue(restricted))
             .And(_ => fixture.GivenAFrontOfHouseThatQueriesThatQueue())
             .When(_ => fixture.WhenTheFrontOfHouseAsksForADinnerInAConversationBegunAtAnEntryPoint())
             .Then(_ => fixture.ThenItShouldGetTheDinner())

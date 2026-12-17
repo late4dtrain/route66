@@ -5,7 +5,7 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Inbox.SqlServer;
 
 /// <summary>SQL Server inbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup, IReservationDomain
+public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup, IInboxWorkQuery, IReservationDomain
 {
     public object ReservationDomain { get; }
 
@@ -15,6 +15,7 @@ public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup, IRes
     private readonly string _reserve;
     private readonly string _complete;
     private readonly string _purge;
+    private readonly string _expired;
 
     public SqlServerInboxStore(SqlServerInboxStoreOptions options)
         : this(ReceiptDialect.CreateFactory((options ?? throw new ArgumentNullException(nameof(options))).ConnectionString),
@@ -36,6 +37,8 @@ public sealed class SqlServerInboxStore : IInboxStore, IInboxReceiptLookup, IRes
         var table = names.Table;
         ReservationDomain = names.ReservationDomain;
         _initialize = CreateTableScript(names);
+        _expired = $@"SELECT {ReceiptDialect.Count}(*), MIN(completed_at_ms) + @duration FROM {table}
+WHERE owner_id = @owner AND completed_at_ms <= {ReceiptDialect.Now} - @duration;";
         _lookup = $@"SELECT 1 FROM {table} WITH (READCOMMITTED)
 WHERE owner_id = @owner AND receipt_id = @id AND completed_at_ms IS NOT NULL;";
         _reserve = $@"DECLARE @key nvarchar(255) = N'{names.Resource}:' + @owner + N':' + @id, @result int;
@@ -80,6 +83,9 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{names.Ta
     public Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
         _database.ReserveAsync<IInboxTransaction>(_reserve, owner, id,
             (connection, transaction) => new Session(this, owner, id, connection, transaction), token);
+
+    public Task<Diagnostics.WorkSample> ReadWorkAsync(string owner, TimeSpan retention, CancellationToken token) =>
+        _database.ReadExpiredAsync(_expired, owner, retention, token);
 
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
         _database.PurgeAsync(_purge, owner, retention, maxCount, token);

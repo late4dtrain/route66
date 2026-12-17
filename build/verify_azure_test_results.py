@@ -58,13 +58,18 @@ if options.integration:
         "TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
         "PendingLookup_SkipsAnArrayContainingAStringAndFindsTheMatchingBatch",
     )
+    scenarios["Late4dTrain.Route66.Inbox.Tests.MongoDbInboxTests"] = (
+        "MalformedReceiptsDoNotDistortExpiryOrBlockCleanup",
+    )
     scenarios["Late4dTrain.Route66.Outbox.Tests.MongoDbOutboxTests"] = (
+        "AnArrayOwnerCannotBeObservedClaimedOrPurgedAsAnIndividualOwner",
         "BorrowedProducer_StagesWithoutOwningTheSession",
         "ProducerSchedules_RetainTheLedgerUntilTheLastChildFinishes",
         "ProducerReservations_RequireAnActiveTransactionOnTheConfiguredClient",
         "ScheduledHandlerWork_FencesExpiredLeasesAndCannotBeCancelledAfterDeferral",
         "IncompleteReceiptsCannotBeClaimedOrPurged",
         "InvalidRecoveryFieldsDoNotBlockHealthyClaimsOrQuarantinePages",
+        "TwoReplicasReadTheSameDueWorkWithoutClaimingIt",
         "SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations",
         "QuarantineAndResumePreserveTheFailedCursorAndScheduledChild",
     )
@@ -110,6 +115,7 @@ scenarios["Late4dTrain.Route66.Inbox.Tests.RelationalInboxTests"] = (
     "IndependentEndpointsDeferGapsWithoutRepeatingProjectionEffects",
 )
 scenarios["Late4dTrain.Route66.Outbox.Tests.RelationalProducerTests"] = (
+    "TwoReplicasReadTheSameDueWorkWithoutClaimingIt",
     "SavedEventsUpgradeOnlyThroughRegisteredOutgoingMigrations",
     "BorrowedTransactionsLeaveCommitAndRollbackToTheCaller",
     "InactiveOrUnrelatedTransactionsCannotReserveAnOperation",
@@ -127,9 +133,13 @@ suffixes = ["/" + engine for engine in engines]
 scenarios["Late4dTrain.Route66.Recovery.Tests.RecoveryStoreTests"] = (
     "HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish",
 )
+scenarios["Late4dTrain.Route66.Operations.Tests.Management.IncidentTests"] = (
+    "AuthorizedResumeSurvivesRestartAndPreservesEndpointIsolation",
+)
 variants = {suite: [("ROUTE66_" + engine, "/" + engine) for engine in engines] for suite in relational}
 variants["RecoveryStoreTests"] = [("ROUTE66_" + engine, "/" + engine)
                                   for engine in engines + (["MONGODB"] if options.integration else [])]
+variants["IncidentTests"] = variants["RecoveryStoreTests"]
 variants["ServiceBusRecoveryNamespaceTests"] = [("subscription: False", "/queue"), ("subscription: True", "/subscription")]
 variants["RabbitMqRecoveryBrokerTests/DeadLettersAreImportedOnlyAfterDurableHandoff"] = [
     ("provision: False", "/existing"), ("provision: True", "/provisioned")

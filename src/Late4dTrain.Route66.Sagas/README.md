@@ -564,6 +564,16 @@ For example, supply `Route66__Sagas__Store__ConnectionString` through a private 
 
 Choose the provider in code and set only its supported keys under `Route66:Sagas:Store`. See [store registration and configuration](../../README.md#store-registration-and-configuration) for the shared rules. Configure the same database or storage account, object names, [application source](#outbox-ownership-and-recovery), saga names and key selectors on every replica. Other `UseSagas` calls can add mappings without selecting another store.
 
+## Worker and backlog observations
+
+Select `Worker("workflow-sweeps", "sagas")` and `Work("workflow-backlog", "sagas")` in [Operations](../Late4dTrain.Route66.Operations/README.md). The first hosted sweep starts after the resend interval. Configure the startup timeout above that interval. A completed sweep includes the maintenance pass. Attempts count saved sends and deadline attempts. Only durable checkpoints and successful cleanup count as progress. Lost deadline claims and expired or replaced leases are recorded separately.
+
+The optional [ISagaWorkQuery](SagaWorkProbe.cs) projects engine history and pending modification times without retrieving business state or outgoing batches. The runtime checks application ownership, endpoint and schema version before counting work. An eligible pending head counts once per saga after the resend interval and any later retry boundary. A blocked head prevents its timers and completion markers from being processed. An active timer lease delays eligibility without moving its original deadline.
+
+The in-memory store uses the host's registered `TimeProvider` for insert and update times. When supplying your own `InMemorySagaStateStore` with a simulated clock, pass the same clock to its constructor and to the host so the worker and probe use the same resend cutoff.
+
+Each poll examines at most 256 projected records across registered names, plus one record to detect overflow. Timing and count samples carry `Estimated` when truncated or when unreadable history prevents attribution. Treat those counts as lower bounds and inspect the owner directly before declaring the backlog empty. A custom store without the query reports unavailable.
+
 ## Logging
 
 Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each entry carries `SagaName` and `SagaKey`.

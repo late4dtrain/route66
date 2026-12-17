@@ -2,6 +2,7 @@ using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
@@ -74,6 +75,11 @@ internal sealed class OutboxRecoveryFixture(Func<IOutboxStore> open, string sour
 
     public async Task ThenBothFailuresAreFencedAndProtectedFromCleanup()
     {
+        var probe = _replica.GetRequiredService<IWorkProbe>();
+        var sample = (await probe.ReadAsync(DateTimeOffset.UtcNow, default)).ShouldNotBeNull();
+        sample.Due.ShouldBe(0);
+        sample.Quarantined.ShouldBe(2);
+        sample.OldestOverdueSchedule.ShouldBe(DateTimeOffset.UnixEpoch);
         var first = (await Operator.ListAsync(pageSize: 1)).ShouldHaveSingleItem();
         var next = (await Operator.ListAsync(first.Id, 1)).ShouldHaveSingleItem();
         (await Operator.ListAsync(next.Id)).ShouldBeEmpty();
@@ -108,7 +114,13 @@ internal sealed class OutboxRecoveryFixture(Func<IOutboxStore> open, string sour
         Task<bool> Resume() => Operator.ResumeAsync(_child.Id, _child.Revision, operation, "queue repaired");
         (await Task.WhenAll(Resume(), Resume())).ShouldBe(new[] { true, true });
         (await Operator.ResumeAsync(_child.Id, _child.Revision, operation, "changed")).ShouldBeFalse();
+        var probe = _replica.GetRequiredService<IWorkProbe>();
+        var resumed = (await probe.ReadAsync(DateTimeOffset.UtcNow, default)).ShouldNotBeNull();
+        resumed.EligibleRetries.ShouldBe(1);
+        resumed.OldestEligibleRetry.ShouldNotBeNull();
+        resumed.OldestOverdueSchedule.ShouldBe(DateTimeOffset.UnixEpoch);
         (await Dispatcher.DrainAsync()).ShouldBe(1);
+        (await probe.ReadAsync(DateTimeOffset.UtcNow, default)).ShouldNotBeNull().OldestOverdueSchedule.ShouldBeNull();
         (await Resume()).ShouldBeTrue();
         var child = (await Operator.PreviewAsync(_child.Id)).ShouldNotBeNull();
         child.Resumes.ShouldHaveSingleItem().OperationId.ShouldBe(operation);

@@ -1,11 +1,12 @@
 using AutoFixture.Xunit2;
 using Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 using TestStack.BDDfy;
+using Xunit.Abstractions;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests;
 
 [Trait("Category", "Integration")]
-public class RabbitMqReceiveBrokerTests
+public class RabbitMqReceiveBrokerTests(ITestOutputHelper output)
 {
     [RabbitMqBrokerTheory]
     [AutoData]
@@ -17,6 +18,7 @@ public class RabbitMqReceiveBrokerTests
             .And(_ => fixture.ThenItsHandlerShouldRunInANewConversation())
             .And(_ => fixture.ThenTheQueueShouldBeEmptyOnceReceivingStops())
             .BDDfy();
+        WriteTimings(fixture);
     }
 
     [RabbitMqBrokerTheory]
@@ -29,7 +31,11 @@ public class RabbitMqReceiveBrokerTests
             .And(_ => fixture.ThenItsHandlerShouldRunInANewConversation())
             .And(_ => fixture.ThenTheQueueShouldBeEmptyOnceReceivingStops())
             .BDDfy();
+        WriteTimings(fixture);
     }
+
+    private void WriteTimings(RabbitMqReceiveBrokerFixture fixture) =>
+        output.WriteLine($"RabbitMQ detected loss in {fixture.DetectionTime.TotalMilliseconds:F0} ms and restored one consumer in {fixture.RecoveryTime.TotalMilliseconds:F0} ms.");
 
     [RabbitMqBrokerTheory]
     [AutoData]

@@ -30,6 +30,9 @@ public class RabbitMqReceiveBrokerFixture
     private IChannel? _testChannel;
     private ServiceProvider? _serviceProvider;
     private ReceiverSnapshot? _initialSubscription;
+    private readonly Stopwatch _loss = new();
+    public TimeSpan DetectionTime { get; private set; }
+    public TimeSpan RecoveryTime { get; private set; }
     private int? _localRetries;
 
     public void GivenAnApplicationThatSendsAndReceivesMakeDinnerThroughAQueue()
@@ -41,7 +44,10 @@ public class RabbitMqReceiveBrokerFixture
             rabbitMq.Send<MakeDinner>().To(_queueName);
             rabbitMq.Receive<MakeDinner>().From(_queueName);
         });
-        _initialSubscription = _serviceProvider!.GetRequiredService<RabbitMqReceiveLoop>().Snapshot;
+        var probe = _serviceProvider!.GetRequiredService<IReceiverProbe>();
+        _initialSubscription = probe.Snapshot;
+        _initialSubscription.State.ShouldBe(ReceiverState.Active);
+        probe.ActiveCallbacks.ShouldBe(0);
     }
 
     public void GivenAMakeDinnerHandlerThatPublishesDinnerIsReadyToAnExchangeThisApplicationAlsoReceivesFrom()
@@ -117,6 +123,7 @@ public class RabbitMqReceiveBrokerFixture
 
     public void WhenTheBrokerCancelsTheConsumerByRemovingItsQueue()
     {
+        _loss.Restart();
         _testChannel!.QueueDeleteAsync(_queueName, ifUnused: false, ifEmpty: false).GetAwaiter().GetResult();
         DeclareQueue(_queueName);
     }
@@ -126,16 +133,24 @@ public class RabbitMqReceiveBrokerFixture
         // Clear just this application's lazy receiving connection. Closing the real AMQP
         // connection shuts down its channel without deleting the queue or stopping the loop.
         var connections = _serviceProvider!.GetRequiredService<RabbitMqConnectionCache>();
-        await connections.GetReceivingConnection(_connectionString).DisposeAsync();
+        _loss.Restart();
+        await connections.GetReceivingConnection(new Route66RabbitMqOptions { ConnectionString = _connectionString }).DisposeAsync();
     }
 
     public void ThenOneConsumerShouldReturnAndProcessAProbe()
     {
         var loop = _serviceProvider!.GetRequiredService<RabbitMqReceiveLoop>();
+        var probe = _serviceProvider!.GetRequiredService<IReceiverProbe>();
         try
         {
-            WaitUntil(() => loop.Snapshot != _initialSubscription && loop.Snapshot.State == ReceiverState.Active &&
+            WaitUntil(() => probe.Snapshot.State == ReceiverState.Recovering);
+            DetectionTime = _loss.Elapsed;
+            probe.Snapshot.State.ShouldBe(ReceiverState.Recovering);
+            probe.Snapshot.Cause.ShouldBeOneOf(ReceiverCause.ConsumerCancelled, ReceiverCause.ChannelShutdown);
+            WaitUntil(() => probe.Snapshot.State == ReceiverState.Active &&
                 _testChannel!.ConsumerCountAsync(_queueName).GetAwaiter().GetResult() == 1);
+            RecoveryTime = _loss.Elapsed - DetectionTime;
+            probe.Snapshot.ShouldBeSameAs(loop.Snapshot);
             loop.Snapshot.ShouldNotBeSameAs(_initialSubscription);
             loop.Snapshot.State.ShouldBe(ReceiverState.Active);
             _testChannel!.ConsumerCountAsync(_queueName).GetAwaiter().GetResult().ShouldBe(1u);

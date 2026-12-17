@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Dispatches committed batches for this application. Safe to run alongside other replicas.</summary>
-public sealed class OutboxDispatcher
+public sealed class OutboxDispatcher : IWorkProbe
 {
     private delegate Task Send(JsonElement data, CancellationToken token);
     private readonly ConcurrentDictionary<(string Kind, string Contract), Send> _senders = new();
@@ -39,6 +39,7 @@ public sealed class OutboxDispatcher
         Router = router;
         Logger = logger;
         Clock = clock;
+        Worker = new WorkerProbe("outbox", settings.PollInterval);
         Operations = metrics.Meter.CreateCounter<long>("route66.outbox.operations", "{operation}");
         _lateness = metrics.Meter.CreateHistogram<double>("route66.outbox.schedule.lateness", "s");
         _failures = metrics.Meter.CreateCounter<long>("route66.outbox.delivery.failures", "{failure}");
@@ -64,6 +65,14 @@ public sealed class OutboxDispatcher
     internal MessageTypeNames TypeNames { get; }
     internal TimeProvider Clock { get; }
     internal Counter<long> Operations { get; }
+    internal WorkerProbe Worker { get; }
+    string IWorkProbe.Kind => Worker.Kind;
+
+    async Task<WorkSample?> IWorkProbe.ReadAsync(DateTimeOffset now, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Store is IOutboxWorkQuery query ? await query.ReadWorkAsync(Owner, Settings.Retention, token) : null;
+    }
 
     internal async Task EnsureReadyAsync(CancellationToken token)
     {
@@ -105,7 +114,8 @@ public sealed class OutboxDispatcher
             await DeliverAsync(batch, cancellationToken);
         }
 
-        await Store.PurgeAsync(Owner, Settings.Retention, Settings.BatchSize, cancellationToken);
+        var purged = await Store.PurgeAsync(Owner, Settings.Retention, Settings.BatchSize, cancellationToken);
+        if (purged > 0) Worker.Progress(Clock.GetUtcNow(), purged);
         return count;
     }
 
@@ -133,6 +143,7 @@ public sealed class OutboxDispatcher
             throw new InvalidOperationException("The store returned another application's outbox batch.");
         }
 
+        Worker.Attempt();
         using var independent = OutgoingCaptureScope.Suppress();
         var cursor = batch.NextIndex;
         OutboxFailure? previous = null;
@@ -207,6 +218,7 @@ public sealed class OutboxDispatcher
                     LeaseLost(batch);
                     return;
                 }
+                Worker.Progress(Clock.GetUtcNow());
             }
 
             OutboxLog.Delivered(Logger, batch.Id, messages.Length);
@@ -240,6 +252,7 @@ public sealed class OutboxDispatcher
 
     private void LeaseLost(OutboxBatch batch)
     {
+        Worker.LeaseLost();
         _lostLeases.Add(1);
         OutboxLog.LeaseLost(Logger, batch.Id);
     }
