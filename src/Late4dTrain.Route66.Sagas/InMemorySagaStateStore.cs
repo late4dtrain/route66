@@ -9,7 +9,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
 // shared between instances of it.
-public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
     // Allocate under the dictionary lock, across keys, so deleting a saga never resets its version.
@@ -28,7 +28,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
         lock (_sagas)
         {
             return Task.FromResult(_sagas.TryGetValue((sagaName, sagaKey), out var saga)
-                ? new StoredSagaState(saga.Record.State, saga.Record.UnsentMessages, saga.Record.HandledMessageIds, VersionText(saga.Version))
+                ? new StoredSagaState(saga.Record.State, saga.Record.UnsentMessages, saga.Record.HandledMessageIds, VersionText(saga.Version), saga.Record.MaintenanceAt)
                 : null);
         }
     }
@@ -104,6 +104,20 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
         }
 
         return Task.FromResult<IReadOnlyList<string>>(keys);
+    }
+
+    Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(
+        string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sagas)
+        {
+            var keys = _sagas.Where(item => item.Key.SagaName == sagaName &&
+                    string.CompareOrdinal(item.Key.SagaKey, afterKey) > 0 &&
+                    (dueBy is null ? item.Value.Record.UnsentMessages is not null : item.Value.Record.MaintenanceAt <= dueBy))
+                .Select(item => item.Key.SagaKey).OrderBy(key => key, StringComparer.Ordinal).Take(maxCount).ToList();
+            return Task.FromResult<IReadOnlyList<string>>(keys);
+        }
     }
 
     private Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(HashSet<string>? sagaNames, DateTimeOffset changedBefore, int maxCount)

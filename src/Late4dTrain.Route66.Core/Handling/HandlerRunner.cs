@@ -81,13 +81,21 @@ public class HandlerRunner
 
             bool InspectFactory() => (handler = services.GetRequiredService<ICommandHandler<T>>()) is IIndependentHandler;
 
-            Task InvokeAsync(T message, CancellationToken invocationToken)
+            async Task InvokeAsync(T message, CancellationToken invocationToken)
             {
                 invocationToken.ThrowIfCancellationRequested();
                 handler ??= services.GetRequiredService<ICommandHandler<T>>();
                 var context = new MessageContext<T>(message, metadata, services.GetRequiredService<IRoute66Router>());
                 invocationToken.ThrowIfCancellationRequested();
-                return handler.HandleAsync(context, invocationToken);
+                try
+                {
+                    await handler.HandleAsync(context, invocationToken);
+                }
+                catch (Exception error) when (broker?.Metadata.CanDefer == true)
+                {
+                    broker.HandlerFailure = error;
+                    throw;
+                }
             }
         });
     }
@@ -131,7 +139,15 @@ public class HandlerRunner
                 {
                     using var isolation = handler is IIndependentHandler ? OutgoingCaptureScope.Suppress() : null;
                     invocationToken.ThrowIfCancellationRequested();
-                    await handler.HandleAsync(context, invocationToken);
+                    try
+                    {
+                        await handler.HandleAsync(context, invocationToken);
+                    }
+                    catch (Exception error) when (broker?.Metadata.CanDefer == true)
+                    {
+                        broker.HandlerFailure = error;
+                        throw;
+                    }
                 }
             }
         });
@@ -187,6 +203,7 @@ public class HandlerRunner
                     failure = exception;
                     telemetry.Failed(exception);
                     if (!retry || exception is OperationCanceledException or DeadLetterMessageException or RequiredHandlerUnavailableException
+                        || (metadata.CanDefer && exception is DeferDeliveryException)
                         || token.IsCancellationRequested)
                     {
                         throw;

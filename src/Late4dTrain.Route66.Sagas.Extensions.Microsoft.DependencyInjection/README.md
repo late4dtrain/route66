@@ -1,5 +1,7 @@
 # Register sagas with Microsoft DI
 
+Set `sagas.SendRetryPolicy` to opt into [bounded outgoing retries](../Late4dTrain.Route66.Sagas/README.md#quarantine-and-resume). Choose `.WhenMissing(...)` and `.RetainCompletion(...)` on each saga registration in code. The existing hosted worker also handles [durable deadlines and marker expiry](../Late4dTrain.Route66.Sagas/README.md#durable-deadlines-and-completion-markers). Resolve `SagaRecoveryOperations` for manual sweeps, inspection and conditional resume.
+
 `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection` adds `UseSagas` to `AddRoute66`. It registers the state store, the message handlers that invoke each saga and a background service that retries unsent messages. Choose routes separately with [Direct](../Late4dTrain.Route66.Direct.Extensions.Microsoft.DependencyInjection/README.md), [Azure Service Bus](../Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) or [RabbitMQ](../Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/README.md).
 
 For in-memory or custom stores, [reference](../../README.md#installing) `Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection`. Each durable saga provider includes this registration layer as a dependency.

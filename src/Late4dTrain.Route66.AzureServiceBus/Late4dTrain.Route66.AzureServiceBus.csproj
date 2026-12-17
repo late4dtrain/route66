@@ -19,6 +19,7 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Tests" />
+      <InternalsVisibleTo Include="Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection" />
     </ItemGroup>
 
 </Project>

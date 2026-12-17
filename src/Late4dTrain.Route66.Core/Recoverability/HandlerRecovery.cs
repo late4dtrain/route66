@@ -44,7 +44,7 @@ internal sealed class HandlerRecovery
         cancellationToken.ThrowIfCancellationRequested();
         if (!retryable || retries >= policy.MaxRetries)
         {
-            var reject = metadata.IsBrokerDelivery && (!retryable || policy.OnExhaustion == RetryExhaustionAction.DeadLetter);
+            var reject = metadata.IsBrokerDelivery && (!retryable || (!metadata.CanDefer && policy.OnExhaustion == RetryExhaustionAction.DeadLetter));
             CoreLog.HandlerRetriesStopped(_logger, failure, contract.FullName, metadata.MessageId, retries,
                 reject ? "DeadLetter" : "TransportDefault");
             if (reject)

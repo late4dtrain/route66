@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
 // Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
 // the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
 // keys. The entity's ETag is the version, so Azure itself rejects stale updates.
-public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
 {
     // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
     // separate properties, so each has this limit.
@@ -50,7 +50,8 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         var saga = await _table.GetEntityIfExistsAsync<TableEntity>(Escape(sagaName), Escape(sagaKey), cancellationToken: cancellationToken);
 
         return saga.HasValue && saga.Value is { } entity
-            ? new StoredSagaState(entity.GetString(StateProperty), entity.GetString(UnsentMessagesProperty), entity.GetString(HandledMessageIdsProperty), entity.ETag.ToString())
+            ? new StoredSagaState(entity.GetString(StateProperty), entity.GetString(UnsentMessagesProperty), entity.GetString(HandledMessageIdsProperty), entity.ETag.ToString(),
+                entity.GetInt64("MaintenanceTicks") is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null)
             : null;
     }
 
@@ -155,6 +156,35 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         public string? UnsentMessages { get; set; }
     }
 
+    async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(
+        string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (maxCount <= 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var filter = TableClient.CreateQueryFilter($"PartitionKey eq {Escape(sagaName)}");
+        filter += dueBy.HasValue
+            ? TableClient.CreateQueryFilter($" and MaintenanceTicks le {dueBy.Value.UtcDateTime.Ticks}")
+            : TableClient.CreateQueryFilter($" and HasUnsentMessages eq {true}");
+        if (afterKey is not null)
+        {
+            filter += TableClient.CreateQueryFilter($" and RowKey gt {Escape(afterKey)}");
+        }
+        var keys = new List<string>();
+        await foreach (var row in _table.QueryAsync<TableEntity>(filter, Math.Min(maxCount, 1000), new[] { "RowKey" }, cancellationToken))
+        {
+            keys.Add(Uri.UnescapeDataString(row.RowKey));
+            if (keys.Count == maxCount)
+            {
+                break;
+            }
+        }
+        return keys;
+    }
+
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
         HashSet<string>? sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
     {
@@ -195,6 +225,10 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         EnsureFits(sagaName, "Its handled message IDs", record.HandledMessageIds);
 
         var entity = new TableEntity(Escape(sagaName), Escape(sagaKey)) { ["HasUnsentMessages"] = record.UnsentMessages is not null };
+        if (record.MaintenanceAt is { } due)
+        {
+            entity["MaintenanceTicks"] = due.UtcDateTime.Ticks;
+        }
         if (record.State is not null)
         {
             entity[StateProperty] = record.State;

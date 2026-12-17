@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -12,6 +15,20 @@ internal sealed class SagaHistory
     public string Owner { get; set; } = string.Empty;
     [JsonRequired]
     public List<string> MessageIds { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SagaSendFailure? Failure { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CompletionMarker>? Markers { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SagaResumeAudit>? Resumes { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SagaDeadline>? Deadlines { get; set; }
+
+    // System.Text.Json also rejects raw unpaired surrogates before parsing the JSON.
+    public static bool IsUnreadable(Exception error) =>
+        error is JsonException or ArgumentException { InnerException: EncoderFallbackException };
 
     public static SagaHistory Read(StoredSagaState stored)
     {
@@ -23,12 +40,69 @@ internal sealed class SagaHistory
             throw new JsonException("Invalid saga delivery history.");
         }
 
+        if (history.Failure is { } failure && (failure.Version != 1 || failure.Attempts < 1 ||
+            string.IsNullOrWhiteSpace(failure.MessageId) || stored.UnsentMessages is null))
+        {
+            throw new JsonException("Invalid saga failure metadata.");
+        }
+
+        if (history.Deadlines?.Exists(deadline => deadline is null || stored.State is null ||
+            deadline.InstanceId != history.InstanceId || string.IsNullOrWhiteSpace(deadline.Name) ||
+            string.IsNullOrWhiteSpace(deadline.Generation) || string.IsNullOrWhiteSpace(deadline.MessageId) ||
+            string.IsNullOrWhiteSpace(deadline.CorrelationId) || string.IsNullOrWhiteSpace(deadline.CausationId) ||
+            string.IsNullOrWhiteSpace(deadline.Contract) || deadline.Message.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
+            deadline.LeaseUntil.HasValue != (deadline.LeaseId is not null)) == true ||
+            history.Markers?.Exists(marker => marker is null || string.IsNullOrWhiteSpace(marker.InstanceId) ||
+                marker.Receipts is not { Length: > 0 } || marker.Receipts.Any(string.IsNullOrWhiteSpace)) == true ||
+            history.Resumes?.Exists(entry => entry?.Failure is null || string.IsNullOrWhiteSpace(entry.OperationId)) == true)
+        {
+            throw new JsonException("Invalid saga deadline, completion marker or resume record.");
+        }
+
         return history;
     }
 
     public bool BelongsTo(string source) => Owner == source;
 
-    public string Remember(string messageId, SagaSettings settings)
+    public void Prune(DateTimeOffset now)
+    {
+        Markers?.RemoveAll(marker => marker.ExpiresAt <= now);
+        Resumes?.RemoveAll(entry => now - entry.At >= TimeSpan.FromDays(7));
+    }
+
+    public bool Protects(string receipt) =>
+        Markers?.Any(marker => marker.Receipts.Contains(receipt)) == true;
+
+    public void Complete(DateTimeOffset now, TimeSpan? retention, bool allowKeyReuse)
+    {
+        Deadlines = null;
+        if (retention is { } duration)
+        {
+            (Markers ??= new()).Add(new CompletionMarker
+            {
+                InstanceId = InstanceId,
+                Receipts = StartReceipt is null ? MessageIds.ToArray() : MessageIds.Append(StartReceipt).Distinct().ToArray(),
+                ExpiresAt = now + duration,
+                AllowKeyReuse = allowKeyReuse
+            });
+        }
+    }
+
+    public SagaRecord Record(string? state, string? pending)
+    {
+        // Do not expire a terminal marker while its last message is still pending.
+        DateTimeOffset? due = null;
+        if (pending is null && (Deadlines is not null || Markers is not null || Resumes is not null))
+        {
+            due = (Deadlines?.Select(deadline => deadline.LeaseUntil ?? deadline.DueAt) ?? Enumerable.Empty<DateTimeOffset>())
+                .Concat(Markers?.Select(marker => marker.ExpiresAt) ?? Enumerable.Empty<DateTimeOffset>())
+                .Concat(Resumes?.Select(resume => resume.At.AddDays(7)) ?? Enumerable.Empty<DateTimeOffset>())
+                .Select(value => (DateTimeOffset?)value).Min();
+        }
+        return new SagaRecord(state, pending, JsonSerializer.Serialize(this), due);
+    }
+
+    public void Track(string messageId, SagaSettings settings)
     {
         Owner = settings.Source;
         MessageIds.Add(messageId);
@@ -36,7 +110,11 @@ internal sealed class SagaHistory
         {
             MessageIds.RemoveRange(0, MessageIds.Count - settings.HandledMessageIdsToKeep);
         }
+    }
 
+    public string Remember(string messageId, SagaSettings settings)
+    {
+        Track(messageId, settings);
         return JsonSerializer.Serialize(this);
     }
 }

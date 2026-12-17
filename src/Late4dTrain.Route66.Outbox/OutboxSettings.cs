@@ -7,12 +7,15 @@ internal sealed class OutboxSettings
     public bool EnsureCreated { get; }
     public TimeSpan PollInterval { get; }
     public TimeSpan RetryDelay { get; }
+    public int? MaxDeliveryAttempts { get; }
+    public TimeSpan MaxDeliveryAge { get; }
     public TimeSpan LeaseDuration { get; }
     public TimeSpan Retention { get; }
     public int BatchSize { get; }
     public JsonSerializerOptions Json { get; }
 
-    public OutboxSettings(bool ensureCreated, TimeSpan pollInterval, TimeSpan retryDelay, TimeSpan leaseDuration, TimeSpan retention, int batchSize, JsonSerializerOptions serializerOptions)
+    public OutboxSettings(bool ensureCreated, TimeSpan pollInterval, TimeSpan retryDelay, TimeSpan leaseDuration,
+        TimeSpan retention, int batchSize, JsonSerializerOptions serializerOptions, int? maxDeliveryAttempts, TimeSpan maxDeliveryAge)
     {
         EnsureCreated = ensureCreated;
         PollInterval = Positive(pollInterval, nameof(PollInterval));
@@ -22,6 +25,9 @@ internal sealed class OutboxSettings
         }
 
         RetryDelay = Positive(retryDelay, nameof(RetryDelay));
+        MaxDeliveryAttempts = maxDeliveryAttempts is <= 0
+            ? throw new ArgumentOutOfRangeException(nameof(MaxDeliveryAttempts)) : maxDeliveryAttempts;
+        MaxDeliveryAge = Positive(maxDeliveryAge, nameof(MaxDeliveryAge));
         LeaseDuration = Positive(leaseDuration, nameof(LeaseDuration));
         Retention = Positive(retention, nameof(Retention));
         BatchSize = batchSize > 0 ? batchSize : throw new ArgumentOutOfRangeException(nameof(BatchSize));

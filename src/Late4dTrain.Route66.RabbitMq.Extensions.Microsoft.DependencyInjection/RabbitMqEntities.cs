@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.RabbitMq;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -9,7 +11,7 @@ namespace Late4dTrain.Route66.DependencyInjection;
 // bound to that event's exchange with its routing key, unless BoundTo says otherwise.
 internal class RabbitMqEntities
 {
-    public RabbitMqEntities(Route66RabbitMqOptions options)
+    public RabbitMqEntities(Route66RabbitMqOptions options, IReadOnlyDictionary<string, string> importQueues)
     {
         ConnectionString = options.ConnectionString;
 
@@ -18,6 +20,20 @@ internal class RabbitMqEntities
             .Concat(options.ReceiveRoutes.Select(route => route.QueueName))
             .Distinct()
             .ToList();
+
+        DeadLetterQueueNames = QueueNames.ToDictionary(queue => queue, queue =>
+        {
+            if (importQueues.TryGetValue(queue, out var configured))
+            {
+                return configured;
+            }
+            var fallback = RabbitMqEntityCreator.GetDeadLetterQueueName(queue);
+            if (importQueues.Values.Contains(queue) || importQueues.Values.Contains(fallback))
+            {
+                throw new InvalidOperationException("The dedicated dead-letter queue conflicts with another queue declaration.");
+            }
+            return fallback;
+        });
 
         Bindings = options.ReceiveRoutes
             .SelectMany(route => GetBindings(route, options).Select(binding => (route.QueueName, binding.ExchangeName, binding.BindingKey)))
@@ -39,6 +55,7 @@ internal class RabbitMqEntities
 
     public string ConnectionString { get; }
     public IReadOnlyList<string> QueueNames { get; }
+    public IReadOnlyDictionary<string, string> DeadLetterQueueNames { get; }
     public IReadOnlyList<string> ExchangeNames { get; }
     public IReadOnlyList<(string QueueName, string ExchangeName, string BindingKey)> Bindings { get; }
 

@@ -21,10 +21,19 @@ public sealed class OutboxDispatcher
     private volatile bool _ready;
 
     private readonly Histogram<double> _lateness;
+    private readonly Counter<long> _failures;
+    private readonly Counter<long> _lostLeases;
+    private readonly Histogram<long> _attempts;
+    private readonly IOutboxRecoveryStore? _recovery;
 
     internal OutboxDispatcher(IOutboxStore store, OutboxSettings settings, Route66Router router, MessageEnvelopeFactory factory,
         ILogger logger, TimeProvider clock, Route66Metrics metrics)
     {
+        if (settings.MaxDeliveryAttempts.HasValue)
+        {
+            _recovery = store as IOutboxRecoveryStore ??
+                throw new InvalidOperationException("MaxDeliveryAttempts requires an IOutboxRecoveryStore.");
+        }
         Store = store;
         Settings = settings;
         Router = router;
@@ -32,6 +41,9 @@ public sealed class OutboxDispatcher
         Clock = clock;
         Operations = metrics.Meter.CreateCounter<long>("route66.outbox.operations", "{operation}");
         _lateness = metrics.Meter.CreateHistogram<double>("route66.outbox.schedule.lateness", "s");
+        _failures = metrics.Meter.CreateCounter<long>("route66.outbox.delivery.failures", "{failure}");
+        _lostLeases = metrics.Meter.CreateCounter<long>("route66.outbox.leases.lost", "{lease}");
+        _attempts = metrics.Meter.CreateHistogram<long>("route66.outbox.delivery.attempts", "{attempt}");
         TypeNames = factory.TypeNames;
         Owner = DeliveryIdentity.ConsumerKey(factory.Source);
         _ready = !settings.EnsureCreated;
@@ -109,14 +121,37 @@ public sealed class OutboxDispatcher
 
     private async Task DeliverAsync(OutboxBatch batch, CancellationToken token)
     {
+        if (batch.Owner != Owner)
+        {
+            throw new InvalidOperationException("The store returned another application's outbox batch.");
+        }
+
+        using var independent = OutgoingCaptureScope.Suppress();
+        var cursor = batch.NextIndex;
+        OutboxFailure? previous = null;
+        if (_recovery is not null && batch.RecoveryData is { } data)
+        {
+            try
+            {
+                previous = OutboxFailure.Read(data, batch.Id);
+            }
+            catch (JsonException exception) when (!token.IsCancellationRequested)
+            {
+                // A corrupt recovery record must not be overwritten with an empty history.
+                OutboxLog.DeliveryFailed(Logger, exception, batch.Id);
+                await Store.DeferAsync(batch, Settings.RetryDelay, token);
+                return;
+            }
+            if (previous.QuarantineBeforeSend(batch, Clock.GetUtcNow(), Settings))
+            {
+                await RecordFailureAsync(batch, cursor, previous, token);
+                return;
+            }
+        }
+        string? messageId = null;
+        var reason = "invalid_snapshot";
         try
         {
-            if (batch.Owner != Owner)
-            {
-                throw new InvalidOperationException("The store returned another application's outbox batch.");
-            }
-
-            using var independent = OutgoingCaptureScope.Suppress();
             if (batch.DueAt is { } dueAt)
             {
                 _lateness.Record(Math.Max(0, (Clock.GetUtcNow() - dueAt).TotalSeconds));
@@ -128,35 +163,66 @@ public sealed class OutboxDispatcher
                 throw new JsonException("Invalid outbox batch or position.");
             }
 
-            for (var index = batch.NextIndex; index < messages.Length; index++)
+            for (; cursor < messages.Length; cursor++)
             {
                 token.ThrowIfCancellationRequested();
-                var message = messages[index];
+                reason = "invalid_snapshot";
+                var message = messages[cursor];
+                messageId = message?.Id;
                 if (message is null || string.IsNullOrWhiteSpace(message.Id) || string.IsNullOrWhiteSpace(message.CorrelationId))
                 {
                     throw new JsonException("Missing outbox message identity.");
                 }
 
+                reason = "route";
                 var send = _senders.GetOrAdd((message.Kind, message.Contract), Resolve);
+                reason = "send";
                 using (MessageScope.BeginSendingAs(new MessageMetadata(message.Id, message.CorrelationId, message.CausationId)))
                 {
                     await send(message.Data, token);
                 }
 
-                if (!await Store.AdvanceAsync(batch, index + 1, index + 1 == messages.Length, token))
+                reason = "checkpoint";
+                if (!await Store.AdvanceAsync(batch, cursor + 1, cursor + 1 == messages.Length, token))
                 {
-                    OutboxLog.LeaseLost(Logger, batch.Id);
+                    LeaseLost(batch);
                     return;
                 }
             }
 
             OutboxLog.Delivered(Logger, batch.Id, messages.Length);
         }
-        catch (Exception exception) when (!token.IsCancellationRequested && batch.Owner == Owner)
+        catch (Exception exception) when (!token.IsCancellationRequested)
         {
             OutboxLog.DeliveryFailed(Logger, exception, batch.Id);
-            await Store.DeferAsync(batch, Settings.RetryDelay, token);
+            if (_recovery is null)
+            {
+                await Store.DeferAsync(batch, Settings.RetryDelay, token);
+                return;
+            }
+            var failure = OutboxFailure.Record(batch, cursor, messageId, reason, previous, Clock.GetUtcNow(), Settings);
+            await RecordFailureAsync(batch, cursor, failure, token);
         }
+    }
+
+    private async Task RecordFailureAsync(OutboxBatch batch, int cursor, OutboxFailure failure, CancellationToken token)
+    {
+        if (!await _recovery!.TryFailAsync(batch, cursor, JsonSerializer.Serialize(failure),
+            failure.Quarantined ? failure.Revision : null, Settings.RetryDelay, token))
+        {
+            LeaseLost(batch);
+            return;
+        }
+
+        _attempts.Record(failure.Attempts);
+        _failures.Add(1, new KeyValuePair<string, object?>("route66.reason", failure.Reason),
+            new KeyValuePair<string, object?>("route66.outcome", failure.Quarantined ? "quarantined" : "deferred"));
+    }
+
+    private void LeaseLost(OutboxBatch batch)
+    {
+        _lostLeases.Add(1);
+        OutboxLog.LeaseLost(Logger, batch.Id);
     }
 
     internal string ValidateRoute(string kind, Type contract)

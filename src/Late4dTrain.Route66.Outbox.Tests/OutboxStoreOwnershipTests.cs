@@ -9,6 +9,34 @@ namespace Late4dTrain.Route66.Outbox.Tests;
 public class OutboxStoreOwnershipTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuarantineRequiresAnExplicitStoreCapability(bool enable)
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(routes =>
+        {
+            routes.Source = new Uri("urn:orders");
+            routes.UseOutbox(options =>
+            {
+                options.MaxDeliveryAttempts = enable ? 2 : null;
+                options.UseStore<DisposableStore>();
+            });
+        });
+        await using var provider = services.BuildServiceProvider();
+        if (enable)
+        {
+            Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<OutboxDispatcher>())
+                .Message.ShouldContain(nameof(IOutboxRecoveryStore));
+        }
+        else
+        {
+            provider.GetRequiredService<OutboxDispatcher>().ShouldNotBeNull();
+            provider.GetService<OutboxRecovery>().ShouldBeNull();
+        }
+    }
+
+    [Theory]
     [InlineAutoData(false)]
     [InlineAutoData(true)]
     public void ACallerProvidedStoreOutlivesBothProviders(bool disposeAsync, OwnershipFixture fixture)

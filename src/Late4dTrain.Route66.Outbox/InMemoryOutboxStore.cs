@@ -4,7 +4,7 @@ using Late4dTrain.Route66.Receiving;
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Process-local test store. Does not enlist database writes or survive a restart.</summary>
-public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain
 {
     object IReservationDomain.ReservationDomain => this;
 
@@ -57,13 +57,25 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLo
 
     private bool CanCancel(string owner, string id, DateTimeOffset now) =>
         _rows.TryGetValue((owner, id), out var entry) && entry.DueAt > now &&
-        entry.Lease is null && !entry.Cancelling && entry.Payload is not null;
+        entry.Lease is null && !entry.Cancelling && entry.Payload is not null && entry.RecoveryData is null;
 
     // The last child starts retention only after the parent also finished its immediate batch.
     private void FinishSchedule(string owner, string id, DateTimeOffset now)
     {
-        var parent = _rows[(owner, id)].Parent!;
-        _rows.Remove((owner, id));
+        var entry = _rows[(owner, id)];
+        var parent = entry.Parent!;
+        if (entry.RecoveryData is null)
+        {
+            _rows.Remove((owner, id));
+        }
+        else
+        {
+            // Keep the resume audit until retention, without the application payload.
+            entry.Parent = null;
+            entry.Lease = null;
+            entry.Payload = null;
+            entry.Completed = now;
+        }
         if (--parent.Pending == 0 && parent.Payload is null)
         {
             parent.Completed = now;
@@ -106,8 +118,9 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLo
         {
             var now = _clock.GetUtcNow();
             var row = _rows.Where(item => item.Key.Owner == owner && (id is null || item.Key.Id == id)
-                    && item.Value.Payload is not null && item.Value.Available <= now && !item.Value.Cancelling)
-                .OrderBy(item => item.Value.Available).FirstOrDefault();
+                    && item.Value.Payload is not null && item.Value.Available <= now && !item.Value.Cancelling
+                    && item.Value.QuarantineRevision is null)
+                .OrderBy(item => item.Value.Available).ThenBy(item => item.Key.Id, StringComparer.Ordinal).FirstOrDefault();
             if (row.Value is null)
             {
                 return Task.FromResult<OutboxBatch?>(null);
@@ -116,7 +129,8 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLo
             var entry = row.Value;
             entry.Lease = Guid.NewGuid().ToString("N");
             entry.Available = AddDelay(now, leaseDuration);
-            return Task.FromResult<OutboxBatch?>(new OutboxBatch(owner, row.Key.Id, entry.Lease, entry.Payload!, entry.Index, entry.DueAt));
+            return Task.FromResult<OutboxBatch?>(new OutboxBatch(owner, row.Key.Id, entry.Lease, entry.Payload!, entry.Index,
+                entry.DueAt, entry.RecoveryData));
         }
     }
 
@@ -127,7 +141,8 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLo
         {
             var now = _clock.GetUtcNow();
             if (!_rows.TryGetValue((batch.Owner, batch.Id), out var entry) || entry.Lease is null ||
-                entry.Lease != batch.LeaseId || entry.Available <= now || entry.Index != nextIndex - 1)
+                entry.Lease != batch.LeaseId || entry.Available <= now || entry.Index != nextIndex - 1 ||
+                entry.Parent is not null && (!completed || nextIndex != 1))
             {
                 return Task.FromResult(false);
             }
@@ -165,6 +180,66 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLo
         return Task.CompletedTask;
     }
 
+    public Task<bool> TryFailAsync(OutboxBatch batch, int cursor, string recoveryData, Guid? quarantineRevision,
+        TimeSpan retryDelay, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            var now = _clock.GetUtcNow();
+            if (!_rows.TryGetValue((batch.Owner, batch.Id), out var row) || row.Lease is null ||
+                row.Lease != batch.LeaseId || row.Available <= now || row.Index != cursor)
+            {
+                return Task.FromResult(false);
+            }
+            row.RecoveryData = recoveryData;
+            row.QuarantineRevision = quarantineRevision;
+            row.Available = AddDelay(now, retryDelay);
+            row.Lease = null;
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<IReadOnlyList<OutboxRecoveryRow>> ListQuarantinedAsync(string owner, string? afterId, int count, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            return Task.FromResult<IReadOnlyList<OutboxRecoveryRow>>(_rows
+                .Where(row => row.Key.Owner == owner && row.Value.QuarantineRevision.HasValue &&
+                    string.CompareOrdinal(row.Key.Id, afterId) > 0)
+                .OrderBy(row => row.Key.Id, StringComparer.Ordinal).Take(count)
+                .Select(row => new OutboxRecoveryRow(row.Key.Id, row.Value.QuarantineRevision, row.Value.RecoveryData)).ToArray());
+        }
+    }
+
+    public Task<OutboxRecoveryRow?> FindRecoveryAsync(string owner, string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            return Task.FromResult(_rows.TryGetValue((owner, id), out var row) &&
+                (row.QuarantineRevision.HasValue || row.RecoveryData is not null)
+                ? new OutboxRecoveryRow(id, row.QuarantineRevision, row.RecoveryData) : null);
+        }
+    }
+
+    public Task<bool> TryResumeAsync(string owner, string id, Guid revision, string recoveryData, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            if (!_rows.TryGetValue((owner, id), out var row) || row.QuarantineRevision != revision)
+            {
+                return Task.FromResult(false);
+            }
+            row.RecoveryData = recoveryData;
+            row.QuarantineRevision = null;
+            row.Available = _clock.GetUtcNow();
+            return Task.FromResult(true);
+        }
+    }
+
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -190,6 +265,8 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxReceiptLo
         public TaskCompletionSource<bool> Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Committed { get; set; }
         public string? Operation { get; set; }
+        public string? RecoveryData { get; set; }
+        public Guid? QuarantineRevision { get; set; }
         public Entry? Parent { get; set; }
         public DateTimeOffset? DueAt { get; set; }
         public int Pending { get; set; }

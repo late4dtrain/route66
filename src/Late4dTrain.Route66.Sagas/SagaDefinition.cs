@@ -19,6 +19,9 @@ internal class SagaDefinition<TSaga, TState>
     public string Name { get; set; }
 
     public SagaKeyFormat KeyFormat { get; set; } = SagaKeyFormat.Default;
+    public SagaMissingState MissingState { get; set; }
+    public TimeSpan? CompletionRetention { get; set; }
+    public bool AllowKeyReuse { get; set; }
 
     public bool HasStartingMessage { get; private set; }
 

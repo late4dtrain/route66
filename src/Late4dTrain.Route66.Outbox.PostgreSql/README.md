@@ -84,7 +84,9 @@ Provision the table before opening a borrowed transaction, even with `EnsureCrea
 
 The initial table includes the operation ledger, parent identity, pending child count and due time. Repeating initialization checks that the required columns exist and creates any missing indexes. It leaves the table definition, pending messages and saved cursors intact. If the configured table lacks a required column, initialization fails.
 
-The pending index covers immediate batches and scheduled rows through `available_at_ms`. The original UTC due time rounds up to a millisecond and stays fixed on retries. Cancellation or successful dispatch removes a child and updates its parent in one transaction. Retention starts once the immediate batch and every child are terminal.
+The pending index covers immediate batches and scheduled rows through `available_at_ms`. The original UTC due time rounds up to a millisecond and stays fixed on retries. Cancellation or successful dispatch clears the child's payload and updates its parent in one transaction. Parent retention starts once the immediate batch and every child are terminal.
+
+With [quarantine enabled](../Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume), a conditional update checks the current lease and cursor, saves `recovery_data` and sets `quarantine_revision` when the budget is spent. Quarantined rows have no availability time and remain outside the pending and cleanup indexes. A conditional resume restores eligibility. A recovered child keeps a payload-free audit row until retention.
 
 - To provision the outbox before startup, generate the SQL with `PostgreSqlOutboxStore.GetCreateTableScript(options)` in the `Late4dTrain.Route66.Outbox.PostgreSql` namespace. Run the script in one transaction to retain the schema lock. Alternatively call `InitializeAsync(token)` on `IOutboxStore` with schema permissions. Provision business tables separately.
 - Identifiers are quoted and checked before any connection opens. Each identifier, including the table name plus the derived `_completed` suffix, must fit 63 UTF-8 bytes.

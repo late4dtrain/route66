@@ -8,6 +8,8 @@ Run `dotnet test src/Late4dTrain.Route66.Outbox.Tests` from the repository root.
 |---|---|
 | [Producer operations](ProducerOutboxTests.cs) and [commit verification](ProducerCommitTests.cs) | Duplicate and competing operations, lost commit responses, mismatched results, duplicate outgoing IDs, rollback, cancellation, identity reuse and bounded metrics |
 | [Durable schedules](DurableScheduleTests.cs) | Handler-only schedules, owner isolation, lease expiry, late dispatch, retention and invalid routes |
+| [Quarantine and resume](OutboxRecoveryTests.cs) | Failure count and age budgets, prevention of duplicate delivery, cursor checkpoints, snapshot conflicts, audited resume and stale operator actions |
+| [Shared recovery contract](Fixtures/OutboxRecoveryFixture.cs) | The same two-replica test on memory, PostgreSQL, SQL Server and MongoDB checks lease fencing, targeted claims, producer and child accounting, concurrent resume, expiry and paging past unreadable or mismatched records |
 | [SQL producers](RelationalProducerTests.cs) and [EF Core retries](../Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests/README.md) | PostgreSQL and SQL Server transaction ownership, claims after rejected cancellation, repeat setup with pending work, and retries with a fresh context |
 | [MongoDB producers](MongoDbOutboxTests.Producers.cs) | Caller session validation, staged writes, ledger retention, deadlines, cancellation and rejection of incomplete receipts |
 | [Handler behavior](HandlerOutboxTests.cs) | Direct and brokered delivery, context and router calls, ordering, rollback, retries, cancellation, duplicate detection and saga coexistence |

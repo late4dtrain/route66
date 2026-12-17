@@ -6,12 +6,13 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.SqlServer;
 
 /// <summary>SQL Server outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxReceiptLookup, IReservationDomain
+public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IReservationDomain
 {
     public object ReservationDomain { get; }
 
     private readonly ReceiptDatabase _database;
     private readonly OutboxTransactions _transactions;
+    private readonly OutboxRecoveryQueries _recovery;
     private const string Now = ReceiptDialect.Now;
     private readonly string _initialize;
     private readonly string _lookup;
@@ -44,7 +45,10 @@ public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxReceiptL
         _initialize = CreateTableScript(names);
         _lookup = $@"SELECT 1 FROM {table} WITH (READCOMMITTED)
 WHERE owner_id = @owner AND receipt_id = @id
-    AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL OR pending_children > 0);";
+    AND (available_at_ms IS NOT NULL OR completed_at_ms IS NOT NULL OR pending_children > 0 OR quarantine_revision IS NOT NULL);";
+        _recovery = new OutboxRecoveryQueries(_database, table, $@"SELECT TOP (@count) receipt_id, quarantine_revision, recovery_data FROM {table}
+WHERE owner_id = @owner AND receipt_id > @id AND quarantine_revision IS NOT NULL
+ORDER BY receipt_id;");
         var reserve = $@"DECLARE @key nvarchar(255) = N'{names.Resource}:' + @owner + N':' + @id, @result int;
 EXEC @result = sys.sp_getapplock @Resource = @key, @LockMode = 'Exclusive', @LockOwner = 'Transaction';
 IF @result < 0 THROW 50000, 'Could not acquire the Route66 outbox receipt lock.', 1;
@@ -58,10 +62,12 @@ SELECT @owner, @id WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE owner_id = @own
 DELETE FROM expired;";
         const string owned = "owner_id = @owner AND receipt_id = @id AND lease_id = @lease AND available_at_ms > " + Now;
         const string finishChild = owned + " AND parent_id IS NOT NULL AND next_index = 0";
-        const string cancellable = "owner_id = @owner AND receipt_id = @id AND parent_id IS NOT NULL AND lease_id IS NULL AND due_at_ms > " + Now;
+        const string cancellable = "owner_id = @owner AND receipt_id = @id AND parent_id IS NOT NULL AND lease_id IS NULL AND recovery_data IS NULL AND due_at_ms > " + Now;
         _transactions = new OutboxTransactions(_database, names, reserve,
             $"SELECT operation_data FROM {table} WITH (READCOMMITTED) WHERE owner_id = @owner AND receipt_id = @id;",
             $"DELETE FROM {table} OUTPUT deleted.parent_id WHERE {finishChild};",
+            $@"UPDATE {table} SET next_index = 1, lease_id = NULL, payload = NULL,
+available_at_ms = NULL, completed_at_ms = {Now} OUTPUT inserted.parent_id WHERE {finishChild};",
             $"SELECT 1 FROM {table} WITH (UPDLOCK) WHERE {cancellable};",
             $"DELETE FROM {table} OUTPUT deleted.parent_id WHERE {cancellable};");
         _claimNext = Claim(table, string.Empty);
@@ -88,6 +94,8 @@ BEGIN
         owner_id nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
         receipt_id nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
         operation_data nvarchar(max) NULL,
+        recovery_data nvarchar(max) NULL,
+        quarantine_revision nvarchar(32) COLLATE Latin1_General_100_BIN2 NULL,
         parent_id nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL,
         pending_children int NOT NULL DEFAULT 0,
         payload nvarchar(max) NULL,
@@ -100,7 +108,7 @@ BEGIN
     );
 END;
 -- Require every outbox column before provisioning indexes on an existing table.
-SELECT owner_id, receipt_id, operation_data, parent_id, pending_children, payload,
+SELECT owner_id, receipt_id, operation_data, recovery_data, quarantine_revision, parent_id, pending_children, payload,
        next_index, lease_id, due_at_ms, available_at_ms, completed_at_ms
 FROM {names.Table} WHERE 1 = 0;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'U')
@@ -136,7 +144,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'
     ORDER BY available_at_ms, receipt_id
 )
 UPDATE candidate SET lease_id = @lease, available_at_ms = {Now} + @duration
-OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_at_ms;";
+OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_at_ms, inserted.recovery_data;";
 
     public async Task<OutboxBatch?> ClaimAsync(string owner, string? id, TimeSpan leaseDuration, CancellationToken token)
     {
@@ -147,7 +155,8 @@ OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_
         await using var reader = await command.ExecuteReaderAsync(token);
         return await reader.ReadAsync(token)
             ? new OutboxBatch(owner, reader.GetString(0), lease, reader.GetString(1), reader.GetInt32(2),
-                reader.IsDBNull(3) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)))
+                reader.IsDBNull(3) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)),
+                reader.IsDBNull(4) ? null : reader.GetString(4))
             : null;
     }
 
@@ -156,7 +165,7 @@ OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_
         if (batch.DueAt is not null)
         {
             return completed && nextIndex == 1 &&
-                await _transactions.FinishChildAsync(batch.Owner, batch.Id, batch.LeaseId, token);
+                await _transactions.FinishChildAsync(batch.Owner, batch.Id, batch.LeaseId, token, batch.RecoveryData is not null);
         }
 
         await using var connection = await _database.OpenAsync(token);
@@ -172,6 +181,19 @@ OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_
         ReceiptDatabase.AddDuration(command, delay);
         await command.ExecuteNonQueryAsync(token);
     }
+
+    public Task<bool> TryFailAsync(OutboxBatch batch, int cursor, string recoveryData, Guid? quarantineRevision,
+        TimeSpan retryDelay, CancellationToken token) =>
+        _recovery.TryFailAsync(batch, cursor, recoveryData, quarantineRevision, retryDelay, token);
+
+    public Task<IReadOnlyList<OutboxRecoveryRow>> ListQuarantinedAsync(string owner, string? afterId, int count, CancellationToken token) =>
+        _recovery.ListQuarantinedAsync(owner, afterId, count, token);
+
+    public Task<OutboxRecoveryRow?> FindRecoveryAsync(string owner, string id, CancellationToken token) =>
+        _recovery.FindRecoveryAsync(owner, id, token);
+
+    public Task<bool> TryResumeAsync(string owner, string id, Guid revision, string recoveryData, CancellationToken token) =>
+        _recovery.TryResumeAsync(owner, id, revision, recoveryData, token);
 
     public Task<int> PurgeAsync(string owner, TimeSpan retention, int maxCount, CancellationToken token) =>
         _database.PurgeAsync(_purge, owner, retention, maxCount, token);

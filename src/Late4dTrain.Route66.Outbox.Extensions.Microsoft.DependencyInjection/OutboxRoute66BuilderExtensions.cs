@@ -19,16 +19,24 @@ public static class OutboxRoute66BuilderExtensions
         var section = builder.Configuration?.GetSection("Outbox");
         if (section is not null)
         {
-            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize", "ProducerOnly", "EnableProducers");
+            section.EnsureOnlyKnownSettings("Store", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize",
+                "ProducerOnly", "EnableProducers", "MaxDeliveryAttempts", "MaxDeliveryAge");
             section.Bind(options);
             options.ProducerOnly = section.GetOptionalFlag("ProducerOnly");
             options.EnableProducers = section.GetOptionalFlag("EnableProducers");
         }
 
         configure(options);
-        if (options.ProducerOnly || options.EnableProducers)
+        if (options.ProducerOnly || options.EnableProducers || options.MaxDeliveryAttempts.HasValue)
         {
             builder.RequireSource();
+        }
+        if (options.MaxDeliveryAttempts.HasValue)
+        {
+            services.AddSingleton(provider => new OutboxRecovery(provider.GetRequiredService<OutboxDispatcher>()));
+        }
+        if (options.ProducerOnly || options.EnableProducers)
+        {
             services.AddSingleton<IProducerOutbox>(provider => new ProducerOutbox(provider.GetRequiredService<OutboxDispatcher>()));
         }
         services.AddScoped(provider => new HandlerOutbox(provider.GetRequiredService<OutboxDispatcher>));

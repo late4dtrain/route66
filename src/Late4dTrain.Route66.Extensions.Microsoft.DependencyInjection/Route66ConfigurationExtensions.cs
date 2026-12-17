@@ -35,6 +35,21 @@ public static class Route66ConfigurationExtensions
         return value!;
     }
 
+    /// <summary>Read an optional scalar. Only an absent key can silently disable a setting.</summary>
+    public static string? GetOptionalSetting(this IConfiguration section, string key)
+    {
+        var setting = section.GetChildren().FirstOrDefault(child => string.Equals(child.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (setting is null)
+        {
+            return null;
+        }
+        if (setting.GetChildren().Any() || string.IsNullOrWhiteSpace(setting.Value))
+        {
+            throw new InvalidOperationException($"{setting.Path} must be a non-empty value.");
+        }
+        return setting.Value;
+    }
+
     /// <summary>An omitted switch is off. A misshapen switch must never silently disable a safeguard.</summary>
     public static bool GetOptionalFlag(this IConfiguration section, string key)
     {

@@ -16,6 +16,8 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
 public class ServiceBusReceiveFixture
 {
+    internal static string ReceiverSettings => ConnectionString;
+
     // Well-formed but fake. Processors only connect when started, and these tests hand messages to the loop directly.
     private const string ConnectionString =
         "Endpoint=sb://route66-tests.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=cm91dGU2Ng==";
@@ -233,7 +235,7 @@ public class ServiceBusReceiveFixture
     }
 
     // What the receiving side gets for a message the sending side built.
-    private static ServiceBusReceivedMessage AsReceived(ServiceBusMessage sent)
+    internal static ServiceBusReceivedMessage AsReceived(ServiceBusMessage sent)
     {
         return ServiceBusModelFactory.ServiceBusReceivedMessage(
             body: sent.Body,

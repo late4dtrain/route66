@@ -19,6 +19,8 @@ namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
 public class RabbitMqReceiveFixture
 {
+    internal static string ReceiverSettings => ConnectionString;
+
     // Well-formed but unreachable. Receive loops only connect when started, which these tests don't do.
     private const string ConnectionString = "amqp://route66:route66@route66-tests.invalid:5672/";
 

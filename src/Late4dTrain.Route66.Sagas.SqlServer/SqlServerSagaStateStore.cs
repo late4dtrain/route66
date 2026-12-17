@@ -12,7 +12,7 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 
 // Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
 // in one row, so they are written together, with a version counter that every update and delete checks.
-public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
     private const int PrimaryKeyViolation = 2627;
@@ -60,6 +60,7 @@ CREATE TABLE {table} (
     [State] NVARCHAR(MAX) NULL,
     [UnsentMessages] NVARCHAR(MAX) NULL,
     [HandledMessageIds] NVARCHAR(MAX) NULL,
+    [MaintenanceTicks] BIGINT NULL,
     [Version] BIGINT NOT NULL,
     [CreatedAt] DATETIME2 NOT NULL,
     [UpdatedAt] DATETIME2 NOT NULL,
@@ -67,7 +68,9 @@ CREATE TABLE {table} (
 );
 {SchemaCheck(options)}
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{options.TableName.Replace("'", "''")}_Unsent' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
-CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;";
+CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessages] IS NOT NULL;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_{options.TableName.Replace("'", "''")}_Due' AND [object_id] = OBJECT_ID(N'{table.Replace("'", "''")}'))
+CREATE INDEX [IX_{tableName}_Due] ON {table} ([SagaNameBytes], [MaintenanceTicks]) WHERE [MaintenanceTicks] IS NOT NULL;";
     }
 
     private static string SchemaCheck(SqlServerSagaStoreOptions options)
@@ -76,7 +79,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         return $@"IF NOT EXISTS (
     SELECT 1 FROM sys.indexes AS i
     WHERE i.[object_id] = OBJECT_ID(N'{table}', N'U') AND i.is_primary_key = 1 AND i.is_disabled = 0
-      AND i.ignore_dup_key = 0
+      AND i.ignore_dup_key = 0 AND COL_LENGTH(N'{table}', N'MaintenanceTicks') = 8
       AND INDEX_COL(N'{table}', i.index_id, 1) = N'SagaNameBytes'
       AND INDEX_COL(N'{table}', i.index_id, 2) = N'SagaKeyBytes'
       AND INDEX_COL(N'{table}', i.index_id, 3) IS NULL
@@ -116,7 +119,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
     {
         EnsureFitsTheColumns(sagaName, sagaKey);
         await using var connection = await OpenAsync(cancellationToken);
-        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version] FROM {_table} WHERE {IdentityPredicate}", sagaName, sagaKey);
+        await using var command = Command(connection, $"SELECT [State], [UnsentMessages], [HandledMessageIds], [Version], [MaintenanceTicks] FROM {_table} WHERE {IdentityPredicate}", sagaName, sagaKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         return await reader.ReadAsync(cancellationToken)
@@ -124,7 +127,7 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
                 reader.IsDBNull(0) ? null : reader.GetString(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
-                VersionText(reader.GetInt64(3)))
+                VersionText(reader.GetInt64(3)), reader.IsDBNull(4) ? null : new DateTimeOffset(reader.GetInt64(4), TimeSpan.Zero))
             : null;
     }
 
@@ -134,8 +137,8 @@ CREATE INDEX [IX_{tableName}_Unsent] ON {table} ([UpdatedAt]) WHERE [UnsentMessa
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $@"INSERT INTO {_table} ([SagaNameBytes], [SagaKeyBytes], [State], [UnsentMessages], [HandledMessageIds], [Version], [CreatedAt], [UpdatedAt])
-VALUES ({NameBytes}, {KeyBytes}, @State, @UnsentMessages, @HandledMessageIds, @Version, SYSUTCDATETIME(), SYSUTCDATETIME())",
+            $@"INSERT INTO {_table} ([SagaNameBytes], [SagaKeyBytes], [State], [UnsentMessages], [HandledMessageIds], [MaintenanceTicks], [Version], [CreatedAt], [UpdatedAt])
+VALUES ({NameBytes}, {KeyBytes}, @State, @UnsentMessages, @HandledMessageIds, @MaintenanceTicks, @Version, SYSUTCDATETIME(), SYSUTCDATETIME())",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -163,7 +166,7 @@ VALUES ({NameBytes}, {KeyBytes}, @State, @UnsentMessages, @HandledMessageIds, @V
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(
             connection,
-            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [HandledMessageIds] = @HandledMessageIds, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE {IdentityPredicate} AND [Version] = @Version",
+            $"UPDATE {_table} SET [State] = @State, [UnsentMessages] = @UnsentMessages, [HandledMessageIds] = @HandledMessageIds, [MaintenanceTicks] = @MaintenanceTicks, [Version] = [Version] + 1, [UpdatedAt] = SYSUTCDATETIME() WHERE {IdentityPredicate} AND [Version] = @Version",
             sagaName,
             sagaKey);
         AddRecord(command, record);
@@ -225,6 +228,39 @@ WHERE {NamePredicate}
             keys.Add(reader.GetString(0));
         }
 
+        return keys;
+    }
+
+    async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(
+        string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (maxCount <= 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        EnsureFitsTheColumns(sagaName, afterKey ?? string.Empty);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        var predicate = dueBy is null ? "[UnsentMessages] IS NOT NULL" : "[MaintenanceTicks] <= @Due";
+        command.CommandText = $@"SELECT TOP (@Count) {KeyProjection} FROM {_table}
+WHERE {NamePredicate} AND {predicate} AND (@After IS NULL OR [SagaKeyBytes] > @After)
+ORDER BY [SagaKeyBytes]";
+        command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
+        command.Parameters.Add("@After", SqlDbType.VarBinary, 500).Value = afterKey is null ? DBNull.Value : Encoding.Unicode.GetBytes(afterKey);
+        command.Parameters.Add("@Count", SqlDbType.Int).Value = maxCount;
+        if (dueBy.HasValue)
+        {
+            command.Parameters.Add("@Due", SqlDbType.BigInt).Value = dueBy.Value.UtcDateTime.Ticks;
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var keys = new List<string>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            keys.Add(reader.GetString(0));
+        }
         return keys;
     }
 
@@ -324,6 +360,7 @@ WHERE {NamePredicate}
     {
         command.Parameters.Add("@State", SqlDbType.NVarChar, -1).Value = (object?)record.State ?? DBNull.Value;
         command.Parameters.Add("@UnsentMessages", SqlDbType.NVarChar, -1).Value = (object?)record.UnsentMessages ?? DBNull.Value;
+        command.Parameters.Add("@MaintenanceTicks", SqlDbType.BigInt).Value = (object?)record.MaintenanceAt?.UtcDateTime.Ticks ?? DBNull.Value;
         command.Parameters.Add("@HandledMessageIds", SqlDbType.NVarChar, -1).Value = (object?)record.HandledMessageIds ?? DBNull.Value;
     }
 

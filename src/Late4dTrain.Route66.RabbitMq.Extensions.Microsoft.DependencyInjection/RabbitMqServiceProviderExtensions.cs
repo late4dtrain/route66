@@ -29,7 +29,7 @@ public static class RabbitMqServiceProviderExtensions
 
             foreach (var queueName in entities.QueueNames)
             {
-                var created = await creator.EnsureQueueCreatedAsync(queueName, cancellationToken);
+                var created = await creator.EnsureQueueCreatedAsync(queueName, entities.DeadLetterQueueNames[queueName], cancellationToken);
                 if (created && entities.UnboundEventQueueNames.Contains(queueName))
                 {
                     RabbitMqSetupLog.EventQueueNotBound(logger, queueName);

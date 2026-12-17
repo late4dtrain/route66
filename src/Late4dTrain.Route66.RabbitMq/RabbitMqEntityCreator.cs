@@ -34,14 +34,16 @@ public class RabbitMqEntityCreator
 
     // A new queue is a durable quorum queue, which delayed delivery (scheduling) and the delivery limit need, with its own
     // dead-letter queue, reached through the default exchange. Returns whether it created the queue.
-    public async Task<bool> EnsureQueueCreatedAsync(string queueName, CancellationToken cancellationToken = default)
+    public Task<bool> EnsureQueueCreatedAsync(string queueName, CancellationToken cancellationToken = default)
+        => EnsureQueueCreatedAsync(queueName, GetDeadLetterQueueName(queueName), cancellationToken);
+
+    internal async Task<bool> EnsureQueueCreatedAsync(string queueName, string deadLetterQueueName, CancellationToken cancellationToken)
     {
         if (await ExistsAsync(channel => channel.QueueDeclarePassiveAsync(queueName, cancellationToken), cancellationToken))
         {
             return false;
         }
 
-        var deadLetterQueueName = GetDeadLetterQueueName(queueName);
         await using var channel = await _connection.CreateChannelAsync(ChannelOptions, cancellationToken);
         if (!await ExistsAsync(deadLetterChannel => deadLetterChannel.QueueDeclarePassiveAsync(deadLetterQueueName, cancellationToken), cancellationToken))
         {

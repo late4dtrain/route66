@@ -20,9 +20,29 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
     private readonly string _queueName;
     private readonly ushort _maxConcurrentMessages;
     private readonly ReceivedMessageProcessor _messages;
+    private readonly BrokerEndpoint? _endpoint;
+    private readonly IBrokerRecovery? _handoff;
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
     private readonly RabbitMqConnection _answerConnection;
+
+    /// <summary>Receive through a durable handoff while keeping settlement on this receiver.</summary>
+    internal RabbitMqReceiveLoop(
+        RabbitMqConnection connection,
+        string queueName,
+        ushort maxConcurrentMessages,
+        BrokerEndpoint endpoint,
+        IBrokerRecovery recovery,
+        ILogger logger,
+        Route66Metrics? metrics,
+        RabbitMqConnection? answerConnection,
+        TimeProvider clock)
+        : this(connection, queueName, maxConcurrentMessages, endpoint?.Processor ?? throw new ArgumentNullException(nameof(endpoint)),
+            logger, metrics, answerConnection, clock)
+    {
+        _endpoint = endpoint;
+        _handoff = recovery ?? throw new ArgumentNullException(nameof(recovery));
+    }
 
     // answerConnection publishes the answers to queries; by default, connection, which receives.
     public RabbitMqReceiveLoop(
@@ -84,7 +104,9 @@ public partial class RabbitMqReceiveLoop : IAsyncDisposable
         {
             result = envelope is null
                 ? ReceiveResult.Rejected(unreadableReason!)
-                : await _messages.ProcessAsync(envelope, cancellationToken);
+                : _handoff is not null && _messages.IsRecoverable(envelope)
+                    ? await _handoff.ProcessAsync(_endpoint!, envelope, cancellationToken)
+                    : await _messages.ProcessAsync(envelope, cancellationToken);
 
             if (result.Answer is not null)
             {

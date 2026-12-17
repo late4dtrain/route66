@@ -54,6 +54,10 @@ Finish route declarations and set concurrency and timeout options inside `UseAzu
 - `WithHandler` registers a transient handler under its closed interface. It preserves a matching unkeyed typed registration. Omit it when DI already supplies the handler, including a saga adapter. Each attempt gets a fresh scope shared by all its event handlers.
 - DI caches a client per connection string. A hosted service starts and stops one processor per queue or topic subscription in each namespace. `MaxConcurrentMessages` defaults to 1 per processor. When running without a host, call `EnsureServiceBusEntitiesCreatedAsync()` on the provider if you opted in to creation, then start and stop the resolved `ServiceBusReceiveLoop` instances. Dispose the provider asynchronously.
 
+### Durable retry
+
+Use the [durable receiver example](../Late4dTrain.Route66.AzureServiceBus/README.md#durable-retry-and-dead-letter-import) to register a recovery store, a stable application source and `Receive<T>().DurableRetry(...).From(...)`. In configuration set `RecoveryEndpoint` on each command and event in the queue or subscription. Set `ImportDeadLetters` to `true` for manual import from the native dead-letter subqueue. Use identical settings on each receive entry for that endpoint. The container exposes one `ServiceBusDeadLetterImporter` per enabled import source. Resolve the collection by endpoint ID. Import never runs automatically.
+
 ## Protecting handler writes
 
 To buffer `DinnerIsReady` with database changes, reference [`Late4dTrain.Route66.Outbox.SqlServer`](../Late4dTrain.Route66.Outbox.SqlServer/README.md). Add a store in the receiving application's `AddRoute66` callback. Supply the database connection separately from Service Bus credentials.

@@ -1,11 +1,16 @@
 using Late4dTrain.Route66.Execution;
 using System;
 using System.Linq;
+using System.Text.Json;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
+using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Handling;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Sagas;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -52,6 +57,30 @@ public class SagaRegistration<TSaga, TState>
     {
         EnsureConfiguring();
         _definition.KeyFormat = format ?? throw new ArgumentNullException(nameof(format));
+        return this;
+    }
+
+    /// <summary>Choose how a continuation, completion or cancellation handles absent state.</summary>
+    public SagaRegistration<TSaga, TState> WhenMissing(SagaMissingState action)
+    {
+        EnsureConfiguring();
+        if (!Enum.IsDefined(typeof(SagaMissingState), action))
+        {
+            throw new ArgumentOutOfRangeException(nameof(action));
+        }
+        _definition.MissingState = action;
+        return this;
+    }
+
+    public SagaRegistration<TSaga, TState> RetainCompletion(TimeSpan retention, bool allowKeyReuse = false)
+    {
+        EnsureConfiguring();
+        if (retention < TimeSpan.FromMilliseconds(1) || retention > TimeSpan.FromDays(3650))
+        {
+            throw new ArgumentOutOfRangeException(nameof(retention));
+        }
+        _definition.CompletionRetention = retention;
+        _definition.AllowKeyReuse = allowKeyReuse;
         return this;
     }
 
@@ -147,6 +176,25 @@ public class SagaRegistration<TSaga, TState>
         _definition.Map(messageType, message => sagaKey((TMessage)message), role);
         _services.AddTransient(handlerType, adapterType);
         _services.AddTransient<IDuplicateRecovery<TMessage>, SagaMessageRecovery<TSaga, TState, TMessage>>();
+        if (role == SagaLifecycleRole.Continue)
+        {
+            _services.AddSingleton(provider => new SagaDeadlineHandler(() => _definition.Name,
+                UnsentMessages.StoredName(messageType), async (deadline, key, token) =>
+                {
+                    using var independent = OutgoingCaptureScope.Suppress();
+                    var metadata = new MessageMetadata(deadline.MessageId, deadline.CorrelationId, deadline.CausationId);
+                    using var messageScope = MessageScope.BeginHandling(metadata);
+                    await using var scope = provider.CreateAsyncScope();
+                    var services = scope.ServiceProvider;
+                    var router = services.GetRequiredService<IRoute66Router>();
+                    var settings = services.GetRequiredService<SagaSettings>();
+                    var message = deadline.Message.Deserialize<TMessage>() ?? throw new JsonException("Invalid saga deadline.");
+                    var logger = services.GetService<ILoggerFactory>()?.CreateLogger(SagaRunner.LoggerCategory) ?? NullLogger.Instance;
+                    await SagaRunner.RunAsync(services.GetRequiredService<TSaga>(), _definition,
+                        services.GetRequiredService<ISagaStateStore>(), router, settings, logger, settings.Metrics,
+                        new MessageContext<TMessage>(message, metadata, router), token, deadline, key);
+                }));
+        }
 
         return this;
     }
