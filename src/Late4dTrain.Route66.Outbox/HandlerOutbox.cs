@@ -8,10 +8,15 @@ namespace Late4dTrain.Route66.Outbox;
 // Scoped to one attempt. Injected session proxies resolve the active transaction only while the handler runs.
 internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerReceiptLookup
 {
-    private readonly OutboxDispatcher _dispatcher;
+    private readonly OutboxSettings _settings;
+    private readonly Func<OutboxDispatcher> _getDispatcher;
     private IOutboxTransaction? _active;
 
-    public HandlerOutbox(OutboxDispatcher dispatcher) => _dispatcher = dispatcher;
+    public HandlerOutbox(OutboxSettings settings, Func<OutboxDispatcher> getDispatcher)
+    {
+        _settings = settings;
+        _getDispatcher = getDispatcher;
+    }
 
     public T Session<T>() where T : class => _active as T ?? throw new InvalidOperationException(
         $"No active {typeof(T).Name}. Select a matching store and use the session inside an enrolled command or event handler.");
@@ -21,41 +26,44 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
 
     public async Task<bool> WasCommittedAsync(MessageMetadata metadata, CancellationToken token)
     {
-        if (_dispatcher.Store is not ICommittedReceiptLookup lookup)
+        var dispatcher = _getDispatcher();
+        if (dispatcher.Store is not ICommittedReceiptLookup lookup)
         {
             return false;
         }
 
-        await _dispatcher.EnsureReadyAsync(token);
-        if (!await lookup.IsCommittedAsync(_dispatcher.Owner, metadata.ReceiptId, token))
+        await dispatcher.EnsureReadyAsync(token);
+        if (!await lookup.IsCommittedAsync(dispatcher.Owner, metadata.ReceiptId, token))
         {
             return false;
         }
 
-        await _dispatcher.TryDispatchAsync(metadata.ReceiptId, token);
+        await dispatcher.TryDispatchAsync(metadata.ReceiptId, token);
         return true;
     }
 
     public async Task ExecuteAsync(Type contract, MessageMetadata metadata, Func<Task> handle, CancellationToken token)
     {
-        if (!_dispatcher.Settings.AppliesTo(contract))
+        // Resolving the dispatcher constructs the store, even when no transaction is opened.
+        if (!_settings.AppliesTo(contract))
         {
             await handle();
             return;
         }
 
         token.ThrowIfCancellationRequested();
-        await _dispatcher.EnsureReadyAsync(token);
+        var dispatcher = _getDispatcher();
+        await dispatcher.EnsureReadyAsync(token);
         var id = metadata.ReceiptId;
-        var transaction = await _dispatcher.Store.BeginAsync(_dispatcher.Owner, id, token);
+        var transaction = await dispatcher.Store.BeginAsync(dispatcher.Owner, id, token);
         if (transaction is null)
         {
-            OutboxLog.Duplicate(_dispatcher.Logger, metadata.MessageId);
-            await _dispatcher.TryDispatchAsync(id, token);
+            OutboxLog.Duplicate(dispatcher.Logger, metadata.MessageId);
+            await dispatcher.TryDispatchAsync(id, token);
             return;
         }
 
-        var batch = new OutgoingBatch(_dispatcher.Router, _dispatcher.TypeNames, _dispatcher.Settings.Json);
+        var batch = new OutgoingBatch(dispatcher.Router, dispatcher.TypeNames, _settings.Json);
         string? payload;
         try
         {
@@ -84,14 +92,14 @@ internal sealed class HandlerOutbox : IHandlerOutbox, IOutboxSession, IHandlerRe
             catch (Exception exception)
             {
                 // Never retry committed work because cleanup failed, or replace an earlier handler failure.
-                OutboxLog.CleanupFailed(_dispatcher.Logger, exception, id);
+                OutboxLog.CleanupFailed(dispatcher.Logger, exception, id);
             }
         }
 
         // Release the connection before a Direct child dispatch starts another transaction.
         if (payload is not null)
         {
-            await _dispatcher.TryDispatchAsync(id, token);
+            await dispatcher.TryDispatchAsync(id, token);
         }
     }
 }

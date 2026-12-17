@@ -101,6 +101,8 @@ If a later deployment removes the last ordinary subscriber or decorator, built-i
 
 ## Recovery and duplicates
 
+Dispatching a command or event outside the `For<T>()` selection does not resolve the outbox store. The hosted worker resolves the store independently to recover previously committed work.
+
 `UseOutbox` registers a hosted worker. Keep the host running for automatic sweeps. A manually built provider can call `await provider.GetRequiredService<OutboxDispatcher>().DrainAsync(token)` repeatedly. It returns the number of batches claimed, including deferred failures. The worker also removes expired **completed** receipts. Pending batches remain until delivered. No handler instance, open transaction or in-memory timer is required to resume pending work in a durable store.
 
 Replicas use leases and conditional updates. Each confirmed message advances the saved cursor. A later failure leaves the successful prefix alone. A crash between a successful send and its progress write can repeat that send. A lease that expires while delivery is still running can also produce a duplicate. Choose a lease long enough for the entire batch, including Direct handler retries. Every replay uses the original outgoing IDs. Make consumers idempotent. Ordering applies within a batch only.
@@ -143,3 +145,8 @@ Durations must be at least one millisecond. The poll interval must also fit a .N
 Check [outbox logs](../../README.md#log-events) for duplicates (6001), pending send failures (6002), store or sweep failures (6003), lost leases (6004), transaction cleanup errors (6005) and completed batches (6006). Investigate repeated failures before changing a pending record. Restore the missing route or service, then wait for the next sweep or call `DrainAsync`.
 
 `UseInMemoryStore()` exercises buffering, leases and duplicate detection in a single process. It cannot enlist database writes and loses its contents at restart. Use `UseStore(...)` for a custom [transaction and store implementation](IOutboxStore.cs). The implementation must reserve and commit receipts atomically with its business transaction, fence stale workers and never remove pending batches during cleanup. See the [test guide](../Late4dTrain.Route66.Outbox.Tests/README.md).
+
+| Registration | Who disposes the store? |
+|---|---|
+| `outbox.UseStore(store)` | The caller, after every provider sharing that instance has stopped. |
+| `outbox.UseStore(provider => new MyOutboxStore(...))` | Each service provider disposes its own singleton when it shuts down. |

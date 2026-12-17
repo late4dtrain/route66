@@ -8,6 +8,8 @@ Run `dotnet test src/Late4dTrain.Route66.Outbox.Tests` from the repository root.
 | [Decorated saga handlers](DecoratedSagaOutboxTests.cs) | Command and event decorators, ordinary commit and rollback, independent saga delivery and recovery of pending sends with their original IDs |
 | [In-memory contracts](InMemoryOutboxStoreTests.cs) | Concurrent reservation, rollback, lease expiry, stale workers, retention and owner isolation |
 | [Registration and worker](OutboxRegistrationTests.cs) | Settings, failed batches, cancellation after commit, startup recovery and application isolation |
+| [Contract selection](OutboxSelectionTests.cs) | Unselected commands and events still run when the outbox store factory fails |
+| [Store ownership](OutboxStoreOwnershipTests.cs) | Caller-owned instances, provider-owned singletons and mutually exclusive store registrations |
 | [SQL Server and PostgreSQL](RelationalOutboxTests.cs) | Commit visibility through a separate connection, rollback of business data and messages, recovery by a second provider, lease ownership and cleanup |
 | [MongoDB](MongoDbOutboxTests.cs) | Transaction rollback, duplicate business keys, restart after a failed publish, leases and retention |
 

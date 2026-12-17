@@ -79,22 +79,24 @@ public class HandlerRunner
                 return;
             }
 
-            var context = new MessageContext<TCommand>(await read(), metadata, services.GetRequiredService<IRoute66Router>())
-            {
-                Attempts = attempts
-            };
-
             if (handler is IManagesOwnOutbox || mode == ReceiptMode.ReserveInbox)
             {
-                await handler.HandleAsync(context, cancellationToken);
-                return;
+                await InvokeAsync();
             }
-
-            var invoked = await InvokeOrdinaryAsync(services, mode, typeof(TCommand), metadata,
-                () => handler.HandleAsync(context, cancellationToken), cancellationToken);
-            if (!invoked)
+            else if (!await InvokeOrdinaryAsync(services, mode, typeof(TCommand), metadata, InvokeAsync, cancellationToken))
             {
                 await RecoverAsync<TCommand>(services, metadata, cancellationToken);
+            }
+
+            // A decorator can own a receipt even when the inner handler is a saga.
+            // Only a fresh delivery needs the body. Recovery uses the saved identity.
+            async Task InvokeAsync()
+            {
+                var context = new MessageContext<TCommand>(await read(), metadata, services.GetRequiredService<IRoute66Router>())
+                {
+                    Attempts = attempts
+                };
+                await handler.HandleAsync(context, cancellationToken);
             }
         });
     }
@@ -117,16 +119,13 @@ public class HandlerRunner
                 return;
             }
 
-            var message = await read();
             if (handlers.Length == 0)
             {
+                // Still validate the payload, without reserving a receipt for an empty group.
+                await read();
                 return;
             }
 
-            var context = new MessageContext<TEvent>(message, metadata, services.GetRequiredService<IRoute66Router>())
-            {
-                Attempts = attempts
-            };
             if (sagaOnly)
             {
                 await InvokeAsync();
@@ -138,6 +137,10 @@ public class HandlerRunner
 
             async Task InvokeAsync()
             {
+                var context = new MessageContext<TEvent>(await read(), metadata, services.GetRequiredService<IRoute66Router>())
+                {
+                    Attempts = attempts
+                };
                 foreach (var handler in handlers)
                 {
                     using var independent = handler is IManagesOwnOutbox ? OutboxScope.Enter(null) : null;

@@ -3,6 +3,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
+using Late4dTrain.Route66.Abstractions.Serializer;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
@@ -31,7 +32,171 @@ public class MixedSubscriberReceiptTests
             .BDDfy();
     }
 
-    private static ServiceProvider BuildDecoratedCommandReceiver(Recorder recorder)
+    [Theory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public async Task UnreadableRedelivery_RecoversOnlyTheSavedSagaSend(bool useOutbox, bool command, string messageId)
+    {
+        var recorder = new Recorder();
+        await using var provider = command ? BuildDecoratedCommandReceiver(recorder, useOutbox) : Build(recorder, useOutbox);
+        var scenario = new BrokerReceiptScenario(provider, recorder, command);
+
+        this.Given(_ => scenario.GivenACommittedDeliveryWithAPendingSend(messageId))
+            .When(_ => scenario.WhenTheReceiverCannotReadThisMessageVersion())
+            .Then(_ => scenario.ThenRecoveryShouldSkipDeserializationAndCallbacks())
+            .And(_ => scenario.ThenTheSavedSendShouldKeepItsIdentity())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public async Task UnreadableNewDelivery_RejectsWithoutConsumingTheId(bool useOutbox, bool command, string messageId)
+    {
+        var recorder = new Recorder { FailuresRemaining = 0 };
+        await using var provider = command ? BuildDecoratedCommandReceiver(recorder, useOutbox) : Build(recorder, useOutbox);
+        var scenario = new BrokerReceiptScenario(provider, recorder, command);
+
+        this.Given(_ => scenario.GivenANewDelivery(messageId))
+            .When(_ => scenario.WhenTheReceiverCannotReadThisMessageVersion())
+            .And(_ => scenario.WhenACompatibleReceiverGetsTheSameDelivery())
+            .Then(_ => scenario.ThenTheUnreadableDeliveryShouldBeRejectedWithoutCallingHandlers())
+            .And(_ => scenario.ThenTheCompatibleReceiverShouldRunTheHandlersOnce())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public async Task CancellationDuringDeserialization_SkipsCallbacksAndReleasesTheReceipt(bool useOutbox, bool command, string messageId)
+    {
+        var recorder = new Recorder { FailuresRemaining = 0 };
+        await using var provider = command ? BuildDecoratedCommandReceiver(recorder, useOutbox) : Build(recorder, useOutbox);
+        var scenario = new BrokerReceiptScenario(provider, recorder, command);
+
+        this.Given(_ => scenario.GivenANewDelivery(messageId))
+            .When(_ => scenario.WhenTheDeliveryIsCancelledDuringDeserialization())
+            .And(_ => scenario.WhenACompatibleReceiverGetsTheSameDelivery())
+            .Then(_ => scenario.ThenCancellationShouldPreventCallbacks())
+            .And(_ => scenario.ThenTheCompatibleReceiverShouldRunTheHandlersOnce())
+            .BDDfy();
+    }
+
+    private sealed class BrokerReceiptScenario(IServiceProvider provider, Recorder recorder, bool command)
+    {
+        private readonly ISagaStateStore _store = provider.GetRequiredService<ISagaStateStore>();
+        private readonly DeliverySerializer _unsupported = new(() => throw new InvalidOperationException("Unsupported version"));
+        private readonly string[] _firstSteps = command
+            ? new[] { "decorator", "reserve" }
+            : new[] { "before", "saga", "reserve", "after" };
+        private MessageEnvelope _delivery = null!;
+        private ReceiveResult _result = null!;
+        private ReceiveResult _retry = null!;
+        private Exception? _cancellation;
+        private int _callsBeforeRetry;
+        private string _sendId = null!;
+
+        public void GivenANewDelivery(string id)
+        {
+            var body = command ? JsonSerializer.SerializeToUtf8Bytes(new Submit())
+                : JsonSerializer.SerializeToUtf8Bytes(new Submitted("one", false));
+            _delivery = new MessageEnvelope(id, "urn:orders", "input", DateTimeOffset.UtcNow,
+                "application/json", "conversation", null, body);
+        }
+
+        public async Task GivenACommittedDeliveryWithAPendingSend(string id)
+        {
+            GivenANewDelivery(id);
+            (await ReceiveAsync(new SystemTextJsonMessageSerializer())).IsHandled.ShouldBeTrue();
+            recorder.Steps.ShouldBe(_firstSteps);
+            _sendId = recorder.CommandIds.ShouldHaveSingleItem();
+            (await FindSagaAsync()).UnsentMessages.ShouldNotBeNull().ShouldContain(_sendId, Case.Sensitive);
+        }
+
+        public async Task WhenTheReceiverCannotReadThisMessageVersion() => _result = await ReceiveAsync(_unsupported);
+
+        public async Task WhenTheDeliveryIsCancelledDuringDeserialization()
+        {
+            using var stopping = new CancellationTokenSource();
+            _cancellation = await Record.ExceptionAsync(() => ReceiveAsync(new DeliverySerializer(stopping.Cancel), stopping.Token));
+        }
+
+        public void ThenCancellationShouldPreventCallbacks()
+        {
+            _cancellation.ShouldBeAssignableTo<OperationCanceledException>();
+            _callsBeforeRetry.ShouldBe(0);
+        }
+
+        public async Task WhenACompatibleReceiverGetsTheSameDelivery()
+        {
+            _callsBeforeRetry = recorder.Steps.Count;
+            _retry = await ReceiveAsync(new SystemTextJsonMessageSerializer());
+        }
+
+        public async Task ThenRecoveryShouldSkipDeserializationAndCallbacks()
+        {
+            _result.IsHandled.ShouldBeTrue();
+            _unsupported.Reads.ShouldBe(0);
+            recorder.Steps.ShouldBe(_firstSteps.Append("reserve"));
+            var saga = await FindSagaAsync();
+            saga.UnsentMessages.ShouldBeNull();
+            JsonSerializer.Deserialize<State>(saga.State!)!.Runs.ShouldBe(1);
+        }
+
+        public void ThenTheSavedSendShouldKeepItsIdentity()
+        {
+            recorder.CommandIds.ShouldBe(new[] { _sendId, _sendId });
+            recorder.CausationIds.ShouldBe(new[] { _delivery.Id, _delivery.Id });
+            recorder.Reservations.ShouldHaveSingleItem().ShouldBe("one");
+        }
+
+        public void ThenTheUnreadableDeliveryShouldBeRejectedWithoutCallingHandlers()
+        {
+            _result.IsHandled.ShouldBeFalse();
+            _result.RejectionReason.ShouldNotBeNull().ShouldContain("Unsupported version", Case.Sensitive);
+            _unsupported.Reads.ShouldBe(1);
+            _callsBeforeRetry.ShouldBe(0);
+        }
+
+        public void ThenTheCompatibleReceiverShouldRunTheHandlersOnce()
+        {
+            _retry.IsHandled.ShouldBeTrue();
+            recorder.Steps.ShouldBe(_firstSteps);
+            recorder.CausationIds.ShouldHaveSingleItem().ShouldBe(_delivery.Id);
+            recorder.Reservations.ShouldHaveSingleItem().ShouldBe("one");
+        }
+
+        private Task<ReceiveResult> ReceiveAsync(IMessageSerializer serializer, CancellationToken token = default) =>
+            new ReceivedMessageProcessor(new Dictionary<string, Type> { ["input"] = command ? typeof(Submit) : typeof(Submitted) },
+                serializer, provider.GetRequiredService<HandlerRunner>()).ProcessAsync(_delivery, token);
+
+        private async Task<StoredSagaState> FindSagaAsync() =>
+            (await _store.FindAsync(command ? "command" : "checkout", "one")).ShouldNotBeNull();
+    }
+
+    private sealed class DeliverySerializer(Action onRead) : IMessageSerializer
+    {
+        public int Reads { get; private set; }
+        public string ContentType => "application/json";
+
+        public Task<string> SerializeAsync<T>(T message, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public async Task<object> DeserializeAsync(ReadOnlyMemory<byte> data, Type messageType, CancellationToken cancellationToken)
+        {
+            Reads++;
+            var message = await new SystemTextJsonMessageSerializer().DeserializeAsync(data, messageType, cancellationToken);
+            onRead();
+            return message;
+        }
+    }
+
+    private static ServiceProvider BuildDecoratedCommandReceiver(Recorder recorder, bool useOutbox = false)
     {
         var services = new ServiceCollection();
         services.AddSingleton<ICommandHandler<Reserve>>(recorder);
@@ -47,11 +212,7 @@ public class MixedSubscriberReceiptTests
                 sagas.UseInMemoryStore();
                 sagas.Add<CommandSaga, State>().Named("command").StartsWith<Submit>(_ => "one");
             });
-            routes.UseInbox(inbox =>
-            {
-                inbox.For<Submit>();
-                inbox.UseInMemoryStore();
-            });
+            UseReceiptsFor<Submit>(routes, useOutbox);
         });
         var adapter = services.Single(d => d.ServiceType == typeof(ICommandHandler<Submit>));
         services.Remove(adapter);
@@ -319,22 +480,7 @@ public class MixedSubscriberReceiptTests
                 sagas.UseInMemoryStore();
                 sagas.Add<Checkout, State>().Named("checkout").StartsWith<Submitted>(message => message.OrderId);
             });
-            if (useOutbox)
-            {
-                routes.UseOutbox(options =>
-                {
-                    options.For<Submitted>();
-                    options.UseInMemoryStore();
-                });
-            }
-            else
-            {
-                routes.UseInbox(options =>
-                {
-                    options.For<Submitted>();
-                    options.UseInMemoryStore();
-                });
-            }
+            UseReceiptsFor<Submitted>(routes, useOutbox);
         });
         if (decorate)
         {
@@ -349,6 +495,26 @@ public class MixedSubscriberReceiptTests
         return services.BuildServiceProvider(validateScopes: true);
     }
 
+    private static void UseReceiptsFor<T>(Route66Builder routes, bool useOutbox) where T : IMessage
+    {
+        if (useOutbox)
+        {
+            routes.UseOutbox(options =>
+            {
+                options.For<T>();
+                options.UseInMemoryStore();
+            });
+        }
+        else
+        {
+            routes.UseInbox(options =>
+            {
+                options.For<T>();
+                options.UseInMemoryStore();
+            });
+        }
+    }
+
     public sealed record Submitted(string OrderId, bool Terminal) : IEvent;
     public sealed record Submit : ICommand;
     public sealed record Reserve(string OrderId) : ICommand;
@@ -359,8 +525,11 @@ public class MixedSubscriberReceiptTests
 
     public sealed class CommandSaga : IStartSagaHandler<State, Submit>
     {
-        public Task HandleAsync(ISagaContext<State, Submit> context, CancellationToken token) =>
-            context.SendAsync(new Reserve("one"), token);
+        public Task HandleAsync(ISagaContext<State, Submit> context, CancellationToken token)
+        {
+            context.State.Runs++;
+            return context.SendAsync(new Reserve("one"), token);
+        }
     }
 
     private sealed class CommandDecorator(Recorder recorder, ICommandHandler<Submit> inner) : ICommandHandler<Submit>

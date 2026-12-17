@@ -299,6 +299,8 @@ On redelivery, a committed ordinary receipt allows **recovery only**. Route66 sk
 
 For example, an order projection commits and a saga's final notification fails. Redelivery retries that notification with its original outgoing ID without updating the projection again. If recovery finishes the terminal saga's pending work, Route66 can delete its record. A further duplicate has no pending work to recover.
 
+The receiver checks the envelope type and content type, then uses the committed receipt to recover saved sends even if the current serializer can no longer read the original body. A fresh delivery with an unreadable body is rejected and leaves its ID available for retry.
+
 **Decorators.** Forward the original message ID when wrapping the public context. The saga runner retains the producer identity and retry state and isolates its sends from the ordinary outbox. If the decorator normalizes an order key, [recovery](SagaMessageRecovery.cs) can find the saved sends for the step that actually ran. If the decorator ignored an invalid message, redelivery has no saved sends to recover and never evaluates the missing key.
 
 **Broker cache.** For contracts selected by `UseInbox` or `UseOutbox`, Route66 distinguishes the handlers it resolves. Events shared by ordinary and saga subscribers bypass the [handled-message cache](../../README.md#messages-delivered-more-than-once). A command or event handled only by saga adapters keeps the configured cache and creates no ordinary receipt. A hit permits only recovery of pending sends for that delivery.

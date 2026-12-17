@@ -17,7 +17,7 @@ dotnet test src/Late4dTrain.Route66.Inbox.Tests --filter "FullyQualifiedName!~Re
 | Suite | Behavior under test |
 |---|---|
 | [Handler delivery](HandlerInboxTests.cs) | Direct calls and broker envelopes, contract selection, producer and application identity, stale cache entries, event fan-out, query bypass, concurrent replicas, cancellation, retries and manual cleanup |
-| [Events shared with sagas](MixedSubscriberReceiptTests.cs) | Direct and broker redelivery with an inbox or outbox receipt. Covers subscriber order, active and terminal sagas, hidden adapters, repeated send failures, original message IDs and stale cache entries. |
+| [Mixed events and decorated saga commands](MixedSubscriberReceiptTests.cs) | Direct and broker redelivery with an inbox or outbox receipt. Covers subscriber order, active and terminal sagas, hidden adapters, unreadable bodies, cancellation during deserialization, repeated send failures, original message IDs and stale cache entries. |
 | [Saga receipt recovery](SagaReceiptRecoveryTests.cs) | Recovery across provider restarts, owner checks, legacy batches and custom stores, protection from a repeated cancellation, registration order across decorated and plain adapters, ignored messages and normalized keys |
 | [Saga-only broker cache](SagaOnlyCacheTests.cs) | Cache reads and writes for commands and events under global inbox and outbox policies, retry of pending sends and protection against restarting a terminal saga |
 | [Changing subscribers](SagaSubscriberChangeTests.cs) | A cancellation receipt protects a replacement saga after removal of an event subscriber or a command decorator |
