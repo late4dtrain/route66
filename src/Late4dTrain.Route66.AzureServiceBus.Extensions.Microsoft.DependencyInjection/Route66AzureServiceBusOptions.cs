@@ -45,7 +45,10 @@ public class Route66AzureServiceBusOptions
         snapshot.EventRoutes.AddRange(EventRoutes);
         snapshot.QueryRoutes.AddRange(QueryRoutes);
         snapshot.ReceiveRoutes.AddRange(ReceiveRoutes);
-        snapshot.HandlerRegistrations.AddRange(HandlerRegistrations);
+        foreach (var registration in HandlerRegistrations)
+        {
+            snapshot.HandlerRegistrations.Add(registration.Snapshot());
+        }
         return snapshot;
     }
 

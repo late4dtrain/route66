@@ -58,6 +58,17 @@ public sealed class Route66HandlerRegistration
 
     public void Complete() => _completed = true;
 
+    private Route66HandlerRegistration(Route66HandlerRegistration source)
+    {
+        MessageType = source.MessageType;
+        _handlerServiceType = source._handlerServiceType;
+        _completed = source._completed;
+        _handlers.AddRange(source._handlers);
+    }
+
+    /// <summary>Copy the handlers and source selection together for deferred registration.</summary>
+    public Route66HandlerRegistration Snapshot() => new(this);
+
     public static void RegisterAll(IServiceCollection services, IEnumerable<Route66HandlerRegistration> registrations)
     {
         var completed = registrations.ToList();

@@ -47,7 +47,108 @@ public class PostgreSqlNestedDeliveryTests
                 .BDDfy();
         });
 
+    [SkippableTheory]
+    [AutoData]
+    public Task AnInlineAndAnExplicitPortCannotBypassTheGuard(Guid id) =>
+        Task.Run(async () =>
+        {
+            const string variable = RelationalInboxFixture.PostgreSql;
+            var value = Environment.GetEnvironmentVariable(variable);
+            Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this PostgreSQL integration test.");
+            await using var scenario = new PortScenario(value!, id.ToString("N"));
+            this.Given(_ => scenario.GivenTwoRoutersAddressingTheSameEndpoint())
+                .When(_ => scenario.WhenTheChildReusesTheId())
+                .Then(_ => scenario.ThenOnlyTheParentRan())
+                .And(_ => scenario.ThenTheChildCanCommitAfterRollback())
+                .BDDfy();
+        });
+
     private sealed record Submit : ICommand;
+
+    private sealed class PortScenario(string connection, string id) : ICommandHandler<Submit>, IAsyncDisposable
+    {
+        private readonly string _table = $"r66_{id}";
+        private ServiceProvider? _parent;
+        private ServiceProvider? _child;
+        private Exception? _failure;
+        private int _calls;
+
+        public async Task GivenTwoRoutersAddressingTheSameEndpoint()
+        {
+            var settings = new NpgsqlConnectionStringBuilder(connection);
+            await using (var endpoint = new NpgsqlConnection(connection))
+            {
+                await endpoint.OpenAsync();
+                Skip.If(!endpoint.DataSource.StartsWith("tcp://", StringComparison.Ordinal), "Inline ports require a TCP endpoint.");
+                settings.Host = endpoint.Host;
+                settings.Port = endpoint.Port;
+                settings.Database = endpoint.Database;
+            }
+
+            _parent = BuildProvider(settings.ConnectionString);
+            var host = settings.Host!.Contains(':') ? $"[{settings.Host.Trim('[', ']')}]" : settings.Host;
+            settings.Host = $"{host}:{settings.Port}";
+            settings.Remove("Port");
+            _child = BuildProvider(settings.ConnectionString);
+            await _parent.GetRequiredService<IInboxStore>().InitializeAsync(default);
+        }
+
+        private ServiceProvider BuildProvider(string value)
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<ICommandHandler<Submit>>(this);
+            services.AddRoute66(routes =>
+            {
+                routes.Source = new Uri($"urn:orders:{id}");
+                routes.UseDirect(d => d.Send<Submit>());
+                routes.UseInbox(i => i.UsePostgreSqlStore(value, store => store.TableName = _table));
+            });
+            return services.BuildServiceProvider(validateScopes: true);
+        }
+
+        private async Task SendAsync(IServiceProvider provider, CancellationToken token)
+        {
+            using var sending = MessageScope.BeginSendingAs(new MessageMetadata(id, "order", null));
+            await provider.GetRequiredService<IRoute66Router>().SendAsync(new Submit(), token);
+        }
+
+        public Task HandleAsync(IMessageContext<Submit> context, CancellationToken token) =>
+            ++_calls == 1 ? SendAsync(_child!, token) : Task.CompletedTask;
+
+        public async Task WhenTheChildReusesTheId()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            _failure = await Record.ExceptionAsync(() => SendAsync(_parent!, deadline.Token));
+        }
+
+        public void ThenOnlyTheParentRan()
+        {
+            _failure.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("reserved by its caller");
+            _calls.ShouldBe(1);
+        }
+
+        public async Task ThenTheChildCanCommitAfterRollback()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await SendAsync(_child!, deadline.Token);
+            _calls.ShouldBe(2);
+            await SendAsync(_parent!, deadline.Token);
+            _calls.ShouldBe(2);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await using var parent = _parent;
+            await using var child = _child;
+            if (_parent is not null)
+            {
+                await using var cleanup = new NpgsqlConnection(connection);
+                await cleanup.OpenAsync();
+                await using var drop = new NpgsqlCommand($"DROP TABLE IF EXISTS public.{_table}", cleanup);
+                await drop.ExecuteNonQueryAsync();
+            }
+        }
+    }
 
     private sealed class Scenario : IAsyncDisposable
     {

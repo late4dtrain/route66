@@ -106,3 +106,54 @@ The user approved this provisioning change. Use the [provisioning instructions](
 One initial combined run timed out awaiting RabbitMQ readiness. The temporary harness switched to the broker's startup signal. A later PostgreSQL socket abort was reproducible while the runner changed threads between BDDfy steps and cleanup. The three affected PostgreSQL fixtures now run on the thread pool. Ten consecutive reruns of twelve PostgreSQL tests passed without retries inside the tests. The full Release run was repeated after this correction.
 
 The [result verifier](../../build/verify_azure_test_results.py) now covers the nested PostgreSQL cases, RabbitMQ setup, logging and broker telemetry, and the MongoDB saga index query. In mixed classes it requires the integration method itself, so passing component tests cannot hide a missing or skipped infrastructure test.
+
+## PR #44 correctness review
+
+**17 December 2026** · [PR #44](https://github.com/late4dtrain/route66/pull/44) · Reviewed head `6d13c1d` · Base `main` at `bbff5cb`
+
+All six reports reproduced. The review covered the 12 commits from the merge base, the pending corrections and the new test file. The results below apply to the working tree. The preceding verification tables describe earlier revisions.
+
+### Reproduction and resolution
+
+| Finding | Failure before correction | Fix and regression coverage |
+|---|---|---|
+| P1 · Saga retry state | Four [worker cases](../../src/Late4dTrain.Route66.Sagas.Tests/SagaRecoverabilityTests.cs#L23) failed. Suppressing execution context flow allowed both terminal variants to start twice, let a retried cancellation reach generation 2 and lost the broker input receipt. | [MessageContext](../../src/Late4dTrain.Route66.Core/Messaging/MessageContext.cs#L16) retains the attempt scope. [DeliveryInfo.ForContext](../../src/Late4dTrain.Route66.Core/Execution/DeliveryInfo.cs#L39) retrieves its live delivery and [SagaRunner](../../src/Late4dTrain.Route66.Sagas/SagaRunner.cs#L57) reuses the definition’s state. Disposal clears access through retained contexts. An independent review reproduced two more failures when the same context was viewed through a base interface. The internal binding now handles both views. |
+| P2 · Historical receipts | Eight [Direct and broker cases](../../src/Late4dTrain.Route66.Inbox.Tests/IndependentHandlerReceiptTests.cs#L32) repeated callbacks after removal of a subscriber or command decorator. Four unreadable duplicates were rejected. Both Direct factory cases also failed, including an ordinary reservation for fresh independent work. | Inbox and Outbox [opt into read-only probes](../../src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/ExecutionPolicyRegistration.cs#L21) independently of recovery registration. [Broker delivery](../../src/Late4dTrain.Route66.Core/Receiving/BrokerDelivery.cs#L53) waits for classification when necessary. [HandlerGroup](../../src/Late4dTrain.Route66.Core/Handling/HandlerGroup.cs#L21) skips committed work, invokes mapped recovery only and leaves fresh independent work outside the transaction. Existing custom policies retain their defaults. |
+| P2 · Nested reservations | Four [wrapper cases](../../src/Late4dTrain.Route66.Inbox.Tests/DeliveryBoundaryTests.cs#L50) timed out. Three [endpoint comparisons](../../src/Late4dTrain.Route66.Inbox.Tests/ReservationDomainTests.cs#L58) missed the conflict. The [PostgreSQL test](../../src/Late4dTrain.Route66.Inbox.Tests/PostgreSqlNestedDeliveryTests.cs#L52) reached cancellation instead of rejecting reentry. | [Unknown domains](../../src/Late4dTrain.Route66.Core/Execution/DeliveryReservation.cs#L94) conflict symmetrically with an active ancestor for the same owner and delivery. The [PostgreSQL dialect](../../src/Shared/Relational/PostgreSql/ReceiptDialect.cs#L70) compares effective ports and IP addresses. Controls cover separate resources, explicit aliases, concurrent consumers, rollback and retry. |
+| P2 · Store replacement | Four [receipt store cases](../../src/Late4dTrain.Route66.Inbox.Tests/CustomStoreRegistrationTests.cs#L31) and six [saga cases](../../src/Late4dTrain.Route66.Sagas.Tests/SagaRegistrationLifetimeTests.cs#L17) admitted a conflicting or replaced registration. | [Shared DI](../../src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/Route66Builder.cs#L211) rechecks the selected unkeyed singleton descriptor after each configuration. [Receipt stores](../../src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/HandlerStoreOptions.cs#L93) and [sagas](../../src/Late4dTrain.Route66.Sagas.Extensions.Microsoft.DependencyInjection/SagaRoute66BuilderExtensions.cs#L87) supply the descriptor. Earlier providers, keyed registrations and disposal ownership remain independent. |
+| P3 · Broker snapshots | Four late-source cases in [RabbitMQ](../../src/Late4dTrain.Route66.RabbitMq.Tests/RabbitMqFluentReceiveTests.cs#L14) and [Service Bus](../../src/Late4dTrain.Route66.AzureServiceBus.Tests/ServiceBusFluentReceiveTests.cs#L14) allowed an incomplete declaration through validation. | Both [RabbitMQ](../../src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/Route66RabbitMqOptions.cs#L50) and [Service Bus](../../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/Route66AzureServiceBusOptions.cs#L50) [copy the declaration and completion state](../../src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/Route66HandlerRegistration.cs#L61) with the routes. Completed declarations retain one handler and one receiver in fluent and configuration-based setup. |
+| P3 · Invalid Unicode | [In-memory recovery](../../src/Late4dTrain.Route66.Sagas.Tests/SagaRecoveryPrefixTests.cs#L27) and [Azure Tables lookup](../../src/Late4dTrain.Route66.Sagas.Tests/SagaStateStoreContractTests.cs#L416) failed on unpaired surrogates. Five cases failed across escaped receipt comparisons, raw UTF-16 parsing and a corrupt batch tail. | [PendingDeliveryFilter](../../src/Late4dTrain.Route66.Sagas/PendingDeliveryFilter.cs#L48) isolates invalid Unicode while preserving the unescaped first-receipt comparison. [Recovery](../../src/Late4dTrain.Route66.Sagas/SagaMessageRecovery.cs#L65) skips records that cannot be decoded. Valid escaped values, legacy matching, ownership and the contiguous prefix checks remain intact. |
+
+### Review of the corrections
+
+- The initial factory change constructed an ordinary handler before Inbox initialization. The existing activation regression caught it. Deferred factories now use a read-only check when available. A typed independent factory initially made two reservations with a reservation-only store. [That case](../../src/Late4dTrain.Route66.Inbox.Tests/IndependentHandlerReceiptTests.cs#L88) now makes zero. The independent review also exposed two missing `inbox_duplicate` measurements on the new path. [Positive probes](../../src/Late4dTrain.Route66.Inbox/HandlerInbox.cs#L59) now [report each skip once](../../src/Late4dTrain.Route66.Inbox.Tests/IndependentHandlerReceiptTests.cs#L45).
+- A [custom inbox without read-only lookup](../../src/Late4dTrain.Route66.Inbox/README.md#selecting-handlers-and-identifying-duplicates) cannot distinguish an old commit without reserving. Expose the independent command through its concrete type, instance or typed delegate. With neither visible handler metadata nor a recovery mapping, an opaque factory on such a store retains ordinary deferred activation. Subscriber-removal protection requires read-only lookup.
+- The cumulative and independent reviews covered handler ordering, broker settlement, cancellation, scope and transaction lifetimes, recovery, identity, provider separation, registration, packaging and tests. The corrections introduce no driver, friend assembly, schema, stored representation, wire, scheduling or target framework changes. Keep store registrations intact after the final `AddRoute66` validation. Use explicit domains for aliases and for independent resources whose locations the provider cannot determine.
+
+### Verification of the working tree
+
+The first full run exposed a PostgreSQL socket abort during Inbox initialization. The case passed alone and the abort recurred in eight consecutive filtered runs. The failing case varied with the selection. [RelationalInboxTests](../../src/Late4dTrain.Route66.Inbox.Tests/RelationalInboxTests.cs#L10) now runs pooled I/O through cleanup on the thread pool, following the other PostgreSQL fixtures. Eight repeat runs of the same 40 cases passed, for 320 passes with no retries inside the tests. The assertions and timeouts are unchanged.
+
+| Check | Result |
+|---|---|
+| Release build, .NET SDK 10.0.405 | 0 warnings and 0 errors |
+| Release excluding integration | 865 passed, 0 failed, 0 skipped. Up 62 from 803. |
+| Full Release | 1,101 passed, 0 failed, 0 skipped. Includes 236 integration cases, up 2 from 234. |
+| Formatting with no restore | Exit 0. Normal output reported a workspace-loading warning. Diagnostic verification reported 0 of 627 files formatted. |
+| Release and architecture | 23 Python tests passed. The graph check covered 25 packages in 17 components. Offline packing verified dependencies, versions and contents. All 14 isolated consumers built with 0 warnings and 0 errors. |
+
+[TRX verification](../../build/verify_azure_test_results.py) with `--integration --sql-server` confirmed all 28 required suites. Counts below are from the full run. The two mixed classes count only their integration methods.
+
+| Service | Suites | Cases passed |
+|---|---:|---:|
+| SQL Server 2022 | 6 | 54 |
+| PostgreSQL 17 | 7 | 60 |
+| MongoDB 7 replica set | 6 | 57 |
+| RabbitMQ 4.4 | 6 | 26 |
+| Azurite 3.37 Tables | 2 | 36 |
+| Local Service Bus simulator | 1 | 3 |
+| **Total** | **28** | **236** |
+
+The host SDK, Python and Docker were used because the sandbox could not complete MSBuild or access the Python launcher and Docker engine. No enabled service was unavailable. Live Azure, hosted CI, performance benchmarks and cross-version migration probes were outside this rerun. The earlier measurements remain historical.
+
+**Recommendation.** Include the verified corrections and the new test file before merging. The remote head `6d13c1d` still contains the six defects. No further merge blocker was found in the corrected tree.

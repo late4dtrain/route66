@@ -43,6 +43,22 @@ public class DeliveryBoundaryTests
     }
 
     [Theory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public void AStoreAndAnOpaqueWrapperCannotWaitOnEachOther(bool outbox, bool wrapParent, Guid id)
+    {
+        using var scenario = new Scenario();
+        using var nested = new Scenario();
+        this.Given(_ => scenario.GivenOneWrapperAndTheStoreItForwardsTo(nested, outbox, wrapParent))
+            .When(_ => scenario.WhenSendingAsync(id, true))
+            .Then(_ => scenario.ThenReentryFailsBeforeWaiting())
+            .And(_ => scenario.ThenTheReservationWasReleasedAsync(id))
+            .BDDfy();
+    }
+
+    [Theory]
     [AutoData]
     public void CancellationOnAcquisitionPreventsInvocation(Guid id)
     {
@@ -82,6 +98,15 @@ public class DeliveryBoundaryTests
     private sealed record Inspect(string Parent) : IQuery<int>;
     private sealed class State { }
 
+    private sealed class ForwardingInbox(IInboxStore inner) : IInboxStore
+    {
+        public Task InitializeAsync(CancellationToken token) => inner.InitializeAsync(token);
+        public Task<IInboxTransaction?> BeginAsync(string owner, string id, CancellationToken token) =>
+            inner.BeginAsync(owner, id, token);
+        public Task<int> PurgeAsync(string owner, TimeSpan retention, int count, CancellationToken token) =>
+            inner.PurgeAsync(owner, retention, count, token);
+    }
+
     private sealed class Scenario : ICommandHandler<Submit>, IQueryHandler<Inspect, int>, IStartSagaHandler<State, Submit>,
         IMessageSerializer, IOutboxStore, IDisposable
     {
@@ -98,6 +123,39 @@ public class DeliveryBoundaryTests
         public void GivenAStore(bool outbox, bool cancelAtBegin)
         {
             _cancelAtBegin = cancelAtBegin;
+            BuildProvider(routes =>
+            {
+                if (outbox)
+                {
+                    routes.UseOutbox(o => o.UseStore(this));
+                }
+                else
+                {
+                    routes.UseInbox(i => i.UseInMemoryStore());
+                }
+            });
+        }
+
+        public void GivenOneWrapperAndTheStoreItForwardsTo(Scenario nested, bool outbox, bool wrapParent)
+        {
+            var direct = wrapParent ? nested : this;
+            var wrapped = wrapParent ? this : nested;
+            if (outbox)
+            {
+                direct.BuildProvider(routes => routes.UseOutbox(o => o.UseStore(wrapped._store)));
+                wrapped.GivenAStore(true, false);
+            }
+            else
+            {
+                var inbox = new InMemoryInboxStore();
+                direct.BuildProvider(routes => routes.UseInbox(i => i.UseStore(inbox)));
+                wrapped.BuildProvider(routes => routes.UseInbox(i => i.UseStore(new ForwardingInbox(inbox))));
+            }
+            _nested = nested.Router;
+        }
+
+        private void BuildProvider(Action<Route66Builder> selectStore)
+        {
             _services.AddSingleton<ICommandHandler<Submit>>(this);
             _services.AddSingleton<IQueryHandler<Inspect, int>>(this);
             _services.AddRoute66(routes =>
@@ -107,14 +165,7 @@ public class DeliveryBoundaryTests
                     d.Send<Submit>();
                     d.Query<Inspect>();
                 });
-                if (outbox)
-                {
-                    routes.UseOutbox(o => o.UseStore(this));
-                }
-                else
-                {
-                    routes.UseInbox(i => i.UseInMemoryStore());
-                }
+                selectStore(routes);
             });
             _provider = _services.BuildServiceProvider(true);
         }
@@ -179,11 +230,12 @@ public class DeliveryBoundaryTests
 
         public async Task ThenTheReservationWasReleasedAsync(Guid id)
         {
+            var previous = _calls;
             _cancelAtBegin = false;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             using var sending = MessageScope.BeginSendingAs(new MessageMetadata(id.ToString(), "order", null));
             await Router.SendAsync(new Submit(false), timeout.Token);
-            _calls.ShouldBe(1);
+            _calls.ShouldBe(previous + 1);
         }
 
         public async Task ThenTheStepWasNotSavedAsync()

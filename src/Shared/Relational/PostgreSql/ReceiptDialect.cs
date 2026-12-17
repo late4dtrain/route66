@@ -1,5 +1,7 @@
 using Late4dTrain.Route66.Execution;
 using System.Data.Common;
+using System.Globalization;
+using System.Net;
 using System.Text;
 using Npgsql;
 
@@ -65,7 +67,28 @@ internal sealed class ReceiptDialect
                 return null;
             }
 
-            return (settings.Host!.ToUpperInvariant(), settings.Port, settings.Database);
+            var host = settings.Host!;
+            var port = settings.Port;
+            if (host.Contains(','))
+            {
+                // The driver can choose a different server on each open.
+                return null;
+            }
+
+            if (host[0] != '@' && !host.Contains('/') && !host.Contains('\\'))
+            {
+                // Npgsql gives an inline port precedence. A bare IPv6 address has no port.
+                var separator = host.LastIndexOf(':');
+                if (separator > 0 && (host.IndexOf(':') == separator || host[separator - 1] == ']'))
+                {
+                    port = int.Parse(host.Substring(separator + 1), CultureInfo.InvariantCulture);
+                    host = host.Substring(0, separator);
+                }
+
+                host = IPAddress.TryParse(host, out var address) ? address.ToString() : host.ToUpperInvariant();
+            }
+
+            return (host, port, settings.Database);
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or NotSupportedException)
         {

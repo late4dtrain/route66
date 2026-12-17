@@ -8,6 +8,28 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 
 public class RabbitMqFluentReceiveTests
 {
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void Receive_SelectingASourceAfterTheCallbackCannotRegisterAHandler(bool configured, RabbitMqFluentReceiveFixture fixture, string queue)
+    {
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenUsingARetainedBuilder(configured, false))
+            .Then(_ => fixture.ThenTheIncompleteDeclarationIsRejected())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void Receive_ARetainedBuilderCannotAddAnotherReceiver(bool configured, RabbitMqFluentReceiveFixture fixture, string queue)
+    {
+        this.Given(_ => fixture.GivenAnOrderQueue(queue))
+            .When(_ => fixture.WhenUsingARetainedBuilder(configured, true))
+            .Then(_ => fixture.ThenOneReceiverAndHandlerAreRegistered())
+            .BDDfy();
+    }
+
     internal const string ConnectionString = "amqp://guest:guest@localhost:5672/";
 
     [Theory]

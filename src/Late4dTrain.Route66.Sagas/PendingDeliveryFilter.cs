@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Text.Json;
 
 namespace Late4dTrain.Route66.Sagas;
@@ -43,6 +44,12 @@ public static class PendingDeliveryFilter
         catch (JsonException)
         {
             return true;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException { InnerException: EncoderFallbackException })
+        {
+            // Raw invalid UTF-16 fails during parsing. Escaped surrogates can parse
+            // successfully and fail only when the receipt is compared.
+            return false;
         }
     }
 }

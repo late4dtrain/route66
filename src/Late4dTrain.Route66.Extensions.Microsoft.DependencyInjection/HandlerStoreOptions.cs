@@ -73,6 +73,10 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
     }
 
     protected bool Register<TPolicy>(bool useBrokerCache, bool deferCommandActivation)
+        where TPolicy : class, IHandlerExecutionPolicy =>
+        Register<TPolicy>(useBrokerCache, deferCommandActivation, probePreviousOwnership: false);
+
+    protected bool Register<TPolicy>(bool useBrokerCache, bool deferCommandActivation, bool probePreviousOwnership)
         where TPolicy : class, IHandlerExecutionPolicy
     {
         if (_registration is null)
@@ -84,16 +88,9 @@ public abstract class HandlerStoreOptions<TStore> where TStore : class
             throw new InvalidOperationException($"Configure Use{_feature} once per service collection.");
         }
 
-        _builder.AddExecutionPolicy<TPolicy>(_contracts, useBrokerCache, deferCommandActivation, "Use" + _feature);
+        _builder.AddExecutionPolicy<TPolicy>(_contracts, useBrokerCache, deferCommandActivation, "Use" + _feature, probePreviousOwnership);
         _builder.Services.Add(_registration);
-        _builder.AddRegistrationCheck(() =>
-        {
-            var stores = _builder.Services.Where(d => !d.IsKeyedService && d.ServiceType == typeof(TStore)).ToArray();
-            if (stores.Length != 1 || stores[0] != _registration)
-            {
-                throw new InvalidOperationException($"Use{_feature} requires exactly one selected singleton store.");
-            }
-        });
+        _builder.RequireSingleton(_registration);
         return _store.Initialize;
     }
 }

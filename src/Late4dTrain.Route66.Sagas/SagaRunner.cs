@@ -54,11 +54,7 @@ internal static class SagaRunner
         // and newly saved sends must reach the router before the saga clears them.
         using var independent = OutgoingCaptureScope.Suppress();
         var delivery = context as MessageContext<TMessage>;
-        var dispatch = DeliveryInfo.Current;
-        if (dispatch?.Metadata.MessageId != context.MessageId)
-        {
-            dispatch = null;
-        }
+        var dispatch = DeliveryInfo.ForContext(context);
 
         var attempts = dispatch?.GetOrCreateState<StepAttempts>(definition) ?? new StepAttempts();
         if (attempts.Completed)

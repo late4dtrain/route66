@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Messaging;
 
@@ -49,7 +50,13 @@ internal sealed class BrokerDelivery
             return false;
         }
 
-        await ReadAsync();
+        // An independent group may still have a receipt from an earlier deployment.
+        // A deferred command is known to require the ordinary boundary.
+        if (selection?.ProbePreviousOwnership != true ||
+            selection.DeferCommandActivation && !selection.InspectCommandFactory && typeof(ICommand).IsAssignableFrom(Contract))
+        {
+            await ReadAsync();
+        }
         return true;
     }
 }

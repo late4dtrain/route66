@@ -116,6 +116,12 @@ public abstract class SagaStateStoreContractFixture
         await Store.InsertAsync(_checkout, "tail", new SagaRecord(null, tail, null));
     }
 
+    public async Task AndAnUnpairedSurrogateInAnotherReceipt()
+    {
+        var invalid = $$"""[{"InputReceipt":"\uD800{{ReceiptId[1..]}}"}]""";
+        await Store.InsertAsync(_checkout, "corrupt", new SagaRecord(null, invalid, null));
+    }
+
     public void WhenFindingTheSaga()
     {
         AndFindingTheSaga();

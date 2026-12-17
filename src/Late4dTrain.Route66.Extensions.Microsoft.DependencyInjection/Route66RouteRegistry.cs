@@ -6,6 +6,7 @@ using Late4dTrain.Route66.Abstractions.Transport;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Recoverability;
 using Late4dTrain.Route66.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
@@ -18,6 +19,7 @@ internal class Route66RouteRegistry
     // Keep only the contracts handled locally. An outgoing broker route alone needs no handler here.
     public HashSet<Type> RequiredCommandHandlers { get; } = new();
     public HashSet<(Type QueryType, Type ResultType)> RequiredQueryHandlers { get; } = new();
+    public HashSet<ServiceDescriptor> RequiredSingletons { get; } = new();
 
     public Uri? Source { get; set; }
     public string? MessageTypePrefix { get; set; }

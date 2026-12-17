@@ -512,7 +512,9 @@ Connect each section to a registration in code. A section on its own never activ
 
 **Mistakes fail at startup:** a misspelt or missing setting stops the application, naming the setting's path, such as `Route66:AzureServiceBus:Sned isn't a setting Route66 knows`.
 
-**One mistake that doesn't:** a misspelt *section* is ignored rather than reported. `Route66:AzureServiceBuss` holds no value of its own, so the check at the `Route66` level skips it, and `UseAzureServiceBus()` then reads an empty section and adds no routes. The application starts and routes nothing, and the first send fails with `No route found for…`. Only the settings directly under `Route66` are checked by name; inside a transport's section, every key is.
+The root check ignores unknown subsections. If you misspell `Route66:AzureServiceBus`, `UseAzureServiceBus()` reports the missing `Route66:AzureServiceBus:ConnectionString`. Each enabled transport validates its own settings.
+
+Complete `Receive<T>().WithHandler<THandler>().From(...)` inside the RabbitMQ or Service Bus callback. Each transport copies the handler declarations and receive routes together when the callback returns. A later `From(...)` on a retained builder cannot complete a missing source.
 
 **What stays in code:** handlers, saga definitions, serializers, and stores of your own.
 
@@ -822,6 +824,8 @@ The policy covers handler dispatch. Malformed input, reply transmission and brok
 
 **Choose one store per enabled feature.** Registration lives in `Late4dTrain.Route66.DependencyInjection`. Each `Use…Store` returns a builder with `EnsureCreated()`. Configure `UseInbox` and `UseOutbox` at most once each. Additional `UseSagas` calls can contribute mappings that share its store, history limit and resend interval.
 
+At the end of every `AddRoute66` call, Route66 checks that each selected store is still the sole unkeyed singleton of its type. Adding or replacing that registration fails validation. Leave the store registrations intact after the final call. Providers already built keep their own registrations.
+
 Select incoming contracts with `For<T>()`. Omitting filters covers every ordinary command and event. An event's subscribers share a single attempt, so they cannot use separate receipt policies. When enabling both features, provide disjoint explicit selections. The outbox already stores the incoming receipt. Queries bypass both policies.
 
 For example, reference `Late4dTrain.Route66.Inbox.SqlServer` and `Late4dTrain.Route66.Outbox.PostgreSql` alongside the transport packages. Supply `Route66__Inbox__Store__ConnectionString` and `Route66__Outbox__Store__ConnectionString` privately. The receiving application defines its handlers and transport routes separately.
@@ -873,9 +877,11 @@ Provider settings come from `Store` for the parameterless or callback-only overl
 
 An immediate Direct call must never wait on its caller's uncommitted receipt. Route66 rejects the nested attempt before accessing the store when the consumer, delivery ID and resource match. Fresh sends normally have their own ID. The check applies across Inbox and Outbox. Use dedicated tables and collections for each feature.
 
-With explicit connections, Route66 compares the configured server and database for SQL, or the configured server addresses and database for MongoDB. It ignores credentials and application names. SQL Server compares lock names without regard to case. PostgreSQL uses the quoted schema and table names. A factory can hide the database, and a cluster may have multiple aliases.
+With explicit connections, Route66 compares the configured server and database for SQL, or the configured server addresses and database for MongoDB. It ignores credentials and application names. SQL Server compares lock names without regard to case. PostgreSQL uses the quoted schema and table names and recognizes both inline and separate TCP ports. A factory or multi-host connection can hide the target server, and a cluster may have multiple aliases.
 
 Use the optional `ReservationDomain` on both stores when they use aliases or indistinguishable factories. Give one physical database the same non-secret label everywhere, and independent databases different labels. For example, an application using a factory can register its store with `inbox.UsePostgreSqlStore(open, settings => settings.ReservationDomain = "orders-west")`. Configuration binding accepts `Route66:Inbox:Store:ReservationDomain` and `Route66:Outbox:Store:ReservationDomain`. A label controls only the in-process check. It never changes persisted IDs or moves data. When a location is unknown, Route66 conservatively blocks reuse of the same identity on a matching resource.
+
+A custom store without `IReservationDomain` can wrap any other store. While an ancestor holds a reservation, Route66 therefore blocks the same consumer and delivery ID if either store has no domain. Forward the wrapped store’s domain to distinguish independent resources. The guard follows the execution context of awaited calls. Independent consumers can still wait for a transaction to commit or roll back.
 
 ### Before the first delivery
 
@@ -1532,7 +1538,7 @@ dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integra
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
-The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests, and runs all seven test projects without external services or Azure credentials. It uploads TRX results. To run the release tooling checks from the repository root, use Python 3.
+The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests, and runs all seven test projects without external services or Azure credentials. It uploads TRX results. To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
 python -B build/release.py check

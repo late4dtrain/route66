@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -61,7 +62,7 @@ internal sealed class SagaMessageRecovery<TSaga, TState, TMessage> : IDuplicateR
                     continue;
                 }
             }
-            catch (JsonException)
+            catch (Exception error) when (error is JsonException or ArgumentException { InnerException: EncoderFallbackException })
             {
                 // An unreadable candidate has no provable link to this delivery.
                 // Leave it to the hosted resender to report and handle.

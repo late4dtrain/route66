@@ -20,6 +20,6 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryOutboxStore(provider.GetService<TimeProvider>()));
 
     internal OutboxSettings RegisterStore() => new(
-        Register<HandlerOutbox>(useBrokerCache: true, deferCommandActivation: false),
+        Register<HandlerOutbox>(useBrokerCache: true, deferCommandActivation: false, probePreviousOwnership: true),
         PollInterval, RetryDelay, LeaseDuration, Retention, BatchSize, SerializerOptions);
 }

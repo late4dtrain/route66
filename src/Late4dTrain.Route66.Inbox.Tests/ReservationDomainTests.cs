@@ -52,6 +52,19 @@ public class ReservationDomainTests
     }
 
     [Theory]
+    [InlineAutoData("orders", "ORDERS", 5432)]
+    [InlineAutoData("127.0.0.1", "127.0.0.1", 15432)]
+    [InlineAutoData("[::1]", "::1", 15432)]
+    public void PostgreSqlUsesTheEffectivePortAcrossBothFeatures(string inlineHost, string host, int port, Guid id)
+    {
+        var scenario = new Scenario();
+        this.Given(_ => scenario.GivenInlineAndSeparatePorts(inlineHost, host, port))
+            .When(_ => scenario.WhenCheckingReservations(id))
+            .Then(_ => scenario.ThenOnlyTheSameTableIsBlocked())
+            .BDDfy();
+    }
+
+    [Theory]
     [AutoData]
     public void MongoStoresCompareTheClusterAndCollectionAcrossBothFeatures(Guid id)
     {
@@ -73,6 +86,17 @@ public class ReservationDomainTests
         this.Given(_ => scenario.GivenAnOpaqueFactoryAndAConfiguredStore(reverse))
             .When(_ => scenario.WhenCheckingReservations(id))
             .Then(_ => scenario.ThenAllAreBlocked())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public void AnOpaqueStoreOnlyConflictsWithTheActiveOwnerAndId(Guid id)
+    {
+        var scenario = new Scenario();
+        this.Given(_ => scenario.GivenAResourceAndAnOpaqueStore())
+            .When(_ => scenario.WhenCheckingBeforeAndAfterRelease(id))
+            .Then(_ => scenario.ThenOnlyTheActiveReservationIsBlocked())
             .BDDfy();
     }
 
@@ -105,6 +129,34 @@ public class ReservationDomainTests
             _nested = new[] { reverse ? unknown : configured };
         }
 
+        public void GivenAResourceAndAnOpaqueStore()
+        {
+            _original = DeliveryReservation.ForResource("orders", "west");
+            _nested = new[] { DeliveryReservation.DomainFor(new object()) };
+        }
+
+        public void WhenCheckingBeforeAndAfterRelease(Guid id)
+        {
+            Exception? Check(string owner, string key) =>
+                Record.Exception(() => DeliveryReservation.CheckAvailable(_nested[0], owner, key));
+
+            var key = id.ToString();
+            ExecutionContext inherited;
+            using (new DeliveryReservation(_original, "owner", key))
+            {
+                inherited = ExecutionContext.Capture()!;
+                _errors = new[] { Check("owner", key), Check("other", key), Check("owner", key + "-child"), null };
+            }
+
+            ExecutionContext.Run(inherited, _ => _errors[3] = Check("owner", key), null);
+        }
+
+        public void ThenOnlyTheActiveReservationIsBlocked()
+        {
+            _errors[0].ShouldBeOfType<InvalidOperationException>();
+            _errors.Skip(1).ShouldAllBe(error => error == null);
+        }
+
         public void GivenTwoAliasesAndIndependentFactories()
         {
             object Connection(string host) => new SqlServerInboxStore(new SqlServerInboxStoreOptions
@@ -118,6 +170,24 @@ public class ReservationDomainTests
 
             _original = Connection("west");
             _nested = new[] { Connection("west-alias"), Factory("secondary"), Factory("archive") };
+        }
+
+        public void GivenInlineAndSeparatePorts(string inlineHost, string host, int port)
+        {
+            const string table = "shared";
+            _original = new PostgreSqlOutboxStore(new PostgreSqlOutboxStoreOptions
+            {
+                TableName = table,
+                ConnectionString = new NpgsqlConnectionStringBuilder { Host = $"{inlineHost}:{port}", Database = "orders" }.ConnectionString
+            }).ReservationDomain;
+
+            object Inbox(int explicitPort, string database) => new PostgreSqlInboxStore(new PostgreSqlInboxStoreOptions
+            {
+                TableName = table,
+                ConnectionString = new NpgsqlConnectionStringBuilder { Host = host, Port = explicitPort, Database = database }.ConnectionString
+            }).ReservationDomain;
+
+            _nested = new[] { Inbox(port, "orders"), Inbox(port + 1, "orders"), Inbox(port, "stock") };
         }
 
         public void GivenDirectConnections(bool postgres)

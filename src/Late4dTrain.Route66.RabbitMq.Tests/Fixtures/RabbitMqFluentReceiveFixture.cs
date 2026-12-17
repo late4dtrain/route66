@@ -1,6 +1,8 @@
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Shouldly;
 using static Late4dTrain.Route66.RabbitMq.Tests.RabbitMqFluentReceiveTests;
 
@@ -14,6 +16,50 @@ public sealed class RabbitMqFluentReceiveFixture
     private Exception? _error;
 
     public void GivenAnOrderQueue(string queue) => _queue = queue;
+
+    public void WhenUsingARetainedBuilder(bool configured, bool complete) =>
+        _error = Record.Exception(() => _services.AddRoute66(routes =>
+        {
+            RabbitMqReceiveRouteBuilder retained = null!;
+            void Configure(Route66RabbitMqOptions options)
+            {
+                retained = options.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>();
+                if (complete)
+                {
+                    retained.From(_queue);
+                }
+            }
+
+            if (configured)
+            {
+                var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionString"] = ConnectionString
+                }).Build();
+                routes.UseRabbitMq(section, Configure);
+            }
+            else
+            {
+                routes.UseRabbitMq(ConnectionString, Configure);
+            }
+            retained.From(_queue + "-late");
+        }));
+
+    public void ThenTheIncompleteDeclarationIsRejected()
+    {
+        var message = _error.ShouldBeOfType<InvalidOperationException>().Message;
+        message.ShouldContain(nameof(PlaceOrder));
+        message.ShouldContain("From");
+        _services.ShouldNotContain(d => d.ServiceType == typeof(ICommandHandler<PlaceOrder>));
+    }
+
+    public void ThenOneReceiverAndHandlerAreRegistered()
+    {
+        _error.ShouldBeNull();
+        CheckRegistration<ICommandHandler<PlaceOrder>, PlaceOrderHandler>();
+        _services.Count(d => d.ServiceType == typeof(RabbitMqReceiveLoop)).ShouldBe(1);
+        _services.Count(d => d.ServiceType == typeof(IHostedService)).ShouldBe(1);
+    }
 
     public void GivenABroker(Guid id) =>
         _broker = new UriBuilder(ConnectionString) { Host = $"broker-{id:N}.invalid" }.Uri.AbsoluteUri;

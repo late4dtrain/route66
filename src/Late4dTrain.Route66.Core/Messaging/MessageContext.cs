@@ -4,21 +4,37 @@ using Late4dTrain.Route66.Abstractions.Routers;
 
 namespace Late4dTrain.Route66.Messaging;
 
+// A covariant IMessageContext<T> can reach a handler for a base contract.
+internal interface IDeliveryContext
+{
+    MessageScope? Attempt { get; }
+}
+
 // Transports create one per message they dispatch. Each send goes through the router, so it reaches whichever transport
 // routes that message type, inside this message's scope, so it continues the conversation even where the scope didn't
 // flow, such as work the handler handed to a background queue.
-public class MessageContext<TMessage> : IMessageContext<TMessage>
+public class MessageContext<TMessage> : IMessageContext<TMessage>, IDeliveryContext
 {
     private readonly MessageMetadata _metadata;
     private readonly IRoute66Router _router;
+    private readonly MessageScope? _attempt;
 
     public MessageContext(TMessage message, MessageMetadata metadata, IRoute66Router router)
     {
         Message = message;
         _metadata = metadata;
         _router = router;
+
+        // An awaited worker can receive this context without inheriting ExecutionContext.
+        // Keep the scope so disposal still releases the delivery and its retry state.
+        var scope = MessageScope.Current;
+        if (ReferenceEquals(scope?.Delivery?.Metadata, metadata))
+        {
+            _attempt = scope;
+        }
     }
 
+    MessageScope? IDeliveryContext.Attempt => _attempt;
     public TMessage Message { get; }
     public string MessageId => _metadata.MessageId;
     public string CorrelationId => _metadata.CorrelationId;

@@ -1,3 +1,4 @@
+using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Messaging;
 
@@ -30,6 +31,21 @@ public sealed class DeliveryInfo
     public HandlerOperation Operation { get; }
     public MessageMetadata Metadata { get; }
     public static DeliveryInfo? Current => MessageScope.Current?.Delivery;
+
+    /// <summary>
+    /// Resolve the active attempt from a forwarded context, even without execution context flow.
+    /// For a replacement context, use the ambient delivery only when its message ID matches.
+    /// </summary>
+    public static DeliveryInfo? ForContext(IMessageContext context)
+    {
+        if (context is null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
+
+        var delivery = context is IDeliveryContext { Attempt: { } scope } ? scope.Delivery : Current;
+        return delivery?.Metadata.MessageId == context.MessageId ? delivery : null;
+    }
 
     /// <summary>Use a stable owner across attempts. State is never shared with a new delivery.</summary>
     public T GetOrCreateState<T>(object owner) where T : class, new()

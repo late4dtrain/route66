@@ -2,6 +2,7 @@ using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Shouldly;
 using static Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusFluentReceiveTests;
 
@@ -18,6 +19,50 @@ public sealed class ServiceBusFluentReceiveFixture
     private Exception? _error;
 
     public void GivenAnOrderQueue(string queue) => _queue = queue;
+
+    public void WhenUsingARetainedBuilder(bool configured, bool complete) =>
+        _error = Record.Exception(() => _services.AddRoute66(routes =>
+        {
+            ServiceBusReceiveRouteBuilder retained = null!;
+            void Configure(Route66AzureServiceBusOptions options)
+            {
+                retained = options.Receive<PlaceOrder>().WithHandler<PlaceOrderHandler>();
+                if (complete)
+                {
+                    retained.From(_queue);
+                }
+            }
+
+            if (configured)
+            {
+                var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionString"] = ConnectionString
+                }).Build();
+                routes.UseAzureServiceBus(section, Configure);
+            }
+            else
+            {
+                routes.UseAzureServiceBus(ConnectionString, Configure);
+            }
+            retained.From(_queue + "-late");
+        }));
+
+    public void ThenTheIncompleteDeclarationIsRejected()
+    {
+        var message = _error.ShouldBeOfType<InvalidOperationException>().Message;
+        message.ShouldContain(nameof(PlaceOrder));
+        message.ShouldContain("From");
+        _services.ShouldNotContain(d => d.ServiceType == typeof(ICommandHandler<PlaceOrder>));
+    }
+
+    public void ThenOneReceiverAndHandlerAreRegistered()
+    {
+        _error.ShouldBeNull();
+        CheckRegistration<ICommandHandler<PlaceOrder>, PlaceOrderHandler>();
+        _services.Count(d => d.ServiceType == typeof(ServiceBusReceiveLoop)).ShouldBe(1);
+        _services.Count(d => d.ServiceType == typeof(IHostedService)).ShouldBe(1);
+    }
 
     public void GivenAnOrderSubscription(Guid id)
     {

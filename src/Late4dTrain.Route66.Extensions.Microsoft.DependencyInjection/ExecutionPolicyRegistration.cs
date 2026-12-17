@@ -14,6 +14,12 @@ public static class ExecutionPolicyRegistration
     /// <summary>An empty selection covers all commands and events. Selections must be disjoint.</summary>
     public static void AddExecutionPolicy<TPolicy>(this Route66Builder builder, IEnumerable<Type> contracts,
         bool useBrokerCache = false, bool deferCommandActivation = false, string? name = null)
+        where TPolicy : class, IHandlerExecutionPolicy =>
+        builder.AddExecutionPolicy<TPolicy>(contracts, useBrokerCache, deferCommandActivation, name, probePreviousOwnership: false);
+
+    /// <summary>Enable read-only probes after the last ordinary handler or decorator has been removed.</summary>
+    public static void AddExecutionPolicy<TPolicy>(this Route66Builder builder, IEnumerable<Type> contracts,
+        bool useBrokerCache, bool deferCommandActivation, string? name, bool probePreviousOwnership)
         where TPolicy : class, IHandlerExecutionPolicy
     {
         name ??= typeof(TPolicy).Name;
@@ -37,7 +43,8 @@ public static class ExecutionPolicyRegistration
         }
 
         services.TryAddScoped<TPolicy>();
-        services.AddSingleton(new Registration(name, selection, sp => sp.GetRequiredService<TPolicy>(), useBrokerCache, deferCommandActivation));
+        services.AddSingleton(new Registration(name, selection, sp => sp.GetRequiredService<TPolicy>(),
+            useBrokerCache, deferCommandActivation, probePreviousOwnership));
     }
 
     public static void AddDuplicateRecovery<T, TRecovery>(this Route66Builder builder)
@@ -59,10 +66,17 @@ public static class ExecutionPolicyRegistration
         var recovery = services.Where(d => !d.IsKeyedService && d.ServiceType.IsConstructedGenericType
             && d.ServiceType.GetGenericTypeDefinition() == typeof(IDuplicateRecovery<>))
             .Select(d => d.ServiceType.GenericTypeArguments[0]).ToHashSet();
-        var independent = services.Where(d => !d.IsKeyedService && d.ServiceType.IsConstructedGenericType
-            && d.ServiceType.GetGenericTypeDefinition() == typeof(ICommandHandler<>)
-            && (d.ImplementationInstance is IIndependentHandler || typeof(IIndependentHandler).IsAssignableFrom(d.ImplementationType)))
-            .Select(d => d.ServiceType.GenericTypeArguments[0]).ToHashSet();
+        // Keep the visible shape of each closed command registration, without retaining its factory or instance.
+        var commands = new Dictionary<Type, CommandRegistration>();
+        foreach (var descriptor in services.Where(d => !d.IsKeyedService && d.ServiceType.IsConstructedGenericType
+            && d.ServiceType.GetGenericTypeDefinition() == typeof(ICommandHandler<>)))
+        {
+            var independent = descriptor.ImplementationInstance is IIndependentHandler ||
+                typeof(IIndependentHandler).IsAssignableFrom(descriptor.ImplementationType) ||
+                descriptor.ImplementationFactory is Func<IServiceProvider, IIndependentHandler>;
+            commands[descriptor.ServiceType.GenericTypeArguments[0]] = independent ? CommandRegistration.Independent
+                : descriptor.ImplementationFactory is null ? CommandRegistration.Ordinary : CommandRegistration.Factory;
+        }
         var selected = new Dictionary<Type, Registration>();
         Registration? fallback = null;
         foreach (var registration in policies)
@@ -81,25 +95,45 @@ public static class ExecutionPolicyRegistration
         services.Replace(ServiceDescriptor.Singleton<ExecutionPolicySelector>(contract =>
         {
             var registration = selected.TryGetValue(contract, out var specific) ? specific : fallback;
-            return recovery.Contains(contract) ? registration?.WithRecovery
-                : independent.Contains(contract) ? registration?.Inspect : registration?.Ordinary;
+            if (registration is null || recovery.Contains(contract))
+            {
+                return registration?.WithRecovery;
+            }
+            if (!commands.TryGetValue(contract, out var command))
+            {
+                // Late and open generic commands can only be classified at resolution.
+                return registration.ProbePreviousOwnership ? registration.Inspect : registration.Ordinary;
+            }
+            return command switch
+            {
+                CommandRegistration.Independent => registration.Inspect,
+                CommandRegistration.Factory => registration.Factory,
+                _ => registration.Ordinary
+            };
         }));
     }
 
+    private enum CommandRegistration { Ordinary, Independent, Factory }
+
     private sealed class Registration
     {
-        public Registration(string name, HashSet<Type> contracts, Func<IServiceProvider, IHandlerExecutionPolicy> resolve, bool cache, bool defer)
+        public Registration(string name, HashSet<Type> contracts, Func<IServiceProvider, IHandlerExecutionPolicy> resolve,
+            bool cache, bool defer, bool probePreviousOwnership)
         {
             Name = name;
             Contracts = contracts;
-            Ordinary = new ExecutionPolicy(resolve, cache, defer, false);
-            Inspect = new ExecutionPolicy(resolve, cache, false, false);
+            ProbePreviousOwnership = probePreviousOwnership;
+            Ordinary = new ExecutionPolicy(resolve, cache, defer, false, probePreviousOwnership);
+            Factory = new ExecutionPolicy(resolve, cache, defer, false, probePreviousOwnership, inspectCommandFactory: true);
+            Inspect = new ExecutionPolicy(resolve, cache, false, false, probePreviousOwnership);
             WithRecovery = new ExecutionPolicy(resolve, false, false, true);
         }
 
         public string Name { get; }
         public HashSet<Type> Contracts { get; }
+        public bool ProbePreviousOwnership { get; }
         public ExecutionPolicy Ordinary { get; }
+        public ExecutionPolicy Factory { get; }
         public ExecutionPolicy Inspect { get; }
         public ExecutionPolicy WithRecovery { get; }
     }

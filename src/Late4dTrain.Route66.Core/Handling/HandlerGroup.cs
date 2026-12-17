@@ -9,7 +9,8 @@ namespace Late4dTrain.Route66.Handling;
 internal static class HandlerGroup
 {
     public static async Task RunAsync<T>(IServiceProvider services, DeliveryInfo delivery, ExecutionPolicy? selection,
-        bool independent, T direct, BrokerDelivery? broker, Func<T, CancellationToken, Task> invoke, CancellationToken token) where T : IMessage
+        bool independent, T direct, BrokerDelivery? broker, Func<T, CancellationToken, Task> invoke, CancellationToken token,
+        Func<bool>? inspectFactory = null) where T : IMessage
     {
         if (selection is null)
         {
@@ -17,26 +18,53 @@ internal static class HandlerGroup
             return;
         }
 
-        if (independent)
+        IHandlerExecutionPolicy? policy = null;
+        if (inspectFactory is not null)
         {
-            if (selection.HasRecovery &&
-                ((broker is not null && await broker.CheckCacheAsync()) ||
-                 await selection.Resolve(services).ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed))
+            // A factory hides the handler type. Check for a duplicate before constructing it.
+            // A reservation-only policy retains its deferred activation contract.
+            policy = selection.Resolve(services);
+            var ownership = await policy.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token);
+            if (ownership == ProbeResult.Committed)
             {
-                await RecoverAsync<T>(services, delivery, token);
                 return;
             }
+            independent = ownership != ProbeResult.Unsupported && inspectFactory();
+        }
 
+        if (independent && selection.ProbePreviousOwnership)
+        {
+            var duplicate = broker is not null && await broker.CheckCacheAsync();
+            if (!duplicate && policy is null)
+            {
+                var owner = selection.Resolve(services);
+                duplicate = await owner.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed;
+            }
+
+            if (duplicate)
+            {
+                if (selection.HasRecovery)
+                {
+                    await RecoverAsync<T>(services, delivery, token);
+                }
+                return;
+            }
+        }
+
+        if (independent)
+        {
             await invoke(broker is null ? direct : (T)await broker.ReadAsync(), token);
             return;
         }
 
-        var policy = selection.Resolve(services);
-        if (broker is not null && selection.HasRecovery &&
-            await policy.ProbeAsync(delivery, ProbePurpose.BeforeMaterialization, token) == ProbeResult.Committed)
+        if (broker is not null && selection.HasRecovery)
         {
-            await RecoverAsync<T>(services, delivery, token);
-            return;
+            policy = selection.Resolve(services);
+            if (await policy.ProbeAsync(delivery, ProbePurpose.BeforeMaterialization, token) == ProbeResult.Committed)
+            {
+                await RecoverAsync<T>(services, delivery, token);
+                return;
+            }
         }
 
         // A serializer may need the same connection pool. Complete reading before reserving.
@@ -56,6 +84,7 @@ internal static class HandlerGroup
         }
 
         token.ThrowIfCancellationRequested();
+        policy ??= selection.Resolve(services);
         var attempt = new HandlerAttempt<T>(delivery, token, invocationToken =>
             readFailure is null ? invoke(message, invocationToken) : Task.FromException(readFailure));
         if (await attempt.RunAsync(policy, token) == ExecutionOutcome.Duplicate && selection.HasRecovery)

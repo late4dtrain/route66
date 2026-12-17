@@ -14,6 +14,6 @@ public sealed class Route66InboxOptions : HandlerStoreOptions<IInboxStore>
     public HandlerStoreBuilder UseInMemoryStore() => UseStore(provider => new InMemoryInboxStore(provider.GetService<TimeProvider>()));
 
     internal InboxSettings RegisterStore() => new(
-        Register<HandlerInbox>(useBrokerCache: false, deferCommandActivation: true),
+        Register<HandlerInbox>(useBrokerCache: false, deferCommandActivation: true, probePreviousOwnership: true),
         Retention, CleanupInterval, BatchSize);
 }

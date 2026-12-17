@@ -52,7 +52,7 @@ internal sealed class HandlerOutbox : IHandlerExecutionPolicy, IOutboxSession, I
         }
         else
         {
-            return ProbeResult.Unknown;
+            return ProbeResult.Unsupported;
         }
 
         if (ordinary)

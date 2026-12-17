@@ -4,12 +4,13 @@ namespace Late4dTrain.Route66.Execution;
 
 public enum ExecutionOutcome { Handled, Duplicate }
 public enum ProbePurpose { BeforeMaterialization, PreviousOwnership }
-public enum ProbeResult { Unknown, Committed }
+public enum ProbeResult { Unknown, Committed, Unsupported }
 
 /// <summary>One scoped owner of the complete handler group for a command or event.</summary>
 public interface IHandlerExecutionPolicy
 {
-    /// <summary>Release all resources before returning. PreviousOwnership must be read-only.</summary>
+    /// <summary>Release all resources before returning. PreviousOwnership must be read-only.
+    /// Return Unsupported if commitment can only be checked by acquiring a reservation.</summary>
     ValueTask<ProbeResult> ProbeAsync(DeliveryInfo delivery, ProbePurpose purpose, CancellationToken token);
 
     /// <summary>Invoke once inside the boundary or return Duplicate for previously committed work.</summary>
@@ -69,17 +70,26 @@ public sealed class ExecutionPolicy
 {
     public ExecutionPolicy(Func<IServiceProvider, IHandlerExecutionPolicy> resolve, bool useBrokerCache,
         bool deferCommandActivation, bool hasRecovery)
+        : this(resolve, useBrokerCache, deferCommandActivation, hasRecovery, probePreviousOwnership: false) { }
+
+    /// <summary>Opt into read-only ownership checks for independent handlers even without a recovery mapping.</summary>
+    public ExecutionPolicy(Func<IServiceProvider, IHandlerExecutionPolicy> resolve, bool useBrokerCache,
+        bool deferCommandActivation, bool hasRecovery, bool probePreviousOwnership, bool inspectCommandFactory = false)
     {
         Resolve = resolve ?? throw new ArgumentNullException(nameof(resolve));
         UseBrokerCache = useBrokerCache;
         DeferCommandActivation = deferCommandActivation;
         HasRecovery = hasRecovery;
+        ProbePreviousOwnership = hasRecovery || probePreviousOwnership;
+        InspectCommandFactory = inspectCommandFactory && deferCommandActivation && !hasRecovery && probePreviousOwnership;
     }
 
     internal Func<IServiceProvider, IHandlerExecutionPolicy> Resolve { get; }
     internal bool UseBrokerCache { get; }
     internal bool DeferCommandActivation { get; }
     internal bool HasRecovery { get; }
+    internal bool ProbePreviousOwnership { get; }
+    internal bool InspectCommandFactory { get; }
 }
 
 public delegate ExecutionPolicy? ExecutionPolicySelector(Type contract);

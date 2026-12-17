@@ -76,16 +76,15 @@ public static class SagaRoute66BuilderExtensions
                 settings.Validate();
             }
 
-            var stores = builder.Services.Where(d => !d.IsKeyedService && d.ServiceType == typeof(ISagaStateStore)).ToArray();
-            if (stores.Length == 0)
+            // Mapping-only contributions can share a singleton already on the collection.
+            var store = options.StoreRegistration ?? builder.Services.FirstOrDefault(d =>
+                !d.IsKeyedService && d.ServiceType == typeof(ISagaStateStore));
+            if (store is null)
             {
                 throw new InvalidOperationException("Sagas need somewhere to keep their state: call UseInMemoryStore(), or a durable store's Use… method, inside UseSagas.");
             }
 
-            if (stores.Length != 1 || stores[0].Lifetime != ServiceLifetime.Singleton)
-            {
-                throw new InvalidOperationException("Register exactly one singleton saga store.");
-            }
+            builder.RequireSingleton(store);
 
             foreach (var check in options.RegistrationChecks)
             {

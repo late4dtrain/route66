@@ -2,6 +2,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Shouldly;
 using TestStack.BDDfy;
 using static Late4dTrain.Route66.Sagas.Tests.Fixtures.SagaRegistrationFixture;
@@ -10,6 +11,33 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class SagaRegistrationLifetimeTests
 {
+    [Theory]
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
+    public void ReplacingTheSelectedStoreBeforeRegistrationCompletesIsRejected(bool removeFirst, Guid id)
+    {
+        using var scenario = new Scenario();
+        this.Given(_ => scenario.GivenASeparateKeyedStore(id))
+            .When(_ => scenario.WhenReplacingTheStoreInTheSameCall(removeFirst))
+            .Then(_ => scenario.ThenTheChangeIsRejected())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    public void LaterRegistrationsCannotChangeTheSagaStore(bool direct, bool replace, Guid id)
+    {
+        using var scenario = new Scenario();
+        this.Given(_ => scenario.GivenASagaStoreAndAMapping(direct, id))
+            .When(_ => scenario.WhenAnotherCallChangesTheStore(replace))
+            .Then(_ => scenario.ThenTheChangeIsRejected())
+            .And(_ => scenario.ThenTheOriginalProviderKeepsItsStore())
+            .BDDfy();
+    }
+
     [Theory]
     [InlineAutoData(true)]
     [InlineAutoData(false)]
@@ -55,6 +83,58 @@ public class SagaRegistrationLifetimeTests
         private IConfiguration _config = null!;
         private ServiceProvider _provider = null!;
         private Exception? _failure;
+        private readonly InMemorySagaStateStore _original = new();
+
+        public void GivenASeparateKeyedStore(Guid id) =>
+            _services.AddKeyedSingleton<ISagaStateStore>(id, new InMemorySagaStateStore());
+
+        public void WhenReplacingTheStoreInTheSameCall(bool removeFirst) =>
+            _failure = Record.Exception(() => _services.AddRoute66(routes => routes.UseSagas(s =>
+            {
+                s.UseStore(_original);
+                if (removeFirst)
+                {
+                    routes.Services.RemoveAll<ISagaStateStore>();
+                    s.UseInMemoryStore();
+                }
+                else
+                {
+                    routes.Services.Replace(ServiceDescriptor.Singleton<ISagaStateStore>(new InMemorySagaStateStore()));
+                }
+            })));
+
+        public void GivenASagaStoreAndAMapping(bool direct, Guid id)
+        {
+            if (direct)
+            {
+                _services.AddSingleton<ISagaStateStore>(_original);
+            }
+            else
+            {
+                _services.AddRoute66(r => r.UseSagas(s => s.UseStore(_original)));
+            }
+            _services.AddRoute66(r => r.UseSagas(s => s.Add<TableSaga, TableState>()
+                .Named(id.ToString()).StartsWith<GuestSeated>(m => m.TableNumber)));
+            _provider = _services.BuildServiceProvider(validateScopes: true);
+        }
+
+        public void WhenAnotherCallChangesTheStore(bool replace) =>
+            _failure = Record.Exception(() => _services.AddRoute66(routes =>
+            {
+                if (replace)
+                {
+                    routes.Services.Replace(ServiceDescriptor.Singleton<ISagaStateStore>(new InMemorySagaStateStore()));
+                }
+                else
+                {
+                    routes.Services.AddSingleton<ISagaStateStore>(new InMemorySagaStateStore());
+                }
+            }));
+
+        public void ThenTheChangeIsRejected() => _failure.ShouldBeOfType<InvalidOperationException>();
+
+        public void ThenTheOriginalProviderKeepsItsStore() =>
+            _provider.GetRequiredService<ISagaStateStore>().ShouldBeSameAs(_original);
 
         public void GivenARegistration(bool early, Guid id)
         {

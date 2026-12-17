@@ -25,6 +25,7 @@ public class Route66Builder
     private readonly List<Action> _registrationChecks = new();
     private readonly List<Type> _requiredCommandHandlers = new();
     private readonly List<(Type QueryType, Type ResultType)> _requiredQueryHandlers = new();
+    private readonly List<ServiceDescriptor> _requiredSingletons = new();
     private readonly List<Assembly> _messageTypeAssemblies = new();
     private Dictionary<string, List<Type>>? _messageTypesByName;
     private RecoverabilityOptions? _recoverability;
@@ -112,6 +113,10 @@ public class Route66Builder
 
     public void RequireQueryHandler(Type queryType, Type resultType) => _requiredQueryHandlers.Add((queryType, resultType));
 
+    /// <summary>Require this exact singleton to remain the only unkeyed registration of its type across AddRoute66 calls.</summary>
+    public void RequireSingleton(ServiceDescriptor registration) =>
+        _requiredSingletons.Add(registration ?? throw new ArgumentNullException(nameof(registration)));
+
     // Runs step once this AddRoute66 call's configure callback has finished, before the registration checks: for setup that
     // has to see all of it, such as configured routes, whose message type names depend on the final MessageTypePrefix.
     public void WhenConfigured(Action step)
@@ -188,6 +193,7 @@ public class Route66Builder
         // Share this call's requirements only once all its registration steps have run.
         _routes.RequiredCommandHandlers.UnionWith(_requiredCommandHandlers);
         _routes.RequiredQueryHandlers.UnionWith(_requiredQueryHandlers);
+        _routes.RequiredSingletons.UnionWith(_requiredSingletons);
 
         // A later AddRoute66 can add a handler for an earlier route. Recheck those contracts without
         // keeping or rerunning configuration callbacks from earlier calls.
@@ -199,6 +205,16 @@ public class Route66Builder
         foreach (var (queryType, resultType) in _routes.RequiredQueryHandlers)
         {
             HandlerRegistrationChecks.EnsureExactlyOneQueryHandler(Services, queryType, resultType);
+        }
+
+        // Check descriptor identity as well as count. Replace can silently change the singleton.
+        foreach (var required in _routes.RequiredSingletons)
+        {
+            var registrations = Services.Where(d => !d.IsKeyedService && d.ServiceType == required.ServiceType).ToArray();
+            if (registrations.Length != 1 || registrations[0] != required || required.Lifetime != ServiceLifetime.Singleton)
+            {
+                throw new InvalidOperationException($"Keep exactly one selected singleton registration for {required.ServiceType.FullName}.");
+            }
         }
 
         ExecutionPolicyRegistration.Freeze(Services);

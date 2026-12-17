@@ -2,6 +2,8 @@
 
 [Nested PostgreSQL deliveries](PostgreSqlNestedDeliveryTests.cs) exercise shared receipt tables and separate session-local tables, rollback and retry. The PostgreSQL role needs permission to create temporary tables. [MongoDB reservations](MongoDbInboxTests.cs) also exercise reentry across both features. [SQL Server initialization](SqlServerReceiptTests.cs) checks all combinations of missing and retained Outbox indexes while preserving pending and completed receipts.
 
+[Independent handler tests](IndependentHandlerReceiptTests.cs) cover subscriber and decorator removal, unreadable duplicates, fresh deliveries and command factories with both receipt policies.
+
 Run [delivery boundary tests](DeliveryBoundaryTests.cs) for nested Direct reentry, cancellation at reservation and deserialization, and saga cancellation. [Store registration](CustomStoreRegistrationTests.cs) and [reservation domains](ReservationDomainTests.cs) require no infrastructure. The [SQL Server](SqlServerReceiptTests.cs) and [PostgreSQL](PostgreSqlReceiptTests.cs) suites share a [contract fixture](Fixtures/RelationalReceiptFixture.cs) covering initialization, rollback, lookup, lease progress and bounded cleanup. The [serializer suite](PostgreSqlSerializerTests.cs) shares a single-connection pool between a serializer and each receipt store for both mixed events and decorated commands.
 
 Use the .NET 10 SDK and run these commands from the repository root. The full project includes database tests that skip when the corresponding environment variable is absent or blank.

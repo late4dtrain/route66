@@ -413,6 +413,19 @@ public class AzureTableSagaStateStoreTests : HeadReceiptTests<AzureTableSagaStat
 {
     [SkippableTheory]
     [AutoData]
+    public void FindPendingKeysAsync_SkipsAnUnpairedSurrogateAndKeepsMatchingReceipts(AzureTableSagaStateStoreFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+
+        this.Given(_ => fixture.GivenEquivalentReceiptEncodings())
+            .And(_ => fixture.AndAnUnpairedSurrogateInAnotherReceipt())
+            .When(_ => fixture.WhenLookingForPendingKeysByReceipt())
+            .Then(_ => fixture.ThenBothEncodingsShouldBeFound())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public async Task FindPendingKeysAsync_IncludesTerminalAndLegacyCandidatesAcrossPages(AzurePendingPagesFixture fixture)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

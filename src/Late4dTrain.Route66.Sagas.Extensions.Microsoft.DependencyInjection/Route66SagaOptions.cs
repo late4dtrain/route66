@@ -33,6 +33,7 @@ public class Route66SagaOptions
     public IConfigurationSection? StoreConfiguration { get; }
 
     internal List<Action> RegistrationChecks { get; } = new();
+    internal ServiceDescriptor? StoreRegistration { get; private set; }
     internal TimeSpan? ConfiguredInterval { get; set; }
     internal int? ConfiguredHistorySize { get; set; }
     internal TimeSpan? ResendInterval { get; private set; }
@@ -86,12 +87,14 @@ public class Route66SagaOptions
 
     private SagaStoreBuilder Register(ServiceDescriptor descriptor)
     {
-        if (_services.Any(item => !item.IsKeyedService && item.ServiceType == typeof(ISagaStateStore)))
+        if (StoreRegistration is not null ||
+            _services.Any(item => !item.IsKeyedService && item.ServiceType == typeof(ISagaStateStore)))
         {
             throw new InvalidOperationException("Select one saga store per service collection. Additional UseSagas calls can add mappings.");
         }
 
         _services.Add(descriptor);
+        StoreRegistration = descriptor;
         return new SagaStoreBuilder(_services);
     }
 

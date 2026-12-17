@@ -10,14 +10,15 @@ public interface IReservationDomain
 public sealed class DeliveryReservation : IDisposable
 {
     private static readonly AsyncLocal<DeliveryReservation?> Current = new();
+    private static readonly object UnknownDomain = new();
     private readonly DeliveryReservation? _parent;
     private readonly string _owner;
     private readonly string _id;
     private volatile object? _domain;
 
-    // Separate instances of a durable provider can address the very same records.
+    /// <summary>Stores without a domain may wrap any other store, including a known resource.</summary>
     public static object DomainFor<TStore>(TStore store) where TStore : class =>
-        store is IReservationDomain custom ? custom.ReservationDomain : typeof(TStore);
+        (store as IReservationDomain)?.ReservationDomain ?? UnknownDomain;
 
     /// <summary>
     /// Identify a resource across providers sharing a lock. Supply the same explicit domain for all
@@ -83,11 +84,21 @@ public sealed class DeliveryReservation : IDisposable
             }
 
             var active = entry._domain;
-            if (active is Resource current && domain is Resource next ? current.ConflictsWith(next) : Equals(active, domain))
+            if (active is not null && Conflicts(active, domain))
             {
                 throw new InvalidOperationException("A nested delivery cannot reuse a message ID reserved by its caller.");
             }
         }
+    }
+
+    private static bool Conflicts(object active, object domain)
+    {
+        if (active == UnknownDomain || domain == UnknownDomain)
+        {
+            return true;
+        }
+
+        return active is Resource current && domain is Resource next ? current.ConflictsWith(next) : Equals(active, domain);
     }
 
     public void Dispose()

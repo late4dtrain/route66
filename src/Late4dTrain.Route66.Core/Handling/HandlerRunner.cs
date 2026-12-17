@@ -64,7 +64,9 @@ public class HandlerRunner
                 ? null : services.GetRequiredService<ICommandHandler<T>>();
 
             return HandlerGroup.RunAsync<T>(services, delivery, selection, handler is IIndependentHandler,
-                direct, broker, InvokeAsync, token);
+                direct, broker, InvokeAsync, token, selection?.InspectCommandFactory == true ? InspectFactory : null);
+
+            bool InspectFactory() => (handler = services.GetRequiredService<ICommandHandler<T>>()) is IIndependentHandler;
 
             Task InvokeAsync(T message, CancellationToken invocationToken)
             {

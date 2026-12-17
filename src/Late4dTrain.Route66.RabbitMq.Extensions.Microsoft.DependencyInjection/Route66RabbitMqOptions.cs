@@ -45,7 +45,10 @@ public class Route66RabbitMqOptions
             copy.Bindings.AddRange(route.Bindings);
             snapshot.ReceiveRoutes.Add(copy);
         }
-        snapshot.HandlerRegistrations.AddRange(HandlerRegistrations);
+        foreach (var registration in HandlerRegistrations)
+        {
+            snapshot.HandlerRegistrations.Add(registration.Snapshot());
+        }
         return snapshot;
     }
 

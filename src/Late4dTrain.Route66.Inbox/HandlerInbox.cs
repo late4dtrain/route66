@@ -52,13 +52,11 @@ internal sealed class HandlerInbox : IHandlerExecutionPolicy, IInboxSession, IIn
         }
         else
         {
-            return ProbeResult.Unknown;
+            return ProbeResult.Unsupported;
         }
 
-        if (ordinary)
-        {
-            RecordDuplicate(delivery.Contract, metadata);
-        }
+        // Either kind of positive probe skips this delivery before ExecuteAsync.
+        RecordDuplicate(delivery.Contract, metadata);
         return ProbeResult.Committed;
     }
 
