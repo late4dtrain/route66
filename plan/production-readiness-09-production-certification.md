@@ -1,0 +1,153 @@
+# Phase 9 — Production certification
+
+**Proposed · 18 December 2026 · Two separate PRs · Real Azure work comes last**
+
+[Previous · Security and operations](production-readiness-08-security-and-operations.md) · [Reliability hardening](production-readiness-07-reliability-hardening.md) · [Original capacity criteria](production-readiness-06-performance.md#acceptance-criteria)
+
+## Objectives
+
+Establish which combinations of Route66 packages, broker settings and durable stores can be operated at a measured load. Prove upgrade, rollback, recovery and operator procedures against the release candidate. Record separate decisions for local and cloud environments. Certification is scoped to the recorded versions, workload and limits.
+
+## Delivery order and isolation
+
+| Order | Change set | Entry condition | Exit evidence |
+|---|---|---|---|
+| 1 | **PR 9A · Local certification** | Phases 7 and 8 merged into `main` | Reproducible local suite, package and resilience checks, operating limits, open exceptions and signed-off scope for cloud testing |
+| 2 | **PR 9B · Real Azure certification** | 9A merged, local blockers resolved for the proposed Azure scope, new branch based on updated `main` | Reviewed infrastructure and live-test changes, followed by live evidence and verified teardown |
+
+**9B is the last implementation PR.** Keep the two changes independently reviewable. A planning reference here does not authorise provisioning. During Phases 7, 8 and 9A use no Azure subscriptions, hosted test resources, cloud tokens, ARM calls, Terraform operations, remote state or cloud workflow edits. Do not dispatch [integration tests](../.github/workflows/integration-tests.yml) with default inputs. Both entry points default to Azure. The [release workflow](../.github/workflows/release.yml) explicitly enables it and can publish packages. Do not create release tags or publish packages as a certification step.
+
+## Dependencies and technical decisions
+
+- Use [Phase 7](production-readiness-07-reliability-hardening.md) regression cases and [Phase 8](production-readiness-08-security-and-operations.md) package, topology, readiness and operator checks. Keep production code changes out of certification evidence. If testing exposes a defect, fix it in its owning component, update the candidate SHA and rerun affected cases before claiming a pass.
+- Freeze the source SHA, dependency graph, synthetic package versions, build configuration, test host and profile before each run. Validate the same package contents in both environments. If 9B changes a runtime package, rerun its local checks and invalidate superseded evidence.
+- Choose one release owner and one operator for the drills. Agree the target rates, business latency limits, recovery time objective, maximum tolerable data loss, retention horizon and supported provider matrix before starting. Keep the existing Phase 6 targets visible alongside deployment-specific objectives.
+- Use synthetic business data and disposable resources. Record counts, timings, configurations without secrets, artifact hashes and scoped run identifiers. Keep connection details, credentials, raw messages, Terraform state, sensitive plans, business identifiers and unrestricted logs out of the repository.
+
+## PR 9A Local certification
+
+**Suggested branch** · `feature/production-readiness-09-local-certification`
+
+### A1. Make the local run repeatable
+
+- [ ] Add a certification guide and a local runner under `build/` or `perf/`. Separate service setup, restore, execution, result checks and cleanup. Use an isolated run ID, fresh TRX and ledger directories, explicit loopback endpoints and health checks. Refuse nonlocal service targets. Avoid ambient cloud credentials. Stop only the resources created by this run, including on failure.
+- [ ] Run the [Phase 7 common checks](production-readiness-07-reliability-hardening.md#common-local-checks), Phase 8 dependency audit and topology fixtures. Repeat a clean restore and Release build. Pack into a private local feed, run the existing consumer matrix, inspect actual versions and verify package contents and MIT metadata. Record every required test assembly and provider variation.
+- [ ] Include Direct, RabbitMQ, a [local Service Bus simulator](../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator), SQL Server, PostgreSQL, a transaction-capable MongoDB replica set and Azurite. Use the supported provider combinations for each feature. Tables covers saga state only. Verify simulator TLS and management support, sessions, lock expiry and dead-letter subqueues. Disclose any unsupported cases.
+- [ ] Extend [TRX verification](../build/verify_azure_test_results.py) and [its tests](../build/test_verify_azure_test_results.py) for new required scenarios. Fail a full run on a missing assembly, skipped required variation, stale results, failure or an unaccounted input. Keep the quick infrastructure-free CI lane intact.
+
+After the Release build and local service checks, run from the repository root with fresh results.
+
+```sh
+dotnet test src/Route66.slnx --configuration Release --no-build --logger trx --results-directory artifacts/phase9a-local
+python -B build/verify_azure_test_results.py artifacts/phase9a-local --integration --sql-server
+```
+
+The verifier reads saved test results only. Adding `--azurite` would suppress Service Bus requirements. Use that switch only for a reduced run without the simulator and mark it incomplete. The merged Phase 6 reference passed 1,965 tests with 103 required checks. Reconcile the new test inventory instead of hard-coding those totals.
+
+### A2. Exercise failures, upgrades and rollback
+
+- [ ] Build two isolated applications from the local feed with different subscriber identities, a shared source across replicas of each, a durable producer outbox and idempotent consumer effects. Separate the test ledger from the application transaction. Track producer, original message ID, endpoint, ordering key, expected effects and final disposition.
+- [ ] Run a control, then inject one failure at a time. Capture the failed operation, recovery owner, cursor or revision, attempt count, settlement, duplicate attempts, committed effects and elapsed recovery. Inject both graceful shutdown and abrupt process death. Reconcile against independent broker and store observations.
+- [ ] Exercise rolling contract and handler changes using two compatible builds on the same supported schema. Install readers before writers. Retain old aliases, converters and timer mappings until pending work drains. Test stale readers, rollback with pending sends and a new reader rejecting an already committed body. Pre-release schema upgrades remain out of scope.
+- [ ] Run the [incident exercise](../docs/operations.md#repair-one-failed-delivery). Verify an unauthorised request, preview, authorised conditional resume, lost response, restart and repeated operation ID. Confirm other subscribers stay independent. Rehearse recovery of a synthetic backup into an isolated store, reconciling duplicates and pending work before enabling consumers.
+- [ ] Scrape real local metrics, evaluate [alert rules](../docs/operations/alerts.yml), load the [dashboard](../docs/operations/dashboard.json) in a local monitoring stack and confirm the signal clears after recovery. Capture detection and resolution times. A parser-only check leaves runtime monitoring unverified.
+
+| Fault | Required observation after reconciliation |
+|---|---|
+| Crash before commit or after commit before acknowledgement | Rollback leaves no partial effect. A committed duplicate is recognised and each protected subscriber commits one effect. |
+| Confirmed send before checkpoint, lease loss or worker replacement | Checkpointed items stay complete. An uncertain item can repeat with its original identity. A stale worker cannot advance the cursor or overwrite a new owner. |
+| Broker interruption, missing binding or lost receive lock | Uncertain sends stay traceable. Required routes fail visibly, readiness changes within budget and one receiver recovers per configured instance. |
+| Slow storage, blocked publisher or throwing observer | Admission stays bounded, shutdown meets its deadline, successful work keeps its outcome and retries cannot consume all capacity. |
+| Failed deadline, expired marker, late start or out-of-order stream | Timer policy and retained identities work across restart. Verify sequence 1, 3, 2, 2 commits 1, 2, 3 once under the configured ordering policy. |
+| Dead-letter import and operator resume | Durable handoff precedes broker retirement. A repeated decision produces one audit record and only the failed endpoint executes again. |
+
+### A3. Resolve the remaining performance questions
+
+Use the [load driver](../perf/README.md), [comparison script](../perf/compare.py) and [review evidence](../perf/results/review.md) on a quiet dedicated host. Keep versions, disk, CPU and memory limits, workers, payloads, persistence, logging and clocks constant. Record other activity and broker-side metrics. Do not run the integration suite or a competing soak during latency comparisons.
+
+- [ ] Rebuild the same driver against the Phase 5 reference `81195e6`, the Phase 6 review baseline `28dc50c` and the candidate. Use separate outputs. Preserve the original comparison for Phase 6 and separately measure the cost of hardening versus Phase 6. Repeat an identical binary as a noise control. If run-to-run variation obscures the proposed tolerance, report the result as inconclusive.
+- [ ] For each comparison use three rotating rounds of baseline, candidate disabled and candidate tuned. Offer 3,000 1 KiB events at each of 100 and 150 per second to one subscriber. Use eight publishers, four workers, an arrival queue of 2,048 and a tuned pool of four. The script supplies 100 warm-ups. Record p50, p95, p99 and the slowest run, including scheduled arrival, queue delay, send, effect and settlement. Retain failures.
+- [ ] Repeat the original two-hour RabbitMQ workload at ten events/s on each revision being compared. Keep the clients alive, prefetch four, eight in-flight and eight waiting slots on the tuned candidate. Collect process samples each second. Keep forced collections confined to diagnostic checkpoints before and after timed traffic. Compare the two 15-minute sample windows and report the diagnostic endpoints separately.
+- [ ] Measure distinct effects versus offered rate, then run the [overload and recovery profiles](../perf/README.md#recovery-and-soak) at twice the selected sustainable rate for one minute and half rate for five minutes. Repeat with interruption, process restart, slow storage and aged receipts. Verify purge progress across the supported stores and protection of pending, foreign, scheduled and quarantined work.
+
+Build separate driver outputs using [comparing revisions](../perf/README.md#comparing-revisions). Set `$oldCommit` to the SHA of the source compiled into `$before`. Run from a clean candidate checkout. Repeat for each baseline and rate. The two soak commands are separate, sequential runs. Use a fresh output directory for each build pair.
+
+```powershell
+$before = 'artifacts/before/bin/Route66.Perf/release/Route66.Perf.dll'
+$after = 'artifacts/after/bin/Route66.Perf/release/Route66.Perf.dll'
+$candidateCommit = git rev-parse HEAD
+$rabbit = @('--external', '--transport', 'rabbitmq', '--broker-version', '4.4')
+python -B perf/compare.py --baseline $before --candidate $after --baseline-revision $oldCommit --revision $candidateCommit --budget-ms 2000 --tuning "--pool 4" -- @rabbit --count 3000 --rate 150 --payload 1024 --workers 4 --publishers 8 --arrival-queue 2048
+dotnet $before @rabbit --revision $oldCommit --profile soak --duration 7200 --rate 10 --arrival-queue 64 --workers 4 --publishers 8 --warmup 1500 --heap-check
+dotnet $after @rabbit --revision $candidateCommit --profile soak --duration 7200 --rate 10 --arrival-queue 64 --workers 4 --publishers 8 --warmup 1500 --heap-check --pool 4 --inflight 8 --queue-limit 8 --prefetch 4
+```
+
+### A4. Local acceptance criteria
+
+| Gate | Pass condition |
+|---|---|
+| Delivery and ordering | All inputs accounted for. Zero missing acknowledged effects, duplicate protected effects, unexplained settlements or ordering violations. Report duplicate attempts and deliberate rejections separately. |
+| Performance | For the declared workload, at least 10% more median sustainable throughput or 10% less median application CPU per effect. Every tuned p99 is within 2,000 ms. Disabled median throughput and p99 regress by at most 5% against the stated reference. A fixed-rate run alone cannot prove sustainable capacity. |
+| Memory | For each process compare median managed heap in minutes 2–17 and 105–120. Require at least 810 samples per window and a final median no more than 10% above the initial one. Record generation-2 coverage and retained bytes after equivalent full collections. Missing full collections limit any conclusion about retention. |
+| Resource bounds | Configured queue, permit, connection and channel limits hold. No outstanding callers, rentals or owned channels after graceful shutdown. Crashed leases become eligible again. Backlog drains within five minutes at half rate. |
+| Operations | Demonstrate alert delivery and clearing, inspect and resume, backup restoration and rollback within the agreed objectives. Check authorised decisions and business outcomes independently. |
+
+The [original comparison](../perf/results/review.md) found a 34.8% disabled p99 regression at 150/s on a noisy host. A 12-minute run showed +4.8% retained consumer heap with tuning. Neither observation closes the two-hour criterion. Record every missed limit and the affected configuration. Keep unproven tuning disabled. An inconclusive or failed configuration cannot receive a passing capacity claim.
+
+- [ ] Attach a sanitised local results table, raw artifact hashes, reproducible commands, open defects and explicit exclusions. Review the complete 9A diff for cloud changes. Record the local decision before merging. Do not proceed to 9B with unresolved correctness or security failures in its scope.
+
+## PR 9B Real Azure certification
+
+**Final separate PR · Suggested branch** · `feature/production-readiness-09-azure-certification`
+
+Create this branch only after pulling the merged 9A work onto `main`. Put all Azure-specific infrastructure, identity configuration, live jobs, cloud test fixtures and teardown changes here. Keep local tests independent. A missing subscription, access grant or cost decision blocks only this cloud stage.
+
+### B1. Review infrastructure and access before use
+
+- [ ] Confirm the authorised test subscription, region, service tier, resource lifetime, run budget, owner and cleanup contact. Use a disposable resource group, synthetic data and the dedicated [Terraform backend](../deploy/azure/terraform/README.md#state-and-prerequisites). Keep state and unrelated resources outside the disposable group.
+- [ ] Review [existing infrastructure](../deploy/azure/terraform/main.tf), [integration workflow](../.github/workflows/integration-tests.yml) and [release workflow](../.github/workflows/release.yml). Preserve manual execution on trusted revisions, environment protection, scoped OIDC permissions, state locking, target checks and cleanup on failure. Require explicit Azure selection for manual certification. Test the local workflow path separately. Release automation must not silently lose its live checks.
+- [ ] Keep PR validation credential-free. Use the existing [Terraform validation job](../.github/workflows/terraform-azure-plan.yml). Confirm the cloud job cannot run from untrusted PR code. Inspect the reviewed plan for unintended changes before provisioning. Use a separate non-publishing certification run from the protected branch once the required workflow is available there.
+
+```sh
+cd deploy/azure/terraform
+terraform fmt -check -recursive
+terraform init -backend=false -input=false -lockfile=readonly
+terraform validate -no-color
+```
+
+- [ ] Record the exact candidate and workflow SHA. If the workflow requires the 9B merge to run from `main`, keep cloud certification pending after merge. Attach the subsequent run, decision and cleanup evidence to the PR or linked workflow summary. Do not treat merge as a live pass.
+
+### B2. Prove the application identity and service settings
+
+- [ ] Reuse the existing Standard Service Bus namespace and Table Storage test configuration where they match the target. Provision real queues, topics, answer sessions, subscriptions, filters, dead-letter paths and tables explicitly. Keep management access with the provisioner. Use the Phase 8 verifier against actual resources with read-only permissions.
+- [ ] Test the [Service Bus credential integration](../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) from an authorised Azure-hosted test process with a managed identity. Scope sending and receiving independently. Exercise token acquisition, renewal or reauthentication and loss/restoration of a required permission. Confirm ordinary delivery works without provisioning rights. Observe expected denial with an insufficient grant.
+- [ ] Report CI OIDC, namespace SAS, storage shared keys and application managed identity separately. The existing namespace test uses management rights and [Tables options](../src/Late4dTrain.Route66.Sagas.AzureTableStorage/AzureTableSagaStoreOptions.cs) currently accept a connection string. If managed identity for Tables is a release requirement, add and locally test a provider-owned credential path in 9B before the live drill. Otherwise certify only the tested authentication mode and list this exclusion.
+- [ ] Keep secrets in the protected execution environment. Mask sensitive outputs before any logging. Verify failure output, traces, test attachments and operator responses omit credentials, payloads and raw exception details.
+
+### B3. Run the live matrix and canary
+
+- [ ] Run the full isolated integration matrix with live Service Bus and Table Storage plus the other supported provider services. Require the full TRX verification used in 9A, including SQL Server when in scope. Check the actual endpoints and service identities separately from TRX names. A simulator or Azurite fallback invalidates cloud evidence.
+- [ ] Prove command delivery, two independent subscribers, session ordering, query replies, batching, schedules, lock expiry after commit, dead-letter import, worker restart and audited resume. In Table Storage test exact saga keys, competing conditional updates, deadline fencing, maintenance scans and checkpoint replay.
+- [ ] Start one canary, verify each required route with a synthetic effect, then add a second replica. Observe identity and endpoint isolation, shared backlog counts, listener recovery, stale probes, alert routing and dashboard clearance in the target monitoring system. Repeat the compatible reader deployment and rollback drill.
+- [ ] Measure representative production traffic within the agreed cost and time bounds. Capture end-to-end latency, redelivery, lock loss, throttling and outstanding work against the target service objectives. Do not infer Azure capacity from local RabbitMQ or simulator timings.
+
+### B4. Teardown and cloud acceptance criteria
+
+- [ ] Before creation, retain the original deployment ID `ci-<run-id>-<attempt>`, target hash, region, run tags and protected backend reference. Preserve the original values on retries. Always request cleanup after pass, failure or cancellation. If the target differs, stop automatic destruction and reconcile the original target.
+- [ ] Exercise interrupted-run recovery using [the existing procedure](../deploy/azure/terraform/README.md#migration-and-interrupted-runs). Verify ownership and contents before removing leftovers. Check that the run's resource group, temporary identity grants, hosted worker and billable resources are gone. Preserve the separate state backend. Escalate any orphaned resource to the named owner.
+- [ ] Require passing live coverage, least-privilege operation, successful incident and rollback drills, an explicit capacity decision and verified cleanup. A failed test, skipped required mode, incomplete audit, missing evidence or cleanup failure leaves cloud sign-off open.
+
+## Evidence and final decision
+
+Keep one row for every advertised combination of package version, transport, store, authentication method and workload. Record separate local and Azure results. Fill this template from the actual runs.
+
+| Candidate and configuration | Environment | Tests and reconciliation | Performance and recovery | Evidence and cleanup | Decision |
+|---|---|---|---|---|---|
+| Pending 9A | Local | Pending | Pending | Pending | Open |
+| Pending 9B | Azure | Pending | Pending | Pending | Open |
+
+## Risks, rollback and open questions
+
+- **Stop conditions.** Pause new traffic on a missing effect, duplicate protected write, cross-owner operation, stale checkpoint, unhealthy mandatory dependency or secret exposure. Preserve receipts and work records. Reconcile ambiguous sends before any replay. Never clear a store to make a failed drill pass.
+- **Rollback.** Withdraw the canary, restore compatible readers and prior settings, retain workers able to drain the committed format and verify health and backlog before resuming. Cloud teardown remains mandatory regardless of the application rollback decision.
+- **Release scope.** Record pass, fail or unverified for each combination with a decision owner and next action. A local pass supports only the local claim. Real Azure support requires 9B evidence. Stable release tags, NuGet publication and production deployment are separate decisions outside these PRs.
