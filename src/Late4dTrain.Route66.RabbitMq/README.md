@@ -58,6 +58,7 @@ Pass a configured `RabbitMQ.Client.ConnectionFactory` to `UseRabbitMq` to custom
 | `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` straight to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
 | `QueryTimeout` | 30 seconds | Reply wait after sending, and upper bound on the request TTL |
 | `QueryLimits` | None | Optional [total timeout and outstanding query limits](#query-limits) |
+| `StrictReplies` | None | [Explicit allowlist or deny-all reply policy](#restrict-query-replies) |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().WithHandler<THandler>().From(queue)` | | Registers the specified handler as transient; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
@@ -328,11 +329,25 @@ Set `QueryLimits` in the registration callback or configuration. Registration fr
 
 ### Restrict query replies
 
-The opt-in reply policy rejects malformed Unicode in reply addresses. An invalid public error mapping falls back to the built-in failure code and message.
+Set `StrictReplies` on every receiving registration exposed to untrusted producers, including command or event receivers. An unknown type on an unnamed route can produce a failure reply. Named event endpoints never send query replies. Without either `StrictReplies` or `Replies`, a caller can select the destination and may receive internal exception details. Reserve that default for trusted traffic.
 
-Inside a receiving registration, set `broker.Replies = RabbitMqQueryReplies.Allow(directReplyTo: true)` from `Late4dTrain.Route66.RabbitMq` for Route66 callers. This accepts the broker's temporary `amq.rabbitmq.reply-to.` addresses with a nonempty suffix. To support named answer queues, pass an explicit exact list such as `queues: new[] { "kitchen-answers" }`. The receiver rejects any other reply destination before running a query handler or attempting a send. A rejected query cannot loop on the forbidden reply.
+```csharp
+broker.StrictReplies = new() { DirectReplyTo = true };
+```
 
-With this policy the public error defaults to `route66.query_failed`. The optional `mapFailure` callback returns a `Late4dTrain.Route66.Querying.QueryFailure` with a public code and message. A null exception denotes an unreadable or unrecognised request. Keep customer data and exception text private. Omitting `Replies` preserves the existing behaviour.
+The equivalent configuration inside the `RabbitMq` section is
+
+```json
+{ "StrictReplies": { "DirectReplyTo": true } }
+```
+
+Use `{ "DenyAll": true }` inside `StrictReplies` to prevent all replies. Registration freezes the allowlist. An empty policy, conflicting permissions, duplicate names or combining `StrictReplies` with `Replies` fails registration. When configuration declares `StrictReplies`, the callback can narrow the destinations or set a failure mapper on an allowlist. Clearing the policy, overriding `DenyAll`, enabling unconfigured `DirectReplyTo` or adding destinations fails registration.
+
+Queue names in `Queues` are exact, case-sensitive UTF-8 strings of at most 255 bytes without control characters or surrounding whitespace. Reserve the `amq.rabbitmq.reply-to` prefix for `DirectReplyTo`. That switch authorises temporary reply addresses with a nonempty suffix without whitespace. A late answer to a removed destination can be dropped because reply publication is non-mandatory.
+
+An unapproved destination is rejected before decoding, activating a handler or allocating a sender. Use `StrictReplies.MapFailure` in code to return a `Late4dTrain.Route66.Querying.QueryFailure` with public values. A null exception denotes a rejected request. If the mapper throws or returns blank, oversized or malformed text, the receiver substitutes `route66.query_failed` and a safe message. Keep exception details and submitted addresses private.
+
+For a custom policy, use `broker.Replies = RabbitMqQueryReplies.Allow(directReplyTo: true)` from `Late4dTrain.Route66.RabbitMq`. The optional `queues` and `mapFailure` arguments set explicit destinations and public errors.
 
 ## Declaring queues, exchanges and bindings
 
@@ -410,6 +425,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `PublisherPool` | A section with `Size`, `IdleTimeout`, `RentalTimeout` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `QueryLimits` | Nested `TotalTimeout`, `MaxPending` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
+| `StrictReplies` | `Queues`, `DirectReplyTo` or `DenyAll`. See [reply permissions](#restrict-query-replies). |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Exchange, RoutingKey)` with optional `RoutingKey`. Set `"RequireRoute": true` on an individual entry to enable mandatory publishing. |

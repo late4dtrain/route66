@@ -14,6 +14,8 @@ public sealed class OperationsOptions
     public TimeSpan ProbeTimeout { get; set; } = TimeSpan.FromSeconds(3);
     public TimeSpan StartupTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan RecoveryGrace { get; set; } = TimeSpan.FromSeconds(30);
+    public int ReceiveFailureThreshold { get; set; } = 3;
+    public TimeSpan ReceiveFailureDuration { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan StaleAfter { get; set; } = TimeSpan.FromSeconds(45);
     public double JitterFraction { get; set; } = 0.1;
 
@@ -47,6 +49,9 @@ public sealed class OperationsOptions
 
     internal OperationsOptions Snapshot()
     {
+        if (ReceiveFailureThreshold < 2) throw new ArgumentOutOfRangeException(nameof(ReceiveFailureThreshold));
+        if (ReceiveFailureDuration < TimeSpan.Zero || ReceiveFailureDuration > TimeSpan.FromDays(1))
+            throw new ArgumentOutOfRangeException(nameof(ReceiveFailureDuration));
         if (JitterFraction < 0 || JitterFraction > 0.5 || double.IsNaN(JitterFraction))
             throw new ArgumentOutOfRangeException(nameof(JitterFraction));
         if (PollInterval < TimeSpan.FromMilliseconds(100) || PollInterval > TimeSpan.FromDays(1) ||
@@ -60,6 +65,8 @@ public sealed class OperationsOptions
             ProbeTimeout = ProbeTimeout,
             StartupTimeout = StartupTimeout,
             RecoveryGrace = RecoveryGrace,
+            ReceiveFailureThreshold = ReceiveFailureThreshold,
+            ReceiveFailureDuration = ReceiveFailureDuration,
             StaleAfter = StaleAfter,
             JitterFraction = JitterFraction
         };

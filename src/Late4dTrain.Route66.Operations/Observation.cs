@@ -47,6 +47,7 @@ public sealed class Observation
         if (availability != Availability.Available) return;
         State = sample?.Receiver?.State;
         Cause = sample?.Receiver?.Cause;
+        ReceivePath = sample?.ReceivePath;
         ActiveCallbacks = sample?.ActiveCallbacks;
         Worker = sample?.Worker;
         Work = sample?.Work;
@@ -65,6 +66,7 @@ public sealed class Observation
     public DateTimeOffset ChangedAt { get; }
     public ReceiverState? State { get; }
     public ReceiverCause? Cause { get; }
+    public ReceivePathSnapshot? ReceivePath { get; }
     public int? ActiveCallbacks { get; }
     public WorkerSample? Worker { get; }
     public WorkSample? Work { get; }
@@ -74,6 +76,7 @@ public sealed class Observation
 internal sealed class Sample
 {
     public ReceiverSnapshot? Receiver { get; set; }
+    public ReceivePathSnapshot? ReceivePath { get; set; }
     public int? ActiveCallbacks { get; set; }
     public WorkerSample? Worker { get; set; }
     public TimeSpan WorkerInterval { get; set; }

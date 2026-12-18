@@ -30,6 +30,18 @@ public class SqlServerSagaIdentityTests
 {
     [SkippableTheory]
     [AutoData]
+    public void ReadPageAsync_SkipsIncompleteUtf16Identities(IdentityFixture fixture)
+    {
+        fixture.SkipUnlessConfigured();
+        this.Given(_ => fixture.GivenAFreshTable())
+            .And(_ => fixture.AndAnIncompleteBinaryKeyBeforePendingWork())
+            .When(_ => fixture.WhenReadingTheFirstCandidate())
+            .Then(_ => fixture.ThenTheCandidateHasACompleteIdentity())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void ExactKeysSeparateNamesAndKeysAfterRepeatedCreation(IdentityFixture fixture)
     {
         fixture.SkipUnlessConfigured();
@@ -72,6 +84,7 @@ public class SqlServerSagaIdentityTests
         private StoredSagaState _pending = null!;
         private string _activeVersion = null!;
         private Exception? _duplicate;
+        private SagaKeyPage? _firstPage;
 
         public void SkipUnlessConfigured()
         {
@@ -95,6 +108,24 @@ public class SqlServerSagaIdentityTests
             await _store.InsertAsync("shop", "abc", new SagaRecord("3", null, null));
             await _store.InsertAsync("shop", "AbC ", new SagaRecord("4", null, null));
         }
+
+        public async Task AndAnIncompleteBinaryKeyBeforePendingWork()
+        {
+            await _store.InsertAsync("checkout", "valid", new SagaRecord(null, "[]", null));
+            await using var session = new SqlConnection(_options.ConnectionString);
+            await session.OpenAsync();
+            await using var command = new SqlCommand($@"INSERT INTO [dbo].[{_options.TableName}]
+    ([SagaNameBytes], [SagaKeyBytes], [UnsentMessages], [Version], [CreatedAt], [UpdatedAt])
+VALUES (CONVERT(VARBINARY(400), N'checkout'), 0x21, N'[]', 1, SYSUTCDATETIME(), SYSUTCDATETIME())", session);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        public async Task WhenReadingTheFirstCandidate() =>
+            _firstPage = await ((ISagaPageQuery)_store).ReadPageAsync("checkout", SagaPageKind.Pending,
+                DateTimeOffset.MaxValue, null, null, 1);
+
+        public void ThenTheCandidateHasACompleteIdentity() =>
+            _firstPage!.Items.ShouldHaveSingleItem().Key.ShouldBe("valid");
 
         public async Task WhenReopeningAndEnsuringTheTableExists()
         {

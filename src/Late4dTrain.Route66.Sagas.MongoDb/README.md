@@ -54,6 +54,10 @@ db.getSiblingDB("route66").route66_sagas.createIndex(
     { "_id.sagaName": 1, maintenanceTicks: 1 },
     { name: "due", partialFilterExpression: { maintenanceTicks: { $type: "long" } } }
 )
+db.getSiblingDB("route66").route66_sagas.createIndex(
+    { "_id.sagaName": 1, "_id.sagaKey": 1 },
+    { name: "saga_keys", collation: { locale: "simple" } }
+)
 ```
 
 If you choose different names, use them in the command too. An index named `unsent` with different options will cause automatic setup to fail. The store uses the same string-type predicate when looking up pending messages, so MongoDB can use the partial index.
@@ -77,7 +81,7 @@ The store reads state and pending delivery ownership from the primary. It preser
 
 [Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) checks pending documents for the exact saga name and a matching delivery identity. The store narrows the search with a text filter, then streams the projected JSON in batches and checks the first envelope's `InputReceipt`. This handles escaped or reordered fields and excludes missing receipts and matches elsewhere in the batch. The runner reloads each candidate and checks ownership and the first pending message before replay.
 
-The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updatedAt` and `version` for failed deliveries so later documents get a turn.
+The [resender](../Late4dTrain.Route66.Sagas/README.md#bounded-scans-and-inspection) can seek the exact name and last key in the `saga_keys` index with simple collation. It selects only the identifier and version before loading a record. Each pass keeps its `updatedAt` cutoff and advances beyond blocked or failed sends. The store checks the exact `_id` document shape and the string types of its two fields before limiting the page. A missing, numeric, array-valued, reordered or extended identity cannot mask a later valid key. Paging also excludes unreadable field types and invalid maintenance ticks before applying the limit. Repair damaged documents separately.
 
 When matching the entire `_id`, put `sagaName` before `sagaKey` to preserve BSON field order. These examples use the default database and collection.
 

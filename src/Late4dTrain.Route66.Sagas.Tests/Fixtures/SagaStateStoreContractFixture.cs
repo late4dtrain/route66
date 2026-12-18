@@ -36,6 +36,60 @@ public abstract class SagaStateStoreContractFixture
 
     private static readonly DateTimeOffset Cutoff = DateTimeOffset.UnixEpoch.AddDays(15).AddTicks(1);
     private ISagaMaintenanceQuery Maintenance => (ISagaMaintenanceQuery)Store;
+    private ISagaPageQuery Pages => (ISagaPageQuery)Store;
+    private readonly List<string> _visited = new();
+
+    public async Task AndPendingRecordsAcrossNames()
+    {
+        var pending = new SagaRecord("{}", UnsentMessages, HandledMessageIds);
+        foreach (var key in new[] { "a", "A", "a ", "/#?%", "%2F#?%", "é", "e\u0301" })
+            await Store.InsertAsync(_checkout, key, pending);
+        await Store.InsertAsync(_refund, "foreign", pending);
+        await Store.InsertAsync(_checkout, "idle", new SagaRecord("{}", null, HandledMessageIds));
+    }
+
+    public async Task WhenPagingAndReplacingCandidates()
+    {
+        (await Pages.ReadPageAsync(_checkout, SagaPageKind.Pending, Cutoff, null, null, 2)).Items.ShouldBeEmpty();
+        string? after = null;
+        string? continuation = null;
+        var cutoff = DateTimeOffset.UtcNow.AddMinutes(5);
+        for (var pageNumber = 0; pageNumber < 20; pageNumber++)
+        {
+            var page = await Pages.ReadPageAsync(_checkout, SagaPageKind.Pending, cutoff, after, continuation, 2);
+            page.Items.Count.ShouldBeLessThanOrEqualTo(2);
+            foreach (var candidate in page.Items)
+            {
+                var row = (await Store.FindAsync(_checkout, candidate.Key)).ShouldNotBeNull();
+                row.Version.ShouldBe(candidate.Version);
+                after = candidate.Key;
+                _visited.Add(candidate.Key);
+            }
+            if (_visited.Count == 2 && page.Items.Count > 0)
+            {
+                var last = page.Items[^1];
+                await Store.DeleteAsync(_checkout, last.Key, last.Version);
+                await Store.InsertAsync(_checkout, last.Key, new SagaRecord("{}", UnsentMessages, HandledMessageIds));
+                (await Store.FindAsync(_checkout, last.Key)).ShouldNotBeNull().Version.ShouldNotBe(last.Version);
+            }
+            if (!page.HasMore) return;
+            continuation = page.Continuation;
+        }
+        throw new InvalidOperationException("The provider cursor never reached the end.");
+    }
+
+    public void ThenOnlyTheExpectedRowsWereVisited() =>
+        _visited.ShouldBe(new[] { "sending", "a", "A", "a ", "/#?%", "%2F#?%", "é", "e\u0301" }, ignoreOrder: true);
+
+    public async Task AndTimerInspectionIncludesBusyKeysButMaintenanceDoesNot()
+    {
+        var timers = await Pages.ReadPageAsync(_checkout, SagaPageKind.Timers, Cutoff, null, null, 20);
+        timers.Items.Select(row => row.Key).ShouldBe(_visited.Concat([TerminalKey, "checkout/%", "later"]), ignoreOrder: true);
+        var due = await Pages.ReadPageAsync(_checkout, SagaPageKind.Maintenance, Cutoff, null, null, 20);
+        due.Items.Select(row => row.Key).ShouldBe(new[] { TerminalKey, "checkout/%" }, ignoreOrder: true);
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            Pages.ReadPageAsync(_checkout, SagaPageKind.Pending, Cutoff, null, null, 2, new CancellationToken(true)));
+    }
 
     public async Task GivenDeadlineRecordsAndAnUnrelatedOwner()
     {

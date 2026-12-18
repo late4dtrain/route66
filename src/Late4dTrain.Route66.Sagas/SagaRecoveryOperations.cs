@@ -81,13 +81,14 @@ public sealed partial class SagaRecoveryOperations
     private readonly SagaUnsentMessageResender _resender;
     private readonly IReadOnlyList<SagaDeadlineHandler> _handlers;
     private readonly ILogger _logger;
-    private readonly Dictionary<string, string?> _cursors = new(StringComparer.Ordinal);
+    private readonly SagaSweep _maintenance;
 
     internal SagaRecoveryOperations(ISagaStateStore store, SagaSettings settings, SagaUnsentMessageResender resender,
         IEnumerable<SagaDeadlineHandler> handlers, ILogger logger)
     {
         _store = store;
         _settings = settings;
+        _maintenance = new SagaSweep(settings);
         _resender = resender;
         _handlers = handlers.ToList();
         _logger = logger;
@@ -111,52 +112,6 @@ public sealed partial class SagaRecoveryOperations
         return owned?.Stored.UnsentMessages is { } pending
             ? new SagaPendingSend(sagaKey, owned.Value.Stored.Version, owned.Value.History, UnsentMessages.Read(pending)[0])
             : null;
-    }
-
-    public async Task<SagaRecoveryPage> ListAsync(string sagaName, string? afterKey = null,
-        int pageSize = 50, CancellationToken token = default)
-    {
-        if (pageSize < 1 || pageSize > 100)
-        {
-            throw new ArgumentOutOfRangeException(nameof(pageSize));
-        }
-        if (_store is not ISagaMaintenanceQuery query || !_settings.SagaNames.Contains(sagaName))
-        {
-            throw new InvalidOperationException("Listing requires a registered saga and a store with ISagaMaintenanceQuery.");
-        }
-        var items = new List<SagaPendingSend>();
-        while (items.Count < pageSize)
-        {
-            var count = pageSize - items.Count;
-            var keys = await query.FindMaintenanceKeysAsync(sagaName, null, afterKey, count, token);
-            foreach (var key in keys)
-            {
-                try
-                {
-                    if (await PreviewAsync(sagaName, key, token) is { } item)
-                    {
-                        items.Add(item);
-                    }
-                }
-                catch (Exception error) when (!token.IsCancellationRequested && SagaHistory.IsUnreadable(error))
-                {
-                    // One malformed record must not hide the other recoverable heads on its page.
-                    SagaLog.MaintenanceFailed(_logger, error, sagaName, key);
-                }
-            }
-            if (keys.Count < count)
-            {
-                return new SagaRecoveryPage(items, null);
-            }
-            if (afterKey == keys[keys.Count - 1])
-            {
-                throw new InvalidOperationException("The saga store did not advance the page cursor.");
-            }
-            afterKey = keys[keys.Count - 1];
-        }
-
-        // Only a key already visible to this owner can leave the store as a cursor.
-        return new SagaRecoveryPage(items, items[items.Count - 1].SagaKey);
     }
 
     public async Task<IReadOnlyList<SagaResumeResult>> AuditAsync(string sagaName, string sagaKey, CancellationToken token = default)
@@ -233,61 +188,41 @@ public sealed partial class SagaRecoveryOperations
         return sent + await MaintainAsync(token);
     }
 
-    internal async Task<int> MaintainAsync(CancellationToken token)
+    internal Task<int> MaintainAsync(CancellationToken token)
     {
-        if (_store is not ISagaMaintenanceQuery query)
-        {
-            return 0;
-        }
+        if (_store is not ISagaMaintenanceQuery) return Task.FromResult(0);
 
-        var processed = 0;
-        foreach (var name in _settings.SagaNames)
+        var reader = new SagaReader(_store, _settings);
+        var now = _settings.Clock.GetUtcNow();
+        return _maintenance.RunAsync(reader, SagaPageKind.Maintenance, now, async (name, item) =>
         {
-            string? after;
-            lock (_cursors)
+            try
             {
-                _cursors.TryGetValue(name, out after);
+                return await MaintainOneAsync(name, item, now, reader, token);
             }
-            var now = _settings.Clock.GetUtcNow();
-            var keys = await query.FindMaintenanceKeysAsync(name, now, after, 100, token);
-            foreach (var key in keys)
+            catch (SagaConflictException)
             {
+                // Aborting an in-flight renewal also invalidates the lease. Preserve the caller's cancellation.
                 token.ThrowIfCancellationRequested();
-                try
-                {
-                    if (await MaintainOneAsync(name, key, now, token))
-                    {
-                        processed++;
-                    }
-                }
-                catch (SagaConflictException)
-                {
-                    // Aborting an in-flight renewal also invalidates the lease. Preserve the caller's cancellation.
-                    token.ThrowIfCancellationRequested();
-                    Worker.LeaseLost();
-                    _settings.Metrics.Recovery("lease_lost");
-                }
-                catch (Exception error) when (!token.IsCancellationRequested)
-                {
-                    SagaLog.MaintenanceFailed(_logger, error, name, key);
-                }
+                Worker.LeaseLost();
+                _settings.Metrics.Recovery("lease_lost");
             }
-            lock (_cursors)
+            catch (Exception error) when (!token.IsCancellationRequested && reader.HasTime)
             {
-                _cursors[name] = keys.Count == 100 ? keys[keys.Count - 1] : null;
+                SagaLog.MaintenanceFailed(_logger, error, name, item.Key);
             }
-        }
-        return processed;
+            return false;
+        }, token);
     }
 
-    private async Task<bool> MaintainOneAsync(string name, string key, DateTimeOffset now, CancellationToken token)
+    private async Task<bool> MaintainOneAsync(string name, SagaCandidate item, DateTimeOffset now,
+        SagaReader reader, CancellationToken token)
     {
-        if (await OwnedAsync(name, key, token) is not { } owned || owned.Stored.UnsentMessages is not null ||
-            owned.Stored.MaintenanceAt is not { } due || due > now)
-        {
-            return false;
-        }
-        var (stored, history) = owned;
+        if (await reader.FindAsync(name, item, token) is not { } stored || stored.UnsentMessages is not null ||
+            stored.MaintenanceAt is not { } due || due > now) return false;
+        var history = SagaHistory.Read(stored);
+        if (!history.BelongsTo(_settings, name)) return false;
+        var key = item.Key;
         var expired = history.Markers?.Count(marker => marker.ExpiresAt <= now) ?? 0;
         history.Prune(now);
         var deadline = history.Deadlines?.Where(item => item.InstanceId == history.InstanceId &&

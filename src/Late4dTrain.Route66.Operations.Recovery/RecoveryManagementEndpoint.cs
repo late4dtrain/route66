@@ -32,15 +32,21 @@ public sealed class RecoveryManagementEndpoint : IManagedWorkEndpoint
 
     public async Task<ManagedWorkPage> ListFailedAsync(string? after, int limit, CancellationToken token)
     {
-        if (after is not null && !IsKey(after)) throw new ManagementException(ManagementFailure.InvalidRequest);
-        var page = await _dispatcher.ListQuarantinedAsync(Endpoint, after, limit, token);
-        return new ManagedWorkPage(page.Select(Project).ToArray(), page.Count == limit ? page[page.Count - 1].Key : null);
+        try
+        {
+            var page = await _dispatcher.ListQuarantinePageAsync(Endpoint, after, limit, token, Owner);
+            return new ManagedWorkPage(page.Items.Select(Project).ToArray(), page.Next);
+        }
+        catch (ArgumentException error) when (error.ParamName is nameof(after) or nameof(limit))
+        {
+            throw new ManagementException(ManagementFailure.InvalidRequest);
+        }
     }
 
     public async Task<ManagedWork?> PreviewAsync(string recordId, CancellationToken token)
     {
         if (!IsKey(recordId)) return null;
-        var item = await _dispatcher.PreviewAsync(recordId, token);
+        var item = await _dispatcher.PreviewEndpointAsync(Endpoint, recordId, token);
         return item?.EndpointId == Endpoint ? Project(item) : null;
     }
 
@@ -48,7 +54,7 @@ public sealed class RecoveryManagementEndpoint : IManagedWorkEndpoint
         string reason, string operatorId, CancellationToken token)
     {
         if (!IsKey(recordId)) throw new ManagementException(ManagementFailure.NotFound);
-        var item = await _dispatcher.PreviewAsync(recordId, token);
+        var item = await _dispatcher.PreviewEndpointAsync(Endpoint, recordId, token);
         if (item?.EndpointId != Endpoint) throw new ManagementException(ManagementFailure.NotFound);
         if (Prior(item) is { } prior) return prior;
         if (!item.CanResume || item.Revision != revision) throw new ManagementException(ManagementFailure.Conflict);
@@ -62,7 +68,7 @@ public sealed class RecoveryManagementEndpoint : IManagedWorkEndpoint
         {
             // A concurrent request may have won, or the store may have lost the acknowledgement.
             // Never submit a blind second write. Only an exact, persisted match proves success.
-            var current = await _dispatcher.PreviewAsync(recordId, token);
+            var current = await _dispatcher.PreviewEndpointAsync(Endpoint, recordId, token);
             if (current?.EndpointId != Endpoint) throw new ManagementException(ManagementFailure.NotFound);
             if (Prior(current) is { } saved) return saved;
             if (!current.CanResume || current.Revision != revision) throw new ManagementException(ManagementFailure.Conflict);

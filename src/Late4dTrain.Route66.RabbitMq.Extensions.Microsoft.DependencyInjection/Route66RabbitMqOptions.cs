@@ -15,6 +15,8 @@ public class Route66RabbitMqOptions
 {
     public string ConnectionString { get; set; } = string.Empty;
     public QueryReplyPolicy? Replies { get; set; }
+    /// <summary>Require an explicit allowlist or deny all replies on untrusted routes.</summary>
+    public RabbitMqReplyOptions? StrictReplies { get; set; }
     internal ConnectionFactory? Factory { get; set; }
     // Explicit capacity settings and pooled channels belong to this registration's snapshot.
     internal object ClientKey => Factory is null && PublisherPool.Size == 0 && Capacity is null ? ConnectionString : this;
@@ -60,7 +62,7 @@ public class Route66RabbitMqOptions
             ConnectionString = ConnectionString,
             Factory = Factory,
             FactoryEndpoint = Factory is null ? null : EndpointOf(Factory),
-            Replies = Replies,
+            Replies = StrictReplies?.Snapshot(Replies) ?? Replies,
             Serializer = Serializer,
             MaxConcurrentMessages = MaxConcurrentMessages,
             PrefetchCount = PrefetchCount,

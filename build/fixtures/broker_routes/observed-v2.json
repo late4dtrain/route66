@@ -1,0 +1,116 @@
+{
+  "/api/exchanges/%2F/orders.events": {
+    "name": "orders.events",
+    "vhost": "/",
+    "type": "topic",
+    "internal": false
+  },
+  "/api/exchanges/%2F/orders.failures": {
+    "name": "orders.failures",
+    "vhost": "/",
+    "type": "direct",
+    "internal": false
+  },
+  "/api/queues/%2F/projection": {
+    "vhost": "/",
+    "name": "projection",
+    "type": "quorum",
+    "durable": true,
+    "auto_delete": false,
+    "arguments": {
+      "x-queue-type": "quorum"
+    },
+    "policy": "delivery",
+    "effective_policy_definition": {
+      "dead-letter-exchange": "orders.failures",
+      "dead-letter-routing-key": "projection.error",
+      "delivery-limit": 5
+    }
+  },
+  "/api/queues/%2F/projection.dlq": {
+    "vhost": "/",
+    "name": "projection.dlq",
+    "type": "quorum",
+    "durable": true,
+    "auto_delete": false,
+    "arguments": {
+      "x-queue-type": "quorum"
+    }
+  },
+  "/api/bindings/%2F/e/orders.events/q/projection": [
+    {
+      "vhost": "/",
+      "source": "orders.events",
+      "destination": "projection",
+      "destination_type": "queue",
+      "routing_key": "order.*"
+    }
+  ],
+  "/api/bindings/%2F/e/orders.failures/q/projection.dlq": [
+    {
+      "vhost": "/",
+      "source": "orders.failures",
+      "destination": "projection.dlq",
+      "destination_type": "queue",
+      "routing_key": "projection.error"
+    }
+  ],
+  "/namespaces/orders-test/queues/answers": {
+    "name": "answers",
+    "type": "Microsoft.ServiceBus/namespaces/queues",
+    "id": "/namespaces/orders-test/queues/answers",
+    "properties": {
+      "status": "Active",
+      "requiresSession": true
+    }
+  },
+  "/namespaces/orders-test/topics/orders": {
+    "name": "orders",
+    "type": "Microsoft.ServiceBus/namespaces/topics",
+    "id": "/namespaces/orders-test/topics/orders",
+    "properties": {
+      "status": "Active"
+    }
+  },
+  "/namespaces/orders-test/topics/orders/subscriptions/projection": {
+    "name": "projection",
+    "type": "Microsoft.ServiceBus/namespaces/topics/subscriptions",
+    "id": "/namespaces/orders-test/topics/orders/subscriptions/projection",
+    "properties": {
+      "status": "Active",
+      "requiresSession": true
+    }
+  },
+  "/namespaces/orders-test/topics/orders/subscriptions/projection/rules": {
+    "value": [
+      {
+        "name": "order.v2",
+        "type": "Microsoft.ServiceBus/namespaces/topics/subscriptions/rules",
+        "id": "/namespaces/orders-test/topics/orders/subscriptions/projection/rules/order.v2",
+        "properties": {
+          "filterType": "CorrelationFilter",
+          "correlationFilter": {
+            "properties": {
+              "cloudEvents_type": "order.v2",
+              "cloudEvents_subject": "placed"
+            }
+          }
+        }
+      },
+      {
+        "name": "order.v1",
+        "type": "Microsoft.ServiceBus/namespaces/topics/subscriptions/rules",
+        "id": "/namespaces/orders-test/topics/orders/subscriptions/projection/rules/order.v1",
+        "properties": {
+          "filterType": "CorrelationFilter",
+          "correlationFilter": {
+            "properties": {
+              "cloudEvents_type": "order.v1",
+              "cloudEvents_subject": "placed"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

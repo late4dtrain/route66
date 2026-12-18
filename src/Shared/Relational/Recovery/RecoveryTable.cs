@@ -11,7 +11,7 @@ internal sealed class RecoveryTable
     private readonly string _table;
     private readonly string _setup;
     private readonly string _insert;
-    private const string Fields = "entry_key, revision, status, available_at";
+    private const string Fields = RecoveryPageSql.Fields;
 
     public RecoveryTable(Func<DbConnection> create, string tableName)
     {
@@ -47,9 +47,18 @@ internal sealed class RecoveryTable
     }
 
     private static RecoveryRow Read(string owner, DbDataReader reader) =>
-        new(owner, reader.GetString(0), reader.GetString(1), (RecoveryStatus)reader.GetInt32(2), reader.GetInt64(3), reader.GetString(4));
+        new(owner, reader.GetString(0), reader.GetString(1), (RecoveryStatus)reader.GetInt32(2), reader.GetInt64(3),
+            reader.GetString(5), reader.GetString(4));
 
-    public async Task<RecoveryRow?> FindAsync(string owner, string key, CancellationToken token)
+    public Task<RecoveryRow?> FindAsync(string owner, string key, CancellationToken token) =>
+        FindAsync(owner, key, null, null, token);
+
+    public Task<RecoveryRow?> FindEndpointAsync(string owner, string endpointId, string key, string? quarantineRevision,
+        CancellationToken token) =>
+        FindAsync(owner, key, endpointId ?? throw new ArgumentNullException(nameof(endpointId)), quarantineRevision, token);
+
+    private async Task<RecoveryRow?> FindAsync(string owner, string key, string? endpointId, string? quarantineRevision,
+        CancellationToken token)
     {
         await using var connection = _create();
         await connection.OpenAsync(token);
@@ -57,6 +66,16 @@ internal sealed class RecoveryTable
         command.CommandText = $"SELECT {Fields}, document FROM {_table} WHERE owner_id=@owner AND entry_key=@key";
         Add(command, "@owner", owner);
         Add(command, "@key", key);
+        if (endpointId is not null)
+        {
+            command.CommandText += " AND " + RecoveryDialect.Endpoint;
+            Add(command, "@endpoint", endpointId);
+        }
+        if (quarantineRevision is not null)
+        {
+            command.CommandText += $" AND status={(int)RecoveryStatus.Quarantined} AND revision=@revision";
+            Add(command, "@revision", quarantineRevision);
+        }
         await using var reader = await command.ExecuteReaderAsync(token);
         return await reader.ReadAsync(token) ? Read(owner, reader) : null;
     }
@@ -67,6 +86,7 @@ internal sealed class RecoveryTable
         await connection.OpenAsync(token);
         await using var command = connection.CreateCommand();
         Add(command, "@owner", row.Owner);
+        Add(command, "@endpoint", row.EndpointId);
         Add(command, "@key", row.Key);
         Add(command, "@revision", row.Revision);
         Add(command, "@status", (int)row.Status, DbType.Int32);
@@ -79,8 +99,10 @@ internal sealed class RecoveryTable
         }
         else
         {
-            command.CommandText = $@"UPDATE {_table} SET revision=@revision, status=@status, available_at=@available, document=@document
-WHERE owner_id=@owner AND entry_key=@key AND revision=@expected";
+            command.CommandText = $@"UPDATE {_table} SET revision=@revision, status=@status, available_at=@available,
+endpoint_id=@endpoint, document=@document
+WHERE owner_id=@owner AND entry_key=@key AND revision=@expected
+AND (({RecoveryDialect.Endpoint}) OR {RecoveryDialect.Unassigned})";
             Add(command, "@expected", expected);
             if (leaseCutoff.HasValue)
             {
@@ -110,8 +132,19 @@ GROUP BY status, CASE WHEN available_at <= @now THEN 1 ELSE 0 END";
         return groups;
     }
 
-    public async Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after,
+    public Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after,
+        int limit, CancellationToken token) => ScanAsync(owner, null, scan, now, after, limit, token);
+
+    public Task<IReadOnlyList<RecoveryIndex>> ScanQuarantinedAsync(string owner, string endpointId, string? after,
         int limit, CancellationToken token)
+    {
+        if (endpointId is null) throw new ArgumentNullException(nameof(endpointId));
+        if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        return ScanAsync(owner, endpointId, RecoveryScan.All, 0, after, limit, token);
+    }
+
+    private async Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, string? endpointId, RecoveryScan scan,
+        long now, string? after, int limit, CancellationToken token)
     {
         await using var connection = _create();
         await connection.OpenAsync(token);
@@ -123,9 +156,12 @@ GROUP BY status, CASE WHEN available_at <= @now THEN 1 ELSE 0 END";
             _ => $" AND status IN ({(int)RecoveryStatus.Pending},{(int)RecoveryStatus.Leased}) AND available_at<=@now"
         };
         var sort = scan == RecoveryScan.All ? "entry_key" : "available_at, entry_key";
-        command.CommandText = $"SELECT {RecoveryDialect.Top} {Fields} FROM {_table} WHERE owner_id=@owner AND entry_key>@after{filter} ORDER BY {sort} {RecoveryDialect.Limit}";
+        command.CommandText = endpointId is not null
+            ? RecoveryDialect.Quarantined(_table)
+            : $"SELECT {RecoveryDialect.Top} {Fields} FROM {_table} WHERE owner_id=@owner AND entry_key>@after{filter} ORDER BY {sort} {RecoveryDialect.Limit}";
         Add(command, "@owner", owner);
         Add(command, "@after", after ?? "");
+        if (endpointId is not null) Add(command, "@endpoint", endpointId);
         Add(command, "@count", limit, DbType.Int32);
         if (scan != RecoveryScan.All) Add(command, "@now", now, DbType.Int64);
         var rows = new List<RecoveryIndex>();
@@ -133,7 +169,7 @@ GROUP BY status, CASE WHEN available_at <= @now THEN 1 ELSE 0 END";
         while (await reader.ReadAsync(token))
         {
             rows.Add(new RecoveryIndex(owner, reader.GetString(0), reader.GetString(1),
-                (RecoveryStatus)reader.GetInt32(2), reader.GetInt64(3)));
+                (RecoveryStatus)reader.GetInt32(2), reader.GetInt64(3), reader.GetString(4)));
         }
         return rows;
     }

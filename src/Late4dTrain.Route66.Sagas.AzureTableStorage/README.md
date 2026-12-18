@@ -6,6 +6,8 @@
 
 ## Usage
 
+The package requires `System.Text.Json` 10.0.16 or later for its .NET Standard 2.1 dependency graph. The minimum fixes [CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) and [CVE-2026-136570](https://github.com/advisories/GHSA-mr7c-36pq-2g89). Update the runtime on deployed .NET hosts as well. See the [package verification guide](../../build/dependency-audit.md) for the separate consumer and runtime checks.
+
 For a source checkout, [add the project reference](../../README.md#installing). The following command requires a feed containing the package.
 
 ```sh
@@ -58,13 +60,13 @@ Every update replaces the entity. Additional properties added by hand disappear 
 
 - The store checks `State`, `UnsentMessages` and `HandledMessageIds` separately. Each JSON string can contain up to 32,768 UTF-16 code units. A longer value throws `InvalidOperationException` before that write. The limit applies to the entire pending message list, including metadata.
 - Allow up to 1 KiB per escaped key and 1 MiB per entity. Check key lengths **after** escaping. For example, `order/42` becomes `order%2F42`. Non-ASCII text can expand considerably.
-- Azure Table Storage scans across partitions for the resender. It filters by `HasUnsentMessages` and `Timestamp`, then returns keys for up to 100 matches per sweep. The scan cost can grow with the table even if very few messages are pending.
+- The resender selects a single escaped saga partition, filters by `HasUnsentMessages` and `Timestamp`, and seeks after the last visited row key. It requests one physical page per read. It carries a continuation across empty pages and checks each candidate's ETag before dispatch. A row whose decoded key does not escape back to the stored `RowKey` is skipped. This keeps a malformed alias from moving the next seek past other rows. Table Storage may still scan many entities within the selected partition to find sparse matches.
 
 ## Operating it
 
 [Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) selects the row key and pending JSON for every pending entity in the matching saga partition, across all pages. Table Storage cannot filter inside this JSON. The client checks the first envelope's `InputReceipt` before reloading a candidate. A match in the body or a later message cannot move the queue forward. The check decodes escaped fields and skips batches with a missing or null receipt. Lookup cost grows with the total pending payload in the partition. The 100-record resender limit does not apply here.
 
-The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) uses the application's clock for the cutoff and the service's `Timestamp` for each entity. On a full sweep, it tries to rewrite failed entries with the same pending messages and a matching ETag. This refreshes the timestamp so later keys can be reached during the same pass.
+The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) uses the application's clock for the cutoff and the service's `Timestamp` for each entity. It keeps one cutoff per pass and moves past blocked work without refreshing its timestamp. Configure `SagaReadLimits` for the maximum page size, number of pages, candidate count and elapsed read time per sweep.
 
 For a manual lookup, escape both keys the same way as the store. These examples use the default table and an Azure CLI session already configured for the intended account.
 

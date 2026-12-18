@@ -5,6 +5,16 @@ namespace Late4dTrain.Route66.Recovery;
 /// <summary>One delayed attempt includes a complete local handler retry budget.</summary>
 public sealed class RecoveryPolicy
 {
+    internal byte[]? CursorKey { get; private set; }
+
+    /// <summary>Supply the same random 32-byte secret on replicas that share quarantine pagination.
+    /// Omitting this option limits cursors to the current process.</summary>
+    public void UseCursorSigningKey(ReadOnlySpan<byte> key)
+    {
+        if (key.Length != 32) throw new ArgumentException("Supply a random 32-byte key.", nameof(key));
+        CursorKey = key.ToArray();
+    }
+
     public int MaxAttempts { get; set; } = 5;
     public TimeSpan MaxAge { get; set; } = TimeSpan.FromDays(1);
     public TimeSpan InitialDelay { get; set; } = TimeSpan.FromMinutes(1);

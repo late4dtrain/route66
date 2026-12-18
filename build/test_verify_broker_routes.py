@@ -18,6 +18,113 @@ RULES = BOARD + "/rules"
 ARM = "/subscriptions/unused/resourceGroups/unused/providers/Microsoft.ServiceBus"
 
 
+class DetailedRouteTests(unittest.TestCase):
+    queue = "/api/queues/%2F/projection"
+    answer = "/namespaces/orders-test/queues/answers"
+    subscription = "/namespaces/orders-test/topics/orders/subscriptions/projection"
+
+    def setUp(self):
+        self.required = routes.decode((FIXTURES / "required-v2.json").read_bytes())
+        self.observed = routes.decode((FIXTURES / "observed-v2.json").read_bytes())
+
+    def check(self):
+        return routes.failures(self.required, self.observed.__getitem__)
+
+    def test_detailed_snapshot_and_explicit_argument_precedence(self):
+        self.assertEqual([], self.check())
+        source = self.observed[self.queue]
+        source["effective_policy_definition"]["dead-letter-exchange"] = "other"
+        self.assertTrue(self.check())
+        source["arguments"]["x-dead-letter-exchange"] = "orders.failures"
+        self.assertEqual([], self.check())
+        source["operator_policy"] = "unknown"
+        self.assertTrue(self.check())
+
+    def test_quorum_delivery_limit_uses_the_stricter_finite_value(self):
+        queue = self.observed[self.queue]
+        for explicit, policy, passes in ((5, 2, False), (7, 5, True), (5, 7, True), (-1, 5, True),
+                                         (5, -1, True), (-1, -1, False), (5, True, False), (5, None, False)):
+            with self.subTest(argument=explicit, policy=policy):
+                queue["arguments"]["x-delivery-limit"] = explicit
+                queue["effective_policy_definition"]["delivery-limit"] = policy
+                self.assertEqual(passes, not self.check())
+
+    def test_a_hidden_or_contradictory_delivery_limit_cannot_be_verified(self):
+        queue = self.observed[self.queue]
+        queue["arguments"].update({"x-delivery-limit": 5, "x-dead-letter-exchange": "orders.failures",
+                                   "x-dead-letter-routing-key": "projection.error"})
+        for change in ({"effective_policy_definition": None}, {"delivery_limit": 2},
+                       {"delivery_limit": 5.0}):
+            with self.subTest(change=change), patch.dict(queue, change):
+                self.assertTrue(self.check())
+
+    def test_present_queue_with_unusable_topology_fails(self):
+        queue = self.observed[self.queue]
+        for change in ({"durable": False, "auto_delete": True, "type": "classic", "arguments": {},
+                        "effective_policy_definition": {}}, {"durable": 1}, {"auto_delete": True},
+                       {"type": "classic"}, {"vhost": "elsewhere"}, {"name": "other"},
+                       {"effective_policy_definition": None}, {"arguments": {"x-delivery-limit": 3}},
+                       {"arguments": {"x-dead-letter-routing-key": "not-the-target"}}):
+            with self.subTest(change=change), patch.dict(queue, change):
+                self.assertTrue(self.check())
+        del self.observed["/api/queues/%2F/projection.dlq"]
+        self.assertTrue(self.check())
+
+    def test_service_bus_must_prove_identity_status_sessions_and_complete_filter_set(self):
+        for resource, change in ((self.answer, {"id": self.answer.replace("orders-test", "other")}),
+                                 (self.answer, {"properties": {"status": "Active", "requiresSession": False}}),
+                                 (self.answer, {"properties": {"status": "Disabled", "requiresSession": True}}),
+                                 (self.subscription, {"properties": {"status": "Active"}}),
+                                 (self.subscription + "/rules", {"nextLink": "private response"})):
+            with self.subTest(change=change), patch.dict(self.observed[resource], change):
+                failures = self.check()
+                self.assertTrue(failures)
+                self.assertNotIn("private response", str(failures))
+        rules = self.observed[self.subscription + "/rules"]["value"]
+        with patch.dict(rules[0]["properties"]["correlationFilter"]["properties"], cloudEvents_subject="other"):
+            self.assertTrue(self.check())
+        rules.pop()
+        self.assertTrue(self.check())
+
+    def test_missing_identity_or_denied_read_is_unverified(self):
+        del self.observed[self.answer]["id"]
+        self.assertTrue(self.check())
+        errors = routes.failures(self.required, lambda _: (_ for _ in ()).throw(PermissionError("private response")))
+        self.assertTrue(errors)
+        self.assertNotIn("private response", str(errors))
+
+    def test_a_single_rule_identity_cannot_prove_two_filters(self):
+        page = self.observed[self.subscription + "/rules"]
+        with patch.dict(page, nextLink=[]):
+            self.assertTrue(self.check())
+        first, second = page["value"]
+        second.update(name=first["name"], id=first["id"])
+        self.assertTrue(self.check())
+
+    def test_contradictions_and_duplicates_fail_before_any_read(self):
+        for case in ("version", "queue", "subscription", "binding", "scheduled", "limit", "answer", "deadLetter"):
+            manifest = deepcopy(self.required)
+            broker = manifest["rabbitmq"]
+            bus = manifest["serviceBus"]
+            if case == "version":
+                manifest["version"] = 3
+            elif case == "queue":
+                broker["queues"].append(dict(broker["queues"][0], durable=False))
+            elif case == "subscription":
+                bus["subscriptions"] *= 2
+            elif case == "binding":
+                broker["bindings"] *= 2
+            elif case in ("scheduled", "limit"):
+                broker["queues"][0]["type"] = "classic"
+                del broker["queues"][0]["scheduled" if case == "limit" else "deliveryLimit"]
+            elif case == "answer":
+                bus["queues"][0]["requiresSession"] = False
+            else:
+                broker["queues"][0]["deadLetter"]["queue"] = "absent"
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                routes.failures(manifest, lambda _: self.fail("contacted broker"))
+
+
 class BrokerRouteTests(unittest.TestCase):
     def setUp(self):
         self.requirements = routes.decode((FIXTURES / "required.json").read_bytes())

@@ -55,7 +55,7 @@
     },
     {
       "id": 2,
-      "title": "Active consumers",
+      "title": "Active consumers and persistent receive failures",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -80,7 +80,12 @@
         {
           "refId": "A",
           "expr": "sum by (route66_owner,route66_component) (route66_receiver_active)",
-          "legendFormat": "{{route66_owner}} / {{route66_component}}"
+          "legendFormat": "Active {{route66_owner}} / {{route66_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route66_owner,route66_component) (route66_receiver_receive_fault)",
+          "legendFormat": "Receive fault {{route66_owner}} / {{route66_component}}"
         }
       ]
     },

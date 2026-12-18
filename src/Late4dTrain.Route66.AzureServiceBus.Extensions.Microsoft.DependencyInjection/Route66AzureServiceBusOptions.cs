@@ -16,6 +16,8 @@ public class Route66AzureServiceBusOptions
     public string ConnectionString { get; set; } = string.Empty;
     public Action<ServiceBusClientOptions>? ConfigureClient { get; set; }
     public QueryReplyPolicy? Replies { get; set; }
+    /// <summary>Require an explicit allowlist or deny all replies on untrusted routes.</summary>
+    public ServiceBusReplyOptions? StrictReplies { get; set; }
     internal string? Namespace { get; set; }
     internal Func<IServiceProvider, TokenCredential>? Credential { get; set; }
 
@@ -75,7 +77,7 @@ public class Route66AzureServiceBusOptions
             Namespace = Namespace,
             Credential = Credential,
             ConfigureClient = ConfigureClient,
-            Replies = Replies,
+            Replies = StrictReplies?.Snapshot(Replies) ?? Replies,
             Serializer = Serializer,
             MaxConcurrentMessages = MaxConcurrentMessages,
             PrefetchCount = PrefetchCount,

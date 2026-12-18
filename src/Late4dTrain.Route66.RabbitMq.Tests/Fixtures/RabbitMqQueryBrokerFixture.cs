@@ -6,6 +6,7 @@ using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Querying;
+using Late4dTrain.Route66.Serialization.SystemTextJson;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
@@ -35,6 +36,38 @@ public class RabbitMqQueryBrokerFixture
     private bool _stopped;
 
     private bool _restricted;
+    private string? _orphanedRequestId;
+
+    public void GivenAQueryWhoseReplyQueueWasRemovedBeforeDelivery()
+    {
+        GivenAQueueNobodyReceivesFrom();
+        var answers = _queueName + "-answers";
+        _testChannel!.QueueDeclareAsync(answers, durable: false, exclusive: true, autoDelete: false)
+            .GetAwaiter().GetResult();
+        var envelope = new MessageEnvelopeFactory(new Uri("urn:caller"))
+            .CreateAsync(new GetDinner(DinnerId, false), new SystemTextJsonMessageSerializer()).GetAwaiter().GetResult();
+        _orphanedRequestId = envelope.Id;
+        var properties = RabbitMqMessageFactory.CreateQueryProperties(envelope, WaitLimit);
+        properties.ReplyTo = answers;
+        _testChannel.BasicPublishAsync(string.Empty, _queueName, true, properties, envelope.Data).GetAwaiter().GetResult();
+        _testChannel.QueueDeleteAsync(answers, ifUnused: false, ifEmpty: false).GetAwaiter().GetResult();
+
+        // With one unacknowledged delivery allowed, the next caller can only succeed after settlement.
+        StartKitchen(options =>
+        {
+            options.StrictReplies = new() { Queues = [answers], DirectReplyTo = true };
+            options.Receive<GetDinner>().From(_queueName);
+        });
+    }
+
+    public void ThenEachRequestShouldHaveRunOnce()
+    {
+        StopApplications();
+        var requests = _asked.Queries.ToArray();
+        requests.Length.ShouldBe(2);
+        requests[0].MessageId.ShouldBe(_orphanedRequestId);
+        requests[1].MessageId.ShouldNotBe(_orphanedRequestId);
+    }
 
     public void GivenAKitchenThatAnswersGetDinnerFromAQueue() => GivenAKitchenThatAnswersGetDinnerFromAQueue(false);
 

@@ -1,6 +1,8 @@
 """Pack every component locally, compile clean consumers and run Direct after restoring the solution."""
 
+import argparse
 import json
+import re
 import subprocess
 import tempfile
 import zipfile
@@ -8,6 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import release
+import dependency_audit
 
 
 DRIVERS = {
@@ -29,6 +32,8 @@ EF_PROVIDERS = {
     "PostgreSql": ("Npgsql.EntityFrameworkCore.PostgreSQL", "UseNpgsql"),
 }
 DIRECT_DI = release.PREFIX + "Direct.Extensions.Microsoft.DependencyInjection"
+TABLES = release.PREFIX + "Sagas.AzureTableStorage"
+JSON_MINIMUM = "10.0.16"
 DIRECT_PACKAGES = {
     DIRECT_DI, release.PREFIX + "Direct", release.PREFIX + "Core",
     release.PREFIX + "Extensions.Microsoft.DependencyInjection",
@@ -107,6 +112,10 @@ def check_contents(feed, project, version):
         if not package.read("README.md").strip() or f"lib/{framework}/{project.name}.dll" not in package.namelist():
             raise release.ReleaseError(f"Missing README or {framework} assembly in {stem}.")
         metadata = ET.fromstring(package.read(project.name + ".nuspec")).find("{*}metadata")
+        if project.name == TABLES:
+            deps = metadata.findall(".//{*}dependency[@id='System.Text.Json']")
+            if len(deps) != 1 or deps[0].get("version") != JSON_MINIMUM:
+                raise release.ReleaseError(f"{stem} must declare System.Text.Json {JSON_MINIMUM} as a minimum.")
         if metadata.findtext("{*}readme") != "README.md" or not metadata.findtext("{*}tags"):
             raise release.ReleaseError(f"Missing package metadata in {stem}.")
         if metadata.findtext("{*}license[@type='expression']") != "MIT":
@@ -120,6 +129,9 @@ def check_contents(feed, project, version):
 
 def consumers(projects):
     yield "Direct", [DIRECT_DI], set()
+    yield "Tables.Standard", [TABLES], {"Azure.Data.Tables"}
+    yield "Tables.Combined", [TABLES, release.PREFIX + "Serialization.SystemTextJson",
+                              release.PREFIX + "Outbox.Extensions.Microsoft.DependencyInjection"], {"Azure.Data.Tables"}
     # The DI package is the entry point when a feature has separate runtime and registration packages.
     memory = []
     for feature in FEATURES:
@@ -163,11 +175,15 @@ def write_consumer(directory, references, versions):
     directory.mkdir()
     project = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
     properties = ET.SubElement(project, "PropertyGroup")
-    ET.SubElement(properties, "TargetFramework").text = "net10.0"
+    framework = "netstandard2.1" if directory.name == "Tables.Standard" else "net10.0"
+    ET.SubElement(properties, "TargetFramework").text = framework
+    ET.SubElement(properties, "WarningsAsErrors").text = "$(WarningsAsErrors);NU1605;NU1608"
     items = ET.SubElement(project, "ItemGroup")
     for name in references:
         ET.SubElement(items, "PackageReference", Include=name, Version=f"[{versions[name]}]")
-    if directory.name == "Direct":
+    if directory.name in ("Tables.Standard", "Tables.Combined", "Sagas.AzureTableStorage"):
+        write_tables_consumer(directory, properties)
+    elif directory.name == "Direct":
         ET.SubElement(properties, "OutputType").text = "Exe"
         ET.SubElement(properties, "ImplicitUsings").text = "enable"
         use_test_dependency(items, release.PREFIX + "Direct.Tests", "Microsoft.Extensions.DependencyInjection")
@@ -185,6 +201,41 @@ def write_consumer(directory, references, versions):
     else:
         write_feature_consumer(directory)
     ET.ElementTree(project).write(directory / f"{directory.name}.csproj")
+
+
+def write_tables_consumer(directory, properties):
+    extra = ""
+    if directory.name == "Tables.Combined":
+        extra = """
+        routes.UseOutbox(options => options.UseInMemoryStore());
+        _ = new Late4dTrain.Route66.Serialization.SystemTextJson.SystemTextJsonMessageSerializer();
+"""
+    if directory.name == "Sagas.AzureTableStorage":
+        ET.SubElement(properties, "OutputType").text = "Exe"
+        (directory / "Program.cs").write_text("""
+using System;
+using System.Reflection;
+using System.Text.Json;
+var assembly = typeof(JsonDocument).Assembly;
+var product = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+Console.WriteLine(JsonSerializer.Serialize(new {
+    assembly = assembly.GetName().Name,
+    identity = assembly.GetName().Version!.ToString(),
+    product = product.Split('+')[0],
+    runtime = Environment.Version.ToString()
+}));
+""", encoding="utf-8")
+    (directory / "Consumer.cs").write_text("""
+using Late4dTrain.Route66.DependencyInjection;
+public static class Consumer
+{
+    public static void Configure(Route66Builder routes)
+    {
+        routes.UseSagas(options => options.UseAzureTableStorageStore());
+""" + extra + """
+    }
+}
+""", encoding="utf-8")
 
 
 def write_capacity_consumer(directory):
@@ -206,6 +257,7 @@ public static class Consumer
         routes.{method}(broker, options =>
         {{
             options.Capacity = new BrokerCapacityOptions {{ MaxInFlight = 8 }};
+            options.StrictReplies = new() {{ Queues = new[] {{ "answers" }} }};
             options.QueryLimits = new Late4dTrain.Route66.Querying.BrokerQueryOptions
             {{
                 MaxPending = 12,
@@ -268,6 +320,8 @@ public static class Consumer
         });
         services.AddRoute66Operations("orders", o =>
         {
+            o.ReceiveFailureThreshold = 3;
+            o.ReceiveFailureDuration = TimeSpan.FromSeconds(30);
             o.Receiver("board", "board");
             o.Worker("retries", "recovery");
         });
@@ -425,6 +479,8 @@ public sealed class Workflow : IStartSagaHandler<State, Placed>, IContinueSagaHa
 public static class Consumer
 {
     public static Task<int> Drain(RecoveryDispatcher worker, CancellationToken token) => worker.DrainAsync(token);
+    public static Task<RecoveryQuarantinePage> Inspect(RecoveryDispatcher worker, string endpoint,
+        string after, CancellationToken token) => worker.ListQuarantinePageAsync(endpoint, after, 25, token);
     public static Task<RecoveryAudit> Resume(RecoveryDispatcher worker, RecoverySummary item,
         string operationId, CancellationToken token) =>
         worker.ResumeAsync(item.Key, item.Revision, operationId, "Destination repaired", token);
@@ -432,6 +488,7 @@ public static class Consumer
     if directory.name == "Recovery.Runtime":
         code += """
     public static IRecoveryStore TestStore() => new InMemoryRecoveryStore();
+    public static IRecoveryEndpointQuery TestIndex() => new InMemoryRecoveryStore();
 """
     elif directory.name == "Recovery.RabbitMq":
         code += """
@@ -464,6 +521,7 @@ public static class Consumer
         routes.UseSagas(options =>
         {
             options.UsePostgreSqlStore(database);
+            options.ReadLimits = new SagaReadLimits(pageSize: 25, maxPages: 2, maxRecords: 50);
             options.DeadlinePolicy = new SagaDeadlinePolicy(3, TimeSpan.FromSeconds(30),
                 TimeSpan.FromDays(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
             options.Add<Workflow, State>().Named("workflow").Endpoint("orders")
@@ -475,6 +533,9 @@ public static class Consumer
     public static Task<bool> ResumeOutgoing(OutboxRecovery recovery, OutboxFailure item,
         Guid operationId, CancellationToken token) =>
         recovery.ResumeAsync(item.Id, item.Revision, operationId, "Destination repaired", token);
+
+    public static Task<SagaDeadlinePage> InspectTimers(SagaRecoveryOperations recovery, CancellationToken token) =>
+        recovery.ListDeadlinePageAsync("workflow", pageSize: 10, quarantinedOnly: true, token: token);
 
     public static Task<SagaDeadlineResume> ResumeDeadline(SagaRecoveryOperations recovery, string key,
         SagaDeadlineSummary item, string operation, string actor, CancellationToken token) =>
@@ -635,7 +696,7 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
         raise release.ReleaseError(f"Unexpected sibling providers in {name}: {sorted(providers)}.")
 
 
-def smoke_test(root):
+def smoke_test(root, audit_report=None):
     projects = release.read_projects()
     components = sorted({project.component for project in projects.values()})
     planned = {component: f"1.{i}.0-smoke" for i, component in enumerate(components, 1)}
@@ -679,10 +740,35 @@ def smoke_test(root):
     for name, references, drivers in cases:
         assets = json.loads((root / name / "obj/project.assets.json").read_text(encoding="utf-8-sig"))
         check_consumer(name, references, drivers, assets["libraries"], projects, versions)
+        if TABLES in references:
+            resolved = [lib.split("/")[1] for lib in assets["libraries"] if lib.startswith("System.Text.Json/")]
+            if name == "Tables.Standard" and not resolved:
+                raise release.ReleaseError("Missing System.Text.Json in the .NET Standard consumer.")
+            for version in resolved:
+                check_json_version(version)
+            print(f"{name} JSON package: {resolved or 'supplied by the platform'}")
     subprocess.run(["dotnet", root / "Direct/bin/Release/net10.0/Direct.dll"], cwd=root, check=True)
+    runtime = json.loads(subprocess.check_output(
+        ["dotnet", "Sagas.AzureTableStorage/bin/Release/net10.0/Sagas.AzureTableStorage.dll"], cwd=root, text=True))
+    check_json_version(runtime["product"])
+    print("Loaded JSON assembly:", runtime)
     print(f"Checked {len(projects)} packages, {len(components)} component versions and {len(cases)} consumers.")
+    if audit_report:
+        dependency_audit.audit(audit_report, [release.SOURCE / "Route66.slnx", root / "Consumers.slnx"], runtime)
+
+
+def check_json_version(value):
+    # These are the two servicing lines covered by the provider checks.
+    match = re.fullmatch(r"(10|11)\.0\.(\d+)", value)
+    if not match or int(match[2]) < {"10": 16, "11": 1}[match[1]]:
+        raise release.ReleaseError(f"Expected a patched System.Text.Json, got {value}.")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audit-report", type=Path, help="Also audit the solution and packed consumers using nuget.org")
+    args = parser.parse_args()
+    if args.audit_report:
+        dependency_audit.initialize(args.audit_report)
     with tempfile.TemporaryDirectory(prefix="route66-pack-") as directory:
-        smoke_test(Path(directory))
+        smoke_test(Path(directory), args.audit_report)

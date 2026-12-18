@@ -44,3 +44,11 @@ Query `HealthCheckService` by the `live` and `ready` tags. The registered names 
 - A failed probe hides previous counts immediately. Its last observation timestamp remains visible. An observation is stale at 45 seconds by default. Make `StaleAfter` longer than the maximum jittered interval plus the timeout. Set `StartupTimeout` above the slowest first sweep plus one poll. Adjust `RecoveryGrace` to actual restart and reconnection budgets.
 
 Readiness alone cannot pause intake. Use the transport lifecycle API for a deliberate drain. The [incident guide](../../docs/operations.md) covers recovery and alerts.
+
+### Receive path health
+
+An active processor can report a persistent receive interruption. The optional `IReceivePathProbe` supplies a count and timestamp without broker I/O. The default `ReceiveFailureThreshold` is three errors (minimum two). The default `ReceiveFailureDuration` is 30 seconds from the first error (zero to one day). Set these options alongside `RecoveryGrace` inside `AddRoute66Operations`. Registration takes a copy.
+
+With both thresholds met, the cached observation reports `receive_failed`. The grace period begins at the later of the poll that first observes the count threshold and the end of the failure duration. Required receivers degrade during grace (30 seconds by default), then become unhealthy. A change of error or a failed probe cannot restart grace. Optional receivers remain degraded. Liveness stays independent. An idle receiver needs no message traffic to remain healthy. See the [runbook](../../docs/operations.md#distinguish-idle-intake-from-a-failed-receive-path) for polling and alert timing.
+
+Inspect [the Service Bus receive path](../Late4dTrain.Route66.AzureServiceBus/README.md#receiver-lifecycle) for evidence that clears the fault. A successful depth sample cannot clear an interrupted receiver. Existing probes implementing only `IReceiverProbe` retain their lifecycle checks.

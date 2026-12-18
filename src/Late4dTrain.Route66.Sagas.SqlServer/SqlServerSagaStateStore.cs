@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.SqlServer;
 
 // Keeps saga records in one SQL Server table, one row per saga: the state, the unsent messages and the handled message IDs
 // in one row, so they are written together, with a version counter that every update and delete checks.
-public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
+public class SqlServerSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, ISagaPageQuery
 {
     // Violations of a primary key or unique index: the saga was inserted by another message first.
     private const int PrimaryKeyViolation = 2627;
@@ -255,33 +256,49 @@ FROM {_table} WHERE {NamePredicate} AND ([UnsentMessages] IS NOT NULL OR [Mainte
         string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (maxCount <= 0)
-        {
-            return Array.Empty<string>();
-        }
+        if (maxCount <= 0) return Array.Empty<string>();
+        var kind = dueBy is null ? SagaPageKind.Pending : SagaPageKind.Maintenance;
+        var page = await ((ISagaPageQuery)this).ReadPageAsync(sagaName, kind, dueBy ?? DateTimeOffset.MaxValue,
+            afterKey, null, maxCount, cancellationToken);
+        return page.Items.Select(item => item.Key).ToList();
+    }
 
+    async Task<SagaKeyPage> ISagaPageQuery.ReadPageAsync(string sagaName, SagaPageKind kind, DateTimeOffset cutoff,
+        string? afterKey, string? continuation, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(limit));
         EnsureFitsTheColumns(sagaName, afterKey ?? string.Empty);
-        await using var connection = await OpenAsync(cancellationToken);
+        await using var connection = await OpenAsync(token);
         await using var command = connection.CreateCommand();
-        var predicate = dueBy is null ? "[UnsentMessages] IS NOT NULL" : "[MaintenanceTicks] <= @Due";
-        command.CommandText = $@"SELECT TOP (@Count) {KeyProjection} FROM {_table}
-WHERE {NamePredicate} AND {predicate} AND (@After IS NULL OR [SagaKeyBytes] > @After)
+        var predicate = kind switch
+        {
+            SagaPageKind.Pending when cutoff == DateTimeOffset.MaxValue => "[UnsentMessages] IS NOT NULL",
+            SagaPageKind.Pending => "[UnsentMessages] IS NOT NULL AND [UpdatedAt] < @Cutoff",
+            SagaPageKind.Maintenance => "[MaintenanceTicks] <= @Due",
+            SagaPageKind.Timers => "([UnsentMessages] IS NOT NULL OR [MaintenanceTicks] IS NOT NULL)",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        // Odd byte counts cannot round-trip through the UTF-16 point lookup or exclusive seek.
+        var seek = afterKey is null ? string.Empty : " AND [SagaKeyBytes] > CONVERT(VARBINARY(500), @After)";
+        command.CommandText = $@"SELECT TOP (@Count) {KeyProjection}, [Version] FROM {_table}
+WHERE {NamePredicate} AND {predicate}{seek}
+  AND DATALENGTH([SagaKeyBytes]) % 2 = 0
 ORDER BY [SagaKeyBytes]";
         command.Parameters.Add("@SagaName", SqlDbType.NVarChar, SagaNameLength).Value = sagaName;
-        command.Parameters.Add("@After", SqlDbType.VarBinary, 500).Value = afterKey is null ? DBNull.Value : Encoding.Unicode.GetBytes(afterKey);
-        command.Parameters.Add("@Count", SqlDbType.Int).Value = maxCount;
-        if (dueBy.HasValue)
-        {
-            command.Parameters.Add("@Due", SqlDbType.BigInt).Value = dueBy.Value.UtcDateTime.Ticks;
-        }
+        if (afterKey is not null)
+            command.Parameters.Add("@After", SqlDbType.NVarChar, SagaKeyLength).Value = afterKey;
+        command.Parameters.Add("@Count", SqlDbType.Int).Value = limit;
+        if (kind == SagaPageKind.Maintenance)
+            command.Parameters.Add("@Due", SqlDbType.BigInt).Value = cutoff.UtcDateTime.Ticks;
+        if (kind == SagaPageKind.Pending && cutoff != DateTimeOffset.MaxValue)
+            command.Parameters.Add("@Cutoff", SqlDbType.DateTime2).Value = cutoff.UtcDateTime;
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var keys = new List<string>();
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            keys.Add(reader.GetString(0));
-        }
-        return keys;
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var items = new List<SagaCandidate>();
+        while (await reader.ReadAsync(token))
+            items.Add(new SagaCandidate(reader.GetString(0), VersionText(reader.GetInt64(1))));
+        return new SagaKeyPage(items, items.Count == limit);
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

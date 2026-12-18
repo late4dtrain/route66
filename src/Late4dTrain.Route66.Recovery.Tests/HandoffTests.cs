@@ -488,6 +488,18 @@ public class HandoffTests
         public ValueTask DisposeAsync() => _services?.DisposeAsync() ?? default;
     }
 
+    [Theory]
+    [AutoData]
+    public async Task ACustomStoreWithoutAnEndpointIndexCannotFallBackToScanning(Guid id)
+    {
+        await using var host = Build(new InterruptedStore(false), new Clock(), new Projection(), source: $"urn:test:{id:N}");
+        var worker = host.GetRequiredService<RecoveryDispatcher>();
+        var endpoint = host.GetRequiredService<BrokerEndpoint>();
+        (await Assert.ThrowsAsync<NotSupportedException>(() => worker.ListQuarantinePageAsync(endpoint.Id)))
+            .Message.ShouldContain(nameof(IRecoveryEndpointQuery));
+        (await worker.PreviewEndpointAsync(endpoint.Id, new string('A', 64))).ShouldBeNull();
+    }
+
     private sealed class InterruptedStore(bool committed) : IRecoveryStore
     {
         private readonly InMemoryRecoveryStore _memory = new();

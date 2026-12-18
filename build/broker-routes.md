@@ -30,6 +30,28 @@ A Service Bus subscription entry can list accepted previous names, required subj
 
 The verifier checks the full combination of current names, aliases and subjects against `cloudEvents_type` and `cloudEvents_subject`. Omit `subjects` for a type-only rule. Omit `requiresSession` to leave the session setting unchecked. Extra custom rules are left in place, so apply the endpoint predicate as well. For RabbitMQ list every required exchange binding explicitly, including any keys used only by older publishers. The verifier checks the topology while the receiver evaluates event subjects.
 
+## Detailed queue contracts
+
+Use [the version 2 manifest](fixtures/broker_routes/required-v2.json) with [the sanitised snapshot](fixtures/broker_routes/observed-v2.json) to require more than queue presence. Versions 1 and 2 use the same exchange map, bindings and subscription filters. Version 1 accepts queue name lists. Version 2 requires queue objects. Mixing formats, duplicate declarations and contradictory requirements fail before any request.
+
+```sh
+python3 -B build/verify_broker_routes.py build/fixtures/broker_routes/required-v2.json --snapshot build/fixtures/broker_routes/observed-v2.json
+```
+
+### RabbitMQ queues
+
+Each queue specifies `name`, `durable`, `autoDelete` and `type` (`quorum` or `classic`). Quorum requires durability and forbids auto-delete. Use `scheduled: true` for scheduled delivery or a positive integer `deliveryLimit` to require a specific delivery limit. Either requires quorum. Verify the broker version separately before using scheduled delivery.
+
+For delivery limits, the [quorum queue implementation](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.0/deps/rabbit/src/rabbit_quorum_queue.erl#L1987-L1991) uses the lower finite value from `x-delivery-limit` and the effective policy's `delivery-limit`. A value of `-1` means unlimited. If a policy is named, include its effective definition. A contradictory reported `delivery_limit` fails verification.
+
+For a dead-letter route, specify `deadLetter` with `exchange`, `routingKey` and the destination `queue`. Declare the destination separately and include the exact exchange binding. For the default exchange, use an empty exchange name and the queue name as the routing key. A binding to a different queue or another virtual host fails validation. The verifier checks the queue's explicit arguments and the broker's `effective_policy_definition`. Client arguments override ordinary [dead-letter policy](https://www.rabbitmq.com/docs/dlx) values. An ambiguous operator override or missing evidence for a required value is unverified.
+
+### Service Bus entities
+
+Specify `requiresSession` for every queue and subscription. Mark answer queues with `answerQueue: true` and require sessions. Include a matching ARM `id` and `type` for all queue, topic, subscription and rule objects. A sanitised ID may start at `/namespaces/`. The verifier checks every required entity's active state and the complete rule list. Leave out raw Azure account data. Phase 8 uses offline snapshots exclusively for these checks.
+
+Run in reporting mode first, then correct deployment drift before making the command a blocking deployment check. Detailed errors identify the check number and resource kind. Do not publish raw management responses. The verifier sends no test messages and changes no entities.
+
 ## Check live resources
 
 Provide these settings privately in the deployment environment only for the transports in the manifest.

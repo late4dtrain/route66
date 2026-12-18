@@ -8,6 +8,19 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqQueryBrokerTests
 {
     [RabbitMqBrokerTheory]
+    [AutoData]
+    public void RemovedReplyQueue_DoesNotRedeliverOrBlockTheNextQuery(RabbitMqQueryBrokerFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAQueryWhoseReplyQueueWasRemovedBeforeDelivery())
+            .And(_ => fixture.GivenAFrontOfHouseThatQueriesThatQueue())
+            .When(_ => fixture.WhenTheFrontOfHouseAsksForADinner())
+            .Then(_ => fixture.ThenItShouldGetTheDinner())
+            .And(_ => fixture.ThenEachRequestShouldHaveRunOnce())
+            .And(_ => fixture.ThenTheQueueShouldBeEmpty())
+            .BDDfy();
+    }
+
+    [RabbitMqBrokerTheory]
     [InlineAutoData(true)]
     [InlineAutoData(false)]
     public void Query_AnsweredByAnotherApplication_ReturnsItsResultThroughDirectReplyTo(bool restricted, RabbitMqQueryBrokerFixture fixture)

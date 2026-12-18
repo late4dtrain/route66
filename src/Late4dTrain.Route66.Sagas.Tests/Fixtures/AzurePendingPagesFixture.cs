@@ -19,7 +19,7 @@ public sealed class AzurePendingPagesFixture : IAsyncDisposable
         Skip.If(reason is not null, reason);
     }
 
-    public async Task GivenMoreThanOnePageOfPendingRecords()
+    private async Task<TableClient> CreateTableAsync()
     {
         var name = DurableStores.FreshName("Pending");
         var connection = DurableStores.ConnectionString(DurableStores.AzureTablesVariable)!;
@@ -27,6 +27,42 @@ public sealed class AzurePendingPagesFixture : IAsyncDisposable
         await table.CreateAsync();
         _table = table;
         _lookup = new AzureTableSagaStateStore(new AzureTableSagaStoreOptions { ConnectionString = connection, TableName = name });
+        return table;
+    }
+
+    public async Task GivenAnEscapedAliasBeforeAValidPendingRow()
+    {
+        var table = await CreateTableAsync();
+        // The raw alias decodes to "A". Seeking after that logical key would skip "0".
+        await table.AddEntityAsync(new TableEntity(Saga, "%41") { ["HasUnsentMessages"] = true });
+        await ((ISagaStateStore)_lookup).InsertAsync(Saga, "0", new SagaRecord(null, "[]", null));
+    }
+
+    public async Task WhenReadingOnePhysicalRowAtATime()
+    {
+        var query = (ISagaPageQuery)_lookup;
+        var keys = new List<string>();
+        string? continuation = null;
+        for (var i = 0; i < 4; i++)
+        {
+            var page = await query.ReadPageAsync(Saga, SagaPageKind.Pending, DateTimeOffset.MaxValue,
+                keys.LastOrDefault(), continuation, 1);
+            keys.AddRange(page.Items.Select(item => item.Key));
+            if (!page.HasMore)
+            {
+                _keys = keys;
+                return;
+            }
+            continuation = page.Continuation;
+        }
+        throw new InvalidOperationException("The physical page did not advance.");
+    }
+
+    public void ThenOnlyTheCanonicalRowIsReachable() => _keys.ShouldBe(["0"]);
+
+    public async Task GivenMoreThanOnePageOfPendingRecords()
+    {
+        var table = await CreateTableAsync();
 
         // Seed in transactions to avoid over a thousand setup requests. The last page contains
         // both a terminal matching record and a terminal record missing its receipt.

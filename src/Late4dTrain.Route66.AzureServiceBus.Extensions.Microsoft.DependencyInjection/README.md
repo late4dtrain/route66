@@ -58,6 +58,8 @@ Finish route declarations and set concurrency and timeout options inside `UseAzu
 
 Set `bus.QueryLimits` for an optional end-to-end timeout and a limit on outstanding queries. These limits apply across query routes in the registration and use a separate answer session. See [query limits](../Late4dTrain.Route66.AzureServiceBus/README.md#query-limits).
 
+On untrusted receive routes, set `bus.StrictReplies = new() { Queues = new[] { "kitchen-answers" } }` or explicitly set `DenyAll = true`. See [reply permissions](../Late4dTrain.Route66.AzureServiceBus/README.md#restrict-query-replies) for equivalent configuration and public failure mapping.
+
 The following example limits each sending destination in one `UseAzureServiceBus` registration. Import `Late4dTrain.Route66.Capacity` for `BrokerCapacityOptions`. Adjust one setting at a time against a measured workload.
 
 ```csharp

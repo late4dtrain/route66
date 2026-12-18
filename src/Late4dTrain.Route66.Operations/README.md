@@ -14,6 +14,8 @@ All names below start with `route66.`. Dimensions are configured owner, componen
 | `observation.stale` | `1` | One after expiry. Use maximum to detect an expired sample. |
 | `observation.age` | `s` | Time since the last successful observation. Use maximum. |
 | `receiver.active` | `1` | One for an active local subscription. Sum across replicas. |
+| `receiver.receive_fault` | `1` | One for a persistent receive interruption on an active processor, including grace. Use maximum by alias. |
+| `receiver.consecutive_errors` | `{error}` | Receive errors since the last successful intake or independently verified recovery. Use maximum by alias. |
 | `receiver.callbacks` | `{callback}` | Active callbacks. Sum across replicas. |
 | `worker.last_success_age` | `s` | Seconds since a completed sweep, including empty sweeps. Use maximum by role. |
 | `worker.last_progress_age` | `s` | Seconds since useful work. Compare with eligible work before alerting. |
@@ -33,4 +35,4 @@ All names below start with `route66.`. Dimensions are configured owner, componen
 | `broker.backlog` | `{message}` | Native queue or subscription backlog from a host monitor. |
 | `broker.dead_letters` | `{message}` | Native dead-letter depth from a host monitor. |
 
-Keep aliases stable and independent of payloads, connection details and user identities. Set the sampling interval against measured query cost. Admission waits, confirmation latency, throttling and circuit state will require instruments at the corresponding control points in Phase 6. No synthetic values are emitted for them.
+Keep aliases stable and independent of payloads, connection details and user identities. Set the sampling interval against measured query cost. The two receive-path gauges are emitted only for an available [receive-path probe](../Late4dTrain.Route66.Core/Receiving/IReceiverProbe.cs). Continue monitoring the availability, stale, lifecycle and exporter signals separately.

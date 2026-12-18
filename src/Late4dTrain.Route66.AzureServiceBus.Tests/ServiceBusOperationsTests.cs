@@ -127,6 +127,65 @@ public class ServiceBusOperationsTests
     }
 
     [Theory]
+    [InlineAutoData("denied")]
+    [InlineAutoData("unknown")]
+    [InlineAutoData("session")]
+    [InlineAutoData("policy")]
+    [InlineAutoData("missing")]
+    public async Task DeniedRequestsCannotAllocateASenderOrPreventTheNextReply(string mode, Guid id)
+    {
+        var activations = 0;
+        var allocations = 0;
+        var handler = new LookupHandler("fail");
+        var services = new ServiceCollection();
+        services.AddTransient<IQueryHandler<Lookup, string>>(_ => { activations++; return handler; });
+        services.AddRoute66(_ => { });
+        await using var provider = services.BuildServiceProvider();
+        var session = id.ToString("N");
+        var options = new Route66AzureServiceBusOptions
+        {
+            StrictReplies = new()
+            {
+                Queues = ["answers"],
+                AllowSession = value => value == "throw" ? throw new IOException("private") : value == session,
+                MapFailure = _ => new QueryFailure("invalid", "private\n")
+            }
+        };
+        var serializer = new SystemTextJsonMessageSerializer();
+        var processor = new ReceivedMessageProcessor(provider.GetMessageTypesByName([typeof(Lookup)]),
+            serializer, provider.GetRequiredService<HandlerRunner>())
+        { Replies = options.Snapshot().Replies };
+        var sender = new RecordingServiceBusSender("answers");
+        await using var loop = new ServiceBusReceiveLoop(new Processor(), processor, NullLogger.Instance,
+            answerSenders: queue => { allocations++; queue.ShouldBe("answers"); return sender; });
+        var sent = ServiceBusMessageFactory.Create(await new MessageEnvelopeFactory(new Uri("urn:caller"))
+            .CreateAsync(new Lookup(id), serializer));
+        var receiver = new RecordingServiceBusReceiver();
+        var originalType = sent.ApplicationProperties["cloudEvents_type"];
+        if (mode == "unknown") sent.ApplicationProperties["cloudEvents_type"] = "unknown";
+        var denied = ServiceBusModelFactory.ServiceBusReceivedMessage(body: sent.Body, messageId: sent.MessageId,
+            contentType: sent.ContentType, properties: sent.ApplicationProperties,
+            replyTo: mode switch { "session" or "policy" => "answers", "missing" => null, _ => "private" },
+            replyToSessionId: mode switch { "policy" => "throw", "session" => "invalid", _ => session });
+        await loop.HandleAsync(new ProcessMessageEventArgs(denied, receiver, default));
+        activations.ShouldBe(0);
+        allocations.ShouldBe(0);
+        receiver.Settlements.ShouldHaveSingleItem().ShouldBe("dead-lettered");
+        receiver.DeadLetterDescription.ShouldBe("Query reply destination is not allowed.");
+
+        sent.ApplicationProperties["cloudEvents_type"] = originalType;
+        var allowed = ServiceBusModelFactory.ServiceBusReceivedMessage(body: sent.Body, messageId: sent.MessageId,
+            contentType: sent.ContentType, properties: sent.ApplicationProperties, replyTo: "answers", replyToSessionId: session);
+        await loop.HandleAsync(new ProcessMessageEventArgs(allowed, receiver, default));
+        allocations.ShouldBe(1);
+        activations.ShouldBe(1);
+        receiver.Settlements.ShouldBe(new[] { "dead-lettered", "completed" });
+        var answer = sender.SentMessages.ShouldHaveSingleItem();
+        answer.Body.ToString().ShouldNotContain("private");
+        JsonSerializer.Deserialize<QueryFailure>(answer.Body.ToString()).ShouldNotBeNull().ErrorType.ShouldBe("route66.query_failed");
+    }
+
+    [Theory]
     [InlineAutoData("wrong-queue")]
     [InlineAutoData("missing-queue")]
     [InlineAutoData("wrong-session")]
@@ -306,6 +365,7 @@ public class ServiceBusOperationsTests
             _probes[0].EndpointId.ShouldBe("board");
             _probes[1].EndpointId.ShouldBeNull();
             _probes.ShouldAllBe(probe => probe.ActiveCallbacks == 0 && probe.Snapshot.State == ReceiverState.Stopped);
+            _probes.ShouldAllBe(probe => ((IReceivePathProbe)probe).ReceivePath == null);
             _clients.ShouldBeEmpty();
             _data.ShouldBeEmpty();
             _admin.Used.ShouldBeEmpty();
@@ -316,6 +376,8 @@ public class ServiceBusOperationsTests
             var loops = _provider.GetServices<ServiceBusReceiveLoop>().ToArray();
             _probes[0].Snapshot.ShouldBeSameAs(loops[0].Snapshot);
             _probes[1].Snapshot.ShouldBeSameAs(loops[1].Snapshot);
+            ((IReceivePathProbe)_probes[0]).ReceivePath.ShouldBeSameAs(loops[0].ReceivePath);
+            ((IReceivePathProbe)_probes[1]).ReceivePath.ShouldBeSameAs(loops[1].ReceivePath);
             _provider.GetRequiredService<IRoute66Router>();
             _clients.Count.ShouldBe(2);
             _data.ShouldHaveSingleItem();

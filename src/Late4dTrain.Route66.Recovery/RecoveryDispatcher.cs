@@ -266,7 +266,7 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
         await InitializeAsync(token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var row = await FindAsync(key, token)
+            var row = (endpointId is null ? await FindAsync(key, token) : await FindEndpointAsync(endpointId, key, null, token))
                 ?? throw new InvalidOperationException("No such delivery for this consumer.");
             var item = SavedDelivery.Read(row);
             if (endpointId is not null && item.EndpointId != endpointId)
