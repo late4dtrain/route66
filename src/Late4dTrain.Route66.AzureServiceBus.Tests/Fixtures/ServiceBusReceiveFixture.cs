@@ -16,6 +16,8 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 
 public class ServiceBusReceiveFixture
 {
+    public void GivenMetrics(Diagnostics.Route66Metrics metrics) => _services.AddSingleton(metrics);
+
     internal static string ReceiverSettings => ConnectionString;
 
     // Well-formed but fake. Processors only connect when started, and these tests hand messages to the loop directly.

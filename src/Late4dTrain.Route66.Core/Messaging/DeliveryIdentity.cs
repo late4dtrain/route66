@@ -31,8 +31,7 @@ public sealed class DeliveryIdentity
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
         if (!IsUnicode(source)) throw new ArgumentException("Invalid producer source.", nameof(source));
-        if (!IsUnicode(id)) throw new ArgumentException("Invalid producer message ID.", nameof(id));
-        if (string.IsNullOrEmpty(id)) throw new ArgumentException("Supply the producer message ID.", nameof(id));
+        if (!MessageMetadata.IsValidIdentifier(id)) throw new ArgumentException("Invalid producer message ID.", nameof(id));
         if (endpoint is not null) Receiving.EventEndpoint.ValidateName(endpoint);
         return new DeliveryIdentity(source, id, endpoint);
     }
@@ -62,6 +61,13 @@ public sealed class DeliveryIdentity
     private static string Hash(string value)
     {
         using var sha256 = SHA256.Create();
-        return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", string.Empty);
+        try
+        {
+            return BitConverter.ToString(sha256.ComputeHash(StrictUtf8.GetBytes(value))).Replace("-", string.Empty);
+        }
+        catch (EncoderFallbackException error)
+        {
+            throw new ArgumentException("A storage key requires well-formed Unicode.", nameof(value), error);
+        }
     }
 }

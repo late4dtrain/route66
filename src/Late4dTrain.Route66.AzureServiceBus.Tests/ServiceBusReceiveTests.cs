@@ -9,6 +9,26 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 public class ServiceBusReceiveTests
 {
     [Theory]
+    [InlineAutoData("messaging.client.consumed.messages", 0)]
+    [InlineAutoData("route66.handler.duration", 0)]
+    [InlineAutoData("route66.handler.retries", 1)]
+    [InlineAutoData("route66.settlements", 0)]
+    [InlineAutoData("messaging.process.duration", 0)]
+    [InlineAutoData("route66.handler.duration", 3)]
+    public void ThrowingListenerCannotChangeSettlement(string instrument, int failures, ServiceBusReceiveFixture fixture)
+    {
+        var metrics = new Diagnostics.Route66Metrics();
+        using var meter = metrics.Meter;
+        using var listener = new Testing.ThrowingMeterListener(metrics, instrument);
+        this.Given(_ => fixture.GivenMetrics(metrics))
+            .When(_ => fixture.WhenDeliveringWithRetriesAsync(failures, false, RetryExhaustionAction.DeadLetter))
+            .Then(_ => fixture.ThenEachAttemptShouldHaveTheIncomingId(Math.Min(failures + 1, 3)))
+            .And(_ => listener.ThenTheListenerRan())
+            .BDDfy();
+        fixture.ThenTheMessageShouldBe(failures == 3 ? "dead-lettered" : "completed");
+    }
+
+    [Theory]
     [InlineAutoData(AmqpMessageBodyType.Value)]
     [InlineAutoData(AmqpMessageBodyType.Sequence)]
     public void HandleAsync_UnsupportedAmqpBody_DeadLettersWithoutRetrying(AmqpMessageBodyType type, ServiceBusReceiveFixture fixture)

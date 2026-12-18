@@ -204,7 +204,7 @@ And, where you need them:
 | `Late4dTrain.Route66.Capacity` | `BrokerCapacityOptions`, `BrokerOverloadedException`, `DestinationGate` and `AdmissionLease` |
 | `Late4dTrain.Route66.Execution` | `IHandlerExecutionPolicy`, `HandlerAttempt<T>`, `DeliveryInfo`, `IDuplicateRecovery<T>` and `IOutgoingMessageCapture` |
 | `Late4dTrain.Route66.Messaging` | `DeliveryIdentity`, `MessageScope`, `ScheduledMessage`, `[MessageType]`, `MessageContext<>`, `MessageMetadata` |
-| `Late4dTrain.Route66.Querying` | `QueryTimeoutException`, `QueryFailedException`, `QueryFailure`, `QueryReplyPolicy` |
+| `Late4dTrain.Route66.Querying` | `BrokerQueryOptions`, `QueryTimeoutException`, `QueryFailedException`, `QueryFailure`, `QueryReplyPolicy` |
 | `Late4dTrain.Route66.Receiving` | `IHandledMessageStore`, `IReceiverProbe`, `IDeadLetterImporter` |
 | `Late4dTrain.Route66.Diagnostics` | `Route66Telemetry`, `IWorkProbe`, `IWorkerProbe`, `WorkSample`, `WorkerSample` |
 | `Late4dTrain.Route66.Operations` | `IOperationsMonitor`, `Observation`, `OperationsOptions`, `Route66Management`, `ManagementAuthorization` |
@@ -524,11 +524,11 @@ A route's `MessageType` is the message's name on the wire: its CloudEvents `type
 | `Route66:Recoverability` | `Enabled`, `MaxRetries`, `InitialDelay`, `MaxDelay`, `BackoffMultiplier`, `JitterRatio`, `OnExhaustion` | [`UseRecoverability(…)`](#handler-retries-and-recoverability) |
 | `Route66:Recovery` | `MaxAttempts`, `MaxAge`, `InitialDelay`, `MaxDelay`, `BackoffMultiplier`, `JitterRatio`, `Retention`, `LeaseDuration`, `PollInterval`, `BatchSize`, `MaxBodyBytes`, `EnsureCreated` | [`UseRecovery(…)`](src/Late4dTrain.Route66.Recovery.Extensions.Microsoft.DependencyInjection/README.md) |
 | `Route66:Direct` | `MessageTypes`: names | `Send<T>()`, `Publish<T>()`, or `Query<T>()` for code-based routes |
-| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `PrefetchCount`, `Capacity`, `AnswerQueue`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType` and `Topic`. Receive routes use `MessageType`, optional `RequireHandler` for events and either `Queue` or both `Topic` and `Subscription` (queues only for queries). Commands and events support `RecoveryEndpoint` and `ImportDeadLetters`. | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
-| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `PrefetchCount`, `Capacity`, `PublisherPool`, `QueryTimeout`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType`, `Exchange`, `RoutingKey` and optional `RequireRoute`. Receive routes use `MessageType`, `Queue`, optional `RequireHandler` for events and `BoundTo` entries containing `Exchange` and `BindingKey`. Commands and events support `RecoveryEndpoint` and `DeadLetterQueue`. | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
+| `Route66:AzureServiceBus` | `ConnectionString` (required), `MaxConcurrentMessages`, `PrefetchCount`, `Capacity`, `AnswerQueue`, `QueryTimeout`, `QueryLimits`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType` and `Topic`. Receive routes use `MessageType`, optional `RequireHandler` for events and either `Queue` or both `Topic` and `Subscription` (queues only for queries). Commands and events support `RecoveryEndpoint` and `ImportDeadLetters`. | [Azure Service Bus guide](src/Late4dTrain.Route66.AzureServiceBus/README.md#configuration) |
+| `Route66:RabbitMq` | `ConnectionString` (required), `MaxConcurrentMessages`, `PrefetchCount`, `Capacity`, `PublisherPool`, `QueryTimeout`, `QueryLimits`, `EnsureCreated`. Send and query routes use `MessageType` and `Queue`. Publish routes use `MessageType`, `Exchange`, `RoutingKey` and optional `RequireRoute`. Receive routes use `MessageType`, `Queue`, optional `RequireHandler` for events and `BoundTo` entries containing `Exchange` and `BindingKey`. Commands and events support `RecoveryEndpoint` and `DeadLetterQueue`. | [RabbitMQ guide](src/Late4dTrain.Route66.RabbitMq/README.md#configuration) |
 | `Route66:Sagas` | `UnsentMessageResendInterval`, `HandledMessageIdsToKeep`, `Store` | [Saga settings](src/Late4dTrain.Route66.Sagas/README.md#configuration) |
 | `Route66:Inbox` | `CleanupInterval`, `Retention`, `BatchSize`, `Cleanup`, `Store` | [`UseInbox`](src/Late4dTrain.Route66.Inbox.Extensions.Microsoft.DependencyInjection/README.md) |
-| `Route66:Outbox` | `ProducerOnly`, `EnableProducers`, `PollInterval`, `RetryDelay`, `MaxDeliveryAttempts`, `MaxDeliveryAge`, `LeaseDuration`, `Retention`, `BatchSize`, `Cleanup`, `Store` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) |
+| `Route66:Outbox` | `ProducerOnly`, `EnableProducers`, `PollInterval`, `RetryDelay`, `MaxDeliveryAttempts`, `MaxDeliveryAge`, `DeliveryTimeout`, `LeaseDuration`, `Retention`, `BatchSize`, `Cleanup`, `Store` | [`UseOutbox`](src/Late4dTrain.Route66.Outbox.Extensions.Microsoft.DependencyInjection/README.md) |
 | `Route66:<Feature>:Store` | `ConnectionString`, `EnsureCreated` and provider-specific names | [Store settings](#store-registration-and-configuration) |
 
 ### Rules
@@ -858,7 +858,7 @@ For ordinary handlers, choose a [durable inbox](#standalone-durable-inbox) to pr
 
 **Events shared with sagas.** A committed inbox or outbox receipt skips the ordinary callbacks and saga lifecycle steps. Route66 can retry pending sends from the original delivery in saga registration order. It uses the delivery identity saved with the messages, so a duplicate cancellation cannot cancel a replacement saga at the same key. [Recovery](src/Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) also works after a restart with durable stores.
 
-**Committed duplicates can recover without a readable body.** For mixed subscriptions and decorated saga handlers selected by an ordinary receipt policy, the receiver validates the envelope name and media type first. It checks for a committed receipt and releases the lookup connection before reading the body. On a miss, it reads once across local retries before attempting the atomic reservation. If another replica committed during decoding, that commit wins, even when decoding failed. A fresh unreadable delivery is rejected without consuming its identity. Caller cancellation stops processing before handler invocation.
+**Committed duplicates can recover without a readable body.** For commands and events covered by Inbox or Outbox, including unnamed routes, mixed subscriptions and decorated saga handlers, the receiver validates the envelope name and media type first. It checks for a committed receipt and releases the lookup connection before reading the body. On a miss, it reads once across local retries before attempting the atomic reservation. If another replica committed during decoding, that commit wins, even when decoding failed. A fresh unreadable delivery is rejected without consuming its identity. If the last optional subscriber is removed, a read-only lookup can still identify the old receipt. An empty group never reserves a new ID. Cancellation during lookup takes precedence over a duplicate result.
 
 Duplicate recovery uses the original delivery identity, skips decorators and key selectors, and sends only the consecutive matching messages at the head of a pending saga batch. Their message, correlation and causation IDs remain unchanged. The hosted resender can deliver the remaining messages. A failed recovery leaves the ordinary receipt committed.
 
@@ -1002,6 +1002,8 @@ The policy covers handler dispatch. Malformed input, reply transmission and brok
 Local retries run inside a broker delivery. For longer outages, opt in per queue or subscription with `DurableRetry` and configure a [recovery store and worker](src/Late4dTrain.Route66.Recovery/README.md). A transient handler failure that exhausts local retries moves to durable storage before settlement. The worker invokes just the original consumer endpoint with the original identity. Permanent rejections, queries and Direct dispatch keep their normal behaviour.
 
 Use [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md#durable-retry-and-dead-letter-import) or [Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md#durable-retry-and-dead-letter-import) for bounded manual dead-letter imports. Follow the [recovery runbook](src/Late4dTrain.Route66.Recovery/README.md#recovery-runbook) before resuming work. [Outbox quarantine](src/Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume) and [saga quarantine](src/Late4dTrain.Route66.Sagas/README.md#quarantine-and-resume) stay in their own stores. Use [saga deadlines and completion markers](src/Late4dTrain.Route66.Sagas/README.md#durable-deadlines-and-completion-markers) for workflow timing.
+
+A missing continuation or incompatible conversion [quarantines the affected saga deadline](src/Late4dTrain.Route66.Sagas/README.md#recover-a-failed-deadline). Other eligible deadlines can proceed on the next sweep. The default `SagaDeadlinePolicy` allows five attempts, with a one-minute retry delay, a one-day retry window, a renewable two-minute lease and a ten-minute execution timeout. Override `DeadlinePolicy` in `UseSagas` in code. Await every context operation before returning from a step.
 
 ## Store registration and configuration
 
@@ -1156,6 +1158,8 @@ See [recovery, leases and duplicate detection](src/Late4dTrain.Route66.Outbox/RE
 
 To [quarantine and resume failed sends](src/Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume), set a stable `Source` and configure `MaxDeliveryAttempts`. A quarantined message holds its place in the batch. Resume continues from that message with the original IDs. Other batches remain eligible for dispatch.
 
+For [renewable leases](src/Late4dTrain.Route66.Outbox/README.md#renewable-leases), set `DeliveryTimeout` per send, including conversion of the stored message. Setting `MaxDeliveryAttempts` also enables renewal with a default timeout of five minutes. Both settings require `IOutboxLeaseStore`. With neither setting, delivery retains the fixed lease and unlimited retries. A timed-out send may already have reached the broker. Use the original message ID to reconcile the outcome.
+
 ## Queries over brokers
 
 A query can go to another application over Azure Service Bus or RabbitMQ, and `QueryAsync` returns its answer as if the handler were handled directly. The asking application routes the query with `Query<T>().To(queue)`; the answering application receives it like any other message, with an ordinary `IQueryHandler`:
@@ -1189,7 +1193,9 @@ IReadOnlyList<Drink> drinks = await queryRouter.QueryAsync<GetDrinks, IReadOnlyL
 - **RabbitMQ:** through direct reply-to. The asking application consumes the pseudo-queue `amq.rabbitmq.reply-to` on the channel it sends its queries on, and the broker hands each answer straight back to that channel. There's no queue to create, and nothing is left behind when the application stops.
 - **Service Bus:** to `AnswerQueue`, a queue with sessions. Each instance of the asking application receives a session of its own, so instances can share the queue and each gets its own answers. `EnsureCreated()` creates it with sessions; created any other way, it needs `RequiresSession`. A query route without an `AnswerQueue` fails at `AddRoute66`.
 
-**Timeouts:** `QueryAsync` waits up to the transport's `QueryTimeout`, 30 seconds by default, then throws `QueryTimeoutException`, a `TimeoutException`. The query expires from its queue at the same time (RabbitMQ's `expiration`, Service Bus's time to live), so it isn't answered after nobody is waiting. Cancelling `QueryAsync`'s token stops waiting at once.
+**Broker query timeouts.** `QueryTimeout` bounds the reply wait and defaults to 30 seconds. Set `QueryLimits.TotalTimeout` to cover admission, reply receiver startup, serialization, publication and reading the answer under one deadline. The request TTL and reply wait respect the remaining budget. Expiry raises `QueryTimeoutException`. Caller cancellation takes precedence. A published request may still run after the caller stops waiting. Route66 never resends it automatically.
+
+`QueryLimits.MaxPending` limits concurrent queries independently of publisher capacity. Excess calls fail with `BrokerOverloadedException` and reason `pending_queries`. Unfinished work that ignores cancellation occupies its slot until it exits. `TotalTimeout` and `MaxPending` are optional. `QueryLimits.ShutdownTimeout` defaults to 30 seconds for the reply resource. See [RabbitMQ](src/Late4dTrain.Route66.RabbitMq/README.md#query-limits) and [Service Bus](src/Late4dTrain.Route66.AzureServiceBus/README.md#query-limits) for examples.
 
 **Failures:**
 - **The handler fails** — After any configured retries, a failure reply carries the exception’s type and message. `QueryAsync` throws `QueryFailedException` with `ErrorType`, `ErrorMessage` and `AnsweredBy`, the answering application’s [source](#setting-the-source). The stack trace stays in event 1006 on the answering side. The default behavior completes the request after sending the reply. A permanent failure also rejects the request.
@@ -1375,6 +1381,7 @@ Every log has a stable event ID, so you can filter or alert on it. Each package 
 | 5011 | `ResendingFailed` | Warning | `Sagas.SagaUnsentMessageResender` | Sending them failed; it tries again later |
 | 5012 | `LookingForUnsentMessagesFailed` | Error | `DependencyInjection.SagaUnsentMessageResendService` | Searching the store for leftover messages failed |
 | 5013 | `MaintenanceFailed` | Warning | `Sagas.SagaRecoveryOperations` | A saga deadline or completion marker could not be processed |
+| 5014 | `DeadlineQuarantined` | Warning | `Sagas.SagaRecoveryOperations` | A saga deadline entered quarantine after a permanent failure or an exhausted retry budget |
 | 6001 | `OutboxDuplicate` | Information | `Outbox.OutboxDispatcher` | A committed outbox receipt skipped ordinary handlers |
 | 6002 | `OutboxDeliveryFailed` | Warning | `Outbox.OutboxDispatcher` | Dispatch failed and the committed batch remains pending |
 | 6003 | `OutboxSweepFailed` | Error | `Outbox.OutboxDispatcher` | A recovery sweep failed |
@@ -1450,6 +1457,8 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 
 ### Metrics
 
+A synchronous `MeterListener` exception during measurement can drop a metric. It cannot change a handler result, broker settlement, producer commit or recovery decision. Keep listeners fast because they run on the recording thread.
+
 | Instrument | Type | Unit | Attributes | Measures |
 |---|---|---|---|---|
 | `messaging.client.sent.messages` | Counter | `{message}` | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name`, `error.type` | Attempted messages in sends, publications and schedules. Admission rejections are counted separately. A Service Bus batch contributes its item count. |
@@ -1467,9 +1476,9 @@ Both names are `Late4dTrain.Route66`. Nothing is recorded unless something liste
 | `route66.outbox.leases.lost` | Counter | `{lease}` | None | Checkpoints or failure transitions refused because the lease or cursor changed |
 | `route66.recovery.operations` | Counter | `{operation}` | `route66.outcome` | Handoffs, duplicates, claims, attempts, completions, quarantines, resumes, invalid records and lost leases |
 | `route66.recovery.oldest_due` | Histogram | `s` | None | Time overdue of the oldest available recovery item on a nonempty sweep |
-| `route66.saga.recovery` | Counter | `{operation}` | `route66.outcome` | Deferred, quarantined or resumed sends, executed deadlines and lost leases |
+| `route66.saga.recovery` | Counter | `{operation}` | `route66.outcome` | Deferred, quarantined or resumed sends, executed deadlines, `deadline_deferred`, `deadline_quarantined`, `deadline_resumed` and lost leases |
 | `route66.saga.retry_age` | Histogram | `s` | None | Elapsed time since the first failed saga send |
-| `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | How long a query sent over a broker took, from sending it to reading its answer; `error.type` is `QueryTimeoutException`'s or `QueryFailedException`'s full name when it failed |
+| `route66.query.duration` | Histogram | `s` | `route66.message.type`, `messaging.system`, `messaging.destination.name`, `error.type` | Time from registering the expected answer until the caller finishes, including publication and reply decoding. On failure, `error.type` records the exception observed by the caller. |
 | `route66.admission.wait.duration` | Histogram | `s` | `messaging.system`, `messaging.destination.name` | Time waiting for broker admission, including rejected and cancelled calls. |
 | `route66.admission.queued` | UpDownCounter | `{caller}` | `messaging.system`, `messaging.destination.name` | Callers waiting for capacity. |
 | `route66.admission.inflight` | UpDownCounter | `{operation}` | `messaging.system`, `messaging.destination.name` | Admitted operations awaiting disposal. |
@@ -1613,6 +1622,8 @@ Every message has three IDs, all set by Route66 rather than declared on the mess
 - an ID of its own;
 - a correlation ID shared by every message in one conversation;
 - a causation ID naming the message that led to it.
+
+Message and correlation IDs must contain nonblank, well-formed Unicode text without control characters. The same rule applies to a supplied causation ID. Route66 preserves the exact text, including case and Unicode composition. On AMQP input, only an absent correlation attribute falls back to the message ID. Invalid identifiers fail before handling or durable capture. An invalid outgoing identity in `MessageScope` raises `InvalidOperationException` before serialization.
 
 | A message sent | `correlationid` | `causationid` |
 |---|---|---|
@@ -1792,7 +1803,7 @@ For a terminal step, assert that the record disappears after the last message is
 
 ## Running the tests
 
-From the repository root, use the .NET 10 SDK. The solution includes the libraries, all ten test projects and the demos.
+From the repository root, use the .NET 10 SDK. The solution includes the libraries, all eleven test projects and the demos.
 
 ```sh
 dotnet build src/Route66.slnx --configuration Release
@@ -1800,7 +1811,7 @@ dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integra
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
-The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all ten test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. It uploads TRX results even if the smoke test fails. To run the release tooling checks from the repository root, use Python 3.11 or later.
+The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all eleven test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. It uploads TRX results even if the smoke test fails. To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
 python -B build/release.py check
@@ -1823,6 +1834,7 @@ For a focused run, each test project has its own guide.
 | [EF Core outbox](src/Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests/README.md) | Explicit transaction checks, EF writes, whole-transaction retries and duplicate producer reservations |
 | [Incoming recovery](src/Late4dTrain.Route66.Recovery.Tests/README.md) | Handoff, endpoint replay, store restarts, lease fencing, quarantine, resume and retention |
 | [Operations](src/Late4dTrain.Route66.Operations.Tests/README.md) | Health transitions, bounded polling, alert data, authorisation, HTTP limits and durable resume after restart |
+| [Performance](perf/README.md) | Workload configuration, measurements and performance reports |
 
 For the full suite, supply the variables below privately in the test process environment. Use isolated test resources. Fixtures create entities and write data, and some store tests leave schema objects behind. Run the unfiltered command and check executed, failed and skipped counts. Missing provider settings can skip integration cases.
 
@@ -1840,6 +1852,8 @@ dotnet test src/Route66.slnx --configuration Release
 | `ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING` | MongoDB outbox integration tests on a replica set or transaction-capable cluster |
 
 A single-node MongoDB replica set in Docker supports the inbox and outbox transactions. Start MongoDB with `--replSet`, initialize the replica set and wait for the node to become primary. Set each MongoDB variable for the suites you want to run. All three can use the same isolated replica set. An unset variable skips that suite's MongoDB tests.
+
+For a fully local run, use [the Service Bus simulator](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator) and Azurite. Append `--logger trx --results-directory <fresh-directory>` to the Release test command. With all providers enabled, run `python -B build/verify_azure_test_results.py <fresh-directory> --integration --sql-server`. Omit `--azurite` here because it would exclude the Service Bus checks.
 
 The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from Actions or through the release workflow.
 

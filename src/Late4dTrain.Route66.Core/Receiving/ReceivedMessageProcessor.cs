@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Serializer;
@@ -118,11 +119,8 @@ public class ReceivedMessageProcessor
         => ProcessCoreAsync(envelope, canDefer: false, requireEventHandler: false, cancellationToken);
 
     public bool IsRecoverable(MessageEnvelope envelope) =>
-        HasValidIdentity(envelope) && _messageTypes.TryGetValue(envelope.Type, out var contract) && !QueryTypes.TryGetResultType(contract, out _) &&
+        envelope.HasValidIdentity() && _messageTypes.TryGetValue(envelope.Type, out var contract) && !QueryTypes.TryGetResultType(contract, out _) &&
         (_endpoint?.Contract(contract)?.Accepts(envelope) ?? true) && AcceptsMedia(envelope, _endpoint?.Contract(contract));
-
-    private static bool HasValidIdentity(MessageEnvelope envelope) =>
-        DeliveryIdentity.IsUnicode(envelope.Id) && DeliveryIdentity.IsUnicode(envelope.Source ?? string.Empty);
 
     private bool AcceptsMedia(MessageEnvelope envelope, EventContract? contract) =>
         contract?.AcceptsMedia(envelope.DataContentType) ?? IsSameMediaType(envelope.DataContentType, _serializer.ContentType);
@@ -160,6 +158,8 @@ public class ReceivedMessageProcessor
     private async Task<ReceiveResult> ProcessCoreAsync(MessageEnvelope envelope, bool canDefer, bool requireEventHandler,
         CancellationToken cancellationToken)
     {
+        if (!envelope.HasValidIdentity())
+            return ReceiveResult.Rejected("Invalid event identity or schema.");
         if (!_messageTypes.TryGetValue(envelope.Type, out var messageType))
         {
             if (_endpoint is not null) return ReceiveResult.Rejected("Unknown event contract.");
@@ -169,7 +169,7 @@ public class ReceivedMessageProcessor
 
         var isQuery = QueryTypes.TryGetResultType(messageType, out _);
         var contract = _endpoint?.Contract(messageType);
-        if (!HasValidIdentity(envelope) || contract?.Accepts(envelope) == false)
+        if (contract?.Accepts(envelope) == false)
             return ReceiveResult.Rejected("Invalid event identity or schema.");
         if (!AcceptsMedia(envelope, contract))
         {
@@ -222,7 +222,7 @@ public class ReceivedMessageProcessor
 
         if (delivery.IsUnhandled)
         {
-            _metrics.UnhandledEvents.Add(1, new KeyValuePair<string, object?>(MessagingTags.Route66MessageType, messageType.FullName));
+            _metrics.UnhandledEvents.TryAdd(1, new TagList { { MessagingTags.Route66MessageType, messageType.FullName } });
         }
         if (delivery.ShouldRemember)
         {

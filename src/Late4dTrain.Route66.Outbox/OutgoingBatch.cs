@@ -142,10 +142,28 @@ internal sealed class OutgoingBatch : IOutgoingMessageCapture, IOutboxWriter
         }
 
         var metadata = MessageMetadata.ForNewMessage();
-        if (string.IsNullOrWhiteSpace(metadata.MessageId) || string.IsNullOrWhiteSpace(metadata.CorrelationId))
+        // Reserve across immediate and scheduled messages before invoking user serialization code.
+        lock (_messages)
         {
-            throw new InvalidOperationException("Missing outbox message identity.");
+            if (_closed) throw new InvalidOperationException("The handler's outbox is closed. Await all sends before completing the handler.");
+            if (!_seenIds.Add(metadata.MessageId))
+                throw new InvalidOperationException("Each outgoing message in an outbox transaction must have a distinct ID.");
         }
+
+        try
+        {
+            return Capture(message, kind, token, dueAt, occurredAt, metadata);
+        }
+        catch
+        {
+            lock (_messages) _seenIds.Remove(metadata.MessageId);
+            throw;
+        }
+    }
+
+    private OutboxScheduleHandle? Capture<TMessage>(TMessage message, string kind, CancellationToken token,
+        DateTimeOffset? dueAt, DateTimeOffset? occurredAt, MessageMetadata metadata) where TMessage : IMessage
+    {
         var snapshot = new StoredMessage
         {
             Kind = kind,
@@ -179,11 +197,6 @@ internal sealed class OutgoingBatch : IOutgoingMessageCapture, IOutboxWriter
                 throw new InvalidOperationException("The handler's outbox is closed. Await all sends before completing the handler.");
             }
 
-            // A receiver deduplicates by source and message ID, even across different routes.
-            if (!_seenIds.Add(snapshot.Id))
-            {
-                throw new InvalidOperationException("Each outgoing message in an outbox transaction must have a distinct ID.");
-            }
             _ids.Add(snapshot.Id);
             if (dueAt is { } due)
             {

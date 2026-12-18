@@ -10,6 +10,19 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 {
     [SkippableTheory]
     [AutoData]
+    public async Task Deadline_QuarantineAndResumeFenceCompetingWorkers(TFixture fixture, Guid id)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        await using var scenario = fixture.DeadlineScenario(id);
+        this.Given(_ => scenario.GivenTwoDeadlinesAndOneMissingMapping())
+            .When(_ => scenario.WhenTheWorkerSweepsTwice())
+            .Then(_ => scenario.ThenOnlyTheSecondTimerRan("mapping"))
+            .And(_ => scenario.AndTwoWorkersResumeOnlyTheOriginalTimer())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public void Replay_PreservesIdentityWhenThePublishingClassIsRenamed(TFixture fixture, Guid id)
     {
         fixture.SkipUnlessTheStoreIsAvailable();

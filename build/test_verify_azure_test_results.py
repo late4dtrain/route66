@@ -73,7 +73,21 @@ RELATIONAL_PRODUCERS = (
     "RelationalInboxTests/IndependentEndpointsDeferGapsWithoutRepeatingProjectionEffects",
     "EntityFrameworkProducerTests/RetryingTheWholeTransactionCommitsOneOrderAndOneBatch",
 )
+SERIALIZER_CASES = tuple(
+    f"PostgreSqlSerializerTests/{method}(useOutbox: {outbox}, {parameter}: {command})"
+    for method, parameter in (
+        ("OrdinaryDeliveryChecksItsReceiptAndReleasesTheConnectionBeforeDecoding", "command"),
+        ("MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates", "decoratedCommand"),
+    )
+    for outbox in (False, True) for command in (False, True)
+)
+RELIABILITY = (
+    *SERIALIZER_CASES,
+    *(f"{engine}SagaStateStoreTests/Deadline_QuarantineAndResumeFenceCompetingWorkers"
+      for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
+)
 SERVICES = (
+    *RELIABILITY,
     "AzureTableSagaStateStoreTests/ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity",
     "MongoRecoveryShapeTests/ArrayFieldsCannotBlockScansOrAllowClaimsOrPurges",
     *RECOVERY_STORES, *RABBITMQ_IMPORTS,
@@ -108,7 +122,7 @@ class VerifyAzureResultsTests(unittest.TestCase):
                 return "Late4dTrain.Route66.Sagas.Tests." + suite
             if suite in ("MongoDbOutboxTests", "RelationalProducerTests"):
                 return "Late4dTrain.Route66.Outbox.Tests." + suite
-            if suite in ("RelationalInboxTests", "MongoDbInboxTests"):
+            if suite in ("RelationalInboxTests", "MongoDbInboxTests", "PostgreSqlSerializerTests"):
                 return "Late4dTrain.Route66.Inbox.Tests." + suite
             if suite == "EntityFrameworkProducerTests":
                 return "Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests." + suite
@@ -159,7 +173,7 @@ class VerifyAzureResultsTests(unittest.TestCase):
         self.assertEqual(0, passed.returncode, passed.stderr)
 
     def test_recovery_requires_each_live_provider_and_dead_letter_source(self):
-        for dropped in (*SERVICE_BUS_IMPORTS, *RABBITMQ_IMPORTS, *RECOVERY_STORES):
+        for dropped in (*SERVICE_BUS_IMPORTS, *RABBITMQ_IMPORTS, *RECOVERY_STORES, *RELIABILITY):
             with self.subTest(dropped=dropped):
                 classes = [name for name in (*SERVICES, LOCK_LOSS, BUS_BATCH, *SERVICE_BUS_IMPORTS) if name != dropped]
                 failed = self.check_results(["Passed"] * len(classes), classes, "--integration", "--sql-server")
@@ -199,6 +213,16 @@ class VerifyAzureResultsTests(unittest.TestCase):
                                     (*SERVICES, scenario), "--integration", "--azurite")
         self.assertNotEqual(0, failed.returncode)
         self.assertIn(scenario, failed.stderr)
+
+    def test_missing_serializer_variant_fails_without_losing_the_whole_suite(self):
+        # A real TRX contains theory cases, with no extra bare class result.
+        cases = [name for name in SERVICES if name != "PostgreSqlSerializerTests"]
+        passed = self.check_results(["Passed"] * len(cases), cases, "--integration", "--azurite")
+        self.assertEqual(0, passed.returncode, passed.stderr)
+        cases.remove(SERIALIZER_CASES[3])
+        failed = self.check_results(["Passed"] * len(cases), cases, "--integration", "--azurite")
+        self.assertNotEqual(0, failed.returncode)
+        self.assertIn("/outbox-command", failed.stderr)
 
     def test_sql_server_requires_every_live_identity_scenario(self):
         for scenario in SAGA_IDENTITY_SCENARIOS:

@@ -245,7 +245,9 @@ internal sealed class ProducerOutbox : IProducerOutbox
             throw new ProducerCommitIndeterminateException(error);
         }
         if (operation is not { Version: 1, Fingerprint.Length: 64, MessageIds: not null, Schedules: not null } ||
-            !Guid.TryParseExact(operation.Generation, "N", out _) || operation.MessageIds.Any(string.IsNullOrWhiteSpace) ||
+            !Guid.TryParseExact(operation.Generation, "N", out _) ||
+            operation.MessageIds.Any(id => !MessageMetadata.IsValidIdentifier(id)) ||
+            operation.MessageIds.Distinct(StringComparer.Ordinal).Count() != operation.MessageIds.Length ||
             operation.Schedules.Length > operation.MessageIds.Length || operation.Schedules.Any(s => s is null))
         {
             throw new ProducerCommitIndeterminateException();
@@ -253,8 +255,12 @@ internal sealed class ProducerOutbox : IProducerOutbox
         return operation;
     }
 
-    private void Count(string outcome) =>
-        _dispatcher.Operations.Add(1, new KeyValuePair<string, object?>("route66.outcome", outcome));
+    private void Count(string outcome)
+    {
+        // A synchronous listener cannot change the caller's commit result or skip immediate dispatch.
+        try { _dispatcher.Operations.Add(1, new KeyValuePair<string, object?>("route66.outcome", outcome)); }
+        catch (Exception) { }
+    }
 
     private sealed class Operation
     {

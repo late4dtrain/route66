@@ -134,6 +134,10 @@ The inbox defers ordinary command construction so a duplicate can finish without
 
 An event has one receipt for all ordinary subscribers in its group. Subscribers run in registration order. A later failure before commit rolls back earlier subscribers' enlisted writes and the next attempt starts with the first subscriber.
 
+On broker routes, Route66 checks the envelope and media type before looking for a committed receipt. A duplicate can be acknowledged even when the current reader cannot decode it. On a miss, Route66 releases the lookup resources before decoding. The atomic reservation rechecks ownership if another replica commits during decoding. A fresh invalid delivery rolls back.
+
+After the last optional event subscriber is removed, read-only lookup can still identify an old receipt. An empty group never reserves a new ID. A custom store that only supports reservations cannot prove previous ownership on this path. Keep compatible readers available throughout the redelivery window.
+
 For [events shared with sagas](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts), a saga commit survives a later subscriber's rollback. Once the ordinary receipt commits, redelivery skips the subscriber callbacks and saga steps. Route66 can still retry sends saved for that delivery in saga registration order. A duplicate cancellation therefore leaves a replacement saga at the same key intact.
 
 Use fresh IDs for nested Direct sends. Explicitly reusing an active caller's delivery identity would make the child wait for the caller to commit. Route66 rejects that send with `InvalidOperationException`.

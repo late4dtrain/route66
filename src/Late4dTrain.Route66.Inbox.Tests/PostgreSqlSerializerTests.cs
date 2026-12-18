@@ -29,6 +29,17 @@ public class PostgreSqlSerializerTests
     [InlineData(true, true)]
     public Task MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates(
         bool useOutbox, bool decoratedCommand) =>
+        ExerciseAsync(useOutbox, decoratedCommand, withSaga: true);
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task OrdinaryDeliveryChecksItsReceiptAndReleasesTheConnectionBeforeDecoding(bool useOutbox, bool command) =>
+        ExerciseAsync(useOutbox, command, withSaga: false);
+
+    private Task ExerciseAsync(bool useOutbox, bool command, bool withSaga) =>
         Task.Run(async () =>
         {
             const string variable = RelationalInboxFixture.PostgreSql;
@@ -43,7 +54,7 @@ public class PostgreSqlSerializerTests
                 Timeout = 2
             };
             await using var pool = NpgsqlDataSource.Create(settings);
-            var scenario = new Scenario(pool, decoratedCommand);
+            var scenario = new Scenario(pool, command, withSaga);
             await using var provider = scenario.BuildProvider(useOutbox);
             try
             {
@@ -72,8 +83,8 @@ public class PostgreSqlSerializerTests
         }
     }
 
-    private sealed class Scenario(NpgsqlDataSource pool, bool decoratedCommand) : IMessageSerializer,
-        IEventHandler<Submitted>, IStartSagaHandler<State, Submitted>, IStartSagaHandler<State, Submit>
+    private sealed class Scenario(NpgsqlDataSource pool, bool command, bool withSaga) : IMessageSerializer,
+        IEventHandler<Submitted>, ICommandHandler<Submit>, IStartSagaHandler<State, Submitted>, IStartSagaHandler<State, Submit>
     {
         private readonly Uri _source = new($"urn:orders:{Guid.NewGuid():N}");
         private readonly SystemTextJsonMessageSerializer _json = new();
@@ -89,16 +100,20 @@ public class PostgreSqlSerializerTests
             var services = new ServiceCollection();
             services.AddSingleton(this);
             services.AddSingleton<IEventHandler<Submitted>>(this);
+            if (!withSaga && command) services.AddSingleton<ICommandHandler<Submit>>(this);
             services.AddRoute66(routes =>
             {
                 routes.Source = _source;
-                routes.UseSagas(sagas =>
+                if (withSaga)
                 {
-                    sagas.UseInMemoryStore();
-                    sagas.Add<Scenario, State>().Named("orders")
-                        .StartsWith<Submitted>(_ => "one")
-                        .StartsWith<Submit>(_ => "one");
-                });
+                    routes.UseSagas(sagas =>
+                    {
+                        sagas.UseInMemoryStore();
+                        sagas.Add<Scenario, State>().Named("orders")
+                            .StartsWith<Submitted>(_ => "one")
+                            .StartsWith<Submit>(_ => "one");
+                    });
+                }
                 if (useOutbox)
                 {
                     routes.UseOutbox(options => options.UsePostgreSqlStore(pool.CreateConnection));
@@ -108,7 +123,7 @@ public class PostgreSqlSerializerTests
                     routes.UseInbox(options => options.UsePostgreSqlStore(pool.CreateConnection));
                 }
             });
-            if (decoratedCommand)
+            if (withSaga && command)
             {
                 var adapter = services.Single(d => d.ServiceType == typeof(ICommandHandler<Submit>));
                 services.Remove(adapter);
@@ -132,7 +147,7 @@ public class PostgreSqlSerializerTests
 
             _receiver = new ReceivedMessageProcessor(new Dictionary<string, Type>
             {
-                ["submitted"] = decoratedCommand ? typeof(Submit) : typeof(Submitted)
+                ["submitted"] = command ? typeof(Submit) : typeof(Submitted)
             },
                 this, provider.GetRequiredService<HandlerRunner>());
         }
@@ -155,7 +170,7 @@ public class PostgreSqlSerializerTests
         {
             _reads.ShouldBe(1);
             OrdinaryCalls.ShouldBe(1);
-            _sagaCalls.ShouldBe(1);
+            _sagaCalls.ShouldBe(withSaga ? 1 : 0);
         }
 
         public Task<int> PurgeReceiptAsync(IServiceProvider provider)
@@ -179,6 +194,12 @@ public class PostgreSqlSerializerTests
         }
 
         public Task HandleAsync(IMessageContext<Submitted> context, CancellationToken token)
+        {
+            OrdinaryCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task HandleAsync(IMessageContext<Submit> context, CancellationToken token)
         {
             OrdinaryCalls++;
             return Task.CompletedTask;

@@ -12,14 +12,25 @@ public sealed class UnstartedSessionProcessor : ServiceBusSessionProcessor
     }
 
     public int StartCount { get; private set; }
+    public TaskCompletionSource StartRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Closed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // While set, starting waits for it, as starting a real processor takes a while.
     public TaskCompletionSource? StartHeldUntil { get; set; }
+    public ManualResetEventSlim? BeforeReturningStartupTask { get; set; }
 
     public override Task StartProcessingAsync(CancellationToken cancellationToken = default)
     {
         StartCount++;
+        StartRequested.TrySetResult();
+        BeforeReturningStartupTask?.Wait();
         return StartHeldUntil?.Task ?? Task.CompletedTask;
+    }
+
+    public override async Task CloseAsync(CancellationToken cancellationToken = default)
+    {
+        await base.CloseAsync(cancellationToken);
+        Closed.TrySetResult();
     }
 }
 

@@ -160,7 +160,7 @@ class PackageBoundaries(unittest.TestCase):
             self.assertEqual("false", ElementTree.parse(path).findtext(".//IsPackable"))
             self.assertNotIn(name, self.projects)
         core = self.projects[release.PREFIX + "Core"].path.parent
-        for folder in ("Capacity", "Batching", "Abstractions"):
+        for folder in ("Capacity", "Batching", "Abstractions", "Querying"):
             for path in (core / folder).rglob("*.cs"):
                 self.assertNotRegex(path.read_text(encoding="utf-8-sig"), r"RabbitMQ\.Client|Azure\.Messaging\.ServiceBus")
 

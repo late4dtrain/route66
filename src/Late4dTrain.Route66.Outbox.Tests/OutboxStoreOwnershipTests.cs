@@ -8,6 +8,20 @@ namespace Late4dTrain.Route66.Outbox.Tests;
 
 public class OutboxStoreOwnershipTests
 {
+    [Fact]
+    public async Task DeliveryTimeoutRequiresRenewalSupport()
+    {
+        var services = new ServiceCollection();
+        services.AddRoute66(routes => routes.UseOutbox(options =>
+        {
+            options.DeliveryTimeout = TimeSpan.FromSeconds(60);
+            options.UseStore<DisposableStore>();
+        }));
+        await using var provider = services.BuildServiceProvider();
+        Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<OutboxDispatcher>())
+            .Message.ShouldContain(nameof(IOutboxLeaseStore));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

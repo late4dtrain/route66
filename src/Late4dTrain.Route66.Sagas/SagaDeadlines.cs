@@ -22,10 +22,7 @@ public static class SagaDeadlines
 
     private static ISagaDeadlineWriter Context(object context, string name)
     {
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 128)
-        {
-            throw new ArgumentException("A deadline name must contain 1 to 128 characters.", nameof(name));
-        }
+        SagaRecoveryOperations.ValidateText(name, nameof(name));
         return context as ISagaDeadlineWriter ?? throw new InvalidOperationException("Deadlines require an active saga context.");
     }
 }
@@ -56,10 +53,35 @@ internal sealed class SagaDeadline
     public DateTimeOffset DueAt { get; set; }
     public string? LeaseId { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? FirstFailure { get; set; }
+    public DateTimeOffset? RetryAt { get; set; }
+    public string? ReasonCode { get; set; }
+    public string? QuarantineRevision { get; set; }
 
-    public bool Owns(SagaDeadline other, DateTimeOffset now) =>
+    [JsonIgnore]
+    public DateTimeOffset EligibleAt => LeaseUntil ?? RetryAt ?? DueAt;
+
+    public bool HasValidMetadata(string instanceId)
+    {
+        return Version is 0 or 1 && (Version == 0 || Kind is "event" or "command") &&
+            Name is { Length: <= 128 } && MessageMetadata.IsValidIdentifier(Name) &&
+            MessageMetadata.IsValidIdentifier(Generation) && MessageMetadata.IsValidIdentifier(Contract) &&
+            InstanceId == instanceId && CausationId is not null &&
+            MessageMetadata.IsValidIdentity(MessageId, CorrelationId, CausationId) &&
+            Message.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&
+            LeaseUntil.HasValue == (LeaseId is not null) && (LeaseId is null || !string.IsNullOrWhiteSpace(LeaseId)) &&
+            Attempts is >= 0 and <= 10000 && (FirstFailure.HasValue == (ReasonCode is not null)) &&
+            (ReasonCode is null or "mapping" or "conversion" or "handler" or "timeout" or "lease_expired" or "age_limit") &&
+            (QuarantineRevision is null || (Attempts > 0 && Guid.TryParseExact(QuarantineRevision, "N", out _) &&
+                FirstFailure.HasValue && LeaseId is null && RetryAt is null)) &&
+            (RetryAt is null || (FirstFailure.HasValue && LeaseId is null && RetryAt >= FirstFailure)) &&
+            (Attempts == 0 || FirstFailure.HasValue || LeaseId is not null);
+    }
+
+    public bool Owns(SagaDeadline other) =>
         InstanceId == other.InstanceId && Generation == other.Generation && Name == other.Name &&
-        MessageId == other.MessageId && LeaseId is not null && LeaseId == other.LeaseId && LeaseUntil > now;
+        MessageId == other.MessageId && LeaseId is not null && LeaseId == other.LeaseId;
 }
 
 // The DI package supplies a fresh scope for the original continuation only.
@@ -68,7 +90,7 @@ internal sealed class SagaDeadlineHandler
     private readonly Func<string> _getSagaName;
 
     public SagaDeadlineHandler(Func<string> getSagaName, Type contract,
-        Func<SagaDeadline, string, Func<JsonElement, object?>?, CancellationToken, Task> invoke)
+        Func<SagaDeadlineLease, string, Func<JsonElement, object?>?, CancellationToken, Task> invoke)
     {
         _getSagaName = getSagaName;
         Contract = contract;
@@ -77,5 +99,7 @@ internal sealed class SagaDeadlineHandler
 
     public string SagaName => _getSagaName();
     public Type Contract { get; }
-    public Func<SagaDeadline, string, Func<JsonElement, object?>?, CancellationToken, Task> Invoke { get; }
+    public Func<SagaDeadlineLease, string, Func<JsonElement, object?>?, CancellationToken, Task> Invoke { get; }
 }
+
+internal sealed class SagaDeadlineConversionException : Exception { }

@@ -41,7 +41,7 @@ public sealed class OutboxFailure
                 string.IsNullOrWhiteSpace(r.Reason) || r.Attempts < 0 || r.NextIndex < 0) ||
             failure.Resumes.Select(r => r.OperationId).Distinct().Count() != failure.Resumes.Count ||
             failure.PayloadDigest is not { Length: 64 } || !failure.PayloadDigest.All(Uri.IsHexDigit) ||
-            failure.Reason is not ("invalid_snapshot" or "route" or "send" or "checkpoint" or "budget_expired" or "snapshot_conflict"))
+            failure.Reason is not ("invalid_snapshot" or "route" or "send" or "checkpoint" or "budget_expired" or "snapshot_conflict" or "delivery_unknown"))
         {
             throw new JsonException("Invalid outbox recovery metadata.");
         }
@@ -90,7 +90,8 @@ public sealed class OutboxFailure
         }
         else if (Expired(batch.NextIndex, now, settings))
         {
-            Reason = "budget_expired";
+            // Expiry during backoff cannot resolve whether a broker accepted the last send.
+            if (Reason != "delivery_unknown") Reason = "budget_expired";
         }
         else
         {
@@ -104,7 +105,7 @@ public sealed class OutboxFailure
     }
 
     internal static OutboxFailure Record(OutboxBatch batch, int cursor, string? messageId, string reason,
-        OutboxFailure? previous, DateTimeOffset now, OutboxSettings settings)
+        OutboxFailure? previous, DateTimeOffset now, OutboxSettings settings, DateTimeOffset? unresolvedSince = null)
     {
         // Each checkpoint starts a fresh retry budget for the next message, even within the same lease.
         var retry = previous?.NextIndex == cursor && previous.Attempts > 0;
@@ -119,7 +120,7 @@ public sealed class OutboxFailure
             Reason = reason,
             Attempts = (retry ? previous!.Attempts : 0) + 1,
             TotalFailures = (previous?.TotalFailures ?? 0) + 1,
-            FirstFailedAt = retry ? previous!.FirstFailedAt : now,
+            FirstFailedAt = retry ? previous!.FirstFailedAt : unresolvedSince ?? now,
             LastFailedAt = now,
             Resumes = previous?.Resumes ?? Array.Empty<OutboxResume>()
         };
@@ -218,7 +219,7 @@ public sealed class OutboxRecovery
         {
             throw new ArgumentException("An operation ID is required.", nameof(operationId));
         }
-        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 256 || reason.Any(char.IsControl))
+        if (reason is not { Length: <= 256 } || !MessageMetadata.IsValidIdentifier(reason))
         {
             throw new ArgumentException("Provide a single-line reason of at most 256 characters.", nameof(reason));
         }
@@ -247,7 +248,7 @@ public sealed class OutboxRecovery
 
     private static void ValidateId(string id)
     {
-        if (string.IsNullOrWhiteSpace(id) || id.Length > 64 || id.Any(char.IsControl))
+        if (id is not { Length: <= 64 } || !MessageMetadata.IsValidIdentifier(id))
         {
             throw new ArgumentException("Invalid receipt ID.", nameof(id));
         }

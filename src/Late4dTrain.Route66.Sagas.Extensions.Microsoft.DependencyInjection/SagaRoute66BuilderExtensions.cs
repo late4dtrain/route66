@@ -61,7 +61,8 @@ public static class SagaRoute66BuilderExtensions
             serviceProvider.GetService<Route66Metrics>(),
             serviceProvider.GetServices<RegisteredSaga>().ToDictionary(saga => saga.Name, saga => saga.Mapping, StringComparer.Ordinal),
             Contracts(serviceProvider),
-            serviceProvider.GetRequiredService<SharedSettings>().ResendInterval ?? Route66SagaOptions.DefaultResendInterval));
+            serviceProvider.GetRequiredService<SharedSettings>().ResendInterval ?? Route66SagaOptions.DefaultResendInterval,
+            DeadlinePolicy(serviceProvider)));
 
         if (previous is null)
         {
@@ -114,6 +115,14 @@ public static class SagaRoute66BuilderExtensions
         });
     }
 
+    private static SagaDeadlinePolicy? DeadlinePolicy(IServiceProvider provider)
+    {
+        var policy = provider.GetRequiredService<SharedSettings>().DeadlinePolicy;
+        if (policy is not null && provider.GetRequiredService<ISagaStateStore>() is not ISagaMaintenanceQuery)
+            throw new InvalidOperationException("DeadlinePolicy requires an ISagaMaintenanceQuery store.");
+        return policy;
+    }
+
     private static SagaContracts Contracts(IServiceProvider provider)
     {
         var contracts = new SagaContracts(provider.GetRequiredService<MessageEnvelopeFactory>().TypeNames);
@@ -135,6 +144,10 @@ public static class SagaRoute66BuilderExtensions
                 throw new InvalidOperationException("Configure a single SendRetryPolicy across UseSagas calls.");
             }
             SendRetryPolicy = options.SendRetryPolicy ?? previous?.SendRetryPolicy;
+            if (previous?.DeadlinePolicy is not null && options.DeadlinePolicy is not null &&
+                !ReferenceEquals(previous.DeadlinePolicy, options.DeadlinePolicy))
+                throw new InvalidOperationException("Configure a single DeadlinePolicy across UseSagas calls.");
+            DeadlinePolicy = options.DeadlinePolicy ?? previous?.DeadlinePolicy;
             _history = Merge(previous?._history, options.HistorySize, nameof(options.HandledMessageIdsToKeep));
             _interval = Merge(previous?._interval, options.ResendInterval, nameof(options.UnsentMessageResendInterval));
             HistorySize = _history ?? Merge(previous?.HistorySize, options.ConfiguredHistorySize, nameof(options.HandledMessageIdsToKeep));
@@ -146,6 +159,7 @@ public static class SagaRoute66BuilderExtensions
         public int? HistorySize { get; }
         public TimeSpan? ResendInterval { get; }
         public SagaSendRetryPolicy? SendRetryPolicy { get; }
+        public SagaDeadlinePolicy? DeadlinePolicy { get; }
 
         public void Validate()
         {

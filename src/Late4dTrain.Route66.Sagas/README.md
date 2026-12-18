@@ -157,6 +157,8 @@ A saga implements the lifecycle interface that matches each mapped message: `ISt
 
 Route66 registers the saga as transient unless it already has a registration. A retry can run the same handler instance again with a fresh context. Keep workflow data in `State` and read the outcome from the current context.
 
+**Await all work before returning from a step.** Do not pass the context or its mutable state to background work. When the awaited handler ends, Route66 closes the context even on failure. Later sends, publications, queries, schedule changes, deadline changes and lifecycle calls throw `InvalidOperationException`. A buffered send racing closure either enters the step's snapshot or fails. An immediate operation already handed to a transport may still complete.
+
 ### State
 
 State is stored as JSON, serialized with System.Text.Json's **default** settings. That isn't the serializer you may have chosen for messages, and it can't be configured. `TState` needs a parameterless constructor — the type constraint requires one — and public settable properties.
@@ -297,7 +299,9 @@ sagas.MapLegacyCommand<ReserveStock>("Shop.Reserve, Shop.Commands");
 
 `MapSavedEvent` and `MapSavedCommand` accept a prior wire name. `MapLegacyEvent` and `MapLegacyCommand` accept a prior CLR full name and assembly name from an unversioned snapshot. A legacy name that still matches a registered type can replay directly. Closed generic arguments retain their assembly name, culture and public key token, with version-only changes accepted. No assembly is loaded from the saved name.
 
-The optional converter receives a `JsonElement` and must return the registered replacement. Compatible payloads can use the default deserializer. The names are specific to the operation and record format. Inbound aliases and ordinary outbox mappings have their own configuration. A missing route, unknown format or conversion failure leaves the original work pending for repair. Keep mappings available through the last pending send and deadline, including terminal instances.
+The optional converter receives a `JsonElement` and must return the registered replacement. Compatible payloads can use the default deserializer. The names are specific to the operation and record format. Inbound aliases and ordinary outbox mappings have their own configuration. A missing route or conversion failure leaves a saved send pending for repair and quarantines an affected deadline. Workers report unknown future formats and leave them untouched. Keep mappings available through the last pending send and deadline, including terminal instances.
+
+Message and correlation IDs must be present. Causation can be absent. Use nonblank IDs without control characters or unpaired UTF-16 surrogates. An invalid ambient identity causes `InvalidOperationException` before Direct routing. The runner also validates identity before storing messages or timers so a rejected step leaves the previous history readable.
 
 Route66 reports exceptions from explicit saved-message and state converters as a `JsonException` with a fixed message. This keeps the saved payload out of worker logs. Worker cancellation interrupts the upgrade and leaves the saved data available for another attempt.
 
@@ -359,7 +363,38 @@ A completion marker retains an instance ID, the original start receipt and recen
 
 Inside a step, use `context.SetDeadline("payment", dueAt, new PaymentExpired(orderId))`. The continuation must already be registered on the same saga and select the same key. Reusing the name replaces its generation. Use `context.CancelDeadline("payment")` to remove it. All deadline changes commit with the state and buffered sends. Finishing or cancelling clears the instance's deadlines.
 
-The existing hosted worker checks up to 100 due records per saga name per sweep. It waits for pending messages to drain first. It claims one deadline per record for two minutes and invokes the registered continuation in a fresh scope, without publishing to other subscribers. A failure or crash permits retry after lease expiry using the same delivery ID. The instance, generation, lease and version must still match at save. A cancellation or replacement can prevent a stale save even after the callback has started. Keep external effects idempotent and use the same clock basis on all replicas.
+The hosted worker checks up to 100 due records per saga name per sweep. Pending sends take priority. The worker claims one eligible deadline per record and invokes that continuation in a fresh scope. Other subscribers receive no message. A live lease holds back other timers and maintenance writes on the same key until the callback saves its result or the lease expires. Other keys remain eligible.
+
+The worker renews the lease every third of its duration, stops renewal before saving and uses the last successful revision. A competing business update, replacement or expired lease invalidates the result. The execution timeout signals cancellation and prevents a late handler from committing. It cannot stop arbitrary user code. Keep external effects idempotent and use the same clock basis on all replicas.
+
+#### Recover a failed deadline
+
+Each generation has its own budget. These defaults apply even when outgoing send retries are unbounded. Override them in `UseSagas` in code.
+
+```csharp
+sagas.DeadlinePolicy = new SagaDeadlinePolicy(
+    maxAttempts: 5,
+    retryDelay: TimeSpan.FromMinutes(1),
+    maxAge: TimeSpan.FromDays(1),
+    leaseDuration: TimeSpan.FromMinutes(2),
+    executionTimeout: TimeSpan.FromMinutes(10));
+```
+
+A claim counts as an attempt, including when the worker crashes. An abandoned claim becomes eligible when the lease expires. Handler failures and timeouts delay retries. The retry age starts at the first failure. Reaching the attempt limit or exhausting the retry window quarantines the timer. A missing mapping or incompatible conversion quarantines it immediately. Other eligible deadlines can proceed on the next sweep. Workflows that require strict ordering should gate later steps on persisted business state.
+
+Warning 5014 identifies the affected saga, key, timer and reason code. Inspect the timer, repair the mapping or handler and authorise the operator before resuming. This example assumes an authenticated `operatorId` and a stable `operationId` for the decision.
+
+```csharp
+var page = await operations.ListDeadlinesAsync("checkout", orderKey, token: token);
+var timer = page.Single(t => t.Name == "payment" && t.Quarantined);
+var decision = await operations.ResumeDeadlineAsync(
+    "checkout", orderKey, timer.InstanceId, timer.Name, timer.Generation, timer.Revision!,
+    operationId, operatorId, "Restored payment event mapping", token);
+```
+
+`ListDeadlinesAsync` returns metadata in ordinal name order. Pass the last name as `afterName` for the next page. `DeadlineAuditAsync` returns the newest decisions first. Both default to 50 results and allow up to 100. Keep the actor, operation ID and reason free of secrets and within 128 printable characters each.
+
+Resume resets the budget and keeps the timer's original message ID. A subsequent sweep executes the continuation. A changed generation, instance or quarantine revision invalidates the request. Repeat the exact request to recover the persisted decision after an uncertain response. The same operation ID cannot identify a different decision on this key. Decisions become eligible for cleanup after seven days, once pending sends clear. Neither replaying a decision nor resuming an old generation can reopen a closed workflow.
 
 ### Timeouts and stale reminders
 
@@ -526,6 +561,8 @@ A store may reformat JSON if the values read back the same. Deleting an already 
 
 For deadlines, completion markers and recovery inspection, implement [`ISagaMaintenanceQuery`](ISagaMaintenanceQuery.cs). Store `SagaRecord.MaintenanceAt` as UTC with tick precision in the same conditional write, and return it from `FindAsync`. Page by exact name and an exclusive key in a stable provider order. A null cutoff lists records with pending messages. A non-null cutoff selects records whose maintenance timestamp has arrived. A terminal record with a non-null maintenance time must survive until its cleanup write.
 
+A record with only quarantined timers uses `DateTimeOffset.MaxValue` so that work probes still see it. Eligible timers, leases, marker expiry and audit cleanup can move maintenance earlier. Pending sends suppress maintenance until the final send clears.
+
 The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
 
 For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and include every key whose first pending message has the requested `InputReceipt`. Include terminal records and apply no resender age cutoff. `PendingDeliveryFilter.MayMatch` compares the first envelope’s receipt, including escaped values. Malformed Unicode in one receipt cannot interrupt recovery of other batches. Route66 reloads each candidate and checks ownership and delivery identity before sending.
@@ -587,10 +624,10 @@ Saga steps log under the category `Late4dTrain.Route66.Sagas.SagaRunner`. Each e
 
 **Saga keys are logged, so don't use personal data, such as an email address, as a key.** Saga state and message contents are never logged. See [Logging](../../README.md#logging) for the event IDs (5000–5999).
 
-`SagaRecoveryOperations` logs deadline and marker maintenance failures as warning 5013. The worker continues with other eligible keys.
+`SagaRecoveryOperations` logs deadline and marker maintenance failures as warning 5013. Warning 5014 identifies a newly quarantined deadline. The worker continues with other eligible keys.
 
 **Metrics**
-- `route66.saga.recovery` counts deferrals, quarantines, resumes, completed deadlines and lost leases by outcome. `route66.saga.retry_age` records elapsed seconds since the first failed send at retry.
+- `route66.saga.recovery` counts send and deadline deferrals, quarantines, resumes, completed deadlines and lost leases by outcome. Deadline decisions use `deadline_deferred`, `deadline_quarantined`, `deadline_resumed` and `deadline_executed`. `route66.saga.retry_age` records elapsed seconds since the first failed send at retry.
 - **Conflicts:** `route66.saga.conflicts` counts steps run again because another message changed the saga first.
 - **Skipped messages:** `route66.saga.skipped_messages` counts messages skipped as already handled, or because no saga was running for them.
 - Both counters carry `route66.saga.name`. Skipped deliveries also have `route66.saga.skip_reason` set to `already_handled`, `not_running` or `instance_changed`. Saga keys are omitted to limit cardinality.

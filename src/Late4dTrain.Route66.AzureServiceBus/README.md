@@ -56,7 +56,8 @@ Pass the fully qualified namespace and either a `TokenCredential` or a credentia
 | `Publish<TEvent>().To(string topicName)` | | Publishes `TEvent` to the topic, where each matching subscription gets a copy |
 | `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
 | `AnswerQueue` | None | The session-enabled queue answers to this application's queries come back to. Required with `Query` routes. |
-| `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's time to live |
+| `QueryTimeout` | 30 seconds | Reply wait after sending, and upper bound on the request TTL |
+| `QueryLimits` | None | Optional [total timeout and outstanding query limits](#query-limits) |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage`, a command or event, when it arrives on the topic's subscription |
 | `Receive<TMessage>().WithHandler<THandler>().From(…)` | | Registers the specified handler as transient for the received message; omit `WithHandler` to use existing DI registrations, including saga handlers |
@@ -126,6 +127,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Capacity` | Object with the property names of `BrokerCapacityOptions` |
 | `AnswerQueue` | `AnswerQueue` |
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
+| `QueryLimits` | Nested `TotalTimeout`, `MaxPending` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Topic)` with optional `UseSessions` for [event sessions](#event-sessions) |
@@ -361,6 +363,12 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
 {
     serviceBus.AnswerQueue = "front-of-house-answers";
     serviceBus.QueryTimeout = TimeSpan.FromSeconds(10);
+    serviceBus.QueryLimits = new Late4dTrain.Route66.Querying.BrokerQueryOptions
+    {
+        TotalTimeout = TimeSpan.FromSeconds(15),
+        MaxPending = 64,
+        ShutdownTimeout = TimeSpan.FromSeconds(5)
+    };
     serviceBus.Query<GetDishes>().To("kitchen-queries");
 });
 
@@ -369,14 +377,22 @@ options.UseAzureServiceBus(connectionString, serviceBus =>
     serviceBus.Receive<GetDishes>().WithHandler<GetDishesHandler>().From("kitchen-queries"));
 ```
 
-The caller needs a session-enabled `AnswerQueue` in the namespace used by the answering application. DI shares one receiver per connection string and queue name. Each instance selects its own session ID and sends both `ReplyTo` and `ReplyToSessionId` with the request. Queries must arrive on a queue because multiple subscriptions could produce multiple answers.
+The caller needs a session-enabled `AnswerQueue` in the namespace used by the answering application. By default DI shares a receiver per connection string and queue name. Each instance selects its own session ID and sends both `ReplyTo` and `ReplyToSessionId` with the request. Queries must arrive on a queue because multiple subscriptions could produce multiple answers.
 
 - **Receiving answers** — The first query starts a `ServiceBusSessionProcessor` in `ReceiveAndDelete` mode for that session. After a restart the caller uses a new session. Replies addressed to the old session expire.
-- **Timeouts** — Route66 uses `QueryTimeout` as the query's time to live and as the caller's wait after the send. The answer inherits the query's TTL. Cancelling the caller's wait does not stop a handler already running.
+- **Timeouts** — The reply wait starts after sending. The request TTL uses the shorter of `QueryTimeout` and the remaining total budget at publication. The answer inherits the request TTL. A timeout cannot withdraw a query already accepted by the broker.
 - **Failures** — `QueryAsync` throws `QueryFailedException` for a failure answer and `QueryTimeoutException` if the wait expires. See [Queries over brokers](../../README.md#queries-over-brokers).
 - **Reply format** — The answer's `cloudEvents_type` is the query's type with `.answered` or `.failed` appended. Its `cloudEvents_causationid` matches the query ID. Failure bodies contain a `QueryFailure` with `ErrorType` and `Message`.
 - **Late or repeated answers** — Route66 matches the answer's causation ID to a pending query. It discards answers after timeout, caller cancellation or the first answer.
-- **Shutdown** — The host stops incoming processors. The answer receiver closes when the service provider is disposed. Pass a shutdown token to `QueryAsync` if the caller should stop waiting during shutdown.
+- **Shutdown** — The host stops incoming processors. The answer receiver closes when the service provider is disposed. Pass the host's stopping token to `QueryAsync` to leave earlier.
+
+### Query limits
+
+Set `QueryLimits` in the registration callback or configuration. Registration freezes the settings and gives the query routes in that registration their own answer session. Without this option, compatible registrations may share an answer session.
+
+- `TotalTimeout` is optional. It bounds admission, answer receiver startup and publication, serialization, the reply wait and deserialization together. Both timeouts raise `QueryTimeoutException`. A cancelled caller receives `OperationCanceledException`. One caller leaving a shared startup does not cancel the other callers.
+- `MaxPending` is optional and accepts 1–65,536 concurrent queries. Exceeding it rejects the call with `BrokerOverloadedException` and reason `pending_queries`. Waiting for an answer holds no publisher permit. Abandoned work that ignores cancellation still occupies its query slot until it exits, but its answer registration is removed immediately.
+- `ShutdownTimeout` bounds retirement of the answer session during disposal and defaults to 30 seconds. Pending callers receive `ObjectDisposedException`. Both durations in `QueryLimits` accept 1 millisecond through 24 hours. Observe the host's separate shutdown budget for other clients and workers.
 
 ### Restrict query replies
 
@@ -452,7 +468,7 @@ The Service Bus client library has tracing of its own. When it's on, its spans a
 
 - **Clients** — Routes share a `ServiceBusClient` for each uncustomised connection string. Supplying a credential or `ConfigureClient` isolates the registration. The router or receive loop resolves the client and it connects on first use.
 - **Senders:** one `ServiceBusSender` per route. Its identifier is the message type's class name, which shows up in Service Bus SDK logs. Answers go out through one sender per answer queue, identified as `answers`.
-- **Answer receivers:** one per answer queue, started on the first query.
+- **Answer receivers:** one per answer queue by default, started on the first query. Each registration using [query limits](#query-limits) has its own receiver.
 - **Disposal** — The container owns the client cache and receive loops. Use `await using` for a manually built service provider with receive routes because `ServiceBusReceiveLoop` implements `IAsyncDisposable`.
 - **Retries** — The configured SDK client retry policy applies to sends.
 - **Tracing:** the SDK adds W3C trace context (`Diagnostic-Id`, `traceparent`) to messages when tracing is enabled.

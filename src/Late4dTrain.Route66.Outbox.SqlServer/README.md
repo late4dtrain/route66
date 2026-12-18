@@ -82,6 +82,8 @@ Provision the table before opening a borrowed transaction, even with `EnsureCrea
 
 ## Provisioning and recovery
 
+The initial table includes a nullable `attempt_data` column for [renewable leases](../Late4dTrain.Route66.Outbox/README.md#renewable-leases). Provision the complete definition before enabling workers. Setup validates the columns on an existing table and does not migrate older development layouts. A renewal checks the current cursor and unexpired lease using database time. A replacement claim preserves the previous marker until the worker reconciles the attempt.
+
 Use [bounded worker cleanup](../../README.md#receipt-cleanup) to catch up expired Outbox receipts. Watch the oldest expired age alongside blocking, deadlocks and transaction log growth. Reduce `Cleanup.PageSize` if a single delete delays claims or checkpoints. Retain the existing schema and verify the query plan against your owner and retention distribution before adding an index.
 
 The initial table includes the operation ledger, parent identity, pending child count and due time. Repeating initialization checks that the required columns exist and creates any missing indexes. It leaves the table definition, pending messages and saved cursors intact. If the configured table lacks a required column, initialization fails.

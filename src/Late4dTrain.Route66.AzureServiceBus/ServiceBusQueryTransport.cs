@@ -15,8 +15,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Late4dTrain.Route66.AzureServiceBus;
 
 // Sends a query to the queue of the application that answers it, and waits for the answer on this application's own
-// session of its answer queue; see ServiceBusAnswerReceiver. The query's time to live is the timeout, so it isn't
-// answered after nobody is waiting, and the answer gets the same.
+// session of its answer queue. See ServiceBusAnswerReceiver for shared startup and retirement.
 public class ServiceBusQueryTransport : IQueryTransport
 {
     private readonly ServiceBusSender _sender;
@@ -58,48 +57,30 @@ public class ServiceBusQueryTransport : IQueryTransport
         _capacity = capacity;
     }
 
-    // Throws QueryTimeoutException when no answer comes within the timeout, and QueryFailedException when the answering
-    // application sends back a failure.
-    public async Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
+    public Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
         where TQuery : IQuery<TResult>
     {
-        // Starting the shared answer receiver can block on its own lock. Bound callers
-        // before joining that wait, then release the permit before waiting for an answer.
-        PendingQueries.ExpectedAnswer expectedAnswer;
-        using (var lease = _capacity is null ? null : await _capacity.EnterAsync(cancellationToken))
+        return _answers.Pending.ExecuteAsync<TResult>(typeof(TQuery), ServiceBusTelemetry.MessagingSystem, _sender.EntityPath,
+            _timeout, _serializer, PublishAsync, cancellationToken);
+
+        async Task PublishAsync(PendingQueries.Request request)
         {
-            await _answers.EnsureStartedAsync(cancellationToken);
-            expectedAnswer = await MessageSendTelemetry.RecordAsync(_metrics, ServiceBusTelemetry.MessagingSystem, "send",
-                _sender.EntityPath, telemetry => Send(telemetry, lease));
-        }
-        using (expectedAnswer)
-        {
-            return await expectedAnswer.ReadAsync<TResult>(_timeout, _serializer, cancellationToken);
-        }
+            // Admission covers shared startup, serialization and publication, never waiting for the answer.
+            using var lease = _capacity is null ? null : await _capacity.EnterAsync(request.Token);
+            await _answers.EnsureStartedAsync(request.Token);
+            await MessageSendTelemetry.RecordAsync(_metrics, ServiceBusTelemetry.MessagingSystem, "send", _sender.EntityPath,
+                async telemetry =>
+                {
+                    var envelope = await request.PrepareAsync(_envelopeFactory, message);
+                    telemetry.SetMessage(envelope);
 
-        async Task<PendingQueries.ExpectedAnswer> Send(MessageSendTelemetry telemetry, AdmissionLease? lease)
-        {
-            var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
-            telemetry.SetMessage(envelope);
-
-            var query = ServiceBusMessageFactory.Create(envelope);
-            query.ReplyTo = _answers.QueueName;
-            query.ReplyToSessionId = _answers.SessionId;
-            query.TimeToLive = _timeout;
-
-            var expected = _answers.Pending.Expect(envelope, typeof(TQuery), ServiceBusTelemetry.MessagingSystem, _sender.EntityPath);
-            try
-            {
-                await ServiceBusPublishing.SendAsync(_sender, query, lease, cancellationToken);
-            }
-            catch
-            {
-                expected.Dispose();
-                throw;
-            }
-
-            ServiceBusLog.QuerySent(_logger, typeof(TQuery).FullName, envelope.Id, _sender.EntityPath, _answers.QueueName, _answers.SessionId);
-            return expected;
+                    var query = ServiceBusMessageFactory.Create(envelope);
+                    query.ReplyTo = _answers.QueueName;
+                    query.ReplyToSessionId = _answers.SessionId;
+                    query.TimeToLive = request.TimeToLive;
+                    await ServiceBusPublishing.SendAsync(_sender, query, lease, request.Token);
+                    ServiceBusLog.QuerySent(_logger, typeof(TQuery).FullName, envelope.Id, _sender.EntityPath, _answers.QueueName, _answers.SessionId);
+                });
         }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Querying;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,7 +14,7 @@ namespace Late4dTrain.Route66.RabbitMq;
 // it consumes the pseudo-queue amq.rabbitmq.reply-to, and each query published on the same channel names that as its
 // reply_to, so the broker hands the answer straight back to this channel. There is no queue to create for answers, and
 // nothing is left behind when the application stops. Opened on the first query, and again after the channel closes;
-// queries waiting on a channel that closed time out. One per connection, shared by every query route on it.
+// queries waiting on a channel that closed time out. One per connection by default, or per registration with explicit query limits.
 public class RabbitMqQueryChannel : IAsyncDisposable
 {
     public const string DirectReplyTo = "amq.rabbitmq.reply-to";
@@ -25,6 +26,8 @@ public class RabbitMqQueryChannel : IAsyncDisposable
     private readonly RabbitMqConnection _connection;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _channelLock = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
+    private volatile bool _stopped;
     private IChannel? _channel;
 
     public RabbitMqQueryChannel(RabbitMqConnection connection, PendingQueries pending, ILogger? logger = null)
@@ -38,15 +41,29 @@ public class RabbitMqQueryChannel : IAsyncDisposable
 
     // Through the default exchange to queueName, mandatory: a query that no queue receives fails here, at once. Publishes
     // one at a time, because a channel isn't safe to publish on from several threads.
-    public async Task PublishAsync(string queueName, BasicProperties properties, ReadOnlyMemory<byte> body, CancellationToken cancellationToken = default)
-    {
-        properties.ReplyTo = DirectReplyTo;
+    public Task PublishAsync(string queueName, BasicProperties properties, ReadOnlyMemory<byte> body, CancellationToken cancellationToken = default) =>
+        PublishCoreAsync(queueName, properties, body, null, cancellationToken);
 
-        await _channelLock.WaitAsync(cancellationToken);
+    internal Task PublishAsync(string queueName, MessageEnvelope envelope, PendingQueries.Request request) =>
+        PublishCoreAsync(queueName, null, envelope.Data, (envelope, request), request.Token);
+
+    private async Task PublishCoreAsync(string queueName, BasicProperties? properties, ReadOnlyMemory<byte> body,
+        (MessageEnvelope Envelope, PendingQueries.Request Request)? query, CancellationToken caller)
+    {
+        if (_stopped) throw new ObjectDisposedException(nameof(RabbitMqQueryChannel));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(caller, _shutdown.Token);
+        var token = linked.Token;
+        await _channelLock.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var channel = await GetChannelAsync(cancellationToken);
-            await channel.BasicPublishAsync(string.Empty, queueName, true, properties, body, cancellationToken);
+            var channel = await GetChannelAsync(token).ConfigureAwait(false);
+            // Acquisition and reply consumer setup can use most of the budget. Set expiry at the final handoff.
+            if (query is { } item)
+                properties = RabbitMqMessageFactory.CreateQueryProperties(item.Envelope, item.Request.TimeToLive);
+            properties!.ReplyTo = DirectReplyTo;
+            token.ThrowIfCancellationRequested();
+            if (_stopped) throw new ObjectDisposedException(nameof(RabbitMqQueryChannel));
+            await channel.BasicPublishAsync(string.Empty, queueName, true, properties, body, token).ConfigureAwait(false);
         }
         finally
         {
@@ -54,20 +71,34 @@ public class RabbitMqQueryChannel : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        await _channelLock.WaitAsync();
+        _stopped = true;
+        return new ValueTask(Pending.ShutdownAsync(RetireAsync));
+    }
+
+    private async Task RetireAsync(CancellationToken deadline)
+    {
+        var cancel = Task.Run(_shutdown.Cancel);
+        var entered = false;
         try
         {
-            if (_channel is not null)
+            try
             {
-                await _channel.DisposeAsync();
-                _channel = null;
+                await _channelLock.WaitAsync(deadline).ConfigureAwait(false);
+                entered = true;
             }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                // Retire a stalled channel. The outstanding publish still owns its lock until the SDK returns.
+            }
+            if (Interlocked.Exchange(ref _channel, null) is { } channel)
+                await channel.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
-            _channelLock.Release();
+            if (entered) _channelLock.Release();
+            await cancel.ConfigureAwait(false);
         }
     }
 
@@ -87,20 +118,17 @@ public class RabbitMqQueryChannel : IAsyncDisposable
 
     private async Task<IChannel> GetChannelAsync(CancellationToken cancellationToken)
     {
-        if (_channel is { IsOpen: true })
-        {
-            return _channel;
-        }
+        if (_channel is { IsOpen: true } current) return current;
+        if (Interlocked.Exchange(ref _channel, null) is { } old)
+            await old.DisposeAsync().ConfigureAwait(false);
 
-        if (_channel is not null)
-        {
-            await _channel.DisposeAsync();
-            _channel = null;
-        }
-
-        var channel = await _connection.CreateChannelAsync(ChannelOptions, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var channel = await _connection.CreateChannelAsync(ChannelOptions, cancellationToken).ConfigureAwait(false);
+        _channel = channel;
         try
         {
+            if (_stopped) throw new ObjectDisposedException(nameof(RabbitMqQueryChannel));
+            cancellationToken.ThrowIfCancellationRequested();
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += (_, delivery) =>
             {
@@ -108,13 +136,13 @@ public class RabbitMqQueryChannel : IAsyncDisposable
                 return Task.CompletedTask;
             };
 
-            await channel.BasicConsumeAsync(DirectReplyTo, autoAck: true, consumer, cancellationToken);
-            _channel = channel;
+            await channel.BasicConsumeAsync(DirectReplyTo, autoAck: true, consumer, cancellationToken).ConfigureAwait(false);
             return channel;
         }
         catch
         {
-            await channel.DisposeAsync();
+            if (Interlocked.CompareExchange(ref _channel, null, channel) == channel)
+                await channel.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }

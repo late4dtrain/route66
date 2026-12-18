@@ -47,7 +47,7 @@ internal static class SagaRunner
         SagaMetrics metrics,
         IMessageContext<TMessage> context,
         CancellationToken cancellationToken,
-        SagaDeadline? deadline = null,
+        SagaDeadlineLease? deadline = null,
         string? expectedKey = null)
         where TSaga : class
         where TState : class, new()
@@ -69,11 +69,12 @@ internal static class SagaRunner
         var sagaKey = mapping.KeyOf(context.Message!);
         if (deadline is not null && sagaKey != expectedKey)
         {
-            throw new InvalidOperationException("The registered deadline mapping now selects a different saga key.");
+            throw new SagaDeadlineConversionException();
         }
         var step = (ISagaHandler<TState, TMessage>)saga;
         var input = dispatch?.Metadata ?? delivery?.Metadata ?? (context as IMessageMetadataContext)?.Metadata ??
             new MessageMetadata(context.MessageId, context.CorrelationId, context.CausationId);
+        MessageMetadata.ValidateIdentity(input.MessageId, input.CorrelationId, input.CausationId);
         if (deadline is null && input.Endpoint != definition.Endpoint)
         {
             throw new InvalidOperationException("The saga mapping belongs to another endpoint.");
@@ -84,17 +85,15 @@ internal static class SagaRunner
 
         for (var attempt = 1; ; attempt++)
         {
-            var stored = await store.FindAsync(definition.Name, sagaKey, cancellationToken);
+            var stored = deadline?.Snapshot ?? await store.FindAsync(definition.Name, sagaKey, cancellationToken);
             var history = stored is null
                 ? new SagaHistory { Owner = settings.Source, Endpoint = definition.Endpoint }
                 : SagaHistory.Read(stored);
             var now = settings.Clock.GetUtcNow();
-            if (deadline is not null && (stored?.State is null || history.InstanceId != deadline.InstanceId ||
-                history.Deadlines?.RemoveAll(entry => deadline.Owns(entry, now)) != 1))
+            if (deadline is not null && (deadline.Expired || stored?.State is null || history.InstanceId != deadline.Deadline.InstanceId ||
+                history.Deadlines?.RemoveAll(deadline.Deadline.Owns) != 1))
             {
-                settings.Worker.LeaseLost();
-                settings.Metrics.Recovery("lease_lost");
-                return;
+                throw new SagaConflictException(definition.Name, sagaKey);
             }
             if (attempts.InstanceId is not null && attempts.InstanceId != history.InstanceId)
             {
@@ -215,13 +214,12 @@ internal static class SagaRunner
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (deadline?.LeaseUntil <= settings.Clock.GetUtcNow())
+                if (deadline is not null)
                 {
-                    settings.Worker.LeaseLost();
-                    settings.Metrics.Recovery("lease_lost");
-                    return;
+                    await deadline.StopAsync();
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
-                savedVersion = await SaveAsync(store, definition.Name, sagaKey, stored, record, cancellationToken);
+                savedVersion = await SaveAsync(store, definition.Name, sagaKey, stored, record, cancellationToken, deadline?.Version);
                 if (savedVersion is not null)
                 {
                     joined?.Transfer(savedVersion, history.InstanceId);
@@ -229,11 +227,12 @@ internal static class SagaRunner
                 attempts.Completed = true;
                 if (deadline is not null)
                 {
+                    deadline.Committed = true;
                     settings.Worker.Progress(settings.Clock.GetUtcNow());
                     settings.Metrics.Recovery("deadline_executed");
                 }
             }
-            catch (SagaConflictException) when (attempt < MaxAttempts)
+            catch (SagaConflictException) when (deadline is null && attempt < MaxAttempts)
             {
                 SagaLog.SagaChangedMeanwhile(logger, definition.Name, sagaKey, context.MessageId, attempt + 1);
                 metrics.Conflict(definition.Name);
@@ -278,13 +277,14 @@ internal static class SagaRunner
         string sagaKey,
         StoredSagaState? stored,
         SagaRecord record,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? renewedVersion = null)
     {
         if (record.State is null && record.UnsentMessages is null && record.MaintenanceAt is null)
         {
             if (stored is not null)
             {
-                await store.DeleteAsync(sagaName, sagaKey, stored.Version, cancellationToken);
+                await store.DeleteAsync(sagaName, sagaKey, renewedVersion ?? stored.Version, cancellationToken);
             }
 
             return null;
@@ -292,6 +292,6 @@ internal static class SagaRunner
 
         return stored is null
             ? await store.InsertAsync(sagaName, sagaKey, record, cancellationToken)
-            : await store.UpdateAsync(sagaName, sagaKey, record, stored.Version, cancellationToken);
+            : await store.UpdateAsync(sagaName, sagaKey, record, renewedVersion ?? stored.Version, cancellationToken);
     }
 }

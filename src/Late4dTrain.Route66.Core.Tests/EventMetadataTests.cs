@@ -80,6 +80,13 @@ public class EventMetadataTests
     [InlineData("cloudEvents_id", "nested")]
     [InlineData("cloudEvents_id", "surrogate")]
     [InlineData("cloudEvents_id", "bytes")]
+    [InlineData("cloudEvents_id", "blank")]
+    [InlineData("cloudEvents_correlationid", "blank")]
+    [InlineData("cloudEvents:correlationid", "surrogate")]
+    [InlineData("cloudEvents:correlationid", "nested")]
+    [InlineData("cloudEvents_correlationid", "null")]
+    [InlineData("cloudEvents_causationid", "control")]
+    [InlineData("cloudEvents:causationid", "bytes")]
     [InlineData("cloudEvents_colour", "bytes")]
     [InlineData("cloudEvents_colour", "nested")]
     [InlineData("cloudEvents_sequence", "negative")]
@@ -93,6 +100,9 @@ public class EventMetadataTests
         {
             "bytes" => new byte[] { 0x80 },
             "surrogate" => "\ud800",
+            "blank" => "  ",
+            "null" => null!,
+            "control" => "orders\n",
             "nested" => new Dictionary<string, string>(),
             "negative" => "-1",
             "large" => new string('a', 4097),
@@ -127,6 +137,60 @@ public class EventMetadataTests
         ["cloudEvents_channel"] = "board",
         ["cloudEvents_private"] = "discard"
     };
+
+    [Theory]
+    [InlineData("id")]
+    [InlineData("correlation")]
+    [InlineData("cause")]
+    public async Task AnInvalidEnvelopeNeverReachesLookupOrRecovery(string field)
+    {
+        var handler = new Handler();
+        await using var provider = Host(handler, false);
+        var input = new MessageEnvelope(field == "id" ? " " : "42", "urn:test", "quantity.v1",
+            DateTimeOffset.UtcNow, "text/plain", field == "correlation" ? " " : "group",
+            field == "cause" ? " " : null, "5"u8.ToArray());
+        var processor = Processor(provider);
+        processor.IsRecoverable(input).ShouldBeFalse();
+        (await processor.ProcessAsync(input)).IsHandled.ShouldBeFalse();
+        provider.GetRequiredService<CacheProbe>().Lookups.ShouldBe(0);
+        handler.Log.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NativeFallbackPreservesIdentifiersExactly(bool useNative)
+    {
+        const string id = "A\U0001F680e\u0301 ";
+        var fields = Fields();
+        if (useNative) fields.Remove("cloudEvents_id");
+        else fields["cloudEvents_id"] = Encoding.UTF8.GetBytes(id);
+        fields["cloudEvents:causationid"] = id;
+        var result = AmqpCloudEventReader.TryRead(fields.GetValueOrDefault, "text/plain", useNative ? id : "other",
+            default, out _, fields.Keys).ShouldNotBeNull();
+        result.Id.ShouldBe(id);
+        result.CorrelationId.ShouldBe(id);
+        result.CausationId.ShouldBe(id);
+        result.UsedNativeMessageId.ShouldBe(useNative);
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task CancelledCacheLookupCannotAcknowledgeADuplicate(Guid id)
+    {
+        using var stop = new CancellationTokenSource();
+        var handler = new Handler();
+        await using var provider = Host(handler);
+        var cache = provider.GetRequiredService<CacheProbe>();
+        cache.OnHit = stop.Cancel;
+        var input = new MessageEnvelope(id.ToString(), "urn:orders", "quantity.v1",
+            DateTimeOffset.UtcNow, "text/plain", "group", null, "5"u8.ToArray());
+        var failure = await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            Processor(provider).ProcessAsync(input, stop.Token));
+        failure.CancellationToken.ShouldBe(stop.Token);
+        cache.Lookups.ShouldBe(1);
+        handler.Log.ShouldBeEmpty();
+    }
 
     [Theory]
     [InlineData(true)]
@@ -234,10 +298,12 @@ public class EventMetadataTests
     private sealed class CacheProbe : IHandledMessageStore
     {
         public int Lookups { get; private set; }
+        public Action? OnHit { get; set; }
         public Task<bool> WasHandledAsync(string messageId, CancellationToken cancellationToken)
         {
             Lookups++;
-            return Task.FromResult(false);
+            OnHit?.Invoke();
+            return Task.FromResult(OnHit is not null);
         }
         public Task RememberAsync(string messageId, CancellationToken cancellationToken) => Task.CompletedTask;
     }

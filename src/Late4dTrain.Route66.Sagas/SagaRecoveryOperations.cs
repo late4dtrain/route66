@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Late4dTrain.Route66.Messaging;
 using Microsoft.Extensions.Logging;
 
 namespace Late4dTrain.Route66.Sagas;
@@ -219,12 +220,10 @@ public sealed partial class SagaRecoveryOperations
         }
     }
 
-    private static void ValidateText(string value, string name)
+    internal static void ValidateText(string value, string name)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 128 || value.Any(char.IsControl))
-        {
+        if (value is not { Length: <= 128 } || !MessageMetadata.IsValidIdentifier(value))
             throw new ArgumentException("Supply 1 to 128 printable characters.", name);
-        }
     }
 
     /// <summary>Run one bounded pass without waiting for the automatic resend interval.</summary>
@@ -263,6 +262,8 @@ public sealed partial class SagaRecoveryOperations
                 }
                 catch (SagaConflictException)
                 {
+                    // Aborting an in-flight renewal also invalidates the lease. Preserve the caller's cancellation.
+                    token.ThrowIfCancellationRequested();
                     Worker.LeaseLost();
                     _settings.Metrics.Recovery("lease_lost");
                 }
@@ -290,18 +291,13 @@ public sealed partial class SagaRecoveryOperations
         var expired = history.Markers?.Count(marker => marker.ExpiresAt <= now) ?? 0;
         history.Prune(now);
         var deadline = history.Deadlines?.Where(item => item.InstanceId == history.InstanceId &&
-                (item.LeaseUntil ?? item.DueAt) <= now)
-            .OrderBy(item => item.DueAt).FirstOrDefault();
+                item.QuarantineRevision is null && item.EligibleAt <= now)
+            .OrderBy(item => item.EligibleAt).FirstOrDefault();
         if (deadline is not null)
         {
             Worker.Attempt();
-            var (handler, convert) = _settings.Contracts.Resolve(name, deadline, _handlers);
-            // Claim atomically with the instance. The continuation checks this lease on every optimistic retry.
-            deadline.LeaseId = Guid.NewGuid().ToString("N");
-            deadline.LeaseUntil = _settings.Clock.GetUtcNow().AddMinutes(2);
-            await _store.UpdateAsync(name, key, history.Record(stored.State, null), stored.Version, token);
+            await ExecuteDeadlineAsync(name, key, stored, history, deadline, token);
             if (expired > 0) Worker.Progress(_settings.Clock.GetUtcNow(), expired);
-            await handler.Invoke(deadline, key, convert, token);
             return true;
         }
 

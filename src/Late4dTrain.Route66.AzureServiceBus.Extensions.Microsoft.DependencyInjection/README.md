@@ -56,6 +56,8 @@ Finish route declarations and set concurrency and timeout options inside `UseAzu
 
 ### Capacity settings
 
+Set `bus.QueryLimits` for an optional end-to-end timeout and a limit on outstanding queries. These limits apply across query routes in the registration and use a separate answer session. See [query limits](../Late4dTrain.Route66.AzureServiceBus/README.md#query-limits).
+
 The following example limits each sending destination in one `UseAzureServiceBus` registration. Import `Late4dTrain.Route66.Capacity` for `BrokerCapacityOptions`. Adjust one setting at a time against a measured workload.
 
 ```csharp

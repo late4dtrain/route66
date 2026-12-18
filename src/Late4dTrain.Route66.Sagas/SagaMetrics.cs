@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+using System;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
@@ -38,18 +38,26 @@ internal sealed class SagaMetrics
         return ByRoute66Metrics.GetValue(metrics, route66Metrics => new SagaMetrics(route66Metrics.Meter));
     }
 
-    public void Conflict(string sagaName)
-    {
-        _conflicts.Add(1, new KeyValuePair<string, object?>(SagaNameTag, sagaName));
-    }
+    public void Conflict(string sagaName) => Count(_conflicts, new TagList { { SagaNameTag, sagaName } });
 
     public void Recovery(string outcome) =>
-        _recovery.Add(1, new KeyValuePair<string, object?>("route66.outcome", outcome));
+        Count(_recovery, new TagList { { "route66.outcome", outcome } });
 
-    public void RetryAge(double seconds) => _retryAge.Record(System.Math.Max(0, seconds));
+    public void RetryAge(double seconds)
+    {
+        try { _retryAge.Record(Math.Max(0, seconds)); }
+        catch (Exception) { }
+    }
 
     public void Skipped(string sagaName, string reason)
     {
-        _skippedMessages.Add(1, new TagList { { SagaNameTag, sagaName }, { SkipReasonTag, reason } });
+        Count(_skippedMessages, new TagList { { SagaNameTag, sagaName }, { SkipReasonTag, reason } });
+    }
+
+    // MeterListener callbacks are synchronous. Never change a step's outcome for a broken observer.
+    private static void Count(Counter<long> counter, in TagList tags)
+    {
+        try { counter.Add(1, tags); }
+        catch (Exception) { }
     }
 }

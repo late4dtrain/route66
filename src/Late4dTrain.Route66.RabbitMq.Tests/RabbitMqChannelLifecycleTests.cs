@@ -497,8 +497,9 @@ public partial class RabbitMqChannelLifecycleTests : IDisposable
     }
 
     [Theory]
-    [AutoData]
-    public async Task RedeliveryAfterFailedAcknowledgementSkipsTheCommittedCallback(string queue)
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task RedeliveryAfterFailedAcknowledgementSkipsTheCommittedCallback(bool listenerFails, string queue)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IEventHandler<Notice>>(_recorder);
@@ -509,12 +510,17 @@ public partial class RabbitMqChannelLifecycleTests : IDisposable
         var first = new TestChannel(nameof(IChannel.BasicAckAsync));
         var second = new TestChannel();
         await using var connection = Connect(first, second);
-        await using var loop = new RabbitMqReceiveLoop(connection, queue, 1, processor, NullLogger.Instance);
+        var metrics = provider.GetRequiredService<Route66Metrics>();
+        using var listener = listenerFails ? new Testing.ThrowingMeterListener(metrics, "route66.settlements") : null;
+        await using var loop = new RabbitMqReceiveLoop(connection, queue, 1, processor, NullLogger.Instance, metrics);
         await loop.StartAsync();
         (await Record.ExceptionAsync(() => DeliverAsync(first))).ShouldBeOfType<IOException>();
+        first.SettlementAttempts.ShouldBe(1);
+        listener?.ThenTheListenerRan();
         await loop.StopAsync();
         await loop.StartAsync();
         await DeliverAsync(second, deliveryTag: 18);
+        second.SettlementAttempts.ShouldBe(1);
         second.Acknowledged.ShouldBe(18UL);
         _recorder.Attempts.ShouldBe(1);
     }

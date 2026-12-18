@@ -10,6 +10,7 @@ internal sealed class OutboxSettings
     public int? MaxDeliveryAttempts { get; }
     public TimeSpan MaxDeliveryAge { get; }
     public TimeSpan LeaseDuration { get; }
+    public TimeSpan? DeliveryTimeout { get; }
     public TimeSpan Retention { get; }
     public int BatchSize { get; }
     public JsonSerializerOptions Json { get; }
@@ -17,7 +18,7 @@ internal sealed class OutboxSettings
 
     public OutboxSettings(bool ensureCreated, TimeSpan pollInterval, TimeSpan retryDelay, TimeSpan leaseDuration,
         TimeSpan retention, int batchSize, JsonSerializerOptions serializerOptions, int? maxDeliveryAttempts, TimeSpan maxDeliveryAge,
-        IDictionary<(string Kind, string Contract), OutboxMigration> migrations)
+        IDictionary<(string Kind, string Contract), OutboxMigration> migrations, TimeSpan? deliveryTimeout = null)
     {
         EnsureCreated = ensureCreated;
         PollInterval = Positive(pollInterval, nameof(PollInterval));
@@ -31,6 +32,9 @@ internal sealed class OutboxSettings
             ? throw new ArgumentOutOfRangeException(nameof(MaxDeliveryAttempts)) : maxDeliveryAttempts;
         MaxDeliveryAge = Positive(maxDeliveryAge, nameof(MaxDeliveryAge));
         LeaseDuration = Positive(leaseDuration, nameof(LeaseDuration));
+        DeliveryTimeout = deliveryTimeout ?? (maxDeliveryAttempts.HasValue ? TimeSpan.FromMinutes(5) : null);
+        if (DeliveryTimeout < TimeSpan.FromMilliseconds(1) || DeliveryTimeout > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+            throw new ArgumentOutOfRangeException(nameof(DeliveryTimeout));
         Retention = Positive(retention, nameof(Retention));
         BatchSize = batchSize > 0 ? batchSize : throw new ArgumentOutOfRangeException(nameof(BatchSize));
         Json = new JsonSerializerOptions(serializerOptions);

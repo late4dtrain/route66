@@ -232,11 +232,23 @@ Dispatching a command or event outside the handler selection does not resolve th
 
 `UseOutbox` registers a hosted worker. Keep the host running for automatic sweeps. A manually built provider can call `await provider.GetRequiredService<OutboxDispatcher>().DrainAsync(token)` repeatedly. It returns the number of batches claimed, including deferred failures. The worker also removes expired **completed** receipts. Pending batches remain until delivered. No handler instance, open transaction or in-memory timer is required to resume pending work in a durable store.
 
-Replicas use leases and conditional updates. Each confirmed message advances the saved cursor. A later failure leaves the successful prefix alone. A crash between a successful send and its progress write can repeat that send. A lease that expires while delivery is still running can also produce a duplicate. Choose a lease long enough for the entire batch, including Direct handler retries. Every replay uses the original outgoing IDs. Make consumers idempotent. Ordering applies within a batch only.
+Replicas use leases and conditional updates. Each confirmed message advances the saved cursor. A later failure leaves the successful prefix alone. A crash between a successful send and its progress write can repeat that send. A lease that expires while delivery is still running can also produce a duplicate. Choose a lease long enough for the entire batch, including Direct handler retries, or use [renewal](#renewable-leases). Every replay uses the original outgoing IDs. Make consumers idempotent. Ordering applies within a batch only.
 
 Route66 serializes each captured message and checks that the registered contract can read the snapshot before commit. It reads the snapshot again at dispatch. Keep constructors and JSON converters free of side effects. Invalid snapshots fail inside the callback so the transaction owner can roll back.
 
 Use equivalent routes, type names and serializer settings on every replica. The outbox stores the mapped contract name and operation and only resolves registered outgoing routes. Keep those names stable with `[MessageType]`. Pending work follows the current route. Drain before changing `Source`. For a retired contract, drain or install an explicit mapping before removing the old route.
+
+### Renewable leases
+
+Set `DeliveryTimeout` for a finite per-message send budget with unlimited retries, or configure `MaxDeliveryAttempts` for [quarantine](#quarantine-and-resume). This budget includes saved-contract conversion. Bounded attempts automatically select a five-minute send budget unless overridden. If both settings are omitted, the original fixed lease and unlimited retries apply. Keep the options identical across replicas.
+
+Before each protected send the dispatcher extends the current lease, then renews it about every third of `LeaseDuration` while publication is pending. Choose a lease that allows several round trips to the store, including a checkpoint. Keep the send budget large enough for admission, broker retries and Direct handler retries. The dispatcher requests cancellation after a timeout or lost renewal. Code that ignores cancellation can still finish later. A late result cannot checkpoint a new owner's work.
+
+With an attempt limit, the first extension for an item also saves an in-flight marker. A checkpoint or failure write clears the marker atomically. If the lease holder disappears, the next claimant charges the unresolved attempt once and defers or quarantines the item before sending again. This is conservative even when a process stops between saving the marker and calling the broker. An unresolved attempt's retry age starts when the marker was created. An unacknowledged renewal leaves the lease to expire. A subsequent worker can then reconcile the marker.
+
+On `delivery_unknown`, check the original message ID against downstream receipts and effects before resuming. A timeout cannot establish whether publication happened. Keep the recovery policy enabled until all markers have been reconciled. If a worker encounters an unreadable marker or lacks an attempt limit for existing marked work, it leaves that work pending and logs a failure.
+
+Custom stores enabling either option must implement [IOutboxLeaseStore](IOutboxStore.cs). An attempt limit also requires [IOutboxRecoveryStore](IOutboxRecoveryStore.cs). Validate these capabilities at dispatcher resolution. Apply the store clock, owner, receipt, lease, current cursor and pending-state conditions atomically. Reject a second marker, preserve the first across heartbeats and replacement claims, and clear it in the same transaction as advancement or recorded failure. The [shared contract tests](../Late4dTrain.Route66.Outbox.Tests/Fixtures/OutboxRecoveryFixture.cs) exercise these conditions.
 
 ### Replay a retired contract
 
@@ -271,6 +283,7 @@ routes.UseOutbox(options =>
     options.RetryDelay = TimeSpan.FromMinutes(5);
     options.MaxDeliveryAttempts = 6;
     options.MaxDeliveryAge = TimeSpan.FromHours(2);
+    options.DeliveryTimeout = TimeSpan.FromMinutes(3);
 });
 ```
 
@@ -333,6 +346,7 @@ Pass `configuration.GetSection("Route66")` to `AddRoute66` and call `UseOutbox` 
 | `MaxDeliveryAttempts` | Positive failure limit per position, including the initial send. Omit for unlimited fixed-delay retries. Requires explicit `Source`. |
 | `MaxDeliveryAge` | Retry window starting at the first failure at this position. Defaults to one day and applies only with `MaxDeliveryAttempts`. |
 | `LeaseDuration` | Time before another dispatcher can recover an abandoned batch. |
+| `DeliveryTimeout` | Optional timer per outgoing send. Enables renewal. Defaults to five minutes with `MaxDeliveryAttempts`. Must fit a .NET timer. |
 | `Retention` | Minimum time to retain a completed receipt for duplicate detection. After removal the same ID can run again. |
 | `BatchSize` | Maximum claims per sweep and maximum completed receipts purged by a manual or default sweep. |
 | `Cleanup` | Optional [worker catch-up limits](../../README.md#receipt-cleanup). A busy dispatcher starts at most one page. |
