@@ -1811,6 +1811,8 @@ For a terminal step, assert that the record disappears after the last message is
 
 From the repository root, use the .NET 10 SDK. The solution includes the libraries, all eleven test projects and the demos.
 
+For the [Phase 9A local certification exercise](build/local-certification.md), use the separate runner. It builds a private package feed, verifies provider coverage, runs crash and rollback drills, checks local monitoring and reconciles load against observed effects. Its default profile leaves capacity and long-duration memory certification open. It has no live Azure mode.
+
 ```sh
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"

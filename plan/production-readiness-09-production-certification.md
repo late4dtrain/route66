@@ -1,6 +1,6 @@
 # Phase 9 — Production certification
 
-**Proposed · 18 December 2026 · Two separate PRs · Real Azure work comes last**
+**9A implemented with local sign-off open · 9B pending · 18 December 2026 · Two separate PRs · Real Azure work comes last**
 
 [Previous · Security and operations](production-readiness-08-security-and-operations.md) · [Reliability hardening](production-readiness-07-reliability-hardening.md) · [Original capacity criteria](production-readiness-06-performance.md#acceptance-criteria)
 
@@ -26,31 +26,34 @@ Establish which combinations of Route66 packages, broker settings and durable st
 
 ## PR 9A Local certification
 
-**Suggested branch** · `feature/production-readiness-09-local-certification`
+**Local branch** · `feature/production-readiness-09-local-certification`
 
 ### A1. Make the local run repeatable
 
-- [ ] Add a certification guide and a local runner under `build/` or `perf/`. Separate service setup, restore, execution, result checks and cleanup. Use an isolated run ID, fresh TRX and ledger directories, explicit loopback endpoints and health checks. Refuse nonlocal service targets. Avoid ambient cloud credentials. Stop only the resources created by this run, including on failure.
-- [ ] Run the [Phase 7 common checks](production-readiness-07-reliability-hardening.md#common-local-checks), Phase 8 dependency audit and topology fixtures. Repeat a clean restore and Release build. Pack into a private local feed, run the existing consumer matrix, inspect actual versions and verify package contents and MIT metadata. Record every required test assembly and provider variation.
-- [ ] Include Direct, RabbitMQ, a [local Service Bus simulator](../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator), SQL Server, PostgreSQL, a transaction-capable MongoDB replica set and Azurite. Use the supported provider combinations for each feature. Tables covers saga state only. Verify simulator TLS and management support, sessions, lock expiry and dead-letter subqueues. Disclose any unsupported cases.
-- [ ] Extend [TRX verification](../build/verify_azure_test_results.py) and [its tests](../build/test_verify_azure_test_results.py) for new required scenarios. Fail a full run on a missing assembly, skipped required variation, stale results, failure or an unaccounted input. Keep the quick infrastructure-free CI lane intact.
+- [x] Add a certification guide and a local runner under `build/` or `perf/`. Separate service setup, restore, execution, result checks and cleanup. Use an isolated run ID, fresh TRX and ledger directories, explicit loopback endpoints and health checks. Refuse nonlocal service targets. Avoid ambient cloud credentials. Stop only the resources created by this run, including on failure.
+- [x] Run the [Phase 7 common checks](production-readiness-07-reliability-hardening.md#common-local-checks), Phase 8 dependency audit and topology fixtures. Repeat a clean restore and Release build. Pack into a private local feed, run the existing consumer matrix, inspect actual versions and verify package contents and MIT metadata. Record every required test assembly and provider variation.
+- [x] Include Direct, RabbitMQ, a [local Service Bus simulator](../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator), SQL Server, PostgreSQL, a transaction-capable MongoDB replica set and Azurite. Use the supported provider combinations for each feature. Tables covers saga state only. Verify simulator TLS and management support, sessions, lock expiry and dead-letter subqueues. Disclose any unsupported cases.
+- [x] Extend [TRX verification](../build/verify_azure_test_results.py) and [its tests](../build/test_verify_azure_test_results.py) for new required scenarios. Fail a full run on a missing assembly, skipped required variation, stale results, failure or an unaccounted input. Keep the quick infrastructure-free CI lane intact.
 
-After the Release build and local service checks, run from the repository root with fresh results.
+Use the [local runner](../build/local-certification.md#choose-the-profile) for certification. To recheck just the unfiltered Release suite against the same isolated services, capture the UTC start and write to a fresh directory.
 
 ```sh
-dotnet test src/Route66.slnx --configuration Release --no-build --logger trx --results-directory artifacts/phase9a-local
-python -B build/verify_azure_test_results.py artifacts/phase9a-local --integration --sql-server
+started=$(date -u +%FT%TZ)
+results=artifacts/phase9a-local-$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p artifacts && mkdir "$results" &&
+dotnet test src/Route66.slnx --configuration Release --no-build --logger trx --results-directory "$results" &&
+python -B build/verify_azure_test_results.py "$results" --integration --sql-server --local-since "$started"
 ```
 
-The verifier reads saved test results only. Adding `--azurite` would suppress Service Bus requirements. Use that switch only for a reduced run without the simulator and mark it incomplete. The merged Phase 6 reference passed 1,965 tests with 103 required checks. Reconcile the new test inventory instead of hard-coding those totals.
+The verifier reads saved test results only. Strict local verification requires Service Bus. Only the full runner compares every component test ID and theory row count against the unfiltered results. A reduced run with `--azurite` cannot certify the local matrix. The merged Phase 6 reference passed 1,965 tests with 103 required checks. Reconcile the new test inventory instead of hard-coding those totals.
 
 ### A2. Exercise failures, upgrades and rollback
 
-- [ ] Build two isolated applications from the local feed with different subscriber identities, a shared source across replicas of each, a durable producer outbox and idempotent consumer effects. Separate the test ledger from the application transaction. Track producer, original message ID, endpoint, ordering key, expected effects and final disposition.
-- [ ] Run a control, then inject one failure at a time. Capture the failed operation, recovery owner, cursor or revision, attempt count, settlement, duplicate attempts, committed effects and elapsed recovery. Inject both graceful shutdown and abrupt process death. Reconcile against independent broker and store observations.
-- [ ] Exercise rolling contract and handler changes using two compatible builds on the same supported schema. Install readers before writers. Retain old aliases, converters and timer mappings until pending work drains. Test stale readers, rollback with pending sends and a new reader rejecting an already committed body. Pre-release schema upgrades remain out of scope.
-- [ ] Run the [incident exercise](../docs/operations.md#repair-one-failed-delivery). Verify an unauthorised request, preview, authorised conditional resume, lost response, restart and repeated operation ID. Confirm other subscribers stay independent. Rehearse recovery of a synthetic backup into an isolated store, reconciling duplicates and pending work before enabling consumers.
-- [ ] Scrape real local metrics, evaluate [alert rules](../docs/operations/alerts.yml), load the [dashboard](../docs/operations/dashboard.json) in a local monitoring stack and confirm the signal clears after recovery. Capture detection and resolution times. A parser-only check leaves runtime monitoring unverified.
+- [x] Build two isolated applications from the local feed with different subscriber identities, a shared source across replicas of each, a durable producer outbox and idempotent consumer effects. Separate the test ledger from the application transaction. Track producer, original message ID, endpoint, ordering key, expected effects and final disposition.
+- [x] Run a control, then inject one failure at a time. Capture the failed operation, recovery owner, cursor or revision, attempt count, settlement, duplicate attempts, committed effects and elapsed recovery. Inject both graceful shutdown and abrupt process death. Reconcile against independent broker and store observations.
+- [x] Exercise rolling contract and handler changes using two compatible builds on the same supported schema. Install readers before writers. Retain old aliases, converters and timer mappings until pending work drains. Test stale readers, rollback with pending sends and a new reader rejecting an already committed body. Pre-release schema upgrades remain out of scope.
+- [x] Run the [incident exercise](../docs/operations.md#repair-one-failed-delivery). Verify an unauthorised request, preview, authorised conditional resume, lost response, restart and repeated operation ID. Confirm other subscribers stay independent. Rehearse recovery of a synthetic backup into an isolated store, reconciling duplicates and pending work before enabling consumers.
+- [x] Scrape real local metrics, evaluate [alert rules](../docs/operations/alerts.yml), load the [dashboard](../docs/operations/dashboard.json) in a local monitoring stack and confirm the signal clears after recovery. Capture detection and resolution times. A parser-only check leaves runtime monitoring unverified.
 
 | Fault | Required observation after reconciliation |
 |---|---|
@@ -94,7 +97,17 @@ dotnet $after @rabbit --revision $candidateCommit --profile soak --duration 7200
 
 The [original comparison](../perf/results/review.md) found a 34.8% disabled p99 regression at 150/s on a noisy host. A 12-minute run showed +4.8% retained consumer heap with tuning. Neither observation closes the two-hour criterion. Record every missed limit and the affected configuration. Keep unproven tuning disabled. An inconclusive or failed configuration cannot receive a passing capacity claim.
 
-- [ ] Attach a sanitised local results table, raw artifact hashes, reproducible commands, open defects and explicit exclusions. Review the complete 9A diff for cloud changes. Record the local decision before merging. Do not proceed to 9B with unresolved correctness or security failures in its scope.
+- [x] Attach a sanitised local results table, raw artifact hashes, reproducible commands, open defects and explicit exclusions. Review the complete 9A diff for cloud changes. Record the local decision before merging. Do not proceed to 9B with unresolved correctness or security failures in its scope.
+
+### 9A local decision · 18 December 2026
+
+Implemented on `feature/production-readiness-09-local-certification` from the [Phase 8 merge](https://github.com/late4dtrain/route66/pull/55). See the [runner](../build/local-certification.md), [sanitised results](../perf/results/phase9a.md), [trial measurements](../perf/results/phase9a-runs.csv) and [package hashes](../perf/results/phase9a-packages.csv).
+
+The final validation passed 2,232 Release tests with no skips, including 358 integration cases. It verified 188 required checks and all 114 Python tests. Earlier evidence is recorded separately. The disposable Docker services were removed after use. The original local simulator stayed running. Review against `0b7ff8d` found no changes to the product, cloud workflows, deployment or Terraform.
+
+**Decision.** Local delivery and recovery drills passed for the documented combinations. [Nine interruption controls](../perf/results/phase9a.md#interruption-investigation) isolated the missed 2,000 ms effect p99 objective to the three-second broker outage and publisher backlog. Keep tuning disabled. A [monitoring investigation](../perf/results/phase9a.md#monitoring) reproduced the previous timing miss before notification delivery. The sample receive failure alert now evaluates every 10 seconds. The one-minute firing hold, two-minute recovery hold and 74/149-second targets remain unchanged. Local production sign-off remains open.
+
+The [performance runner](../perf/certify.py) implements the original controls, comparisons, two-hour soak windows, recovery profiles and cleanup checks. Only short profiles ran on this shared machine. Checkboxes in A3 refer to measurements on a reserved host. Release ownership, service objectives, the long measurements and the decision on scope for 9B remain outstanding.
 
 ## PR 9B Real Azure certification
 
@@ -143,7 +156,7 @@ Keep one row for every advertised combination of package version, transport, sto
 
 | Candidate and configuration | Environment | Tests and reconciliation | Performance and recovery | Evidence and cleanup | Decision |
 |---|---|---|---|---|---|
-| Pending 9A | Local | Pending | Pending | Pending | Open |
+| [Phase 8 candidate and supported local combinations](../perf/results/phase9a.md) | Local | Functional validation passed | Short profiles only. Interruption latency missed. | Hashes verified, disposable services removed | Capacity and operational sign-off open |
 | Pending 9B | Azure | Pending | Pending | Pending | Open |
 
 ## Risks, rollback and open questions

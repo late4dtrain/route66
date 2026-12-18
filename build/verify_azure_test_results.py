@@ -1,6 +1,7 @@
 """Check Azure test results, or all enabled services in an integration workflow run."""
 
 import argparse
+import json
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -10,7 +11,19 @@ parser.add_argument("directory", type=Path)
 parser.add_argument("--integration", action="store_true", help="also check database and RabbitMQ tests")
 parser.add_argument("--azurite", action="store_true", help="check Tables without requiring Service Bus")
 parser.add_argument("--sql-server", action="store_true", help="require SQL Server tests")
+parser.add_argument("--local-since", help="require a complete local certification run begun after this UTC timestamp")
+parser.add_argument("--evidence", type=Path, help="write sanitised local coverage and hashes to a new file")
 options = parser.parse_args()
+if options.evidence and not options.local_since:
+    parser.error("--evidence requires --local-since")
+if options.local_since is not None:
+    if not options.integration or not options.sql_server or options.azurite:
+        parser.error("local certification requires every service, including the Service Bus simulator")
+    import local_results
+    try:
+        inventory = local_results.validate(options.directory, local_results.utc(options.local_since))
+    except (ValueError, OSError, ET.ParseError) as error:
+        sys.exit(f"Invalid local certification results ({type(error).__name__})")
 
 required = {
     "AzureTableSagaStateStoreTests": [],
@@ -157,6 +170,77 @@ variants = {suite: [("ROUTE66_" + engine, "/" + engine) for engine in engines] f
 variants["RecoveryStoreTests"] = [("ROUTE66_" + engine, "/" + engine)
                                   for engine in engines + (["MONGODB"] if options.integration else [])]
 variants["IncidentTests"] = variants["RecoveryStoreTests"]
+if options.local_since is not None:
+    # These methods run in the full local suite. Keep the provider-only and CI filters unchanged.
+    local_cases = {
+        "AzureServiceBus.Tests.ServiceBusNamespaceTests": (
+            "EnsureCreated_CreatesEntitiesThatCarryTheApplicationsMessages_AndFiltersTheSubscriptionByType",
+            "Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue",
+            "Query_WhoseHandlerThrows_FailsWithQueryFailedException",
+        ),
+        "Operations.Tests.Management.HttpTests": (
+            "HostAndEndpointPoliciesProtectTheSingleItemCommand",
+            "AcceptedResponseLinksToStatusAndNeverClaimsDelivery",
+            "AnUnavailableIndexCannotLeakScopeOrDisableAnotherEndpoint",
+        ),
+        "Operations.Tests.Management.AuthorizationTests": (
+            "RequestsCannotChangeAnotherEndpointOrStaleWork",
+            "EvenAnAuthorisedInspectorCannotReuseACursorOutsideItsScope",
+        ),
+        "Operations.Tests.Management.IncidentTests": (
+            "AnAmbiguousCommitIsResolvedUsingTheSavedDecision",
+            "ConcurrentRepairsCanPersistOnlyOneDecision",
+            "CancellationAfterTheConditionalWriteRetainsTheDecision",
+        ),
+        "RabbitMq.Tests.RabbitMqChannelLifecycleTests": (
+            "ShutdownRetiresAStalledPublisherOnceAndWakesBlockedQueries",
+            "AThrowingPoolListenerCannotLoseAChannelOrPermit",
+        ),
+        "Sagas.Tests.SagaDeadlineRecoveryTests": ("AFailedTimerHasAnIndependentAttemptAndAgeBudget",),
+        "Sagas.Tests.SagaDurableRecoveryTests": ("ACompletionMarkerProtectsOldStartsAcrossKeyReuse",),
+        "Inbox.Tests.MongoDbInboxTests": ("Purge_RespectsRetentionBatchSizeAndApplicationOwnership",),
+        "Outbox.Tests.MongoDbOutboxTests": ("Purge_RespectsRetentionPageSizeAndApplicationOwnership",),
+        "Inbox.Tests.RelationalInboxTests": ("PurgeHonoursTheRetentionPeriodBatchSizeAndOwnerAndAllowsRedeliveryAfterExpiry",),
+        "Outbox.Tests.RelationalOutboxTests": ("PurgeHonoursTheRetentionWindowBatchSizeAndApplicationOwner",),
+    }
+    for case, methods in local_cases.items():
+        key = "Late4dTrain.Route66." + case
+        scenarios[key] = scenarios.get(key, ()) + methods
+    for method in local_cases["Operations.Tests.Management.IncidentTests"]:
+        variants["IncidentTests/" + method] = [("", "")]
+    # Preserve the individual failure modes of parameterised scenarios. A
+    # passing sibling row cannot establish that the other mode actually ran.
+    for scenario, parameter in (
+        ("ServiceBusNamespaceTests/Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue", "restricted"),
+        ("IncidentTests/ConcurrentRepairsCanPersistOnlyOneDecision", "identical"),
+        ("SagaDeadlineRecoveryTests/AFailedTimerHasAnIndependentAttemptAndAgeBudget", "expire"),
+        ("SagaDurableRecoveryTests/ACompletionMarkerProtectsOldStartsAcrossKeyReuse", "reuse"),
+        ("MongoDbOutboxTests/AnArrayOwnerCannotBeObservedClaimedOrPurgedAsAnIndividualOwner", "pending"),
+        ("MongoDbOutboxTests/IncompleteReceiptsCannotBeClaimedOrPurged", "arrays"),
+    ):
+        variants[scenario] = [(f"{parameter}: {flag}", f"/{parameter}-{flag}") for flag in (False, True)]
+    for scenario, parameter, values in (
+        ("HttpTests/HostAndEndpointPoliciesProtectTheSingleItemCommand", "mode",
+         ("unmapped", "inspect-only", "no-policy", "anonymous", "wrong-scope", "wrong-owner", "stale",
+          "forged", "duplicate", "oversized", "empty", "bad-limit")),
+        ("AuthorizationTests/RequestsCannotChangeAnotherEndpointOrStaleWork", "mode",
+         ("other-owner", "other-endpoint", "anonymous", "revoked", "read-only", "stale", "missing")),
+        ("AuthorizationTests/EvenAnAuthorisedInspectorCannotReuseACursorOutsideItsScope", "mode",
+         ("alias", "endpoint", "owner", "tampered", "record", "short", "long")),
+        ("RabbitMqChannelLifecycleTests/AThrowingPoolListenerCannotLoseAChannelOrPermit", "metric",
+         ("created", "rented", "discarded", "in_use", "rental.duration")),
+        ("MongoDbInboxTests/MalformedReceiptsDoNotDistortExpiryOrBlockCleanup", "field",
+         ("completedAt", "owner", "id", "reservation")),
+    ):
+        variants[scenario] = [(f'{parameter}: "{value}"', "/" + value) for value in values]
+    variants["RabbitMqBrokerTests/AnUnboundExchangeReturnsARequiredEvent"] = [
+        (f"configured: {configured}, scheduled: {scheduled}", f"/configured-{configured}/scheduled-{scheduled}")
+        for configured in (False, True) for scheduled in (False, True)
+    ]
+    variants["RabbitMqBrokerTests/ARequiredEventReachesEveryMatchingQueue"] = [
+        (f"queues: {queues}, alternate: {alternate}", f"/queues-{queues}/alternate-{alternate}")
+        for queues, alternate in ((1, False), (2, False), (1, True))
+    ]
 variants["ServiceBusRecoveryNamespaceTests"] = [("subscription: False", "/queue"), ("subscription: True", "/subscription")]
 variants["RabbitMqRecoveryBrokerTests/DeadLettersAreImportedOnlyAfterDurableHandoff"] = [
     ("provision: False", "/existing"), ("provision: True", "/provisioned")
@@ -204,4 +288,9 @@ failed = [name for name, outcomes in required.items() if not outcomes or any(out
 if failed:
     print("Integration tests missing or not passed: " + ", ".join(failed), file=sys.stderr)
     sys.exit(1)
-print(f"All {len(required)} required integration checks passed.")
+if options.evidence:
+    with options.evidence.open("x", encoding="utf-8") as report:
+        json.dump({"assemblies": inventory, "checks": {k: len(v) for k, v in sorted(required.items())}},
+                  report, indent=2)
+        report.write("\n")
+print(f"All {len(required)} required {'local' if options.local_since else 'integration'} checks passed.")
