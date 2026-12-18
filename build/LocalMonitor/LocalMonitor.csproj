@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection" Version="[$(ServiceBusVersion)]" />
+    <PackageReference Include="Late4dTrain.Route66.Operations.Extensions.Microsoft.DependencyInjection" Version="[$(OperationsVersion)]" />
+  </ItemGroup>
+</Project>

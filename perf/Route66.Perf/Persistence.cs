@@ -140,6 +140,14 @@ internal static class Persistence
         }
         if (outbox != null)
         {
+            // Exercise the separate non-expiring quarantine path under the same owner's purge.
+            var isolated = DeliveryIdentity.ConsumerKey("quarantined");
+            await using (var batch = await outbox.BeginAsync(owner, isolated, token))
+                await batch!.CommitAsync("[]", null, [], token);
+            var claim = await outbox.ClaimAsync(owner, isolated, TimeSpan.FromMinutes(1), token);
+            if (claim is null || !await ((IOutboxRecoveryStore)outbox).TryFailAsync(
+                claim, 0, "{}", Guid.NewGuid(), TimeSpan.Zero, token))
+                throw new InvalidDataException();
             await using var pending = await outbox.BeginAsync(owner, DeliveryIdentity.ConsumerKey("pending"), token);
             var child = new OutboxSchedule(DeliveryIdentity.ConsumerKey("child"), "[]", DateTimeOffset.UtcNow.AddDays(7));
             await pending!.CommitAsync(null, null, [child], token);
@@ -157,7 +165,10 @@ internal static class Persistence
         }
         var outbox = provider.GetRequiredService<IOutboxStore>();
         string owner = DeliveryIdentity.ConsumerKey(plan.Owner);
+        var isolated = await ((IOutboxRecoveryStore)outbox).FindRecoveryAsync(
+            owner, DeliveryIdentity.ConsumerKey("quarantined"), token);
         if (outbox is not IOutboxReceiptLookup lookup || outbox is not IProducerOutboxStore schedules ||
+            isolated?.QuarantineRevision is null ||
             !await lookup.IsCommittedAsync(foreign, id, token) ||
             !await lookup.IsCommittedAsync(owner, DeliveryIdentity.ConsumerKey("pending"), token) ||
             !await schedules.CancelAsync(owner, DeliveryIdentity.ConsumerKey("child"), token))
