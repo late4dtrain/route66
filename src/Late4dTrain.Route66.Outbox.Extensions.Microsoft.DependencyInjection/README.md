@@ -19,6 +19,8 @@ To catch up aged receipts, set `options.Cleanup = new CleanupOptions { PageSize 
 
 For [saved sends](../Late4dTrain.Route66.Outbox/README.md#replay-a-retired-contract), register `MapSavedEvent<T>` or `MapSavedCommand<T>` in code with the retired wire name and, if needed, a pure JSON converter. These mappings apply to replay only.
 
+Set `options.DeliveryTimeout = TimeSpan.FromMinutes(3)` or bind `Route66:Outbox:DeliveryTimeout` to enable [renewable leases](../Late4dTrain.Route66.Outbox/README.md#renewable-leases) with a per-send deadline. Configuring `MaxDeliveryAttempts` also enables renewal and sets the deadline to five minutes unless overridden. Both settings require `IOutboxLeaseStore`. All built-in providers implement this capability.
+
 - Use `UseStore(instance)` for a borrowed store or `UseStore<TStore>()` and `UseStore(provider => new MyStore(...))` for a container-owned singleton.
 - For [configuration binding](../../README.md#store-registration-and-configuration), pass the `Route66` section to `AddRoute66`. Provider methods without a connection argument bind `Outbox:Store`. Code can override provider options. Keep secrets outside configuration files in source control. Explicit connection overloads configure the store in code.
 - Chain `.EnsureCreated()` to opt into lazy provisioning on the first delivery or worker pass. The host runs batch dispatch and cleanup. Initializing Route66 objects never creates business tables.

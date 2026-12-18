@@ -14,8 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Late4dTrain.Route66.RabbitMq;
 
 // Sends a query to the queue of the application that answers it, and waits for the answer, which comes back through
-// direct reply-to; see RabbitMqQueryChannel. The query expires from the queue once the timeout has passed, so it isn't
-// answered after nobody is waiting.
+// direct reply-to. See RabbitMqQueryChannel for expiry at the point of publication.
 public class RabbitMqQueryTransport : IQueryTransport
 {
     internal DestinationGate? Gate { get; set; }
@@ -51,39 +50,26 @@ public class RabbitMqQueryTransport : IQueryTransport
         _metrics = metrics ?? Route66Metrics.Shared;
     }
 
-    // Throws QueryTimeoutException when no answer comes within the timeout, and QueryFailedException when the answering
-    // application sends back a failure.
-    public async Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
+    public Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
         where TQuery : IQuery<TResult>
     {
         var destination = RabbitMqTelemetry.PublishDestination(string.Empty, _queueName);
+        return _channel.Pending.ExecuteAsync<TResult>(typeof(TQuery), RabbitMqTelemetry.MessagingSystem, destination,
+            _timeout, _serializer, PublishAsync, cancellationToken);
 
-        using var expectedAnswer = Gate is { } gate
-            ? await RabbitMqPublisher.SendAdmittedAsync<PendingQueries.ExpectedAnswer>(gate, _metrics, destination, cancellationToken, Publish)
-            : await MessageSendTelemetry.RecordAsync(_metrics, RabbitMqTelemetry.MessagingSystem, "publish", destination, telemetry => Publish(telemetry, null));
-        return await expectedAnswer.ReadAsync<TResult>(_timeout, _serializer, cancellationToken);
-
-        async Task<PendingQueries.ExpectedAnswer> Publish(MessageSendTelemetry telemetry, AdmissionLease? admission)
+        async Task PublishAsync(PendingQueries.Request request)
         {
-            telemetry.SetTag(RabbitMqTelemetry.RoutingKeyTag, _queueName);
-            var envelope = await _envelopeFactory.CreateAsync(message, _serializer, cancellationToken);
-            telemetry.SetMessage(envelope);
-
-            var expected = _channel.Pending.Expect(envelope, typeof(TQuery), RabbitMqTelemetry.MessagingSystem, destination);
-            try
-            {
-                await RabbitMqPublisher.ConfirmAsync(admission,
-                    _channel.PublishAsync(_queueName, RabbitMqMessageFactory.CreateQueryProperties(envelope, _timeout),
-                        envelope.Data, cancellationToken), cancellationToken);
-            }
-            catch
-            {
-                expected.Dispose();
-                throw;
-            }
-
-            RabbitMqLog.QuerySent(_logger, typeof(TQuery).FullName, envelope.Id, _queueName);
-            return expected;
+            using var lease = Gate is null ? null : await Gate.EnterAsync(request.Token);
+            await MessageSendTelemetry.RecordAsync(_metrics, RabbitMqTelemetry.MessagingSystem, "publish", destination,
+                async telemetry =>
+                {
+                    telemetry.SetTag(RabbitMqTelemetry.RoutingKeyTag, _queueName);
+                    var envelope = await request.PrepareAsync(_envelopeFactory, message);
+                    telemetry.SetMessage(envelope);
+                    await RabbitMqPublisher.ConfirmAsync(lease,
+                        _channel.PublishAsync(_queueName, envelope, request), request.Token, request);
+                    RabbitMqLog.QuerySent(_logger, typeof(TQuery).FullName, envelope.Id, _queueName);
+                });
         }
     }
 }

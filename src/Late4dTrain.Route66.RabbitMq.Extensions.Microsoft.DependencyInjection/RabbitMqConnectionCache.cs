@@ -10,7 +10,7 @@ using RabbitMQ.Client;
 
 namespace Late4dTrain.Route66.DependencyInjection;
 
-// One lazy publishing connection and one query channel per client. Receiving uses a separate connection.
+// Explicit query limits own their own reply channel while plain registrations keep sharing.
 internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
 {
     private readonly Dictionary<(object Client, bool Receiving), RabbitMqConnection> _connections = new();
@@ -62,13 +62,14 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
         lock (_queryChannels)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(RabbitMqConnectionCache));
-            if (!_queryChannels.TryGetValue(registration.ClientKey, out var queryChannel))
+            var key = registration.QueryLimits is null ? registration.ClientKey : registration;
+            if (!_queryChannels.TryGetValue(key, out var queryChannel))
             {
                 queryChannel = new RabbitMqQueryChannel(
                     connection,
-                    new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics),
+                    new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics, registration.QueryLimits, _clock),
                     loggerFactory?.CreateLogger<RabbitMqQueryChannel>());
-                _queryChannels.Add(registration.ClientKey, queryChannel);
+                _queryChannels.Add(key, queryChannel);
             }
 
             return queryChannel;
@@ -128,22 +129,25 @@ internal class RabbitMqConnectionCache : IAsyncDisposable, IDisposable
             _queryChannels.Clear();
         }
 
-        foreach (var queryChannel in queryChannels)
+        try
         {
-            await queryChannel.DisposeAsync();
+            // Start every independent shutdown budget before awaiting any one query channel.
+            await Task.WhenAll(Array.ConvertAll(queryChannels, channel => channel.DisposeAsync().AsTask())).ConfigureAwait(false);
         }
-
-        RabbitMqConnection[] connections;
-        lock (_connections)
+        finally
         {
-            connections = new RabbitMqConnection[_connections.Count];
-            _connections.Values.CopyTo(connections, 0);
-            _connections.Clear();
-        }
+            RabbitMqConnection[] connections;
+            lock (_connections)
+            {
+                connections = new RabbitMqConnection[_connections.Count];
+                _connections.Values.CopyTo(connections, 0);
+                _connections.Clear();
+            }
 
-        foreach (var connection in connections)
-        {
-            await connection.DisposeAsync();
+            foreach (var connection in connections)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 

@@ -64,7 +64,7 @@ internal sealed class HandlerRecovery
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        _metrics.HandlerRetries.Add(1, new TagList
+        _metrics.HandlerRetries.TryAdd(1, new TagList
         {
             { MessagingTags.Route66MessageType, contract.FullName },
             { MessagingTags.ErrorType, failure.GetType().FullName }

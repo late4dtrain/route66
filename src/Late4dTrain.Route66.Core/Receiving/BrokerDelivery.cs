@@ -1,4 +1,3 @@
-using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Execution;
 using Late4dTrain.Route66.Messaging;
 
@@ -35,11 +34,7 @@ internal sealed class BrokerDelivery
     public bool RequiresHandler { get; }
     public Task<object> ReadAsync() => _body ??= _processor.DeserializeAsync(_envelope, Contract, Token);
 
-    public Task ReadUnhandledAsync()
-    {
-        IsUnhandled = true;
-        return ReadAsync();
-    }
+    public void MarkUnhandled() => IsUnhandled = true;
 
     public async ValueTask<bool> CheckCacheAsync()
     {
@@ -48,7 +43,9 @@ internal sealed class BrokerDelivery
             return false;
         }
 
-        return _hit ??= await _processor.WasHandledAsync(Metadata, Contract, Token);
+        var hit = _hit ??= await _processor.WasHandledAsync(Metadata, Contract, Token);
+        Token.ThrowIfCancellationRequested();
+        return hit;
     }
 
     // Recovery participants need the scoped handler list before deciding whether to consult the cache.
@@ -64,10 +61,8 @@ internal sealed class BrokerDelivery
             return false;
         }
 
-        // An independent group may still have a receipt from an earlier deployment.
-        // A deferred command is known to require the ordinary boundary.
-        if (selection?.ProbePreviousOwnership != true ||
-            selection.DeferCommandActivation && !selection.InspectCommandFactory && typeof(ICommand).IsAssignableFrom(Contract))
+        // A committed receipt must survive changes to the reader, even for an unnamed command.
+        if (selection?.ProbePreviousOwnership != true)
         {
             await ReadAsync();
         }

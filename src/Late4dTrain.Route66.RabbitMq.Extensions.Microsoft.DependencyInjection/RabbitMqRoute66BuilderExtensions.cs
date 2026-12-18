@@ -58,7 +58,7 @@ public static class RabbitMqRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second broker, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, PublisherPool, Capacity, QueryTimeout and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, PublisherPool, Capacity, QueryTimeout, QueryLimits and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType, Exchange and optional RoutingKey and RequireRoute;
     // - Query: entries of MessageType and Queue;
@@ -67,11 +67,12 @@ public static class RabbitMqRoute66BuilderExtensions
     public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, IConfiguration section, Action<Route66RabbitMqOptions>? configureOptions = null)
     {
         section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "PublisherPool", "Capacity",
-            "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
+            "QueryTimeout", "QueryLimits", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66RabbitMqOptions
         {
             ConnectionString = section.GetRequiredSetting("ConnectionString"),
-            Capacity = section.GetBrokerCapacity()
+            Capacity = section.GetBrokerCapacity(),
+            QueryLimits = section.GetBrokerQueryLimits()
         };
 
         if (section.GetChildren().FirstOrDefault(child => child.Key.Equals("PublisherPool", StringComparison.OrdinalIgnoreCase)) is { } pool)

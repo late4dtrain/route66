@@ -20,7 +20,7 @@ public static class OutboxRoute66BuilderExtensions
         if (section is not null)
         {
             section.EnsureOnlyKnownSettings("Store", "Cleanup", "PollInterval", "RetryDelay", "LeaseDuration", "Retention", "BatchSize",
-                "ProducerOnly", "EnableProducers", "MaxDeliveryAttempts", "MaxDeliveryAge");
+                "ProducerOnly", "EnableProducers", "MaxDeliveryAttempts", "MaxDeliveryAge", "DeliveryTimeout");
             section.Bind(options);
             options.Cleanup = CleanupOptions.Read(section);
             options.ProducerOnly = section.GetOptionalFlag("ProducerOnly");

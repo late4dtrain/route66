@@ -40,6 +40,8 @@ public class OutboxRegistrationTests
     [InlineData("PollInterval", "00:00:00.0000010")]
     [InlineData("PollInterval", "50.00:00:00")]
     [InlineData("LeaseDuration", "00:00:00")]
+    [InlineData("DeliveryTimeout", "00:00:00")]
+    [InlineData("DeliveryTimeout", "55.00:00:00")]
     [InlineData("RetryDelay", "-00:00:01")]
     [InlineData("Retention", "00:00:00")]
     [InlineData("BatchSize", "0")]
@@ -65,6 +67,7 @@ public class OutboxRegistrationTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Outbox:MaxDeliveryAttempts"] = "3",
+            ["Outbox:DeliveryTimeout"] = "00:04:00",
             ["Outbox:MaxDeliveryAge"] = "02:00:00"
         }).Build();
         void Register() => services.AddRoute66(config, routes =>
@@ -84,6 +87,7 @@ public class OutboxRegistrationTests
         await using var provider = services.BuildServiceProvider();
         var settings = provider.GetRequiredService<OutboxSettings>();
         settings.MaxDeliveryAttempts.ShouldBe(3);
+        settings.DeliveryTimeout.ShouldBe(TimeSpan.FromMinutes(4));
         settings.MaxDeliveryAge.ShouldBe(TimeSpan.FromHours(2));
         provider.GetRequiredService<OutboxRecovery>().ShouldNotBeNull();
     }

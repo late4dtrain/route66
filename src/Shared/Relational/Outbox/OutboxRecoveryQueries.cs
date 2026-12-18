@@ -10,6 +10,7 @@ internal sealed class OutboxRecoveryQueries
 {
     private readonly ReceiptDatabase _database;
     private readonly string _fail;
+    private readonly string _renew;
     private readonly string _list;
     private readonly string _find;
     private readonly string _resume;
@@ -35,7 +36,12 @@ SELECT {count}(CASE WHEN available_at_ms <= now_ms THEN 1 END),
 FROM {table} CROSS JOIN clock
 WHERE owner_id = @owner AND (available_at_ms IS NOT NULL OR quarantine_revision IS NOT NULL
     OR completed_at_ms <= now_ms - @duration);";
-        _fail = $@"UPDATE {table} SET recovery_data = @data, quarantine_revision = @revision,
+        _renew = $@"UPDATE {table} SET available_at_ms = {ReceiptDialect.Now} + @duration,
+    attempt_data = COALESCE(@attempt, attempt_data)
+WHERE owner_id = @owner AND receipt_id = @id AND lease_id = @lease AND next_index = @cursor
+    AND available_at_ms > {ReceiptDialect.Now} AND payload IS NOT NULL AND completed_at_ms IS NULL
+    AND quarantine_revision IS NULL AND (@attempt IS NULL OR attempt_data IS NULL);";
+        _fail = $@"UPDATE {table} SET recovery_data = @data, quarantine_revision = @revision, attempt_data = NULL,
     lease_id = NULL, available_at_ms = CASE WHEN @revision IS NULL THEN {ReceiptDialect.Now} + @duration END
 WHERE owner_id = @owner AND receipt_id = @id AND lease_id = @lease AND next_index = @cursor
     AND available_at_ms > {ReceiptDialect.Now};";
@@ -66,6 +72,16 @@ WHERE owner_id = @owner AND receipt_id = @id AND quarantine_revision = @revision
             Expired = reader.GetInt64(7),
             OldestExpired = ReceiptDatabase.Instant(reader, 8)
         };
+    }
+
+    public async Task<bool> TryRenewAsync(OutboxBatch batch, int cursor, TimeSpan leaseDuration, string? attemptData, CancellationToken token)
+    {
+        await using var connection = await _database.OpenAsync(token);
+        await using var command = ReceiptDatabase.Command(connection, _renew, batch.Owner, batch.Id, batch.LeaseId);
+        ReceiptDatabase.AddDuration(command, leaseDuration);
+        ReceiptDatabase.Add(command, "@cursor", DbType.Int32, cursor);
+        ReceiptDatabase.Add(command, "@attempt", DbType.String, (object?)attemptData ?? DBNull.Value, ReceiptDialect.PayloadSize);
+        return await ReceiptDialect.AffectedAsync(command, token) == 1;
     }
 
     public async Task<bool> TryFailAsync(OutboxBatch batch, int cursor, string recoveryData, Guid? quarantineRevision,

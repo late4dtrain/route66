@@ -76,7 +76,7 @@ public static class ServiceBusRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second namespace, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, Capacity, AnswerQueue, QueryTimeout and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, Capacity, AnswerQueue, QueryTimeout, QueryLimits and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType and Topic;
     // - Query: entries of MessageType and Queue;
@@ -84,11 +84,12 @@ public static class ServiceBusRoute66BuilderExtensions
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, IConfiguration section, Action<Route66AzureServiceBusOptions>? configureOptions = null)
     {
-        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "Capacity", "AnswerQueue", "QueryTimeout", "EnsureCreated", "Send", "Publish", "Query", "Receive");
+        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "Capacity", "AnswerQueue", "QueryTimeout", "QueryLimits", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66AzureServiceBusOptions
         {
             ConnectionString = section.GetRequiredSetting("ConnectionString"),
-            Capacity = section.GetBrokerCapacity()
+            Capacity = section.GetBrokerCapacity(),
+            QueryLimits = section.GetBrokerQueryLimits()
         };
 
         if (section.GetOptionalSetting("PrefetchCount") is not null)

@@ -17,8 +17,10 @@ public class ServiceBusAnswerReceiver : IAsyncDisposable
 {
     private readonly ServiceBusSessionProcessor _processor;
     private readonly ILogger _logger;
-    private readonly SemaphoreSlim _startLock = new(1, 1);
-    private bool _started;
+    private readonly object _sync = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task? _startup;
+    private volatile bool _stopped;
 
     // processor receives sessionId alone from the answer queue: see ServiceBusSessionProcessorOptions.SessionIds.
     public ServiceBusAnswerReceiver(ServiceBusSessionProcessor processor, string sessionId, PendingQueries pending, ILogger? logger = null)
@@ -37,30 +39,75 @@ public class ServiceBusAnswerReceiver : IAsyncDisposable
 
     public async Task EnsureStartedAsync(CancellationToken cancellationToken = default)
     {
-        if (_started)
+        cancellationToken.ThrowIfCancellationRequested();
+        Task startup;
+        TaskCompletionSource<bool>? starter = null;
+        lock (_sync)
         {
-            return;
+            if (_stopped) throw new ObjectDisposedException(nameof(ServiceBusAnswerReceiver));
+            if (_startup is null || _startup.IsFaulted || _startup.IsCanceled)
+            {
+                starter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startup = starter.Task;
+                // All callers may leave before a failed startup finishes. The next query can try again.
+                _ = _startup.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            startup = _startup;
         }
-
-        await _startLock.WaitAsync(cancellationToken);
+        if (starter is not null)
+        {
+            // Startup belongs to the receiver. Even a synchronous SDK stall before it returns a task
+            // must leave the first caller free to cancel its own wait.
+            using var flow = ExecutionContext.IsFlowSuppressed() ? (AsyncFlowControl?)null : ExecutionContext.SuppressFlow();
+            _ = Task.Run(() => StartAsync(starter));
+        }
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         try
         {
-            if (!_started)
-            {
-                await _processor.StartProcessingAsync(cancellationToken);
-                _started = true;
-                ServiceBusLog.ReceivingAnswersStarted(_logger, QueueName, SessionId);
-            }
+            await startup.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, wait.Token).ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException) when (wait.IsCancellationRequested)
         {
-            _startLock.Release();
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ObjectDisposedException(nameof(ServiceBusAnswerReceiver));
+        }
+    }
+
+    private async Task StartAsync(TaskCompletionSource<bool> startup)
+    {
+        try
+        {
+            if (_stopped) throw new ObjectDisposedException(nameof(ServiceBusAnswerReceiver));
+            await _processor.StartProcessingAsync(_shutdown.Token).ConfigureAwait(false);
+            if (!_stopped) ServiceBusLog.ReceivingAnswersStarted(_logger, QueueName, SessionId);
+            startup.TrySetResult(true);
+        }
+        catch (Exception error)
+        {
+            startup.TrySetException(error);
         }
     }
 
     public ValueTask DisposeAsync()
     {
-        return _processor.DisposeAsync();
+        _stopped = true;
+        return new ValueTask(Pending.ShutdownAsync(RetireAsync));
+    }
+
+    private async Task RetireAsync(CancellationToken deadline)
+    {
+        Task? startup;
+        lock (_sync) startup = _startup;
+
+        var cancel = Task.Run(_shutdown.Cancel);
+        if (startup is not null)
+        {
+            try { await startup.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, deadline).ConfigureAwait(false); }
+            catch (Exception) { /* Startup failures belong to the callers, teardown must still run. */ }
+        }
+        try { await _processor.DisposeAsync().ConfigureAwait(false); }
+        finally { await cancel.ConfigureAwait(false); }
     }
 
     internal Task HandleAsync(ProcessSessionMessageEventArgs args)

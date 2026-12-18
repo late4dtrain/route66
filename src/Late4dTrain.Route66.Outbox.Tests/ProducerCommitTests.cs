@@ -16,6 +16,22 @@ public class ProducerCommitTests
     [Theory]
     [InlineAutoData(true)]
     [InlineAutoData(false)]
+    public async Task ThrowingListenerCannotChangeCommitOutcome(bool confirmed, Scenario scenario)
+    {
+        await using (scenario)
+        {
+            scenario.GivenAStoreThatLosesTheCommitResponse(confirmed);
+            using var listener = new Testing.ThrowingMeterListener(scenario.Metrics, "route66.outbox.operations");
+            await scenario.WhenTheProducerPublishes();
+            scenario.ThenVerificationHappensAfterDisposal(confirmed, checkMetrics: false);
+            await scenario.AndRetryNeverRepeatsTheCommittedWork(checkMetrics: false);
+            listener.ThenTheListenerRan();
+        }
+    }
+
+    [Theory]
+    [InlineAutoData(true)]
+    [InlineAutoData(false)]
     public async Task OnlyTheExactCommitCanResolveAnInterruptedResponse(bool confirmed, Scenario scenario)
     {
         await using (scenario)
@@ -40,6 +56,24 @@ public class ProducerCommitTests
                 .When(_ => scenario.WhenTheProducerPublishes())
                 .Then(_ => scenario.ThenVerificationHappensAfterDisposal(false))
                 .BDDfy();
+        }
+    }
+
+    [Theory]
+    [InlineAutoData("duplicate-id")]
+    [InlineAutoData("invalid-id")]
+    public async Task InvalidStoredIdentitiesCannotBeReturnedAsACommittedResult(string field, Scenario scenario)
+    {
+        await using (scenario)
+        {
+            scenario.GivenAStoreThatLosesTheCommitResponse(true);
+            await scenario.WhenTheProducerPublishes();
+            scenario.ThenVerificationHappensAfterDisposal(true);
+            scenario.AndTheReadBackResultChanges(field);
+            await Assert.ThrowsAsync<ProducerCommitIndeterminateException>(() => scenario.Producer.FindAsync("order", "request"));
+            await Assert.ThrowsAsync<ProducerCommitIndeterminateException>(() =>
+                scenario.Producer.ExecuteAsync("order", "request", scenario.PublishAsync));
+            scenario.Attempts.ShouldBe(1);
         }
     }
 
@@ -110,6 +144,7 @@ public class ProducerCommitTests
         private readonly List<string> _delivered = new();
         public int Attempts { get; private set; }
         internal IProducerOutbox Producer => _services.GetRequiredService<IProducerOutbox>();
+        internal Route66Metrics Metrics => _services.GetRequiredService<Route66Metrics>();
 
         public void GivenAStoreThatLosesTheCommitResponse(bool confirmed)
         {
@@ -143,7 +178,9 @@ public class ProducerCommitTests
         public async Task WhenTheProducerPublishes() =>
             _error = await Record.ExceptionAsync(async () => _result = await Producer.ExecuteAsync("order", "request", PublishAsync));
 
-        public void ThenVerificationHappensAfterDisposal(bool confirmed)
+        public void ThenVerificationHappensAfterDisposal(bool confirmed) => ThenVerificationHappensAfterDisposal(confirmed, true);
+
+        public void ThenVerificationHappensAfterDisposal(bool confirmed, bool checkMetrics)
         {
             Attempts.ShouldBe(1);
             _store.ReadBeforeDisposal.ShouldBeFalse();
@@ -158,12 +195,15 @@ public class ProducerCommitTests
                 _error.ShouldBeOfType<ProducerCommitIndeterminateException>();
                 _delivered.ShouldBeEmpty();
             }
+            if (!checkMetrics) return;
             var sample = _metrics.GetMeasurementSnapshot().ShouldHaveSingleItem();
             sample.Tags.Count.ShouldBe(1);
             sample.Tags["route66.outcome"].ShouldBe(confirmed ? "committed" : "indeterminate");
         }
 
-        public async Task AndRetryNeverRepeatsTheCommittedWork()
+        public Task AndRetryNeverRepeatsTheCommittedWork() => AndRetryNeverRepeatsTheCommittedWork(true);
+
+        public async Task AndRetryNeverRepeatsTheCommittedWork(bool checkMetrics)
         {
             _store.Confirm = true;
             _duplicate = await Producer.ExecuteAsync("order", "request", PublishAsync);
@@ -172,6 +212,7 @@ public class ProducerCommitTests
             await _services.GetRequiredService<OutboxDispatcher>().DrainAsync();
             _delivered.ShouldBe(_duplicate.MessageIds);
             await Assert.ThrowsAsync<ProducerConflictException>(() => Producer.ExecuteAsync("order", "other", PublishAsync));
+            if (!checkMetrics) return;
             _metrics.GetMeasurementSnapshot().Select(m => m.Tags["route66.outcome"]).Skip(1)
                 .ShouldBe(new object[] { "duplicate", "conflict" });
         }
@@ -246,9 +287,13 @@ public class ProducerCommitTests
                 return stored;
             }
             var operation = JsonNode.Parse(stored)!;
-            operation[Change] = Change == "Schedules"
-                ? new JsonArray(new JsonObject { ["Id"] = new string('A', 64) })
-                : new JsonArray("different");
+            operation[Change is "duplicate-id" or "invalid-id" ? "MessageIds" : Change] = Change switch
+            {
+                "Schedules" => new JsonArray(new JsonObject { ["Id"] = new string('A', 64) }),
+                "duplicate-id" => new JsonArray("same", "same"),
+                "invalid-id" => new JsonArray("first\nsecond"),
+                _ => new JsonArray("different")
+            };
             return operation.ToJsonString();
         }
 

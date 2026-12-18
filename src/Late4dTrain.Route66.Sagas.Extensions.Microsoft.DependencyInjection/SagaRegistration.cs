@@ -222,8 +222,9 @@ public class SagaRegistration<TSaga, TState>
         if (role == SagaLifecycleRole.Continue)
         {
             _services.AddSingleton(provider => new SagaDeadlineHandler(() => _definition.Name,
-                messageType, async (deadline, key, convert, token) =>
+                messageType, async (claim, key, convert, token) =>
                 {
+                    var deadline = claim.Deadline;
                     using var independent = OutgoingCaptureScope.Suppress();
                     var metadata = MessageMetadata.FromSnapshot(deadline.MessageId, deadline.CorrelationId, deadline.CausationId, deadline.Event);
                     using var messageScope = MessageScope.BeginHandling(metadata);
@@ -231,11 +232,19 @@ public class SagaRegistration<TSaga, TState>
                     var services = scope.ServiceProvider;
                     var router = services.GetRequiredService<IRoute66Router>();
                     var settings = services.GetRequiredService<SagaSettings>();
-                    var message = SagaContracts.Materialize<TMessage>(deadline.Message, convert, token);
+                    TMessage message;
+                    try
+                    {
+                        message = SagaContracts.Materialize<TMessage>(deadline.Message, convert, token);
+                    }
+                    catch (Exception) when (!token.IsCancellationRequested)
+                    {
+                        throw new SagaDeadlineConversionException();
+                    }
                     var logger = services.GetService<ILoggerFactory>()?.CreateLogger(SagaRunner.LoggerCategory) ?? NullLogger.Instance;
                     await SagaRunner.RunAsync(services.GetRequiredService<TSaga>(), _definition,
                         services.GetRequiredService<ISagaStateStore>(), router, settings, logger, settings.Metrics,
-                        new MessageContext<TMessage>(message, metadata, router), token, deadline, key);
+                        new MessageContext<TMessage>(message, metadata, router), token, claim, key);
                 }));
         }
 

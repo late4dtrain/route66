@@ -49,4 +49,9 @@ internal static partial class SagaLog
     [LoggerMessage(EventId = 5013, EventName = "MaintenanceFailed", Level = LogLevel.Warning,
         Message = "Deadline or completion marker maintenance failed for the {SagaName} saga with key {SagaKey}.")]
     public static partial void MaintenanceFailed(ILogger logger, Exception exception, string sagaName, string sagaKey);
+
+    [LoggerMessage(EventId = 5014, EventName = "DeadlineQuarantined", Level = LogLevel.Warning,
+        Message = "Quarantined deadline {DeadlineName} of the {SagaName} saga with key {SagaKey} after {Attempts} attempts ({ReasonCode}).")]
+    public static partial void DeadlineQuarantined(ILogger logger, string sagaName, string sagaKey,
+        string deadlineName, int attempts, string reasonCode);
 }

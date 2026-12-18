@@ -206,6 +206,12 @@ public static class Consumer
         routes.{method}(broker, options =>
         {{
             options.Capacity = new BrokerCapacityOptions {{ MaxInFlight = 8 }};
+            options.QueryLimits = new Late4dTrain.Route66.Querying.BrokerQueryOptions
+            {{
+                MaxPending = 12,
+                TotalTimeout = System.TimeSpan.FromSeconds(45),
+                ShutdownTimeout = System.TimeSpan.FromSeconds(10)
+            }};
             options.PrefetchCount = 8;
             {pool}
             options.Send<Order>().To("orders");
@@ -452,11 +458,14 @@ public static class Consumer
             options.For<Paid>("orders");
             options.MapSavedEvent<Paid>("paid.v1");
             options.MaxDeliveryAttempts = 3;
+            options.DeliveryTimeout = TimeSpan.FromMinutes(3);
             options.UsePostgreSqlStore(database);
         });
         routes.UseSagas(options =>
         {
             options.UsePostgreSqlStore(database);
+            options.DeadlinePolicy = new SagaDeadlinePolicy(3, TimeSpan.FromSeconds(30),
+                TimeSpan.FromDays(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
             options.Add<Workflow, State>().Named("workflow").Endpoint("orders")
                 .StartsWith<Placed>(m => m.Id).ContinuesWith<Paid>(m => m.Id)
                 .WhenMissing(SagaMissingState.Defer).RetainCompletion(TimeSpan.FromDays(1));
@@ -466,6 +475,11 @@ public static class Consumer
     public static Task<bool> ResumeOutgoing(OutboxRecovery recovery, OutboxFailure item,
         Guid operationId, CancellationToken token) =>
         recovery.ResumeAsync(item.Id, item.Revision, operationId, "Destination repaired", token);
+
+    public static Task<SagaDeadlineResume> ResumeDeadline(SagaRecoveryOperations recovery, string key,
+        SagaDeadlineSummary item, string operation, string actor, CancellationToken token) =>
+        recovery.ResumeDeadlineAsync("workflow", key, item.InstanceId, item.Name, item.Generation,
+            item.Revision, operation, actor, "Mapping restored", token);
 """
     else:
         provider = directory.name.partition(".")[2]

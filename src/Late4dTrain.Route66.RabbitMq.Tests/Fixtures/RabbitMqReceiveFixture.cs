@@ -19,6 +19,8 @@ namespace Late4dTrain.Route66.RabbitMq.Tests.Fixtures;
 
 public class RabbitMqReceiveFixture
 {
+    public void GivenMetrics(Diagnostics.Route66Metrics metrics) => _services.AddSingleton(metrics);
+
     internal static string ReceiverSettings => ConnectionString;
 
     // Well-formed but unreachable. Receive loops only connect when started, which these tests don't do.

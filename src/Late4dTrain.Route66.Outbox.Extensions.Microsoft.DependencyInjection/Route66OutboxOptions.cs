@@ -18,6 +18,8 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     /// <summary>Maximum retry window from the first failure at a position when MaxDeliveryAttempts is enabled.</summary>
     public TimeSpan MaxDeliveryAge { get; set; } = TimeSpan.FromDays(1);
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
+    /// <summary>Maximum time per outgoing send, with lease renewal. Defaults to five minutes with MaxDeliveryAttempts.</summary>
+    public TimeSpan? DeliveryTimeout { get; set; }
     public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
     public int BatchSize { get; set; } = 100;
     public CleanupOptions? Cleanup { get; set; }
@@ -52,5 +54,6 @@ public sealed class Route66OutboxOptions : HandlerStoreOptions<IOutboxStore>
     internal OutboxSettings RegisterStore() => new(
         ProducerOnly ? RegisterStoreOnly() :
             Register<HandlerOutbox>(useBrokerCache: true, deferCommandActivation: false, probePreviousOwnership: true),
-        PollInterval, RetryDelay, LeaseDuration, Retention, BatchSize, SerializerOptions, MaxDeliveryAttempts, MaxDeliveryAge, _migrations);
+        PollInterval, RetryDelay, LeaseDuration, Retention, BatchSize, SerializerOptions, MaxDeliveryAttempts, MaxDeliveryAge,
+        _migrations, DeliveryTimeout);
 }

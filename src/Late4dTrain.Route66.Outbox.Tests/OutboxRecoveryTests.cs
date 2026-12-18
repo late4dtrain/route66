@@ -50,6 +50,35 @@ public class OutboxRecoveryTests
 
     [Theory]
     [AutoData]
+    public async Task ExpiredAttemptsCannotBypassTheRetryBudget(Scenario scenario)
+    {
+        await using (scenario)
+        {
+            this.Given(_ => scenario.GivenAnEnrolledHandlerWithABoundedBudget())
+                .When(_ => scenario.WhenTheLeaseExpiresDuringEveryAttempt())
+                .Then(_ => scenario.ThenTheWorkerReconcilesEachUnknownDeliveryOnce())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
+    [InlineAutoData("route66.outbox.delivery.attempts")]
+    [InlineAutoData("route66.outbox.delivery.failures")]
+    [InlineAutoData("route66.outbox.leases.lost")]
+    public async Task ListenerFailuresDoNotChangeAttemptAccounting(string instrument, Scenario scenario)
+    {
+        await using (scenario)
+        {
+            scenario.GivenAnEnrolledHandlerWithABoundedBudget();
+            using var listener = new Testing.ThrowingMeterListener(scenario.Metrics, instrument);
+            await scenario.WhenTheLeaseExpiresDuringEveryAttempt();
+            await scenario.ThenTheWorkerReconcilesEachUnknownDeliveryOnce();
+            listener.ThenTheListenerRan();
+        }
+    }
+
+    [Theory]
+    [AutoData]
     public async Task UnreadableTextIsVisibleAndBlockedInQuarantine(Scenario scenario)
     {
         await using (scenario)
@@ -90,8 +119,10 @@ public class OutboxRecoveryTests
         private OutboxFailure _failure = null!;
         private int _handlers;
         private string? _blocked = "B";
+        private bool _expire;
         private OutboxRecovery Operator => _services.GetRequiredService<OutboxRecovery>();
         private OutboxDispatcher Worker => _services.GetRequiredService<OutboxDispatcher>();
+        public Route66Metrics Metrics => _services.GetRequiredService<Route66Metrics>();
         public override DateTimeOffset GetUtcNow() => _now;
 
         public void GivenAnEnrolledHandlerWithABoundedBudget()
@@ -113,6 +144,7 @@ public class OutboxRecoveryTests
                     options.For<Submit>();
                     options.UseInMemoryStore();
                     options.RetryDelay = TimeSpan.FromSeconds(10);
+                    options.LeaseDuration = TimeSpan.FromSeconds(6);
                     options.MaxDeliveryAttempts = 2;
                     options.MaxDeliveryAge = TimeSpan.FromSeconds(30);
                     options.Retention = TimeSpan.FromSeconds(1);
@@ -140,7 +172,34 @@ public class OutboxRecoveryTests
         public Task HandleAsync(IMessageContext<Notice> context, CancellationToken token)
         {
             _deliveries.Add((context.Message.Name, context.MessageId));
+            if (_expire && context.Message.Name == _blocked)
+                _now += Worker.Settings.LeaseDuration;
             return context.Message.Name == _blocked ? Task.FromException(new IOException("Offline")) : Task.CompletedTask;
+        }
+
+        public async Task WhenTheLeaseExpiresDuringEveryAttempt()
+        {
+            // Move the store's UTC clock past the fence while the worker is paused.
+            _expire = true;
+            await SubmitAsync();
+            await Worker.DrainAsync();
+        }
+
+        public async Task ThenTheWorkerReconcilesEachUnknownDeliveryOnce()
+        {
+            _deliveries.Select(m => m.Name).ShouldBe(new[] { "A", "B" });
+            (await Worker.DrainAsync()).ShouldBe(0);
+            _now += Worker.Settings.RetryDelay;
+            (await Worker.DrainAsync()).ShouldBe(2);
+            (await Worker.DrainAsync()).ShouldBe(0);
+            _deliveries.Select(m => m.Name).ShouldBe(new[] { "A", "B", "B" });
+            var failure = (await Operator.ListAsync()).ShouldHaveSingleItem();
+            failure.Reason.ShouldBe("delivery_unknown");
+            failure.NextIndex.ShouldBe(1);
+            failure.Attempts.ShouldBe(2);
+            failure.TotalFailures.ShouldBe(2);
+            _deliveries[1].Id.ShouldBe(failure.MessageId);
+            _deliveries[2].Id.ShouldBe(failure.MessageId);
         }
 
         public async Task WhenDispatchFailsUntilTheBudgetIsSpent(bool expire)
@@ -228,6 +287,9 @@ public class OutboxRecoveryTests
                 .ShouldBe(new object[] { "deferred", "quarantined" });
             await Assert.ThrowsAsync<ArgumentException>(() =>
                 Operator.ResumeAsync(_failure.Id, _failure.Revision, _operation, " "));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                Operator.ResumeAsync(_failure.Id, _failure.Revision, _operation, "retry\ud800"));
+            (await Operator.ListAsync()).ShouldHaveSingleItem().Revision.ShouldBe(_failure.Revision);
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             await Assert.ThrowsAsync<OperationCanceledException>(() =>

@@ -76,8 +76,8 @@ internal sealed class MessageHandlingTelemetry : IDisposable
             tags.Add(MessagingTags.ErrorType, _errorType);
         }
 
-        _metrics.HandlerDuration.Record(Durations.SecondsSince(_startedAt), tags);
-        _scope?.Dispose();
-        _activity?.Dispose();
+        _metrics.HandlerDuration.TryRecord(Durations.SecondsSince(_startedAt), tags);
+        try { _scope?.Dispose(); }
+        finally { _activity?.Dispose(); }
     }
 }

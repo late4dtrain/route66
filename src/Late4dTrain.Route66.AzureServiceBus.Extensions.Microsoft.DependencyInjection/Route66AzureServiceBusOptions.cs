@@ -43,9 +43,11 @@ public class Route66AzureServiceBusOptions
     // receives its own session of it. Required with Query routes. EnsureCreated() creates it with sessions.
     public string? AnswerQueue { get; set; }
 
-    // How long QueryAsync waits for the answer to a query sent over this namespace before it throws
-    // QueryTimeoutException. It is the query's time to live too, so it isn't answered after nobody is waiting.
+    // Maximum reply wait after publication. The remaining total budget may shorten the wait and request TTL.
     public TimeSpan QueryTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Optional lifetime and outstanding request limits for this registration's answer session.</summary>
+    public BrokerQueryOptions? QueryLimits { get; set; }
 
     // Router factories and provisioning resolve later. Keep their configuration independent
     // of options and route builders retained by the application.
@@ -79,7 +81,8 @@ public class Route66AzureServiceBusOptions
             PrefetchCount = PrefetchCount,
             Capacity = Capacity?.Snapshot(),
             AnswerQueue = AnswerQueue,
-            QueryTimeout = QueryTimeout
+            QueryTimeout = QueryTimeout,
+            QueryLimits = QueryLimits?.Snapshot()
         };
         snapshot.CommandRoutes.AddRange(CommandRoutes);
         snapshot.EventRoutes.AddRange(EventRoutes);

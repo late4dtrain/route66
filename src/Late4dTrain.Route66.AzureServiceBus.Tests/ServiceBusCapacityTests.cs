@@ -28,6 +28,10 @@ public sealed class ServiceBusCapacityTests
     [InlineAutoData("PrefetchCount", "65536")]
     [InlineAutoData("Capacity:MaxInFlight", "0")]
     [InlineAutoData("Capacity:QueueLimit", "-1")]
+    [InlineAutoData("QueryLimits:MaxPending", "0")]
+    [InlineAutoData("QueryLimits:MaxPending", "65537")]
+    [InlineAutoData("QueryLimits:TotalTimeout", "00:00:00")]
+    [InlineAutoData("QueryLimits:ShutdownTimeout", "2.00:00:00")]
     public async Task InvalidLimitsFailDuringRegistration(string setting, string value, Guid id)
     {
         await using var fixture = new Scenario(id);
@@ -98,7 +102,10 @@ public sealed class ServiceBusCapacityTests
             ["MaxConcurrentMessages"] = "4",
             ["PrefetchCount"] = "7",
             ["Capacity:MaxInFlight"] = "1",
-            ["Capacity:QueueLimit"] = "0"
+            ["Capacity:QueueLimit"] = "0",
+            ["QueryLimits:MaxPending"] = "5",
+            ["QueryLimits:TotalTimeout"] = "00:00:03",
+            ["QueryLimits:ShutdownTimeout"] = "00:00:02"
         };
         private readonly MessageEnvelopeFactory _factory = new(new Uri("urn:orders"));
         private readonly RecordingServiceBusSender _sender = new(id.ToString());
@@ -154,6 +161,7 @@ public sealed class ServiceBusCapacityTests
             _error.ShouldBeNull();
             _original.PrefetchCount = 99;
             _original.Capacity!.MaxInFlight = 99;
+            _original.QueryLimits!.MaxPending = 50;
         }
 
         public async Task ThenBothProcessorsUseTheOriginalPrefetchAsync()
@@ -167,6 +175,17 @@ public sealed class ServiceBusCapacityTests
             sessions.MaxConcurrentSessions.ShouldBe(4);
             sessions.MaxConcurrentCallsPerSession.ShouldBe(1);
             _snapshot.Capacity!.MaxInFlight.ShouldBe(1);
+            _snapshot.QueryLimits!.MaxPending.ShouldBe(5);
+            _snapshot.QueryLimits.TotalTimeout.ShouldBe(TimeSpan.FromSeconds(3));
+            _snapshot.QueryLimits.ShutdownTimeout.ShouldBe(TimeSpan.FromSeconds(2));
+            var plain = new Route66AzureServiceBusOptions { ConnectionString = ConnectionString };
+            cache.GetClient(_snapshot).ShouldBeSameAs(cache.GetClient(plain));
+            var receiver = cache.GetAnswerReceiver(_snapshot, "answers", null, _metrics);
+            cache.GetAnswerReceiver(_snapshot, "answers", null, _metrics).ShouldBeSameAs(receiver);
+            cache.GetAnswerReceiver(_snapshot.Snapshot(), "answers", null, _metrics).ShouldNotBeSameAs(receiver);
+            cache.GetAnswerReceiver(plain, "answers", null, _metrics).ShouldNotBeSameAs(receiver);
+            cache.GetAnswerReceiver(plain.Snapshot(), "answers", null, _metrics)
+                .ShouldBeSameAs(cache.GetAnswerReceiver(plain, "answers", null, _metrics));
         }
 
         public async Task AndCommandsAndBatchesShareAdmissionBeforeSerializationAsync()
@@ -258,6 +277,7 @@ public sealed class ServiceBusCapacityTests
 
         public async Task ThenReleasingOnePermitAllowsTheQueryAndAnotherSendAsync()
         {
+            await _answers!.EnsureStartedAsync();
             using var cancellation = new CancellationTokenSource();
             var query = _queries.QueryAsync<FindOrder, int>(new FindOrder(), cancellation.Token);
             try

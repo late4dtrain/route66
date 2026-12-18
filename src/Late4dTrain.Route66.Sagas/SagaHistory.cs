@@ -28,6 +28,11 @@ internal sealed class SagaHistory
     public List<SagaResumeAudit>? Resumes { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<SagaDeadline>? Deadlines { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SagaDeadlineResume>? DeadlineResumes { get; set; }
+
+    // All timers and housekeeping share the same optimistic record version.
+    internal DateTimeOffset? MaintenanceLeaseUntil => Deadlines?.Max(deadline => deadline.LeaseUntil);
 
     // System.Text.Json also rejects raw unpaired surrogates before parsing the JSON.
     public static bool IsUnreadable(Exception error) =>
@@ -60,13 +65,12 @@ internal sealed class SagaHistory
             throw new JsonException("Invalid saga failure metadata.");
         }
 
-        if (history.Deadlines?.Exists(deadline => deadline is null || !hasState || deadline.Version is not (0 or 1) ||
-            (deadline.Version == 1 && deadline.Kind is not ("event" or "command")) ||
-            deadline.InstanceId != history.InstanceId || string.IsNullOrWhiteSpace(deadline.Name) ||
-            string.IsNullOrWhiteSpace(deadline.Generation) || string.IsNullOrWhiteSpace(deadline.MessageId) ||
-            string.IsNullOrWhiteSpace(deadline.CorrelationId) || string.IsNullOrWhiteSpace(deadline.CausationId) ||
-            string.IsNullOrWhiteSpace(deadline.Contract) || deadline.Message.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
-            deadline.LeaseUntil.HasValue != (deadline.LeaseId is not null)) == true ||
+        if (history.Deadlines is { } timers &&
+            (timers.Exists(deadline => deadline is null || !hasState || !deadline.HasValidMetadata(history.InstanceId)) ||
+                timers.Select(d => d.Name).Distinct(StringComparer.Ordinal).Count() != timers.Count) ||
+            history.DeadlineResumes is { } decisions &&
+            (decisions.Exists(entry => entry is null || !entry.Valid()) ||
+                decisions.Select(d => d.OperationId).Distinct(StringComparer.Ordinal).Count() != decisions.Count) ||
             history.Markers?.Exists(marker => marker is null || string.IsNullOrWhiteSpace(marker.InstanceId) ||
                 marker.Receipts is not { Length: > 0 } || marker.Receipts.Any(string.IsNullOrWhiteSpace)) == true ||
             history.Resumes?.Exists(entry => entry?.Failure is null || string.IsNullOrWhiteSpace(entry.OperationId)) == true)
@@ -90,6 +94,7 @@ internal sealed class SagaHistory
     {
         Markers?.RemoveAll(marker => marker.ExpiresAt <= now);
         Resumes?.RemoveAll(entry => now - entry.At >= TimeSpan.FromDays(7));
+        DeadlineResumes?.RemoveAll(entry => now - entry.At >= TimeSpan.FromDays(7));
     }
 
     public bool Protects(string receipt) =>
@@ -114,12 +119,20 @@ internal sealed class SagaHistory
     {
         // Do not expire a terminal marker while its last message is still pending.
         DateTimeOffset? due = null;
-        if (pending is null && (Deadlines is not null || Markers is not null || Resumes is not null))
+        if (pending is null && (Deadlines is not null || Markers is not null || Resumes is not null || DeadlineResumes is not null))
         {
-            due = (Deadlines?.Select(deadline => deadline.LeaseUntil ?? deadline.DueAt) ?? Enumerable.Empty<DateTimeOffset>())
+            // Park a quarantined timer at the end of the maintenance index. The bounded
+            // work projection can still report it without selecting it on every sweep.
+            due = (Deadlines?.Select(d => d.QuarantineRevision is null ? d.EligibleAt : DateTimeOffset.MaxValue)
+                    ?? Enumerable.Empty<DateTimeOffset>())
                 .Concat(Markers?.Select(marker => marker.ExpiresAt) ?? Enumerable.Empty<DateTimeOffset>())
                 .Concat(Resumes?.Select(resume => resume.At.AddDays(7)) ?? Enumerable.Empty<DateTimeOffset>())
+                .Concat(DeadlineResumes?.Select(resume => resume.At.AddDays(7)) ?? Enumerable.Empty<DateTimeOffset>())
                 .Select(value => (DateTimeOffset?)value).Min();
+            // A second claim or cleanup write would invalidate a healthy callback.
+            // Its final save makes the next eligible timer visible immediately.
+            var lease = MaintenanceLeaseUntil;
+            if (due < lease) due = lease;
         }
         return new SagaRecord(state, pending, JsonSerializer.Serialize(this), due);
     }

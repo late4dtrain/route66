@@ -45,6 +45,7 @@ if options.integration:
         )
     for provider in ("AzureTable", "MongoDb", "PostgreSql"):
         scenarios[f"Late4dTrain.Route66.Sagas.Tests.{provider}SagaStateStoreTests"] = (
+            "Deadline_QuarantineAndResumeFenceCompetingWorkers",
             "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
             "Replay_PreservesIdentityWhenThePublishingClassIsRenamed",
         )
@@ -61,6 +62,10 @@ if options.integration:
     )
     scenarios["Late4dTrain.Route66.Inbox.Tests.MongoDbInboxTests"] = (
         "MalformedReceiptsDoNotDistortExpiryOrBlockCleanup",
+    )
+    scenarios["Late4dTrain.Route66.Inbox.Tests.PostgreSqlSerializerTests"] = (
+        "OrdinaryDeliveryChecksItsReceiptAndReleasesTheConnectionBeforeDecoding",
+        "MixedDeliverySharesOneConnectionWithTheSerializerAndSkipsReadingCommittedDuplicates",
     )
     scenarios["Late4dTrain.Route66.Outbox.Tests.MongoDbOutboxTests"] = (
         "AnArrayOwnerCannotBeObservedClaimedOrPurgedAsAnIndividualOwner",
@@ -96,6 +101,7 @@ if options.integration:
         required[name] = []
 if options.sql_server:
     scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaStateStoreTests"] = (
+        "Deadline_QuarantineAndResumeFenceCompetingWorkers",
         "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
         "Replay_PreservesIdentityWhenThePublishingClassIsRenamed",
     )
@@ -146,6 +152,13 @@ variants["ServiceBusRecoveryNamespaceTests"] = [("subscription: False", "/queue"
 variants["RabbitMqRecoveryBrokerTests/DeadLettersAreImportedOnlyAfterDurableHandoff"] = [
     ("provision: False", "/existing"), ("provision: True", "/provisioned")
 ]
+for method in scenarios.get("Late4dTrain.Route66.Inbox.Tests.PostgreSqlSerializerTests", ()):
+    parameter = "decoratedCommand" if method.startswith("MixedDelivery") else "command"
+    variants["PostgreSqlSerializerTests/" + method] = [
+        (f"useOutbox: {outbox}, {parameter}: {command}", f"/{owner}-{kind}")
+        for outbox, owner in ((False, "inbox"), (True, "outbox"))
+        for command, kind in ((False, "event"), (True, "command"))
+    ]
 for suite in relational:
     for suffix in suffixes:
         required[suite + suffix] = []
@@ -169,12 +182,13 @@ for path in options.directory.glob("*.trx"):
             definitions[test.get("id")] = name, scenario
     for result in root.findall(".//{*}UnitTestResult"):
         name, scenario = definitions.get(result.get("testId"), ("", None))
-        suffix = ""
-        cases = variants.get(scenario, variants.get(name, []))
-        if cases:
-            suffix = next((value for marker, value in cases if marker in result.get("testName", "")), "")
+        # Method-specific variants must not hide the outcome from the whole-class check.
         for key in (name, scenario):
-            if key and key + suffix in required:
+            if not key:
+                continue
+            cases = variants.get(key, variants.get(name, []))
+            suffix = next((value for marker, value in cases if marker in result.get("testName", "")), "")
+            if key + suffix in required:
                 required[key + suffix].append(result.get("outcome", ""))
 
 failed = [name for name, outcomes in required.items() if not outcomes or any(outcome != "Passed" for outcome in outcomes)]

@@ -548,6 +548,7 @@ public partial class RabbitMqChannelLifecycleTests
             return Proxy.For<IChannel>((method, args) => method switch
             {
                 "get_IsOpen" => channel.Open,
+                nameof(IChannel.BasicConsumeAsync) => Task.FromResult("reply-consumer"),
                 nameof(IChannel.BasicPublishAsync) => PublishAsync(args),
                 nameof(IAsyncDisposable.DisposeAsync) => channel.DisposeAsync(),
                 _ => throw new InvalidOperationException(method)

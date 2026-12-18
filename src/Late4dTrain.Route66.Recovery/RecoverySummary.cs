@@ -111,8 +111,7 @@ internal sealed class SavedDelivery
         Hash("delivery:v1", consumer, endpoint, envelope.Source, envelope.Id);
 
     internal static bool HasRequiredMetadata(MessageEnvelope message) =>
-        !string.IsNullOrEmpty(message.Id) && message.Source is not null && !string.IsNullOrEmpty(message.Type) &&
-        message.DataContentType is not null && message.CorrelationId is not null;
+        message.HasValidIdentity() && !string.IsNullOrEmpty(message.Type) && message.DataContentType is not null;
 
     internal static string Digest(ReadOnlyMemory<byte> body)
     {

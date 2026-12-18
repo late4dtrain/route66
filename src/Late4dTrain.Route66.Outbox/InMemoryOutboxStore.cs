@@ -5,7 +5,7 @@ using Late4dTrain.Route66.Receiving;
 namespace Late4dTrain.Route66.Outbox;
 
 /// <summary>Process-local test store. Does not enlist database writes or survive a restart.</summary>
-public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
+public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryStore, IOutboxLeaseStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
 {
     object IReservationDomain.ReservationDomain => this;
 
@@ -131,7 +131,25 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryS
             entry.Lease = Guid.NewGuid().ToString("N");
             entry.Available = AddDelay(now, leaseDuration);
             return Task.FromResult<OutboxBatch?>(new OutboxBatch(owner, row.Key.Id, entry.Lease, entry.Payload!, entry.Index,
-                entry.DueAt, entry.RecoveryData));
+                entry.DueAt, entry.RecoveryData, entry.AttemptData));
+        }
+    }
+
+    public Task<bool> TryRenewAsync(OutboxBatch batch, int cursor, TimeSpan leaseDuration, string? attemptData, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            var now = _clock.GetUtcNow();
+            if (!_rows.TryGetValue((batch.Owner, batch.Id), out var row) || row.Lease is null ||
+                row.Lease != batch.LeaseId || row.Available <= now || row.Index != cursor || row.Payload is null ||
+                row.QuarantineRevision is not null || row.Cancelling || row.Completed is not null ||
+                attemptData is not null && row.AttemptData is not null)
+                return Task.FromResult(false);
+
+            row.Available = AddDelay(now, leaseDuration);
+            row.AttemptData ??= attemptData;
+            return Task.FromResult(true);
         }
     }
 
@@ -149,6 +167,7 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryS
             }
 
             entry.Index = nextIndex;
+            entry.AttemptData = null;
             if (completed && entry.Parent is not null)
             {
                 FinishSchedule(batch.Owner, batch.Id, now);
@@ -194,6 +213,7 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryS
                 return Task.FromResult(false);
             }
             row.RecoveryData = recoveryData;
+            row.AttemptData = null;
             row.QuarantineRevision = quarantineRevision;
             row.Available = AddDelay(now, retryDelay);
             row.Lease = null;
@@ -313,6 +333,7 @@ public sealed class InMemoryOutboxStore : IProducerOutboxStore, IOutboxRecoveryS
         public bool Committed { get; set; }
         public string? Operation { get; set; }
         public string? RecoveryData { get; set; }
+        public string? AttemptData { get; set; }
         public Guid? QuarantineRevision { get; set; }
         public Entry? Parent { get; set; }
         public DateTimeOffset? DueAt { get; set; }

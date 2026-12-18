@@ -36,9 +36,11 @@ public class Route66RabbitMqOptions
     public RabbitMqPublisherPoolOptions PublisherPool { get; set; } = new();
     public BrokerCapacityOptions? Capacity { get; set; }
 
-    // How long QueryAsync waits for the answer to a query sent over this broker before it throws QueryTimeoutException.
-    // The query expires from its queue at the same time.
+    // Maximum reply wait after publication. The remaining total budget may shorten the wait and request TTL.
     public TimeSpan QueryTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Optional lifetime and outstanding request limits for this registration's reply channel.</summary>
+    public BrokerQueryOptions? QueryLimits { get; set; }
 
     // Router factories and provisioning resolve later. Keep their configuration independent
     // of options and route builders retained by the application.
@@ -64,7 +66,8 @@ public class Route66RabbitMqOptions
             PrefetchCount = PrefetchCount,
             PublisherPool = PublisherPool?.Snapshot() ?? throw new InvalidOperationException("PublisherPool must be specified."),
             Capacity = Capacity?.Snapshot(),
-            QueryTimeout = QueryTimeout
+            QueryTimeout = QueryTimeout,
+            QueryLimits = QueryLimits?.Snapshot()
         };
         snapshot.CommandRoutes.AddRange(CommandRoutes);
         snapshot.EventRoutes.AddRange(EventRoutes);

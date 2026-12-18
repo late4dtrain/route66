@@ -156,16 +156,31 @@ internal sealed class OutboxRecoveryFixture(Func<IOutboxStore> open, string sour
             await receipt.CommitAsync("payload", null, [], default);
         }
         var old = (await Store.ClaimAsync(owner, "handler", TimeSpan.Zero, default)).ShouldNotBeNull();
-        var current = (await Store.ClaimAsync(owner, "handler", TimeSpan.FromMinutes(1), default)).ShouldNotBeNull();
+        var leases = (IOutboxLeaseStore)Store;
+        var minute = TimeSpan.FromMinutes(1);
+        (await leases.TryRenewAsync(old, 0, minute, "expired", default)).ShouldBeFalse();
+        var current = (await Store.ClaimAsync(owner, "handler", minute, default)).ShouldNotBeNull();
+        (await leases.TryRenewAsync(old, 0, minute, "stale", default)).ShouldBeFalse();
         (await Store.TryFailAsync(old, 0, "old", Guid.NewGuid(), TimeSpan.Zero, default)).ShouldBeFalse();
+        (await leases.TryRenewAsync(current, 0, minute, "attempt-0", default)).ShouldBeTrue();
+        (await leases.TryRenewAsync(current, 0, minute, "duplicate", default)).ShouldBeFalse();
         (await Store.AdvanceAsync(current, 1, false, default)).ShouldBeTrue();
+        (await leases.TryRenewAsync(current, 0, minute, null, default)).ShouldBeFalse();
         (await Store.TryFailAsync(current, 0, "old", Guid.NewGuid(), TimeSpan.Zero, default)).ShouldBeFalse();
+        (await leases.TryRenewAsync(current, 1, minute, "attempt-1", default)).ShouldBeTrue();
+        (await leases.TryRenewAsync(current, 1, TimeSpan.Zero, null, default)).ShouldBeTrue();
+        var replacement = (await Store.ClaimAsync(owner, "handler", minute, default)).ShouldNotBeNull();
+        replacement.AttemptData.ShouldBe("attempt-1");
+        (await Store.AdvanceAsync(current, 2, true, default)).ShouldBeFalse();
+        (await leases.TryRenewAsync(replacement, 1, minute, "overwrite", default)).ShouldBeFalse();
         (await Store.FindRecoveryAsync(owner, "handler", default)).ShouldBeNull();
-        (await Store.TryFailAsync(current, 1, "deferred", null, TimeSpan.Zero, default)).ShouldBeTrue();
+        (await Store.TryFailAsync(replacement, 1, "deferred", null, TimeSpan.Zero, default)).ShouldBeTrue();
         var retry = (await Store.ClaimAsync(owner, "handler", TimeSpan.FromMinutes(1), default)).ShouldNotBeNull();
         retry.RecoveryData.ShouldBe("deferred");
+        retry.AttemptData.ShouldBeNull();
         retry.NextIndex.ShouldBe(1);
         (await Store.AdvanceAsync(retry, 2, true, default)).ShouldBeTrue();
+        (await leases.TryRenewAsync(retry, 2, minute, null, default)).ShouldBeFalse();
     }
 
     public async Task AndCorruptRecoveryDataCannotHideOrReleaseOtherQuarantines()

@@ -33,6 +33,10 @@ public sealed class OutboxBatch
 
     public OutboxBatch(string owner, string id, string leaseId, string payload, int nextIndex, DateTimeOffset? dueAt,
         string? recoveryData)
+        : this(owner, id, leaseId, payload, nextIndex, dueAt, recoveryData, null) { }
+
+    public OutboxBatch(string owner, string id, string leaseId, string payload, int nextIndex, DateTimeOffset? dueAt,
+        string? recoveryData, string? attemptData)
     {
         Owner = owner;
         Id = id;
@@ -41,6 +45,7 @@ public sealed class OutboxBatch
         NextIndex = nextIndex;
         DueAt = dueAt;
         RecoveryData = recoveryData;
+        AttemptData = attemptData;
     }
 
     public string Owner { get; }
@@ -50,6 +55,20 @@ public sealed class OutboxBatch
     public int NextIndex { get; }
     public DateTimeOffset? DueAt { get; }
     public string? RecoveryData { get; }
+    /// <summary>An unresolved send by an earlier lease holder. Reconcile before publishing.</summary>
+    public string? AttemptData { get; }
+}
+
+/// <summary>Optional lease extension and durable attempt tracking for protected dispatch.</summary>
+public interface IOutboxLeaseStore : IOutboxStore
+{
+    /// <summary>
+    /// Extend a live pending lease from the store's current time. Check owner, receipt, lease and the current
+    /// cursor, which can differ from batch.NextIndex. When attemptData is supplied, also require no previous
+    /// attempt and save this opaque marker atomically. Null keeps any marker. Return false on lost ownership.
+    /// ClaimAsync returns an abandoned marker. Only AdvanceAsync and TryFailAsync clear it, in the same write.
+    /// </summary>
+    Task<bool> TryRenewAsync(OutboxBatch batch, int cursor, TimeSpan leaseDuration, string? attemptData, CancellationToken token);
 }
 
 /// <summary>Outbox persistence shared by the receiving application's replicas. Payloads are opaque.</summary>

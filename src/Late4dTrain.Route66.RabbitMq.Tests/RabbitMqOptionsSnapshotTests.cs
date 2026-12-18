@@ -2,6 +2,8 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Querying;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -21,6 +23,9 @@ public class RabbitMqOptionsSnapshotTests
     [InlineData("PublisherPool:Misspelled", "2")]
     [InlineData("PublisherPool", "enabled")]
     [InlineData("Capacity:Misspelled", "2")]
+    [InlineData("QueryLimits:Misspelled", "2")]
+    [InlineData("QueryLimits:MaxPending", "")]
+    [InlineData("QueryLimits:TotalTimeout:Seconds", "1")]
     [InlineData("PrefetchCount", "0")]
     [InlineData("PrefetchCount", "")]
     [InlineData("PrefetchCount:Invalid", "5")]
@@ -33,6 +38,26 @@ public class RabbitMqOptionsSnapshotTests
             [setting] = value
         }).Build();
         Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddRoute66(routes => routes.UseRabbitMq(section)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueryLimitsIsolateReplyChannelsOnASharedConnection(bool limited)
+    {
+        var first = new Route66RabbitMqOptions
+        {
+            ConnectionString = ConnectionString,
+            QueryLimits = limited ? new BrokerQueryOptions { MaxPending = 4 } : null
+        };
+        var second = first.Snapshot();
+        await using var cache = new RabbitMqConnectionCache();
+        cache.GetConnection(second).ShouldBeSameAs(cache.GetConnection(first));
+        var channel = cache.GetQueryChannel(first, null, Route66Metrics.Shared);
+        cache.GetQueryChannel(first, null, Route66Metrics.Shared).ShouldBeSameAs(channel);
+        var other = cache.GetQueryChannel(second, null, Route66Metrics.Shared);
+        if (limited) other.ShouldNotBeSameAs(channel);
+        else other.ShouldBeSameAs(channel);
     }
 
     [Theory]
@@ -51,7 +76,10 @@ public class RabbitMqOptionsSnapshotTests
                 ["PublisherPool:IdleTimeout"] = "00:00:07",
                 ["PublisherPool:RentalTimeout"] = "00:00:08",
                 ["PublisherPool:ShutdownTimeout"] = "00:00:09",
-                ["Capacity:MaxInFlight"] = "3"
+                ["Capacity:MaxInFlight"] = "3",
+                ["QueryLimits:MaxPending"] = "5",
+                ["QueryLimits:TotalTimeout"] = "00:00:03",
+                ["QueryLimits:ShutdownTimeout"] = "00:00:02"
             }).Build();
             new ServiceCollection().AddRoute66(routes => routes.UseRabbitMq(section, options => settings = options));
         }
@@ -63,11 +91,21 @@ public class RabbitMqOptionsSnapshotTests
             settings.PublisherPool.RentalTimeout = TimeSpan.FromSeconds(8);
             settings.PublisherPool.ShutdownTimeout = TimeSpan.FromSeconds(9);
             settings.Capacity = new BrokerCapacityOptions { MaxInFlight = 3 };
+            settings.QueryLimits = new BrokerQueryOptions
+            {
+                MaxPending = 5,
+                TotalTimeout = TimeSpan.FromSeconds(3),
+                ShutdownTimeout = TimeSpan.FromSeconds(2)
+            };
         }
         var snapshot = settings.Snapshot();
         settings.PrefetchCount = 1;
         settings.PublisherPool.Size = 1;
         settings.Capacity!.MaxInFlight = 1;
+        settings.QueryLimits!.MaxPending = 1;
+        snapshot.QueryLimits!.MaxPending.ShouldBe(5);
+        snapshot.QueryLimits.TotalTimeout.ShouldBe(TimeSpan.FromSeconds(3));
+        snapshot.QueryLimits.ShutdownTimeout.ShouldBe(TimeSpan.FromSeconds(2));
         snapshot.PrefetchCount.ShouldBe((ushort)11);
         snapshot.PublisherPool.Size.ShouldBe(2);
         snapshot.PublisherPool.IdleTimeout.ShouldBe(TimeSpan.FromSeconds(7));

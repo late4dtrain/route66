@@ -72,7 +72,7 @@ public sealed class ExecutionPolicy
         bool deferCommandActivation, bool hasRecovery)
         : this(resolve, useBrokerCache, deferCommandActivation, hasRecovery, probePreviousOwnership: false) { }
 
-    /// <summary>Opt into read-only ownership checks for independent handlers even without a recovery mapping.</summary>
+    /// <summary>Opt into pre-decode probes for broker deliveries and read-only previous ownership checks for independent handlers.</summary>
     public ExecutionPolicy(Func<IServiceProvider, IHandlerExecutionPolicy> resolve, bool useBrokerCache,
         bool deferCommandActivation, bool hasRecovery, bool probePreviousOwnership, bool inspectCommandFactory = false)
     {

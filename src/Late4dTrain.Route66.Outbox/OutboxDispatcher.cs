@@ -15,7 +15,7 @@ namespace Late4dTrain.Route66.Outbox;
 /// <summary>Dispatches committed batches for this application. Safe to run alongside other replicas.</summary>
 public sealed class OutboxDispatcher : IWorkProbe
 {
-    private delegate Task Send(JsonElement data, CancellationToken token);
+    private delegate Task Send(JsonElement data, CancellationToken admission, CancellationToken token);
     private readonly ConcurrentDictionary<(string Kind, string Contract), Send> _senders = new();
     private readonly SemaphoreSlim _initialize = new(1, 1);
     private volatile bool _ready;
@@ -26,6 +26,7 @@ public sealed class OutboxDispatcher : IWorkProbe
     private readonly Histogram<long> _attempts;
     private readonly Route66Metrics _metrics;
     private readonly IOutboxRecoveryStore? _recovery;
+    private readonly IOutboxLeaseStore? _leases;
 
     internal OutboxDispatcher(IOutboxStore store, OutboxSettings settings, Route66Router router, MessageEnvelopeFactory factory,
         ILogger logger, TimeProvider clock, Route66Metrics metrics)
@@ -34,6 +35,11 @@ public sealed class OutboxDispatcher : IWorkProbe
         {
             _recovery = store as IOutboxRecoveryStore ??
                 throw new InvalidOperationException("MaxDeliveryAttempts requires an IOutboxRecoveryStore.");
+        }
+        if (settings.DeliveryTimeout.HasValue)
+        {
+            _leases = store as IOutboxLeaseStore ??
+                throw new InvalidOperationException("DeliveryTimeout and MaxDeliveryAttempts require an IOutboxLeaseStore.");
         }
         Store = store;
         Settings = settings;
@@ -168,33 +174,41 @@ public sealed class OutboxDispatcher : IWorkProbe
         Worker.Attempt();
         using var independent = OutgoingCaptureScope.Suppress();
         var cursor = batch.NextIndex;
+        var lease = _leases is null ? null : new OutboxDeliveryLease(this, batch, _leases);
         OutboxFailure? previous = null;
-        if (_recovery is not null && batch.RecoveryData is { } data)
+        OutboxFailure? unresolved = null;
+        try
         {
-            try
-            {
+            if (_recovery is not null && batch.RecoveryData is { } data)
                 previous = OutboxFailure.Read(data, batch.Id);
-            }
-            catch (JsonException exception) when (!token.IsCancellationRequested)
+            if (batch.AttemptData is { } marker)
             {
-                // A corrupt recovery record must not be overwritten with an empty history.
-                OutboxLog.DeliveryFailed(Logger, exception, batch.Id);
-                await Store.DeferAsync(batch, Settings.RetryDelay, token);
-                return;
-            }
-            if (previous.QuarantineBeforeSend(batch, Clock.GetUtcNow(), Settings))
-            {
-                await RecordFailureAsync(batch, cursor, previous, token);
-                return;
+                if (_recovery is null) throw new JsonException("Restore MaxDeliveryAttempts before reconciling an outbox attempt.");
+                unresolved = lease!.Abandoned(marker, previous);
             }
         }
+        catch (JsonException exception) when (!token.IsCancellationRequested)
+        {
+            // Preserve both recovery and attempt evidence for operator repair.
+            OutboxLog.DeliveryFailed(Logger, exception, batch.Id);
+            await Store.DeferAsync(batch, Settings.RetryDelay, token);
+            return;
+        }
+        if (unresolved is not null || previous?.QuarantineBeforeSend(batch, Clock.GetUtcNow(), Settings) == true)
+        {
+            await RecordFailureAsync(batch, cursor, unresolved ?? previous!, token);
+            return;
+        }
         string? messageId = null;
+        DateTimeOffset? unresolvedSince = null;
         var reason = "invalid_snapshot";
         try
         {
             if (batch.DueAt is { } dueAt)
             {
-                _lateness.Record(Math.Max(0, (Clock.GetUtcNow() - dueAt).TotalSeconds));
+                var seconds = Math.Max(0, (Clock.GetUtcNow() - dueAt).TotalSeconds);
+                try { _lateness.Record(seconds); }
+                catch (Exception) { }
             }
             var messages = JsonSerializer.Deserialize<StoredMessage[]>(batch.Payload);
             if (messages is null || batch.NextIndex < 0 || batch.NextIndex >= messages.Length ||
@@ -209,7 +223,7 @@ public sealed class OutboxDispatcher : IWorkProbe
                 reason = "invalid_snapshot";
                 var message = messages[cursor];
                 messageId = message?.Id;
-                if (message is null || string.IsNullOrWhiteSpace(message.Id) || string.IsNullOrWhiteSpace(message.CorrelationId) ||
+                if (message is null || !MessageMetadata.IsValidIdentity(message.Id, message.CorrelationId, message.CausationId) ||
                     message.Data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
                 {
                     throw new JsonException("Missing outbox message identity or body.");
@@ -218,19 +232,43 @@ public sealed class OutboxDispatcher : IWorkProbe
                 var key = (message.Kind, message.Contract);
                 using (MessageScope.BeginSendingAs(message.RestoreMetadata()))
                 {
+                    Func<CancellationToken, CancellationToken, Task> publish;
                     if (Settings.Migrations.TryGetValue(key, out var migration))
                     {
-                        var send = migration.Prepare(this, message.Data, token);
-                        token.ThrowIfCancellationRequested();
-                        reason = "send";
-                        await send(token);
+                        // Run application conversion under the same marker, renewal and timeout as publication.
+                        publish = (admission, ct) =>
+                        {
+                            var send = migration.Prepare(this, message.Data, admission);
+                            admission.ThrowIfCancellationRequested();
+                            return send(ct);
+                        };
                     }
                     else
                     {
                         reason = "route";
                         var send = _senders.GetOrAdd(key, Resolve);
-                        reason = "send";
-                        await send(message.Data, token);
+                        publish = (admission, ct) => send(message.Data, admission, ct);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    reason = "send";
+                    if (lease is null)
+                    {
+                        await publish(token, token);
+                    }
+                    else
+                    {
+                        var outcome = await lease.SendAsync(cursor, message.Id, publish, token);
+                        if (outcome == OutboxDeliveryLease.Outcome.Lost)
+                        {
+                            LeaseLost(batch);
+                            return;
+                        }
+                        if (outcome == OutboxDeliveryLease.Outcome.TimedOut)
+                        {
+                            reason = "delivery_unknown";
+                            unresolvedSince = lease.AttemptStartedAt;
+                            throw new TimeoutException("The outbox send exceeded its delivery timeout.");
+                        }
                     }
                 }
 
@@ -247,13 +285,19 @@ public sealed class OutboxDispatcher : IWorkProbe
         }
         catch (Exception exception) when (!token.IsCancellationRequested)
         {
+            // Keep converter failures distinct from broker errors without exposing customer data.
+            if (exception is OutboxMigration.ConversionFailure)
+            {
+                reason = "invalid_snapshot";
+                exception = new JsonException("The saved outbox message could not be converted.");
+            }
             OutboxLog.DeliveryFailed(Logger, exception, batch.Id);
             if (_recovery is null)
             {
                 await Store.DeferAsync(batch, Settings.RetryDelay, token);
                 return;
             }
-            var failure = OutboxFailure.Record(batch, cursor, messageId, reason, previous, Clock.GetUtcNow(), Settings);
+            var failure = OutboxFailure.Record(batch, cursor, messageId, reason, previous, Clock.GetUtcNow(), Settings, unresolvedSince);
             await RecordFailureAsync(batch, cursor, failure, token);
         }
     }
@@ -267,15 +311,22 @@ public sealed class OutboxDispatcher : IWorkProbe
             return;
         }
 
-        _attempts.Record(failure.Attempts);
-        _failures.Add(1, new KeyValuePair<string, object?>("route66.reason", failure.Reason),
-            new KeyValuePair<string, object?>("route66.outcome", failure.Quarantined ? "quarantined" : "deferred"));
+        // Listener callbacks must not change durable progress or stop the next claim.
+        try { _attempts.Record(failure.Attempts); }
+        catch (Exception) { }
+        try
+        {
+            _failures.Add(1, new KeyValuePair<string, object?>("route66.reason", failure.Reason),
+                new KeyValuePair<string, object?>("route66.outcome", failure.Quarantined ? "quarantined" : "deferred"));
+        }
+        catch (Exception) { }
     }
 
     private void LeaseLost(OutboxBatch batch)
     {
         Worker.LeaseLost();
-        _lostLeases.Add(1);
+        try { _lostLeases.Add(1); }
+        catch (Exception) { }
         OutboxLog.LeaseLost(Logger, batch.Id);
     }
 
@@ -310,11 +361,19 @@ public sealed class OutboxDispatcher : IWorkProbe
             .MakeGenericMethod(type).CreateDelegate(typeof(Send), this);
     }
 
-    private Task SendCommandAsync<TCommand>(JsonElement data, CancellationToken token) where TCommand : ICommand =>
-        Router.SendAsync(ReadSnapshot<TCommand>(data), token);
+    private Task SendCommandAsync<TCommand>(JsonElement data, CancellationToken admission, CancellationToken token) where TCommand : ICommand
+    {
+        var message = ReadSnapshot<TCommand>(data);
+        admission.ThrowIfCancellationRequested();
+        return Router.SendAsync(message, token);
+    }
 
-    private Task PublishEventAsync<TEvent>(JsonElement data, CancellationToken token) where TEvent : IEvent =>
-        Router.PublishAsync(ReadSnapshot<TEvent>(data), token);
+    private Task PublishEventAsync<TEvent>(JsonElement data, CancellationToken admission, CancellationToken token) where TEvent : IEvent
+    {
+        var message = ReadSnapshot<TEvent>(data);
+        admission.ThrowIfCancellationRequested();
+        return Router.PublishAsync(message, token);
+    }
 
     internal T ReadSnapshot<T>(JsonElement data) => data.Deserialize<T>(Settings.Json) is { } message
         ? message : throw new JsonException("The stored message was null.");

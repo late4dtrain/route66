@@ -10,6 +10,7 @@ using Late4dTrain.Route66.Batching;
 using Late4dTrain.Route66.Capacity;
 using Late4dTrain.Route66.Diagnostics;
 using Late4dTrain.Route66.Messaging;
+using Late4dTrain.Route66.Querying;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 
@@ -27,17 +28,21 @@ internal static class RabbitMqPublisher
     }
 
     // Count only broker activity. Serialization, query reply waits and handler failures stay outside this boundary.
-    public static Task ConfirmAsync(AdmissionLease? admission, Task publish, CancellationToken token) =>
-        admission is null ? publish : ObserveAsync(admission, publish, token);
+    public static Task ConfirmAsync(AdmissionLease? admission, Task publish, CancellationToken token,
+        PendingQueries.Request? query = null) =>
+        admission is null ? publish : ObserveAsync(admission, publish, token, query);
 
-    private static async Task ObserveAsync(AdmissionLease admission, Task publish, CancellationToken token)
+    private static async Task ObserveAsync(AdmissionLease admission, Task publish, CancellationToken token,
+        PendingQueries.Request? query)
     {
         try
         {
             await publish;
             admission.Success();
         }
-        catch (Exception error) when (!token.IsCancellationRequested)
+        // A query can exhaust its local budget while waiting for the shared channel, before any broker publish.
+        catch (Exception error) when (!token.IsCancellationRequested && query?.IsCancellationRequested != true &&
+            error is not QueryTimeoutException)
         {
             var code = (error as OperationInterruptedException)?.ShutdownReason?.ReplyCode;
             if (code is Constants.ResourceError or Constants.ConnectionForced or Constants.InternalError ||
