@@ -188,7 +188,12 @@ def _exercise(work, env, images, extended):
         def owned():
             return docker("ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + label).splitlines()
         for container in owned():
-            docker("rm", "--force", "--volumes", container, check=False)
+            try:
+                docker("rm", "--force", "--volumes", container, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                # A timed-out removal may have succeeded. Check the label again
+                # after attempting all other containers belonging to this run.
+                continue
         if owned():
             raise RuntimeError("Local monitoring containers still exist for " + label)
 

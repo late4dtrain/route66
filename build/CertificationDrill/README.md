@@ -17,7 +17,7 @@ The [controller](../certification_drills.py) builds two .NET 10 Release applicat
 
 ## Evidence
 
-Under the run's `recovery/` directory, `ledger.jsonl` records offered inputs before staging, original message identity hashes, stream positions, expected subscribers, settlements, duplicate receipts and verified effects. `result.json` contains the reconciled cases, ledger and worker hashes. Elapsed times for crash cases run from detection of the injected exit through reconciliation, including process startup. Other cases measure dispatch through reconciliation. Restored effects are separate from the live totals.
+Under the run's `recovery/` directory, `ledger.jsonl` records offered inputs before staging, original message identity hashes, stream positions, expected subscribers, settlements, duplicate receipts and verified effects. `result.json` contains the reconciled cases, ledger and worker hashes. Elapsed times for crash cases run from detection of the injected exit through reconciliation, including process startup. Other cases start after staging and verifying the pending operation, and finish after reconciliation. The upgrade includes stale queue and reader setup. Backup and rollback include the snapshot, restore and both drains. Restored effects are separate from the live totals.
 
 A pass requires seven live inputs, fourteen protected effects and no unexplained rows, deliveries, leases or settlements. Before reporting success the controller checks the saved ledger against all seven cases in order, each with offered, staged and reconciled entries. A partial ledger or a missing result leaves the run incomplete. The [negative tests](../test_certification_drills.py) run without Docker.
 

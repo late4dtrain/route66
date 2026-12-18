@@ -60,6 +60,15 @@ class LocalCertificationTests(unittest.TestCase):
         with patch.object(s, "docker", return_value="leftovers"), self.assertRaises(RuntimeError):
             s.cleanup()
 
+    def test_cleanup_attempts_other_services_when_docker_cannot_start(self):
+        s = services.Services("run", {}, {})
+        first, second = "a" * 64, "b" * 64
+        with patch.object(s, "docker", side_effect=[first + "\n" + second, OSError(), "", first]) as docker:
+            with self.assertRaisesRegex(RuntimeError, "Container cleanup incomplete"):
+                s.cleanup()
+        self.assertEqual(("rm", "--force", "--volumes", second), docker.call_args_list[2].args)
+        self.assertEqual({"removed": 1, "remaining": 1}, s.report["cleanup"])
+
     def test_waits_for_amqp_before_running_erlang_tools_on_a_new_volume(self):
         s = services.Services("run", {}, {})
         with patch("socket.create_connection") as connect, patch.object(s, "execute", return_value=True) as diagnostic:

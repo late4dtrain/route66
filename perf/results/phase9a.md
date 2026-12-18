@@ -193,8 +193,13 @@ The final harness required each parameterised scenario to pass its specified var
 - monitoring/result.json · `19d88293a834c591985dcc6840a1f2a9589030cb682ff8d767449f2fea6bdae8`
 - recovery/ledger.jsonl · `67db12d8cad98958837cde81f48b7d00124bb8e3fc3438561b6b1a3b6da0046e`
 
+### PR review checks
+
+The review found that a Docker CLI timeout or process startup error during removal could leave later containers unchecked. The cleanup loops now attempt all containers for the run and check the label again before accepting success. Both regression tests reproduced the failure before the fix. After the fix all 116 Python tests passed, and rechecking the final run’s TRX confirmed all 188 coverage checks. A separate live check removed two disposable service containers and completed the accelerated monitoring exercise with no remaining monitoring containers. These focused checks leave the full validation manifest above unchanged.
+
 ## Outstanding decisions
 
 - The release owner and operator still need to agree on the deployment-specific service objectives, recovery and retention budgets, and supported combinations. The drills required zero lost and zero duplicate protected effects.
+- The [extended restart scenario](../README.md#local-certification-profiles) stops the sole consumer for ten seconds. Expect that configuration to miss the two-second effect p99 target. This prediction follows from the scheduled downtime. The extended profile has yet to run.
 - Reserve a dedicated host before running the rotating comparisons and identical-binary controls, three sequential 7,200-second soaks, and sustained overload and drain exercises. Measure the two 15-minute windows independently per process. No sustainable capacity, memory-growth or leak conclusion follows from the short profile.
 - Keep real Azure infrastructure, managed identities, live broker and storage evidence and teardown in [9B](../../plan/production-readiness-09-production-certification.md#pr-9b-real-azure-certification). These checks do not authorise publishing or deployment.

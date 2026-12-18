@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -135,3 +136,32 @@ class LocalMonitorTests(unittest.TestCase):
             monitor._exercise(Path("private"), {}, dict.fromkeys(monitor.IMAGES, "image"), False)
         self.assertCountEqual(["driver", "partial"], removed)
         self.assertFalse(owned)
+
+    def test_cleanup_continues_after_docker_errors_and_rechecks_the_run_label(self):
+        owned, attempted, labels = [], [], []
+
+        def invoke(env, executable, action, *args, **kwargs):
+            if action == "run":
+                owned.append(str(len(owned)))
+                return owned[-1]
+            if action == "wait":
+                raise RuntimeError("exercise failed")
+            if action == "ps":
+                labels.append(args[-1])
+                return "\n".join(owned)
+            self.assertEqual("rm", action)
+            attempted.append(args[-1])
+            if len(attempted) == 1:
+                raise subprocess.TimeoutExpired("docker", 90)
+            if len(attempted) == 2:
+                raise OSError()
+            owned.remove(args[-1])
+
+        with patch.object(monitor, "_invoke", side_effect=invoke), self.assertRaisesRegex(
+                RuntimeError, "Local monitoring containers still exist"):
+            monitor._exercise(Path("private"), {}, dict.fromkeys(monitor.IMAGES, "image"), False)
+        self.assertEqual(["0", "1", "2"], attempted)
+        self.assertEqual(["0", "1"], owned)
+        self.assertEqual(2, len(labels))
+        self.assertEqual(labels[0], labels[1])
+        self.assertTrue(labels[0].startswith("label=route66.monitor="))

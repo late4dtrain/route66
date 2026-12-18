@@ -153,7 +153,7 @@ class Services:
                 try:
                     self.docker("rm", "--force", "--volumes", cid)
                     removed += 1
-                except (RuntimeError, subprocess.TimeoutExpired):
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
                     continue
         left = self.docker("ps", "-aq", "--filter", "label=" + self.label)
         self.report["cleanup"] = {"removed": removed, "remaining": len(left.splitlines())}
