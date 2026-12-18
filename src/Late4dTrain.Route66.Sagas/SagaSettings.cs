@@ -12,7 +12,7 @@ internal class SagaSettings
     public SagaSettings(int handledMessageIdsToKeep, string source, IEnumerable<string> sagaNames,
         TimeProvider? clock = null, SagaSendRetryPolicy? retryPolicy = null, Route66Metrics? metrics = null,
         IReadOnlyDictionary<string, (string? Endpoint, int StateVersion)>? mappings = null, SagaContracts? contracts = null,
-        TimeSpan? resendInterval = null, SagaDeadlinePolicy? deadlinePolicy = null)
+        TimeSpan? resendInterval = null, SagaDeadlinePolicy? deadlinePolicy = null, SagaReadLimits? readLimits = null)
     {
         HandledMessageIdsToKeep = handledMessageIdsToKeep;
         Source = source;
@@ -20,6 +20,7 @@ internal class SagaSettings
         Clock = clock ?? TimeProvider.System;
         SendRetryPolicy = retryPolicy;
         DeadlinePolicy = deadlinePolicy ?? SagaDeadlinePolicy.Default;
+        ReadLimits = readLimits ?? SagaReadLimits.Default;
         Metrics = SagaMetrics.For(metrics ?? Route66Metrics.Shared);
         _mappings = mappings;
         Contracts = contracts ?? new SagaContracts();
@@ -32,6 +33,7 @@ internal class SagaSettings
     public TimeProvider Clock { get; }
     public SagaSendRetryPolicy? SendRetryPolicy { get; }
     public SagaDeadlinePolicy DeadlinePolicy { get; }
+    public SagaReadLimits ReadLimits { get; }
     public SagaMetrics Metrics { get; }
     public WorkerProbe Worker { get; }
     public SagaContracts Contracts { get; }

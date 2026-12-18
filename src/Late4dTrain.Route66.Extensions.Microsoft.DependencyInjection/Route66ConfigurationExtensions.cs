@@ -71,6 +71,24 @@ public static class Route66ConfigurationExtensions
         return section.GetSection(key).GetChildren();
     }
 
+    /// <summary>Read a dense array of non-empty scalar settings. Only an absent key means an empty list.</summary>
+    public static string[] GetOptionalValues(this IConfiguration section, string key)
+    {
+        var list = section.GetChildren().FirstOrDefault(child => string.Equals(child.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (list is null) return Array.Empty<string>();
+        var values = new List<string>();
+        foreach (var child in list.GetChildren())
+        {
+            if (child.Key != values.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+                child.GetChildren().Any() || string.IsNullOrWhiteSpace(child.Value))
+                throw new InvalidOperationException($"{list.Path} must be a list of non-empty values.");
+            values.Add(child.Value!);
+        }
+        if (list.Value is not null || values.Count == 0)
+            throw new InvalidOperationException($"{list.Path} must be a list of non-empty values.");
+        return values.ToArray();
+    }
+
     public static string PathOf(this IConfiguration section, string key)
     {
         return section is IConfigurationSection configurationSection ? ConfigurationPath.Combine(configurationSection.Path, key) : key;

@@ -76,7 +76,7 @@ public static class ServiceBusRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second namespace, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, Capacity, AnswerQueue, QueryTimeout, QueryLimits and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, Capacity, AnswerQueue, QueryTimeout, QueryLimits, StrictReplies and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType and Topic;
     // - Query: entries of MessageType and Queue;
@@ -84,11 +84,12 @@ public static class ServiceBusRoute66BuilderExtensions
     // MessageType is the message's CloudEvents type name; see Route66Builder.GetMessageType.
     public static Route66AzureServiceBusBuilder UseAzureServiceBus(this Route66Builder builder, IConfiguration section, Action<Route66AzureServiceBusOptions>? configureOptions = null)
     {
-        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "Capacity", "AnswerQueue", "QueryTimeout", "QueryLimits", "EnsureCreated", "Send", "Publish", "Query", "Receive");
+        section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "Capacity", "AnswerQueue", "QueryTimeout", "QueryLimits", "StrictReplies", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66AzureServiceBusOptions
         {
             ConnectionString = section.GetRequiredSetting("ConnectionString"),
             Capacity = section.GetBrokerCapacity(),
+            StrictReplies = ServiceBusReplyOptions.Read(section),
             QueryLimits = section.GetBrokerQueryLimits()
         };
 
@@ -112,7 +113,12 @@ public static class ServiceBusRoute66BuilderExtensions
             options.QueryTimeout = queryTimeout;
         }
 
+        // A callback may narrow configured permissions, including by editing the original array.
+        var configuredQueues = options.StrictReplies?.Queues.ToArray();
         configureOptions?.Invoke(options);
+        if (configuredQueues is not null && (options.StrictReplies?.Queues is not { } queues ||
+            queues.Except(configuredQueues, StringComparer.Ordinal).Any()))
+            throw new InvalidOperationException("The registration cannot disable StrictReplies or add reply destinations beyond configuration.");
         options = options.Snapshot();
         builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, options.HandlerRegistrations));
 

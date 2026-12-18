@@ -16,6 +16,7 @@ RABBITMQ_SCENARIOS = (
     "RabbitMqBrokerTests/ACommittedReturnedEventIsRetriedAfterItsBindingIsRestored",
     "RabbitMqReceiveBrokerTests/BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",
     "RabbitMqReceiveBrokerTests/ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
+    "RabbitMqQueryBrokerTests/RemovedReplyQueue_DoesNotRedeliverOrBlockTheNextQuery",
     "RabbitMqProducerBrokerTests/ConfirmationBeforeCheckpoint_ReplaysTheSameIdAndProtectsTheConsumer",
     "RabbitMqRecoveryBrokerTests/TransientEventIsAcknowledgedThenRetriedByAFreshWorkerWithoutRepublishing",
     "RabbitMqEndpointBrokerTests/NamedSubscribersReceiveIndependentCopiesAcrossVersions",
@@ -31,16 +32,19 @@ SERVICE_BUS_IMPORTS = tuple(
 RECOVERY_STORES = tuple(
     f"{case}(ROUTE66_{engine})"
     for case in ("RecoveryStoreTests/HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish",
+                 "RecoveryStoreTests/EndpointPagingUsesTheScopedStoreIndex",
                  "IncidentTests/AuthorizedResumeSurvivesRestartAndPreservesEndpointIsolation")
     for engine in ("SQLSERVER", "POSTGRESQL", "MONGODB")
 )
 BROKER_SUITES = ("RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests")
 SAGA_IDENTITY_SCENARIOS = (
+    "SqlServerSagaIdentityTests/ReadPageAsync_SkipsIncompleteUtf16Identities",
     "SqlServerSagaIdentityTests/ExactKeysSeparateNamesAndKeysAfterRepeatedCreation",
     "SqlServerSagaIdentityTests/AChangedIndexCannotTurnAConflictIntoAnApparentlySuccessfulInsert",
     "SqlServerSagaIdentityTests/PendingMessagesKeepExactKeysAcrossStoreRestart",
 )
 MIXED = (
+    "MongoDbSagaStoreIndexTests/ReadPageAsync_SkipsDocumentsThatCannotBeLoaded",
     "RabbitMqTelemetryTests/SendingAndReceiving_ThroughTheBroker_IsOneTrace",
     "MongoDbSagaStoreIndexTests/TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
     "MongoDbSagaStoreIndexTests/PendingLookup_SkipsAnArrayContainingAStringAndFindsTheMatchingBatch",
@@ -82,7 +86,10 @@ SERIALIZER_CASES = tuple(
     for outbox in (False, True) for command in (False, True)
 )
 RELIABILITY = (
+    "AzureTableSagaStateStoreTests/ReadPageAsync_AliasesCannotSkipCanonicalRows",
     *SERIALIZER_CASES,
+    *(f"{engine}SagaStateStoreTests/ReadPageAsync_PreservesExclusiveProgressAndScope"
+      for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
     *(f"{engine}SagaStateStoreTests/Deadline_QuarantineAndResumeFenceCompetingWorkers"
       for engine in ("AzureTable", "MongoDb", "PostgreSql", "SqlServer")),
 )

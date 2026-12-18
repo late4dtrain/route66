@@ -33,6 +33,8 @@ internal static class OperationsMetrics
         Gauge("route66.observation.stale", "1", s => s.Availability == Availability.Stale ? 1 : 0);
         Gauge("route66.observation.age", "s", s => Age(s.ObservedAt));
         Gauge("route66.receiver.active", "1", s => s.State == null ? null : s.State == ReceiverState.Active ? 1 : 0);
+        Gauge("route66.receiver.receive_fault", "1", s => s.ReceivePath is null ? null : s.Reason == "receive_failed" ? 1 : 0);
+        Gauge("route66.receiver.consecutive_errors", "{error}", s => s.ReceivePath?.ConsecutiveErrors);
         Gauge("route66.receiver.callbacks", "{callback}", s => s.ActiveCallbacks);
         Gauge("route66.worker.last_success_age", "s", s => Age(s.Worker?.LastSuccess));
         Gauge("route66.worker.last_progress_age", "s", s => Age(s.Worker?.LastProgress));

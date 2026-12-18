@@ -11,6 +11,15 @@ groups:
           team: messaging
         annotations:
           summary: "Restore receiver connectivity and verify one subscription per replica."
+      - alert: Route66PersistentReceiveFailure
+        expr: 'max by (route66_owner,route66_component) (route66_receiver_receive_fault{route66_required=~"(?i:true)"}) == 1'
+        for: 1m
+        keep_firing_for: 2m
+        labels:
+          severity: page
+          team: messaging
+        annotations:
+          summary: "Check repeated Service Bus receive errors even if the processor is active."
       - alert: Route66OverdueWork
         expr: 'max by (route66_owner,route66_component) (route66_work_oldest_due_age_seconds) > 300 or max by (route66_owner,route66_component) (route66_work_oldest_overdue_schedule_age_seconds) > 300'
         for: 2m
@@ -75,7 +84,7 @@ groups:
         annotations:
           summary: "Check probe access and timeout before interpreting backlog."
       - alert: Route66ScrapeUnavailable
-        expr: 'up{job="route66"} == 0'
+        expr: 'up{job="route66"} == 0 or absent(up{job="route66"})'
         for: 2m
         keep_firing_for: 2m
         labels:

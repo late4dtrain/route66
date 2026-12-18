@@ -88,8 +88,9 @@ public class ObservationTests
         delay.ShouldBe(TimeSpan.FromSeconds(10 - seconds));
     }
 
-    private sealed class UnreliableProbe(TimeProvider clock) : IReceiverProbe, IWorkerProbe
+    private sealed class UnreliableProbe(TimeProvider clock) : IReceivePathProbe, IWorkerProbe
     {
+        public ReceivePathSnapshot ReceivePath { get; set; } = new();
         public string EndpointId => "board";
         public int ActiveCallbacks => 0;
         public string Kind => "worker";
@@ -99,6 +100,251 @@ public class ObservationTests
         public WorkerSample Worker { get; set; } = new();
         public ReceiverSnapshot Snapshot => Fail ? throw new IOException("private") : State;
         public WorkerSample Read() => Fail ? throw new IOException("private") : Worker;
+    }
+
+    [Theory]
+    [InlineAutoData(true, true)]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(false, true)]
+    [InlineAutoData(false, false)]
+    public async Task PersistentReceiveErrorsShareOneRecoveryGracePeriod(bool required, bool failRead, Guid id)
+    {
+        await using var incident = new ReceiveIncident(required, id);
+        this.Given(_ => incident.GivenAnIdleActiveReceiver())
+            .When(_ => incident.WhenErrorsMeetBothThresholds())
+            .Then(_ => incident.ThenTheCachedFaultIsVisible())
+            .And(_ => incident.AndAnotherFailureCannotExtendGrace(failRead))
+            .And(_ => incident.AndConfirmedIntakeRestoresHealth())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task ConfirmedIntakeBetweenPollsSeparatesTwoBurstsOfReceiveErrors(Guid id)
+    {
+        await using var incident = new ReceiveIncident(true, id);
+        this.Given(_ => incident.GivenAnIdleActiveReceiver())
+            .When(_ => incident.WhenIntakeSeparatesTwoBurstsBetweenPolls())
+            .Then(_ => incident.ThenTheSecondBurstGetsItsOwnDurationAndGrace())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task AnIdleMinuteBeforeTheCountThresholdDoesNotConsumeGrace(Guid id)
+    {
+        await using var incident = new ReceiveIncident(true, id);
+        this.Given(_ => incident.GivenAnIdleActiveReceiver())
+            .When(_ => incident.WhenAnotherErrorArrivesAfterAnIdleMinute())
+            .Then(_ => incident.ThenTheCachedFaultIsVisible())
+            .And(_ => incident.AndAnotherFailureCannotExtendGrace(false))
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task IntakeBetweenPollsSeparatesAReceiveFailureFromAPressurePause(Guid id)
+    {
+        await using var incident = new ReceiveIncident(true, id);
+        this.Given(_ => incident.GivenAnIdleActiveReceiver())
+            .And(_ => incident.WhenErrorsMeetBothThresholds())
+            .When(_ => incident.WhenConfirmedIntakeIsFollowedByPressure())
+            .Then(_ => incident.ThenOnlyThePauseCountsTowardsGrace())
+            .BDDfy();
+    }
+
+    private sealed class ReceiveIncident : IAsyncDisposable
+    {
+        private readonly FakeTimeProvider _clock = new();
+        private readonly UnreliableProbe _probe;
+        private readonly ServiceProvider _provider;
+        private readonly OperationsMonitor _monitor;
+        private readonly bool _required;
+        private readonly string _physical;
+        private DateTimeOffset _crossed;
+
+        public ReceiveIncident(bool required, Guid id)
+        {
+            _physical = id.ToString();
+            _required = required;
+            _probe = new UnreliableProbe(_clock);
+            var services = new ServiceCollection().AddSingleton<TimeProvider>(_clock).AddSingleton<IReceiverProbe>(_probe);
+            services.AddRoute66Operations("orders", options =>
+            {
+                options.Receiver("intake", "board", required);
+                options.Broker("depth", _ => Task.FromResult<BrokerSample?>(new BrokerSample(0, 0)));
+                options.ReceiveFailureThreshold = 2;
+                options.ReceiveFailureDuration = TimeSpan.FromSeconds(5);
+                options.RecoveryGrace = TimeSpan.FromSeconds(7);
+            });
+            _provider = services.BuildServiceProvider();
+            _monitor = _provider.GetRequiredService<OperationsMonitor>();
+        }
+
+        public async Task GivenAnIdleActiveReceiver()
+        {
+            _probe.State = new(_physical, ReceiverState.Active, _clock.GetUtcNow(), ReceiverCause.None);
+            _clock.Advance(TimeSpan.FromHours(1));
+            _probe.ReceivePath = new ReceivePathSnapshot(1, _clock.GetUtcNow());
+            _clock.Advance(TimeSpan.FromMinutes(1));
+            await _monitor.PollAsync(default);
+            (await Health(_provider, "ready")).Status.ShouldBe(HealthStatus.Healthy);
+        }
+
+        public async Task WhenErrorsMeetBothThresholds()
+        {
+            var start = _clock.GetUtcNow();
+            _probe.ReceivePath = new ReceivePathSnapshot(2, start, start);
+            _crossed = start.AddSeconds(5);
+            await _monitor.PollAsync(default);
+            _clock.Advance(TimeSpan.FromSeconds(4));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Healthy);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        public async Task WhenIntakeSeparatesTwoBurstsBetweenPolls()
+        {
+            _probe.ReceivePath = new ReceivePathSnapshot(2, _clock.GetUtcNow());
+            await _monitor.PollAsync(default);
+            _clock.Advance(TimeSpan.FromSeconds(2));
+            var recovered = _clock.GetUtcNow();
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _probe.ReceivePath = new ReceivePathSnapshot(2, _clock.GetUtcNow(), recovered);
+            _crossed = _clock.GetUtcNow().AddSeconds(5);
+            await _monitor.PollAsync(default);
+        }
+
+        public async Task WhenAnotherErrorArrivesAfterAnIdleMinute()
+        {
+            _crossed = _clock.GetUtcNow();
+            _probe.ReceivePath = new ReceivePathSnapshot(2, _probe.ReceivePath.FirstFailureAtUtc);
+            await _monitor.PollAsync(default);
+        }
+
+        public async Task WhenConfirmedIntakeIsFollowedByPressure()
+        {
+            _clock.Advance(TimeSpan.FromSeconds(8));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Unhealthy);
+            _probe.ReceivePath = new ReceivePathSnapshot(lastRecoveryAtUtc: _clock.GetUtcNow());
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _crossed = _clock.GetUtcNow();
+            _probe.State = new(_physical, ReceiverState.Paused, _crossed, ReceiverCause.Pressure);
+            await _monitor.PollAsync(default);
+        }
+
+        public void ThenOnlyThePauseCountsTowardsGrace()
+        {
+            _monitor.Get("intake")!.ChangedAt.ShouldBe(_crossed);
+            _clock.Advance(TimeSpan.FromSeconds(6));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Degraded);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Unhealthy);
+        }
+
+        public void ThenTheSecondBurstGetsItsOwnDurationAndGrace()
+        {
+            _clock.Advance(TimeSpan.FromSeconds(4));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Healthy);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _monitor.Get("intake")!.ChangedAt.ShouldBe(_crossed);
+            _clock.Advance(TimeSpan.FromSeconds(6));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Degraded);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Unhealthy);
+        }
+
+        public async Task ThenTheCachedFaultIsVisible()
+        {
+            var observed = _monitor.Get("intake")!;
+            observed.State.ShouldBe(ReceiverState.Active);
+            observed.Reason.ShouldBe("receive_failed");
+            observed.ChangedAt.ShouldBe(_crossed);
+            (await Health(_provider, "ready")).Status.ShouldBe(HealthStatus.Degraded);
+            using var listener = new MeterListener();
+            var measurements = new Dictionary<string, double>();
+            var meter = _provider.GetRequiredService<Route66Metrics>().Meter;
+            listener.InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter == meter && instrument.Name is "route66.receiver.receive_fault" or "route66.receiver.consecutive_errors")
+                    owner.EnableMeasurementEvents(instrument);
+            };
+            listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+            {
+                tags.ToArray().Single(t => t.Key == "route66.component").Value.ShouldBe("intake");
+                tags.ToArray().Any(t => Equals(t.Value, _physical)).ShouldBeFalse();
+                measurements.Add(instrument.Name, value);
+            });
+            listener.Start();
+            listener.RecordObservableInstruments();
+            measurements["route66.receiver.receive_fault"].ShouldBe(1);
+            measurements["route66.receiver.consecutive_errors"].ShouldBe(2);
+        }
+
+        public async Task AndAnotherFailureCannotExtendGrace(bool failRead)
+        {
+            _clock.Advance(TimeSpan.FromSeconds(6));
+            _probe.Fail = failRead;
+            if (!failRead) _probe.State = new(_physical, ReceiverState.Recovering, _clock.GetUtcNow(), ReceiverCause.ReceiveFailed);
+            await _monitor.PollAsync(default);
+            _probe.Fail = false;
+            _probe.State = new(_physical, ReceiverState.Active, _clock.GetUtcNow(), ReceiverCause.None);
+            _probe.ReceivePath = new ReceivePathSnapshot(3, _probe.ReceivePath.FirstFailureAtUtc, _probe.ReceivePath.LastRecoveryAtUtc);
+            await _monitor.PollAsync(default);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _monitor.Get("intake")!.ChangedAt.ShouldBe(_crossed);
+            (await Health(_provider, "ready")).Status.ShouldBe(_required ? HealthStatus.Unhealthy : HealthStatus.Degraded);
+            (await Health(_provider, "live")).Status.ShouldBe(HealthStatus.Healthy);
+        }
+
+        public async Task AndConfirmedIntakeRestoresHealth()
+        {
+            _probe.ReceivePath = new ReceivePathSnapshot(lastRecoveryAtUtc: _clock.GetUtcNow());
+            await _monitor.PollAsync(default);
+            (await Health(_provider, "ready")).Status.ShouldBe(HealthStatus.Healthy);
+            _monitor.Get("intake")!.ChangedAt.ShouldBe(_clock.GetUtcNow());
+            _clock.Advance(TimeSpan.FromSeconds(45));
+            _monitor.Get("intake")!.ReceivePath.ShouldBeNull();
+            _monitor.Get("intake")!.Reason.ShouldBe("stale");
+        }
+
+        public ValueTask DisposeAsync() => _provider.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(ReceiverState.Stopped)]
+    [InlineData(ReceiverState.Starting)]
+    public async Task StartupTimeIsNotChargedToTheFirstReceiveFailure(ReceiverState initial)
+    {
+        var clock = new FakeTimeProvider();
+        var probe = new UnreliableProbe(clock) { State = new("queue", initial, clock.GetUtcNow(), ReceiverCause.None) };
+        var services = new ServiceCollection().AddSingleton<TimeProvider>(clock).AddSingleton<IReceiverProbe>(probe);
+        services.AddRoute66Operations("orders", options => options.Receiver("intake", "board"));
+        await using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<OperationsMonitor>();
+        await monitor.PollAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(15));
+        probe.State = new("queue", ReceiverState.Active, clock.GetUtcNow(), ReceiverCause.None);
+        probe.ReceivePath = new ReceivePathSnapshot(3, clock.GetUtcNow());
+        await monitor.PollAsync(default);
+        monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Healthy);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await monitor.PollAsync(default);
+        monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Degraded);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        monitor.Get("intake")!.Status.ShouldBe(ComponentStatus.Unhealthy);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, -1)]
+    [InlineData(3, 86401)]
+    public void InvalidReceiveThresholdsFailAtRegistration(int threshold, int seconds)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddRoute66Operations("orders", options =>
+        {
+            options.ReceiveFailureThreshold = threshold;
+            options.ReceiveFailureDuration = TimeSpan.FromSeconds(seconds);
+        }));
     }
 
     [Theory]

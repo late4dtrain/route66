@@ -11,8 +11,9 @@ namespace Late4dTrain.Route66.Sagas;
 /// <summary>One timer on a specific instance. No workflow state or message body is exposed.</summary>
 public sealed class SagaDeadlineSummary
 {
-    internal SagaDeadlineSummary(SagaDeadline deadline)
+    internal SagaDeadlineSummary(string sagaKey, SagaDeadline deadline)
     {
+        SagaKey = sagaKey;
         InstanceId = deadline.InstanceId;
         Name = deadline.Name;
         Generation = deadline.Generation;
@@ -26,6 +27,7 @@ public sealed class SagaDeadlineSummary
         ReasonCode = deadline.ReasonCode;
     }
 
+    public string SagaKey { get; }
     public string InstanceId { get; }
     public string Name { get; }
     public string Generation { get; }
@@ -86,10 +88,13 @@ public sealed partial class SagaRecoveryOperations
         string? afterName = null, int pageSize = 50, CancellationToken token = default)
     {
         if (pageSize is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        if (await OwnedAsync(sagaName, sagaKey, token) is not { } owned || owned.History.Deadlines is not { } timers)
+        var reader = new SagaReader(_store, _settings);
+        if (await reader.ReadAsync(ct => OwnedAsync(sagaName, sagaKey, ct), token) is not { } owned ||
+            owned.History.Deadlines is not { } timers)
             return Array.Empty<SagaDeadlineSummary>();
         return timers.Where(d => string.CompareOrdinal(d.Name, afterName) > 0)
-            .OrderBy(d => d.Name, StringComparer.Ordinal).Take(pageSize).Select(d => new SagaDeadlineSummary(d)).ToArray();
+            .OrderBy(d => d.Name, StringComparer.Ordinal).Take(Math.Min(pageSize, _settings.ReadLimits.MaxRecords))
+            .Select(d => new SagaDeadlineSummary(sagaKey, d)).ToArray();
     }
 
     /// <summary>Return the most recent operator decisions for this key, newest first.</summary>

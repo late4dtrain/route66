@@ -39,7 +39,7 @@ Grant `Inspect`, `Resume` and `Import` independently per owner and endpoint. Ret
 
 ## Inspect and resume one record
 
-1. Use `StatusAsync` to check receiver health. Call `ListFailedAsync` with a limit of 1–100. Pass the returned `Next` as the exclusive `after` cursor until null. The index can change during a scan. The dispatcher checks ownership, reads quarantined records individually and advances past unrelated endpoints without returning their keys.
+1. Use `StatusAsync` to check receiver health. Call `ListFailedAsync` with a limit of 1–100. Pass the opaque `Next` as the exclusive `after` cursor until null, even on an empty page. Each request seeks a single owner and endpoint in the quarantine index. A changed row can be skipped after the index read. Use the [same cursor key](../Late4dTrain.Route66.Recovery/README.md#inspect-a-single-endpoint) across replicas. A record ID, a modified cursor or a cursor from another scope is invalid. Custom stores without `IRecoveryEndpointQuery` report unavailable for this operation.
 2. Read `PreviewAsync` using the returned `RecordId`. This opaque identifier includes the original endpoint identity. The response omits payload data, contract names, headers, unrecognised reason text and the audit trail. A failed or blocked preview never authorises a change.
 3. Reconcile earlier effects, repair the underlying problem and check that the original binding and consumer are still valid. Enable `allowResume: true` on the facade and grant `Resume` only to approved operators.
 

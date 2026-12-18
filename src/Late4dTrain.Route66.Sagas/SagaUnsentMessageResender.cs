@@ -19,6 +19,8 @@ internal class SagaUnsentMessageResender
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly SagaSettings _settings;
+    private readonly SagaSweep _resends;
+    private readonly SagaSweep _drains;
     private DateTimeOffset? _continuationCutoff;
 
     public SagaUnsentMessageResender(ISagaStateStore store, IRoute66Router router, TimeProvider timeProvider, ILogger logger,
@@ -29,6 +31,8 @@ internal class SagaUnsentMessageResender
         _timeProvider = timeProvider;
         _logger = logger;
         _settings = settings;
+        _resends = new SagaSweep(settings);
+        _drains = new SagaSweep(settings);
         ResendAfter = resendAfter;
     }
 
@@ -39,7 +43,9 @@ internal class SagaUnsentMessageResender
     internal Task<int> DrainAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        return _settings.SagaNames.Count == 0 ? Task.FromResult(0) : SendPageAsync(DateTimeOffset.MaxValue, token);
+        if (_settings.SagaNames.Count == 0) return Task.FromResult(0);
+        return _store is ISagaPageQuery ? SweepAsync(_drains, DateTimeOffset.MaxValue, token)
+            : SendPageAsync(DateTimeOffset.MaxValue, token);
     }
 
     // Returns how many sagas it found with messages to send.
@@ -51,105 +57,89 @@ internal class SagaUnsentMessageResender
             return 0;
         }
 
-        // Keep the same cutoff across full pages. Even a store scanning in key order (Azure Tables) then
-        // excludes failures refreshed on earlier pages, however many intervals the backlog takes to drain.
         var currentCutoff = _timeProvider.GetUtcNow() - ResendAfter;
+        if (_store is ISagaPageQuery) return await SweepAsync(_resends, currentCutoff, cancellationToken);
         var cutoff = _continuationCutoff ?? currentCutoff;
         _continuationCutoff = null;
-        var count = await SendPageAsync(cutoff, cancellationToken);
-        if (count == 0 && cutoff < currentCutoff)
-        {
-            // The previous page was exactly full. Start the next pass without losing a sweep.
-            return await SendPageAsync(currentCutoff, cancellationToken);
-        }
-
-        return count;
+        return await SendPageAsync(cutoff, cancellationToken, currentCutoff);
     }
 
-    private async Task<int> SendPageAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    private Task<int> SweepAsync(SagaSweep sweep, DateTimeOffset cutoff, CancellationToken token)
     {
+        var reader = new SagaReader(_store, _settings);
+        return sweep.RunAsync(reader, SagaPageKind.Pending, cutoff, async (name, item) =>
+        {
+            var result = await SendOneAsync(reader, new SagaIdentity(name, item.Key), item, false, token);
+            return result.Attempted;
+        }, token);
+    }
+
+    // A custom store without keyset support gets one fixed prefix. Preserve the
+    // existing deferral behaviour, but never double the requested count.
+    private async Task<int> SendPageAsync(DateTimeOffset cutoff, CancellationToken cancellationToken,
+        DateTimeOffset? currentCutoff = null)
+    {
+        var reader = new SagaReader(_store, _settings);
+        var limit = _settings.ReadLimits.MaxRecords;
+        Task<IReadOnlyList<SagaIdentity>> FindAsync(DateTimeOffset before) =>
+            reader.ReadAsync(ct => _store is ISagaOutboxQuery scoped
+                ? scoped.FindWithUnsentMessagesAsync(_settings.SagaNames, before, limit, ct)
+                : _store.FindWithUnsentMessagesAsync(before, limit, ct), cancellationToken);
+        var sagas = await FindAsync(cutoff);
+        if (sagas.Count == 0 && currentCutoff is { } now && cutoff < now)
+        {
+            // An empty trailing page has consumed no record budget. Wrap once using the same clock.
+            cutoff = now;
+            sagas = await FindAsync(cutoff);
+        }
         var madeProgress = false;
         var count = 0;
-        var limit = SagasPerRound;
         var seen = new HashSet<(string, string)>();
-        while (true)
+        foreach (var saga in sagas.Take(limit))
         {
-            var sagas = _store is ISagaOutboxQuery scoped
-                ? await scoped.FindWithUnsentMessagesAsync(_settings.SagaNames, cutoff, limit, cancellationToken)
-                : await _store.FindWithUnsentMessagesAsync(cutoff, limit, cancellationToken);
-            foreach (var saga in sagas)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!_settings.SagaNames.Contains(saga.SagaName) || !seen.Add((saga.SagaName, saga.SagaKey)))
-                {
-                    continue;
-                }
-
-                StoredSagaState? owned = null;
-                try
-                {
-                    var stored = await _store.FindAsync(saga.SagaName, saga.SagaKey, cancellationToken);
-                    if (stored?.UnsentMessages is not null)
-                    {
-                        var history = SagaHistory.Read(stored);
-                        if (!history.BelongsTo(_settings, saga.SagaName))
-                        {
-                            continue;
-                        }
-
-                        // A newer worker may understand this format. Do not count or refresh unreadable batches.
-                        var batch = UnsentMessages.Read(stored.UnsentMessages);
-                        owned = stored;
-                        await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored,
-                            cancellationToken, settings: _settings, snapshot: (history, batch));
-                        SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
-                    }
-
-                    madeProgress = true;
-                }
-                catch (SagaSendBlockedException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    // Blocked records must not use the quota or starve the next eligible page.
-                    continue;
-                }
-                catch (Exception exception) when (owned is null && !cancellationToken.IsCancellationRequested && SagaHistory.IsUnreadable(exception))
-                {
-                    // Never update a record with unknown ownership or let it block later records.
-                    SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
-                    continue;
-                }
-                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-                {
-                    SagaLog.ResendingFailed(_logger, exception, saga.SagaName, saga.SagaKey);
-                    if (sagas.Count >= SagasPerRound && owned is not null)
-                    {
-                        madeProgress |= await DeferAsync(saga, owned, cancellationToken);
-                    }
-                }
-
-                if (++count == SagasPerRound)
-                {
-                    break;
-                }
-            }
-
-            if (count == SagasPerRound || sagas.Count < limit || limit == int.MaxValue)
-            {
-                break;
-            }
-
-            // A custom store can omit the name filter. A shared name can also contain another source's
-            // messages. Widen the search without sending twice or refreshing somebody else's records.
-            limit = limit > int.MaxValue / 2 ? int.MaxValue : limit * 2;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!reader.HasTime || count == SagasPerRound) break;
+            if (!_settings.SagaNames.Contains(saga.SagaName) || !seen.Add((saga.SagaName, saga.SagaKey))) continue;
+            var result = await SendOneAsync(reader, saga, new SagaCandidate(saga.SagaKey, string.Empty),
+                sagas.Count >= SagasPerRound, cancellationToken);
+            if (result.Attempted) count++;
+            madeProgress |= result.Progress;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        // A store outage that prevented the entire page from advancing should not pin the cutoff.
         if (cutoff != DateTimeOffset.MaxValue)
-        {
             _continuationCutoff = count == SagasPerRound && madeProgress ? cutoff : null;
-        }
         return count;
+    }
+
+    private async Task<(bool Attempted, bool Progress)> SendOneAsync(SagaReader reader, SagaIdentity saga,
+        SagaCandidate item, bool deferOnFailure, CancellationToken token)
+    {
+        StoredSagaState? owned = null;
+        try
+        {
+            var stored = await reader.FindAsync(saga.SagaName, item, token);
+            if (stored?.UnsentMessages is null) return default;
+            var history = SagaHistory.Read(stored);
+            if (!history.BelongsTo(_settings, saga.SagaName)) return default;
+            // Never refresh an unreadable batch or a record owned by another application.
+            var batch = UnsentMessages.Read(stored.UnsentMessages);
+            owned = stored;
+            await UnsentMessages.SendAndClearAsync(_store, _router, saga.SagaName, saga.SagaKey, stored,
+                token, settings: _settings, snapshot: (history, batch));
+            SagaLog.UnsentMessagesResent(_logger, saga.SagaName, saga.SagaKey);
+            return (true, true);
+        }
+        catch (SagaSendBlockedException) when (!token.IsCancellationRequested)
+        {
+            return default;
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && (owned is not null || reader.HasTime))
+        {
+            SagaLog.ResendingFailed(_logger, error, saga.SagaName, saga.SagaKey);
+            if (owned is null && SagaHistory.IsUnreadable(error)) return default;
+            return (true, deferOnFailure && owned is not null && await DeferAsync(saga, owned, token));
+        }
     }
 
     private async Task<bool> DeferAsync(SagaIdentity saga, StoredSagaState stored, CancellationToken cancellationToken)

@@ -112,6 +112,35 @@ public class HttpTests
 
     [Theory]
     [AutoData]
+    public async Task AnUnavailableIndexCannotLeakScopeOrDisableAnotherEndpoint(Guid id)
+    {
+        var store = new IncidentTests.LostReplyStore();
+        await using var incident = new Incident(id, store: store);
+        await incident.GivenOnlyTheBoardFailed();
+        await using var available = new Incident(Guid.NewGuid());
+        await available.GivenOnlyTheBoardFailed();
+        var management = new Route66Management([new RecoveryManagementEndpoint(Owner, Board, incident.Worker),
+            new RecoveryManagementEndpoint("sibling", Board, available.Worker)], Authorize);
+        await using var host = new Host(management);
+        var actor = Authorized();
+        var page = await host.SendAsync(actor, Prefix + "/failed?limit=1");
+        page.Code.ShouldBe(200);
+        using var document = JsonDocument.Parse(page.Text);
+        var after = document.RootElement.GetProperty("next").GetString().ShouldNotBeNull();
+        after.ShouldNotContain(incident.Item.RecordId);
+        store.Offline = true;
+        var offline = await host.SendAsync(actor, Prefix + "/failed");
+        offline.Code.ShouldBe(503);
+        offline.Text.ShouldBeEmpty();
+        var sibling = "/route66/sibling/order-board/failed";
+        (await host.SendAsync(actor, sibling + "?after=" + after)).Code.ShouldBe(404);
+        ((ClaimsIdentity)actor.Identity!).AddClaim(new Claim("grant", $"sibling/{Board}/Inspect"));
+        (await host.SendAsync(actor, sibling + "?after=" + after)).Code.ShouldBe(400);
+        (await host.SendAsync(actor, sibling)).Code.ShouldBe(200);
+    }
+
+    [Theory]
+    [AutoData]
     public async Task ImportAcceptsOnlyTheConfiguredSourceAndNeverReturnsBrokerErrors(Guid id)
     {
         await using var incident = new Incident(id);

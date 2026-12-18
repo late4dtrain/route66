@@ -55,6 +55,25 @@ Select `Worker("delivery-retries", "recovery")` and `Work("delayed-orders", "rec
 
 Due retries include pending rows ready for a claim and expired leases. Quarantines, live leases and expired completion markers have separate counts. An empty sweep advances the worker heartbeat. An actual replay attempt increments the local attempt counter, and confirmed completion or marker purge advances progress. A rejected renewal or final lease check records a lease loss.
 
+## Inspect a single endpoint
+
+Use an authorised [management endpoint](../Late4dTrain.Route66.Operations.Recovery/README.md) for operator requests. A trusted in-process caller can also page by endpoint with a cancellation token and a deadline.
+
+```csharp
+using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+deadline.CancelAfter(TimeSpan.FromSeconds(10));
+var page = await worker.ListQuarantinePageAsync("order-board", after, 25, deadline.Token);
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.Key} {item.Revision} {item.CanResume}");
+after = page.Next;
+```
+
+Start with `string? after = null`. Request 1–100 entries per call. Always pass the returned `Next` unchanged and stop when it is null. Each page reads one metadata range and at most one document per selected entry to verify its current revision, status, endpoint and eligibility. A stale or corrupt entry can leave a page short or empty. Concurrent additions before the cursor appear on a fresh pass. The cursor remains usable if an earlier result has already been resumed.
+
+The cursor protects the last physical position and is scoped to the application source, endpoint, binding and optional management alias. It grants no permissions. By default cursors expire when the process exits. For multiple replicas or restarts, supply the same private, randomly generated 32-byte key to `options.Policy.UseCursorSigningKey(key)` inside `UseRecovery`. Supply it from a secret store and keep it out of logs. Restart pagination after rotating the key. The older `ListQuarantinedAsync` method returns only the visible items from a physical page and accepts an existing endpoint key as its starting position.
+
+Implement [IRecoveryEndpointQuery](IRecoveryStore.cs) on custom stores and decorators for bounded inspection. Persist the dispatcher's `RecoveryRow.EndpointId` alongside every document. Seek by owner, endpoint, quarantine status and ordinal key, then apply the limit. Restrict point reads by owner, endpoint and key and, during listing, the quarantine revision. A store without this capability gets `NotSupportedException` on scoped listing. Point operations still check the stored endpoint after a single-key read. The owner-wide `ListAsync` method is for trusted local maintenance only.
+
 ## Recovery runbook
 
 Restrict these APIs to authorised operators. The runtime exposes metadata through the dispatcher. The store holds confidential payloads and headers. Restrict direct store access, configure encryption and backups, set an appropriate retention window and monitor storage growth. Quarantined work never expires automatically.

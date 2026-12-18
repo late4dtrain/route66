@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS "public"."route66_sagas" (
 );
 CREATE INDEX IF NOT EXISTS "route66_sagas_unsent" ON "public"."route66_sagas" (updated_at)
 WHERE unsent_messages IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "route66_sagas_work" ON "public"."route66_sagas" (saga_name COLLATE "C", saga_key COLLATE "C")
+WHERE unsent_messages IS NOT NULL OR maintenance_ticks IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "route66_sagas_due" ON "public"."route66_sagas" (saga_name, maintenance_ticks)
 WHERE maintenance_ticks IS NOT NULL;
 ```
@@ -86,7 +88,7 @@ Use deterministic `varchar` or `text` collations for both identity columns. A no
 
 [Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) examines pending rows for the exact saga name. PostgreSQL compares the first envelope's `InputReceipt` in `unsent_messages` using the `C` collation. The receipt must be a JSON string and match exactly. This avoids reloading a saga when only a message body or a later envelope contains the receipt.
 
-The partial index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `updated_at` and `version` for failed deliveries so later rows get a turn. Use these queries with the default table to check the backlog and inspect active checkout sagas.
+The [resender](../Late4dTrain.Route66.Sagas/README.md#bounded-scans-and-inspection) uses the `C` collation to seek by exact name and key. The partial `_work` index covers records with pending messages or maintenance. Each pass retains its `updated_at` cutoff and advances beyond blocked or failed records. Use these queries with the default table to check the backlog and inspect active checkout sagas.
 
 ```sql
 SELECT saga_name, saga_key, updated_at

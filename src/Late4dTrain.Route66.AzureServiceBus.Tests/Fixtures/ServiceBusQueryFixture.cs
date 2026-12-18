@@ -51,6 +51,7 @@ public class ServiceBusQueryFixture
     private ServiceProvider? _serviceProvider;
     private IConfiguration? _configuration;
     private Task<DinnerView?>? _asking;
+    private MessageEnvelope? _cancelledQuery;
     private MessageEnvelope? _deliveredQuery;
     private Action? _action;
 
@@ -64,6 +65,18 @@ public class ServiceBusQueryFixture
     public void GivenTheAnswerReceiverIsSlowToStart()
     {
         _answerProcessor!.StartHeldUntil = new TaskCompletionSource();
+    }
+
+    public async Task GivenTheFirstQueryWasCancelledAfterSending()
+    {
+        await _answers!.EnsureStartedAsync();
+        using var caller = new CancellationTokenSource();
+        var asking = _transport!.QueryAsync<GetDinner, DinnerView?>(new GetDinner(DinnerId, false), caller.Token);
+        _querySender.SentMessages.TryDequeue(out var sent).ShouldBeTrue();
+        _cancelledQuery = ServiceBusMessageReader.TryRead(AsReceived(sent!), out _).ShouldNotBeNull();
+        caller.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(2)));
+        _answers.Pending.Count.ShouldBe(0);
     }
 
     public void GivenTheNamespaceCantBeReached()
@@ -137,6 +150,24 @@ public class ServiceBusQueryFixture
     public void WhenTheKitchensAnswerArrives()
     {
         DeliverAnswer(_kitchen.CreateAnswerAsync(SentQuery(), new DinnerView(DinnerId, "Risotto"), _serializer).GetAwaiter().GetResult());
+    }
+
+    public async Task WhenTheCancelledQueryIsAnswered()
+    {
+        DeliverAnswer(await _kitchen.CreateAnswerAsync(_cancelledQuery!, new DinnerView(DinnerId, "Late"), _serializer));
+    }
+
+    public void ThenOnlyTheNewQueryShouldStillBeWaiting()
+    {
+        _asking!.IsCompleted.ShouldBeFalse();
+        _answers!.Pending.Count.ShouldBe(1);
+    }
+
+    public void ThenTheNextAnswerShouldCompleteTheNewQuery()
+    {
+        WhenTheKitchensAnswerArrives();
+        ThenItShouldGetTheDinner();
+        _answers!.Pending.Count.ShouldBe(0);
     }
 
     public void WhenTheKitchenAnswersWithAFailure()

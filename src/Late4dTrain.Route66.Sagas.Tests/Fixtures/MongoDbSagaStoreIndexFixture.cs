@@ -49,6 +49,54 @@ public class MongoDbSagaStoreIndexFixture : IDisposable
             Builders<BsonDocument>.Update.Set("unsentMessages", new BsonArray { Batch }));
     }
 
+    public async Task AndMalformedAndAliasedIdentities()
+    {
+        var collection = _database!.GetCollection<BsonDocument>(_collectionName);
+        var stored = await collection.Find(Builders<BsonDocument>.Filter.Eq("_id.sagaKey", "pending")).SingleAsync();
+        var invalid = new List<BsonDocument>
+        {
+            new() { { "sagaName", SagaName } },
+            new() { { "sagaName", SagaName }, { "sagaKey", new BsonArray { "a" } } },
+            new() { { "sagaName", new BsonArray { SagaName } }, { "sagaKey", "b" } },
+            new() { { "sagaKey", "pending" }, { "sagaName", SagaName } },
+            new() { { "sagaName", SagaName }, { "sagaKey", "pending" }, { "extra", 1 } }
+        };
+        for (var i = 0; i < 20; i++)
+            invalid.Add(new BsonDocument { { "sagaName", SagaName }, { "sagaKey", i } });
+        await collection.InsertManyAsync(invalid.Select(id =>
+        {
+            var malformed = stored.DeepClone().AsBsonDocument;
+            malformed["_id"] = id;
+            return malformed;
+        }));
+    }
+
+    public async Task AndOnlyCanonicalKeysCanOccupyAPhysicalPage()
+    {
+        var query = (ISagaPageQuery)_store!;
+        foreach (var kind in new[] { SagaPageKind.Pending, SagaPageKind.Timers })
+        {
+            var page = await query.ReadPageAsync(SagaName, kind, _cutOff, null, null, 1);
+            page.Items.ShouldHaveSingleItem().Key.ShouldBe("pending");
+            (await query.ReadPageAsync(SagaName, kind, _cutOff, "pending", null, 1)).Items.ShouldBeEmpty();
+        }
+        (await query.ReadPageAsync(SagaName, SagaPageKind.Pending, _cutOff, null, null, 100))
+            .Items.ShouldHaveSingleItem().Key.ShouldBe("pending");
+    }
+
+    public async Task AndMalformedVersionsAndPayloadFields()
+    {
+        var collection = _database!.GetCollection<BsonDocument>(_collectionName);
+        var stored = await collection.Find(Builders<BsonDocument>.Filter.Eq("_id.sagaKey", "pending")).SingleAsync();
+        foreach (var field in new[] { "version", "state", "handledMessageIds", "maintenanceTicks" })
+        {
+            var damaged = stored.DeepClone().AsBsonDocument;
+            damaged["_id"]["sagaKey"] = "bad-" + field;
+            damaged[field] = field == "maintenanceTicks" ? new BsonInt64(-1) : new BsonArray { stored[field] };
+            await collection.InsertOneAsync(damaged);
+        }
+    }
+
     public async Task WhenFindingPendingDeliveries()
     {
         _keys = await ((ISagaPendingDeliveryQuery)_store!).FindPendingKeysAsync(SagaName, "order");

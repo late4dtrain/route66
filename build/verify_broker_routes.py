@@ -57,13 +57,22 @@ def verify_arm_identity(resource, path, scope=None):
             raise Unverified("wrong Service Bus resource identity")
 
 
-def verify_arm_response(data, path, scope=None):
+def verify_arm_response(data, path, scope=None, detailed=False):
+    def identity(item, target):
+        if detailed and ("type" not in item or "id" not in item):
+            raise Unverified("unverifiable Service Bus resource identity")
+        verify_arm_identity(item, target, scope)
+
     # Only the rule list has a trailing collection with no corresponding name.
     if len(path.strip("/").split("/")) % 2:
+        seen = set()
         for rule in data["value"]:
-            verify_arm_identity(rule, path + "/" + segment(rule["name"]), scope)
+            identity(rule, path + "/" + segment(rule["name"]))
+            if detailed and rule["name"].casefold() in seen:
+                raise Unverified("duplicate Service Bus rule identity")
+            seen.add(rule["name"].casefold())
     else:
-        verify_arm_identity(data, path, scope)
+        identity(data, path)
 
 
 def live_get(path):
@@ -117,11 +126,58 @@ def names(values):
     return values
 
 
+def queue_requirements(values, rabbit):
+    if not isinstance(values, list):
+        raise ValueError("Expected queue descriptions")
+    declarations = {}
+    for queue in values:
+        required = {"name", "durable", "autoDelete", "type"} if rabbit else {"name", "requiresSession"}
+        optional = {"scheduled", "deliveryLimit", "deadLetter"} if rabbit else {"answerQueue"}
+        if not isinstance(queue, dict) or not required <= queue.keys() or queue.keys() - required - optional:
+            raise ValueError("Invalid queue fields")
+        name = queue["name"]
+        segment(name)
+        if name in declarations:
+            raise ValueError("Duplicate queue")
+        declarations[name] = queue
+        if rabbit:
+            if any(type(queue.get(field, False)) is not bool for field in ("durable", "autoDelete", "scheduled")):
+                raise ValueError("Invalid queue flags")
+            if "deliveryLimit" in queue and (type(queue["deliveryLimit"]) is not int or queue["deliveryLimit"] < 1):
+                raise ValueError("Invalid delivery limit")
+            if queue["type"] == "quorum":
+                if not queue["durable"] or queue["autoDelete"]:
+                    raise ValueError("Quorum queues must be durable and persistent")
+            elif queue["type"] != "classic" or queue.get("scheduled") or "deliveryLimit" in queue:
+                raise ValueError("Invalid queue type for the selected delivery policy")
+        elif (type(queue["requiresSession"]) is not bool or type(queue.get("answerQueue", False)) is not bool
+              or queue.get("answerQueue") and not queue["requiresSession"]):
+            raise ValueError("Answer queues require sessions")
+    return declarations
+
+
+def validate_dead_letters(queues, exchanges, bindings):
+    for name, queue in queues.items():
+        if "deadLetter" not in queue:
+            continue
+        exchange, key, target = fields(queue["deadLetter"], "exchange", "routingKey", "queue")
+        segment(key)
+        segment(target)
+        if target == name or target not in queues:
+            raise ValueError("Expected a distinct, declared dead-letter queue")
+        if exchange == "":
+            if key != target:
+                raise ValueError("The default exchange routes by queue name")
+        elif exchange not in exchanges or (exchange, target, key) not in bindings:
+            raise ValueError("Declare the dead-letter exchange and exact target binding")
+
+
 def checks(manifest):
     """Validate the complete manifest before contacting either service."""
-    if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] != 1
+    if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2)
             or set(manifest) - {"version", "rabbitmq", "serviceBus"}):
         raise ValueError("Invalid manifest version or transport")
+    detailed = manifest["version"] == 2
     if "rabbitmq" in manifest:
         vhost, exchanges, queues, bindings = fields(manifest["rabbitmq"], "virtualHost", "exchanges", "queues", "bindings")
         scope = segment(vhost)
@@ -131,31 +187,47 @@ def checks(manifest):
             if kind not in ("topic", "direct", "fanout"):
                 raise ValueError("Unsupported exchange type")
             yield f"/api/exchanges/{scope}/{segment(exchange)}", "exchange", (vhost, exchange, kind)
-        for queue in names(queues):
-            yield f"/api/queues/{scope}/{segment(queue)}", "queue", (vhost, queue)
+        declarations = queue_requirements(queues, True) if detailed else dict.fromkeys(names(queues))
+        for queue, specification in declarations.items():
+            yield f"/api/queues/{scope}/{segment(queue)}", "queue", (vhost, queue, specification)
+        declared_bindings = set()
         for binding in bindings:
             exchange, queue, key = fields(binding, "exchange", "queue", "bindingKey")
-            if exchange not in exchanges or queue not in queues or not isinstance(key, str) or not key.isprintable():
+            if (exchange not in exchanges or queue not in declarations or not isinstance(key, str)
+                    or not key.isprintable() or (exchange, queue, key) in declared_bindings):
                 raise ValueError("A binding must refer to a required exchange and queue")
+            declared_bindings.add((exchange, queue, key))
             path = f"/api/bindings/{scope}/e/{segment(exchange)}/q/{segment(queue)}"
             yield path, "binding", (vhost, exchange, queue, key)
+        if detailed:
+            validate_dead_letters(declarations, exchanges, declared_bindings)
         if not exchanges and not queues:
             raise ValueError("Empty RabbitMQ requirements")
 
     if "serviceBus" in manifest:
         namespace, topics, queues, subscriptions = fields(manifest["serviceBus"], "namespace", "topics", "queues", "subscriptions")
         root = "/namespaces/" + segment(namespace)
-        for collection, resources in (("topics", names(topics)), ("queues", names(queues))):
-            for name in resources:
-                yield f"{root}/{collection}/{segment(name)}", "entity", (name,)
+        declarations = queue_requirements(queues, False) if detailed else dict.fromkeys(names(queues))
+        topics = names(topics)
+        if detailed and len({n.casefold() for n in [*topics, *declarations]}) != len(topics) + len(declarations):
+            raise ValueError("Conflicting Service Bus name")
+        for name in topics:
+            yield f"{root}/topics/{segment(name)}", "entity", (name,)
+        for name, specification in declarations.items():
+            yield f"{root}/queues/{segment(name)}", "entity", (name, specification and specification["requiresSession"])
         if not isinstance(subscriptions, list) or not (topics or queues):
             raise ValueError("Expected Service Bus entities and a list of subscriptions")
+        seen = set()
         for subscription in subscriptions:
             if not isinstance(subscription, dict) or set(subscription) - {
                 "topic", "name", "types", "aliases", "subjects", "requiresSession"
             } or not {"topic", "name", "types"} <= subscription.keys():
                 raise ValueError("Wrong subscription fields")
             topic, name, types = subscription["topic"], subscription["name"], names(subscription["types"])
+            segment(name)
+            if (topic, name.casefold()) in seen or detailed and "requiresSession" not in subscription:
+                raise ValueError("Duplicate subscription or missing session requirement")
+            seen.add((topic, name.casefold()))
             aliases = names(subscription.get("aliases", []))
             subjects = subscription.get("subjects", [])
             sessions = subscription.get("requiresSession")
@@ -195,6 +267,52 @@ def selected_type(rule):
     return None
 
 
+def verify_queue(data, queue):
+    if (data.get("durable") is not queue["durable"] or data.get("auto_delete") is not queue["autoDelete"]
+            or data.get("type") != queue["type"]):
+        raise Unverified("wrong or unobservable durability, auto-delete or queue type")
+    arguments = data["arguments"]
+    if not isinstance(arguments, dict) or arguments.get("x-queue-type", queue["type"]) != queue["type"]:
+        raise Unverified("conflicting or unobservable queue arguments")
+
+    def effective(key):
+        explicit = "x-" + key
+        policy = data.get("effective_policy_definition")
+        # A named operator policy can override client arguments. Require a visible
+        # definition and reject conflicts rather than guessing which value won.
+        if data.get("operator_policy"):
+            if not isinstance(policy, dict) or (key in policy and explicit in arguments and
+                                                arguments[explicit] != policy[key]):
+                raise Unverified("unverifiable operator policy")
+        if explicit in arguments:
+            return arguments[explicit]
+        if not isinstance(policy, dict) or key not in policy:
+            raise Unverified("unobservable effective queue policy")
+        return policy[key]
+
+    if "deliveryLimit" in queue:
+        # Quorum queues combine the argument and the effective policy differently
+        # from dead-letter arguments. A finite limit wins over -1 (unlimited).
+        policy = data.get("effective_policy_definition")
+        if not isinstance(policy, dict):
+            if data.get("policy") or data.get("operator_policy") or policy is not None:
+                raise Unverified("unobservable delivery limit policy")
+            policy = {}
+        limits = [source[key] for source, key in ((arguments, "x-delivery-limit"), (policy, "delivery-limit"))
+                  if key in source]
+        if not limits or any(type(value) is not int or value < -1 for value in limits):
+            raise Unverified("unobservable delivery limit")
+        limit = min((value for value in limits if value >= 0), default=-1)
+        reported = data.get("delivery_limit", limit)
+        if type(reported) is not int or reported != limit or limit != queue["deliveryLimit"]:
+            raise Unverified("wrong delivery limit")
+    if "deadLetter" in queue:
+        dead = queue["deadLetter"]
+        if (effective("dead-letter-exchange") != dead["exchange"] or
+                effective("dead-letter-routing-key") != dead["routingKey"]):
+            raise Unverified("wrong dead-letter exchange or routing key")
+
+
 def verify(data, kind, expected):
     if kind == "entity":
         if data["name"] != expected[0] or data["properties"]["status"] != "Active":
@@ -202,7 +320,7 @@ def verify(data, kind, expected):
         if len(expected) > 1 and expected[1] is not None and data["properties"].get("requiresSession") is not expected[1]:
             raise Unverified("session setting missing or incorrect")
     elif kind == "filter":
-        if data.get("nextLink") or not isinstance(data["value"], list):
+        if data.get("nextLink") not in (None, "") or not isinstance(data["value"], list):
             raise Unverified("unverifiable rule list (incomplete)")
         types = [selected_type(rule) for rule in data["value"]]
         if expected not in types:
@@ -218,6 +336,8 @@ def verify(data, kind, expected):
     else:
         if (data["vhost"], data["name"]) != expected[:2]:
             raise Unverified("wrong virtual host or name")
+        if kind == "queue" and expected[2] is not None:
+            verify_queue(data, expected[2])
         if kind == "exchange" and (data["type"] != expected[2] or data["internal"] is not False):
             raise Unverified("wrong exchange type or internal exchange")
 
@@ -228,15 +348,18 @@ def failures(manifest, read):
         raise ValueError("Empty requirements")
     observations = {}
     errors = []
-    for path, kind, expected in required:
+    detailed = manifest["version"] == 2
+    for number, (path, kind, expected) in enumerate(required, 1):
         label = f"{path} {expected[-1]!r}" if kind in ("binding", "filter") else path
         if kind == "filter":
             label = f"{path} {expected[0]!r}" + (f" subject {expected[1]!r}" if expected[1] else "")
+        if detailed:
+            label = f"check {number} ({kind})"
         try:
             if path not in observations:
                 data = read(path)
                 if kind in ("entity", "filter"):
-                    verify_arm_response(data, path)
+                    verify_arm_response(data, path, detailed=detailed)
                 observations[path] = data
             verify(observations[path], kind, expected)
         except Unverified as error:
@@ -262,12 +385,20 @@ def main():
                 raise ValueError("Expected a snapshot object")
             read = snapshot.__getitem__
         errors = failures(manifest, read)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, KeyError):
         parser.error("invalid manifest or snapshot, see build/broker-routes.md")
     for error in errors:
         print(error, file=sys.stderr)
     if not errors:
         print("Verified required broker destinations against " + ("live resources." if args.live else "the snapshot."))
+        if "rabbitmq" in manifest:
+            print("RabbitMQ: virtual host, names, exchange types and exact bindings.")
+            print("Queues: " + ("presence only." if manifest["version"] == 1 else
+                  "durability, auto-delete, type and declared delivery limits and dead-letter routes."))
+        if "serviceBus" in manifest:
+            print("Service Bus: active entities, declared sessions and type, alias and subject rules.")
+            if manifest["version"] == 2:
+                print("Verified ARM identities and queue and subscription session modes.")
     return int(bool(errors))
 
 

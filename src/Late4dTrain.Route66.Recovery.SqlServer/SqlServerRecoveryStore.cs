@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace Late4dTrain.Route66.Recovery.SqlServer;
 
-public sealed class SqlServerRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
+public sealed class SqlServerRecoveryStore : IRecoveryStore, IRecoveryWorkQuery, IRecoveryEndpointQuery
 {
     private readonly RecoveryTable _table;
 
@@ -15,9 +15,13 @@ public sealed class SqlServerRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
 
     public bool IsDurable => true;
     public Task InitializeAsync(CancellationToken token) => _table.InitializeAsync(token);
+    public Task<IReadOnlyList<RecoveryIndex>> ScanQuarantinedAsync(string owner, string endpointId, string? after,
+        int limit, CancellationToken token) => _table.ScanQuarantinedAsync(owner, endpointId, after, limit, token);
     public Task<IReadOnlyList<RecoveryWorkGroup>> ReadWorkAsync(string owner, long now, CancellationToken token) =>
         _table.ReadWorkAsync(owner, now, token);
     public Task<RecoveryRow?> FindAsync(string owner, string key, CancellationToken token) => _table.FindAsync(owner, key, token);
+    public Task<RecoveryRow?> FindEndpointAsync(string owner, string endpointId, string key, string? quarantineRevision,
+        CancellationToken token) => _table.FindEndpointAsync(owner, endpointId, key, quarantineRevision, token);
     public Task<bool> TryWriteAsync(RecoveryRow row, string? expectedRevision, long? leaseCutoff, CancellationToken token) =>
         _table.TryWriteAsync(row, expectedRevision, leaseCutoff, token);
     public Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after, int limit, CancellationToken token) =>

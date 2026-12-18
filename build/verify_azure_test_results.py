@@ -46,10 +46,12 @@ if options.integration:
     for provider in ("AzureTable", "MongoDb", "PostgreSql"):
         scenarios[f"Late4dTrain.Route66.Sagas.Tests.{provider}SagaStateStoreTests"] = (
             "Deadline_QuarantineAndResumeFenceCompetingWorkers",
+            "ReadPageAsync_PreservesExclusiveProgressAndScope",
             "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
             "Replay_PreservesIdentityWhenThePublishingClassIsRenamed",
         )
     scenarios["Late4dTrain.Route66.Sagas.Tests.AzureTableSagaStateStoreTests"] += (
+        "ReadPageAsync_AliasesCannotSkipCanonicalRows",
         "ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity",
     )
     # These classes also contain component tests. Only their integration methods count.
@@ -57,6 +59,7 @@ if options.integration:
         "SendingAndReceiving_ThroughTheBroker_IsOneTrace",
     )
     scenarios["Late4dTrain.Route66.Sagas.Tests.MongoDbSagaStoreIndexTests"] = (
+        "ReadPageAsync_SkipsDocumentsThatCannotBeLoaded",
         "TheResendersQuery_ReadsTheUnsentIndexInsteadOfScanningTheCollection",
         "PendingLookup_SkipsAnArrayContainingAStringAndFindsTheMatchingBatch",
     )
@@ -92,6 +95,9 @@ if options.integration:
         "BrokerCancellation_ReattachesOneConsumerToTheRestoredQueue",
         "ChannelShutdown_ReattachesOneConsumerToTheExistingQueue",
     )
+    scenarios["Late4dTrain.Route66.RabbitMq.Tests.RabbitMqQueryBrokerTests"] = (
+        "RemovedReplyQueue_DoesNotRedeliverOrBlockTheNextQuery",
+    )
     for name in ("RabbitMqBrokerTests", "RabbitMqReceiveBrokerTests", "RabbitMqQueryBrokerTests",
                  "RabbitMqEntityCreationBrokerTests", "RabbitMqLoggingBrokerTests", "RabbitMqProducerBrokerTests",
                  "MongoDbSagaStateStoreTests", "MongoDbSagaStoreSchemaTests", "MongoDbInboxTests", "MongoDbOutboxTests",
@@ -102,10 +108,12 @@ if options.integration:
 if options.sql_server:
     scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaStateStoreTests"] = (
         "Deadline_QuarantineAndResumeFenceCompetingWorkers",
+        "ReadPageAsync_PreservesExclusiveProgressAndScope",
         "FindMaintenanceKeysAsync_ProtectsOrderAndExpiryAcrossWrites",
         "Replay_PreservesIdentityWhenThePublishingClassIsRenamed",
     )
     scenarios["Late4dTrain.Route66.Sagas.Tests.SqlServerSagaIdentityTests"] = (
+        "ReadPageAsync_SkipsIncompleteUtf16Identities",
         "ExactKeysSeparateNamesAndKeysAfterRepeatedCreation",
         "AChangedIndexCannotTurnAConflictIntoAnApparentlySuccessfulInsert",
         "PendingMessagesKeepExactKeysAcrossStoreRestart",
@@ -140,6 +148,7 @@ engines = [engine for engine, enabled in (("POSTGRESQL", options.integration), (
 suffixes = ["/" + engine for engine in engines]
 scenarios["Late4dTrain.Route66.Recovery.Tests.RecoveryStoreTests"] = (
     "HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish",
+    "EndpointPagingUsesTheScopedStoreIndex",
 )
 scenarios["Late4dTrain.Route66.Operations.Tests.Management.IncidentTests"] = (
     "AuthorizedResumeSurvivesRestartAndPreservesEndpointIsolation",

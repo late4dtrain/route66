@@ -39,6 +39,9 @@ public class Route66SagaOptions
     /// <summary>Override the execution and retry budgets for durable deadlines.</summary>
     public SagaDeadlinePolicy? DeadlinePolicy { get; set; }
 
+    /// <summary>Limit each worker scan and inspection independently. Custom stores must implement ISagaPageQuery.</summary>
+    public SagaReadLimits? ReadLimits { get; set; }
+
     /// <summary>Accept a withdrawn event wire name on a saved saga send or deadline.</summary>
     public void MapSavedEvent<T>(string oldWireName, Func<JsonElement, T>? convert = null) where T : IEvent =>
         Map(1, "event", oldWireName, convert);

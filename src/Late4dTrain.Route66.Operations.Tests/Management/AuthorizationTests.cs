@@ -46,6 +46,28 @@ public class AuthorizationTests
     }
 
     [Theory]
+    [InlineAutoData("current")]
+    [InlineAutoData("different-owner")]
+    [InlineAutoData("different-endpoint")]
+    public async Task ARecoveryAliasCannotExposeAnUnrelatedCachedObservation(string mode, Guid id)
+    {
+        await using var incident = new Incident(id);
+        await incident.GivenOnlyTheBoardFailed();
+        var endpoint = mode == "different-endpoint" ? Notifications : Board;
+        const string alias = "cached-receiver";
+        var services = new ServiceCollection().AddSingleton<IReceiverProbe>(new Receiver(id.ToString(), endpoint));
+        services.AddRoute66Operations(mode == "different-owner" ? "other" : Owner, options => options.Receiver(alias, endpoint));
+        await using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<OperationsMonitor>();
+        await monitor.PollAsync(default);
+        var target = new RecoveryManagementEndpoint(Owner, Board, incident.Worker, alias);
+        var management = new Route66Management([target], Authorize, monitor);
+        var status = await management.StatusAsync(Operator, Owner, Board);
+        status.Status.ShouldBe(mode == "current" ? "Healthy" : "Unknown");
+        JsonSerializer.Serialize(status).ShouldNotContain(id.ToString());
+    }
+
+    [Theory]
     [InlineAutoData("other-owner")]
     [InlineAutoData("other-endpoint")]
     [InlineAutoData("anonymous")]
@@ -120,10 +142,10 @@ public class AuthorizationTests
         await incident.ImportAsync(Board, "second");
         var management = incident.Management;
         var first = await management.ListFailedAsync(Operator, Owner, Board, limit: 1);
-        first.Next.ShouldBe(first.Items.ShouldHaveSingleItem().RecordId);
+        first.Next.ShouldNotBeNull().ShouldNotContain(first.Items.ShouldHaveSingleItem().RecordId);
         var last = await management.ListFailedAsync(Operator, Owner, Board, first.Next, 10);
         var other = last.Items.ShouldHaveSingleItem();
-        other.RecordId.ShouldNotBe(first.Next);
+        other.RecordId.ShouldNotBe(first.Items.Single().RecordId);
         last.Next.ShouldBeNull();
         JsonSerializer.Serialize(last).ShouldNotContain("private");
         var hidden = (await incident.Worker.ListQuarantinedAsync(Notifications, limit: 1)).ShouldHaveSingleItem();
@@ -134,6 +156,37 @@ public class AuthorizationTests
             management.ResumeAsync(Operator, Owner, Board, hidden.Key, hidden.Revision, Operation, Reason));
         mismatch.Failure.ShouldBe(ManagementFailure.NotFound);
         (await incident.Worker.PreviewAsync(hidden.Key)).ShouldNotBeNull().Audit.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineAutoData("alias")]
+    [InlineAutoData("endpoint")]
+    [InlineAutoData("owner")]
+    [InlineAutoData("tampered")]
+    [InlineAutoData("record")]
+    [InlineAutoData("short")]
+    [InlineAutoData("long")]
+    public async Task EvenAnAuthorisedInspectorCannotReuseACursorOutsideItsScope(string mode, Guid id)
+    {
+        await using var incident = new Incident(id);
+        await incident.GivenOnlyTheBoardFailed();
+        var first = await incident.Management.ListFailedAsync(Operator, Owner, Board, limit: 1);
+        var cursor = first.Next.ShouldNotBeNull();
+        cursor.Length.ShouldBe(128);
+        var alias = mode == "alias" ? "other" : Owner;
+        var endpoint = mode == "endpoint" ? Notifications : Board;
+        await using var other = new Incident(Guid.NewGuid());
+        await other.GivenOnlyTheBoardFailed();
+        var worker = mode == "owner" ? other.Worker : incident.Worker;
+        var management = new Route66Management([new RecoveryManagementEndpoint(alias, endpoint, worker)],
+            (_, _, _, _, _) => ValueTask.FromResult<string?>("inspector"));
+        if (mode == "tampered") cursor = (cursor[0] == 'x' ? 'y' : 'x') + cursor[1..];
+        if (mode == "record") cursor = first.Items.Single().RecordId;
+        if (mode == "short") cursor = cursor[..^1];
+        if (mode == "long") cursor += "x";
+        var error = await Assert.ThrowsAsync<ManagementException>(() =>
+            management.ListFailedAsync(Operator, alias, endpoint, cursor));
+        error.Failure.ShouldBe(ManagementFailure.InvalidRequest);
     }
 
     [Theory]

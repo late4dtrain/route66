@@ -36,8 +36,16 @@ jobs:
           --filter "Category!=Integration"
           --logger trx --results-directory test-results
 
-      - name: Smoke test packages and run the Direct consumer
-        run: python3 -B build/smoke_packages.py
+      - name: Smoke test packed consumers and audit both dependency graphs
+        run: python3 -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json
+
+      - name: Preserve the NuGet audit separately
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependency-audit
+          path: artifacts/dependency-audit.json
+          if-no-files-found: warn
 
       - name: Upload component test results
         if: always()

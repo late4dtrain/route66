@@ -58,6 +58,7 @@ Pass the fully qualified namespace and either a `TokenCredential` or a credentia
 | `AnswerQueue` | None | The session-enabled queue answers to this application's queries come back to. Required with `Query` routes. |
 | `QueryTimeout` | 30 seconds | Reply wait after sending, and upper bound on the request TTL |
 | `QueryLimits` | None | Optional [total timeout and outstanding query limits](#query-limits) |
+| `StrictReplies` | None | [Explicit allowlist or deny-all reply policy](#restrict-query-replies) |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().From(string topicName, string subscriptionName)` | | Handles `TMessage`, a command or event, when it arrives on the topic's subscription |
 | `Receive<TMessage>().WithHandler<THandler>().From(…)` | | Registers the specified handler as transient for the received message; omit `WithHandler` to use existing DI registrations, including saga handlers |
@@ -128,6 +129,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `AnswerQueue` | `AnswerQueue` |
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
 | `QueryLimits` | Nested `TotalTimeout`, `MaxPending` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
+| `StrictReplies` | `Queues` or `DenyAll`. See [reply permissions](#restrict-query-replies). |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Topic)` with optional `UseSessions` for [event sessions](#event-sessions) |
@@ -396,11 +398,25 @@ Set `QueryLimits` in the registration callback or configuration. Registration fr
 
 ### Restrict query replies
 
-The opt-in reply policy rejects malformed Unicode in queue and session names. An invalid public error mapping falls back to the built-in failure code and message.
+Set `StrictReplies` on every receiving registration exposed to untrusted producers, including command or event receivers. An unknown type on an unnamed route can produce a failure reply. Named event endpoints never send query replies. Without either `StrictReplies` or `Replies`, a caller can select the destination and may receive internal exception details. Reserve that default for trusted traffic.
 
-On a receiving registration, set `bus.Replies = ServiceBusQueryReplies.Allow(new[] { "kitchen-answers" })` from `Late4dTrain.Route66.AzureServiceBus`. This snapshots an exact, case-sensitive queue list and requires the 32-digit GUID session used by Route66 callers. Supply `allowSession` for a different trusted session convention. The session must still be nonblank, at most 128 characters and free of control characters.
+```csharp
+bus.StrictReplies = new() { Queues = new[] { "kitchen-answers" } };
+```
 
-An unapproved address rejects the request before the handler runs and creates no sender. A deleted reply queue produces a permanent rejection. Transient send failures retain the broker retry path. When the policy is enabled the default public failure is `route66.query_failed`. Use `mapFailure` to return a `Late4dTrain.Route66.Querying.QueryFailure` with a public code and message. A null exception denotes an unreadable or unrecognised request. Do not return exception text. Omitting `Replies` retains the existing query behaviour.
+The equivalent configuration inside the `AzureServiceBus` section is
+
+```json
+{ "StrictReplies": { "Queues": ["kitchen-answers"] } }
+```
+
+Use `{ "DenyAll": true }` inside `StrictReplies` to prevent all replies. Registration freezes the allowlist. An empty policy, conflicting permissions, duplicate names or combining `StrictReplies` with `Replies` fails registration. When configuration declares `StrictReplies`, the callback can narrow the destinations or set a failure mapper on an allowlist. Clearing the policy, overriding `DenyAll` or adding destinations fails registration.
+
+Use exact case-sensitive queue paths of at most 260 characters. Strict mode accepts letters, digits, dots, hyphens, underscores and slashes between path segments. Empty segments and relative paths are rejected. A reply also requires the Route66 session format, a GUID with 32 hexadecimal digits. Override `AllowSession` in code for another trusted convention. Sessions must still be nonblank, at most 128 characters and free of control characters. A throwing predicate denies the request.
+
+An unapproved destination is rejected before decoding, activating a handler or allocating a sender. A deleted reply queue causes permanent rejection. A transient send failure retains the broker retry path. Use `StrictReplies.MapFailure` in code to return a `Late4dTrain.Route66.Querying.QueryFailure` with public values. A null exception denotes a rejected request. If the mapper throws or returns blank, oversized or malformed text, the receiver substitutes `route66.query_failed` and a safe message. Keep exception details and submitted addresses private.
+
+For a custom policy, use `bus.Replies = ServiceBusQueryReplies.Allow(new[] { "kitchen-answers" })` from `Late4dTrain.Route66.AzureServiceBus`. The optional `allowSession` and `mapFailure` arguments customise session checks and public errors.
 
 ## Creating queues, topics and subscriptions
 
@@ -449,6 +465,10 @@ Message contents are never logged. A received message's handlers run inside a lo
 Resolve `IEnumerable<IReceiverProbe>` from `Late4dTrain.Route66.Receiving` to observe each local receiver without starting a processor or resolving its credentials. `EndpointId` is the configured subscriber or recovery ID. Assign a stable monitoring alias to unnamed receivers. `ActiveCallbacks` includes outstanding settlements. The `route66.endpoint` label on `route66.settlements` uses the configured ID when available and otherwise the physical path. Manual importers are also available through `IEnumerable<IDeadLetterImporter>`.
 
 Inspect each registered `ServiceBusReceiveLoop.Snapshot` for its queue or subscription path (`Endpoint`), `State`, `ChangedAtUtc` and bounded `Cause`. An idle processor remains `Active`. A transient SDK error on a running processor is logged separately. An error reported after processing has unexpectedly stopped changes the state to `Faulted`. Check the entity, permissions and processor errors before restarting.
+
+The separate `ReceivePath` snapshot tracks consecutive receive and session-accept errors, the first failure time and the most recent recovery. Handler, lock-renewal and settlement errors, cancellation and idle session-accept timeouts stay out of that count. The SDK can keep retrying on the same subscription while [Operations](../Late4dTrain.Route66.Operations.Extensions.Microsoft.DependencyInjection/README.md#health-decisions) reports a persistent fault.
+
+The next admitted delivery clears the fault even if handling subsequently fails. On a quiet queue, capture `var observed = loop.ReceivePath` before an independent, authorised check of the same receive path. Only after that check proves intake works, call `loop.ConfirmReceivePath(observed)`. A false result means the processor state or error record changed and the evidence is stale. A restart, the SDK running flag and a successful depth read are insufficient. Keep any external verification outside the health request, with a bounded timeout.
 
 Call `PauseAsync` to pause for pressure and drain in-flight callbacks. If a required event handler fails to resolve, the receiver pauses with cause `InvalidHandler` before requesting abandonment. Call `StartAsync` after correcting the problem to validate the registrations and resume. `StopAsync` takes precedence over a pending pause. Keep long-running handlers within the broker lock budget. A successful callback can still be followed by a failed completion and redelivery.
 

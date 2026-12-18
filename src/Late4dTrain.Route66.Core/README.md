@@ -179,4 +179,6 @@ The [capture scope](Execution/OutgoingCaptureScope.cs) binds an `IOutgoingMessag
 
 ## Diagnostics and testing
 
+An `IReceiverProbe` exposes local lifecycle state and active callbacks. An optional [`IReceivePathProbe`](Receiving/IReceiverProbe.cs) adds a bounded interruption record. Check for a non-null `ReceivePath` before reading consecutive receive errors and UTC failure or recovery times. Probes never start a receiver. An active processor can still have a failed receive path.
+
 Collect `Route66Telemetry.ActivitySourceName` and `Route66Telemetry.MeterName`, both `Late4dTrain.Route66`. The [telemetry reference](../../README.md#tracing-and-metrics) lists spans and instruments. Use [Core tests](../Late4dTrain.Route66.Core.Tests/README.md) for envelope, identity, routing, logging and metric contracts. For application handlers, the [testing guide](../../README.md#testing-your-handlers) uses a local route and a controllable clock.

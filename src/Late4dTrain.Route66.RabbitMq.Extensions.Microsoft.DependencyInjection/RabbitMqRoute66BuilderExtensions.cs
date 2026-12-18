@@ -58,7 +58,7 @@ public static class RabbitMqRoute66BuilderExtensions
     }
 
     // The same, from any section: for a second broker, say. The section holds:
-    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, PublisherPool, Capacity, QueryTimeout, QueryLimits and EnsureCreated;
+    // - ConnectionString (required), MaxConcurrentMessages, PrefetchCount, PublisherPool, Capacity, QueryTimeout, QueryLimits, StrictReplies and EnsureCreated;
     // - Send: entries of MessageType and Queue;
     // - Publish: entries of MessageType, Exchange and optional RoutingKey and RequireRoute;
     // - Query: entries of MessageType and Queue;
@@ -67,11 +67,12 @@ public static class RabbitMqRoute66BuilderExtensions
     public static Route66RabbitMqBuilder UseRabbitMq(this Route66Builder builder, IConfiguration section, Action<Route66RabbitMqOptions>? configureOptions = null)
     {
         section.EnsureOnlyKnownSettings("ConnectionString", "MaxConcurrentMessages", "PrefetchCount", "PublisherPool", "Capacity",
-            "QueryTimeout", "QueryLimits", "EnsureCreated", "Send", "Publish", "Query", "Receive");
+            "QueryTimeout", "QueryLimits", "StrictReplies", "EnsureCreated", "Send", "Publish", "Query", "Receive");
         var options = new Route66RabbitMqOptions
         {
             ConnectionString = section.GetRequiredSetting("ConnectionString"),
             Capacity = section.GetBrokerCapacity(),
+            StrictReplies = RabbitMqReplyOptions.Read(section),
             QueryLimits = section.GetBrokerQueryLimits()
         };
 
@@ -99,7 +100,14 @@ public static class RabbitMqRoute66BuilderExtensions
             options.QueryTimeout = queryTimeout;
         }
 
+        // A callback may narrow configured permissions, including by editing the original array.
+        var configuredQueues = options.StrictReplies?.Queues.ToArray();
+        var directReplyTo = options.StrictReplies?.DirectReplyTo == true;
         configureOptions?.Invoke(options);
+        if (configuredQueues is not null && (options.StrictReplies?.Queues is not { } queues ||
+            options.StrictReplies.DirectReplyTo && !directReplyTo ||
+            queues.Except(configuredQueues, StringComparer.Ordinal).Any()))
+            throw new InvalidOperationException("The registration cannot disable StrictReplies or add reply destinations beyond configuration.");
         options = options.Snapshot();
         builder.WhenRegisteringHandlers(() => Route66HandlerRegistration.RegisterAll(builder.Services, options.HandlerRegistrations));
 

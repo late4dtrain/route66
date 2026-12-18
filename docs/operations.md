@@ -17,6 +17,7 @@ Set thresholds from actual service objectives and worker intervals. Edit `expr`,
 | Signal | Example trigger | Owner and action | Close when stable |
 | --- | --- | --- | --- |
 | Required intake | No active replica for one minute beyond normal reconnect time | Messaging checks subscriptions, network and credentials | At least one replica remains active through two polls |
+| Persistent receive failure | A required active replica reports a receive fault for one minute | Messaging checks connection and receive failures, then confirms the correct subscription | A delivery or verified receive probe clears the fault and two fresh polls confirm recovery |
 | Overdue work | Oldest due or originally scheduled item exceeds 300 seconds for two minutes | Service owner checks downstream processing and checkpoints | Both ages fall below 240 seconds or a fresh exact count confirms an empty queue |
 | Growth | More than 0.1 new due items per second for five minutes over a ten-minute window | Service owner compares arrival and completion rates | Growth is non-positive for ten minutes |
 | Missed sweep | No first sweep for two minutes, or more than 180 seconds since success for two minutes | Service owner checks initialization and worker logs | Two complete sweeps meet the budget |
@@ -26,6 +27,35 @@ Set thresholds from actual service objectives and worker intervals. Edit `expr`,
 | Missing data | All replicas unavailable or exporter inaccessible for two minutes | Monitoring owner restores access and verifies discovery | Fresh reads and successful scrapes for two minutes |
 
 A missing receiver series cannot prove all consumers are down. Alert on unavailable or stale observations as well as lost subscriptions. Configure a target inventory for exporters that disappear from discovery.
+
+### Distinguish idle intake from a failed receive path
+
+An active Service Bus processor can repeatedly fail to receive. Route66 records consecutive receive and connection errors separately from handler failures, failed acknowledgements and expected cancellation. Inspect `route66.receiver.consecutive_errors` and `route66.receiver.receive_fault` by configured owner and component alias. Readiness reads cached observations. Liveness is independent of broker health.
+
+With the defaults, the third consecutive error and 30 seconds since the first are both required. Grace starts at the later of the first poll that sees three errors and the end of the 30-second duration. A required receiver degrades during the 30-second recovery grace and becomes unhealthy if the interruption persists. Changing error types cannot restart that grace. An optional receiver degrades. The application should verify processor ownership before restarting it.
+
+For a conservative readiness bound, start at the later of the third error or the end of the 30-second duration. Add the grace, a maximum jittered poll interval (11 seconds by default), and one probe timeout (3 seconds). This gives 44 seconds after that later point while the poller runs normally. With the third error in the first 30 seconds, allow up to 74 seconds from the first error. For the sample alert, the fault gauge is available during grace. Budget a polling interval, probe timeout, scrape interval, one rule evaluation interval (30 seconds) and the one-minute hold after the persistence threshold. With a 15-second scrape this is up to 119 seconds after the threshold. A stopped poller must also trigger stale-observation handling.
+
+| Exercise | Expected evidence |
+|---|---|
+| Leave an active queue empty | No receive fault. Absence of messages alone never counts as an error. |
+| Disconnect the exporter or remove its target | The scrape alert fires when the target is down or the entire job disappears. Check discovery separately for one missing replica. A missing gauge is not a healthy zero. |
+| Inject persistent receive errors while active | The lifecycle gauge can stay at one while the fault gauge rises. A successful depth check or a restart alone leaves the interruption unresolved. |
+| Restore intake | One successful delivery clears the fault. For a quiet queue, capture `loop.ReceivePath`, independently verify a successful receive on the intended entity and call `loop.ConfirmReceivePath(observed)`. A stale snapshot cannot erase newer failures. Keep this I/O outside the health endpoint. |
+
+## Operator capabilities
+
+| Feature | Inspect | Permitted repair |
+|---|---|---|
+| Inbox | Receipt counts, expiry and cleanup progress | Purge expired receipts within the retention policy. A receipt has no replay action. |
+| Incoming recovery | [Scoped quarantine pages and metadata preview](../src/Late4dTrain.Route66.Recovery/README.md#recovery-runbook) using the configured owner and endpoint | Authorised conditional resume or bounded import from the mapped dead-letter source. Only this adapter exposes HTTP writes. |
+| Outbox | [Failure list and preview](../src/Late4dTrain.Route66.Outbox/README.md#quarantine-and-resume) by opaque batch ID | Trusted in-process resume with the inspected revision, a unique operation GUID and a single-line reason of at most 256 characters. Reconcile uncertain delivery first. |
+| Saga sends | [Pending sends](../src/Late4dTrain.Route66.Sagas/README.md#quarantine-and-resume) by registered name and authorised key | Trusted in-process resume of the quarantined head with the same revision, operation ID and reason. |
+| Saga timers | [Timer pages](../src/Late4dTrain.Route66.Sagas/README.md#recover-a-failed-deadline) and the per-key deadline audit | Trusted in-process resume after verifying key, instance, name, generation, revision and actor. Repair mappings before resuming. |
+
+Authenticate the operator first. Resolve the owner, endpoint and feature from the host's allowlist. Use metadata-only previews, copy the returned identifier and revision exactly and keep saga business keys inside the trusted application. Continue with the returned opaque cursor even when a page contains no visible results. Stop on a null cursor. Restart inspection if the cursor is rejected. A cursor grants no access.
+
+For incoming recovery, share a protected 32-byte cursor key across replicas when pagination must survive restarts. Configure it with `UseCursorSigningKey` on the recovery policy. Default cursors are local to a process. For saga inspection, continue on the same registration. Saga operation IDs, reasons and timer operator IDs must be printable and at most 128 characters. Authorise in-process repair separately and record the actor in the host's incident log. No additional remote writers are installed. For a lost response, repeat only the identical scoped decision. A stale or changed decision requires fresh inspection. Acceptance means the repair is durable. Confirm the actual business effect separately.
 
 ## Repair one failed delivery
 

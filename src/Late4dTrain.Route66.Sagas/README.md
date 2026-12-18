@@ -278,10 +278,29 @@ The saga runner suspends any [ordinary handler outbox](../Late4dTrain.Route66.Ou
 **The resender.** A hosted service started by `UseSagas` looks for sagas whose messages have been unsent for longer than `UnsentMessageResendInterval`, and sends them. That covers a failed send and an application that stopped between saving and sending. Run the application on the .NET Generic Host or ASP.NET Core for it to run.
 
 - The resender waits one interval before the first sweep and again after each sweep. Each sweep processes up to 100 sagas.
-- When a full sweep makes progress, the next sweep keeps its cutoff so the resender can work through the backlog. On a failed delivery in a full batch, the resender tries to refresh that record’s timestamp using a version-checked write. Other eligible sagas can then go first. A concurrent change takes precedence. The pending messages retain their original IDs.
+- The built-in providers advance by key within each saga name. They retain the age cutoff for that pass and rotate names after each page. Foreign, unreadable, quarantined and deferred records consume scan capacity but do not prevent the next sweep from reaching later keys. A version change between the page and the point read skips the candidate. Inserts behind the cursor become visible on the next pass.
 - The resender calculates the cutoff from the application’s `TimeProvider`. SQL Server, PostgreSQL and Azure Tables stamp changes using the service clock. MongoDB and the in-memory store use the writing host’s clock. Keep those clocks aligned to avoid premature or late retries.
 
 **At least once.** A message can go out more than once, for example when the resender and the saga's next step send the same leftover messages at the same time. It always goes out under the same message ID, so a receiver can recognise the repeat. (Clearing the messages after they're sent is itself conditional, and a lost race there is ignored rather than retried — which is exactly the case that sends them twice.)
+
+### Bounded scans and inspection
+
+Set `ReadLimits` in `UseSagas` to override the defaults shown below. Use one policy across registrations. Each resend sweep, maintenance sweep, pending-send inspection and timer inspection has a separate budget.
+
+```csharp
+sagas.ReadLimits = new SagaReadLimits(
+    pageSize: 100,
+    maxPages: 8,
+    maxRecords: 256,
+    timeout: TimeSpan.FromSeconds(30));
+```
+
+- `pageSize` accepts 1–100 candidate keys per physical page. `maxPages` accepts 1–100 page reads, including empty pages. `maxRecords` accepts 1–10,000 candidates, including discarded rows. Each candidate needs at most one full record read for inspection. Smaller requested result pages reduce the key fetch size. A continuation within one key's timers also counts as a record read.
+- `timeout` accepts 1 millisecond through 1 hour. The elapsed-time budget controls admission to reads and limits the wait for a stalled provider. A timed-out read throws `TimeoutException`. The worker never processes its late result. Custom stores must honour cancellation and set finite driver timeouts. A read that ignores cancellation can still hold resources after its caller returns. The budget cannot interrupt an already admitted send, callback or conditional write. Those use their own cancellation contracts.
+- When a scan runs out of capacity, a result page can be short or empty. Continue until `AfterKey` is null. Pass the value unchanged. The opaque token is scoped to the current registration, saga name, kind of listing and quarantine filter. Restart from the beginning if the application restarts, the token is over ten minutes old or more than 1,024 continuations have displaced it. Pages reflect current records, so recheck the revision and instance before any repair.
+- Each worker examines at most 100 actionable rows across registered names per sweep. Manual draining ignores age but retains an independent cursor. A restart starts a new pass. Delivery remains at least once. Providers can examine more index entries than the returned key count when matching sparse work.
+
+For cross-key timer inspection use `ListDeadlinePageAsync("checkout", afterKey, pageSize: 25, quarantinedOnly: true, token: token)`. A pending send suppresses automatic timer execution but does not hide timer metadata from inspection. The page omits state and message bodies. For one known instance use [the deadline procedure](#recover-a-failed-deadline).
 
 ### Upgrade saved messages and deadlines
 
@@ -328,7 +347,7 @@ sagas.SendRetryPolicy = new SagaSendRetryPolicy(
 
 Without this policy a failed send remains available for the next dispatch or hosted sweep. With the policy, each failed head records its first failure, attempts and next retry. The original attempt counts toward the limit. When the next retry would be outside the age budget or the attempt limit is reached, the head enters quarantine. An overdue retry whose age budget elapsed also enters quarantine. A new step for that key receives `SagaSendBlockedException` while delivery waits or is quarantined. A duplicate can retry only an eligible matching prefix. Other keys continue to make progress.
 
-Resolve `SagaRecoveryOperations` from the owning application. Authenticate and authorise the operator before exposing these methods. Use `ListAsync("checkout", afterKey, pageSize, token)` with pages of 1 to 100 items. Pass `AfterKey` to the next call until it is null. A shared store may require additional reads to skip other owners. Each continuation key belongs to the selected owner. The summaries omit bodies and state.
+Resolve `SagaRecoveryOperations` from the owning application. Authenticate and authorise the operator before exposing these methods. Use `ListAsync("checkout", afterKey, pageSize, token)` with pages of 1 to 100 items. Follow the [opaque cursor and budget rules](#bounded-scans-and-inspection). The summaries omit bodies and state. Check the current revision with `PreviewAsync` before resuming. Acceptance makes the saved head eligible for delivery. Use the same request after an uncertain response, verify `AuditAsync`, and monitor dispatch separately. Keep this local procedure behind application authorisation. The pending-send resume API stores the operation and reason but does not authenticate or persist an operator identity.
 
 ```csharp
 var head = await operations.PreviewAsync("checkout", orderKey, token);
@@ -363,7 +382,7 @@ A completion marker retains an instance ID, the original start receipt and recen
 
 Inside a step, use `context.SetDeadline("payment", dueAt, new PaymentExpired(orderId))`. The continuation must already be registered on the same saga and select the same key. Reusing the name replaces its generation. Use `context.CancelDeadline("payment")` to remove it. All deadline changes commit with the state and buffered sends. Finishing or cancelling clears the instance's deadlines.
 
-The hosted worker checks up to 100 due records per saga name per sweep. Pending sends take priority. The worker claims one eligible deadline per record and invokes that continuation in a fresh scope. Other subscribers receive no message. A live lease holds back other timers and maintenance writes on the same key until the callback saves its result or the lease expires. Other keys remain eligible.
+The hosted worker checks up to 100 due records across saga names per sweep. Pending sends take priority. The worker claims one eligible deadline per record and invokes that continuation in a fresh scope. Other subscribers receive no message. A live lease holds back other timers and maintenance writes on the same key until the callback saves its result or the lease expires. Other keys remain eligible.
 
 The worker renews the lease every third of its duration, stops renewal before saving and uses the last successful revision. A competing business update, replacement or expired lease invalidates the result. The execution timeout signals cancellation and prevents a late handler from committing. It cannot stop arbitrary user code. Keep external effects idempotent and use the same clock basis on all replicas.
 
@@ -563,7 +582,9 @@ For deadlines, completion markers and recovery inspection, implement [`ISagaMain
 
 A record with only quarantined timers uses `DateTimeOffset.MaxValue` so that work probes still see it. Eligible timers, leases, marker expiry and audit cleanup can move maintenance earlier. Pending sends suppress maintenance until the final send clears.
 
-The built-in stores also implement [`ISagaOutboxQuery`](ISagaOutboxQuery.cs). Its overload filters by registered saga names before limiting the number of results. A custom store can implement this optional interface for efficient shared-store recovery. For stores with only `ISagaStateStore`, the resender filters results locally and may request a larger page to reach eligible sagas.
+For bounded scanning implement [`ISagaPageQuery`](ISagaPageQuery.cs). Use exact names, stable provider key order, exclusive continuation and the same comparison rules as point lookup. Project the key and current version together. A nonterminal empty physical page needs a continuation token. A nonempty page resumes after the last key. All built-in providers support this contract. Explicit `ReadLimits` require it. Timer listing across keys requires it as well. Implement `ISagaMaintenanceQuery` for deadline execution.
+
+The original [`ISagaOutboxQuery`](ISagaOutboxQuery.cs) filters by registered names for custom stores. Without `ISagaPageQuery`, resend checks one fixed prefix of up to 256 candidates using the original age cutoff. Failures on a full batch can still receive a version-checked timestamp refresh. A long blocked or foreign prefix can hide later candidates on these stores. Implement keyset paging when sharing a store or enabling quarantine.
 
 For [duplicate recovery](SagaMessageRecovery.cs), built-in stores implement the optional [`ISagaPendingDeliveryQuery`](ISagaPendingDeliveryQuery.cs). Custom stores can implement it too. A decorator can forward `FindPendingKeysAsync` to the wrapped store. Match the exact saga name and include every key whose first pending message has the requested `InputReceipt`. Include terminal records and apply no resender age cutoff. `PendingDeliveryFilter.MayMatch` compares the first envelope’s receipt, including escaped values. Malformed Unicode in one receipt cannot interrupt recovery of other batches. Route66 reloads each candidate and checks ownership and delivery identity before sending.
 

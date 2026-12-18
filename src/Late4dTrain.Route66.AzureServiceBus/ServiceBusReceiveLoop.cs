@@ -13,7 +13,7 @@ namespace Late4dTrain.Route66.AzureServiceBus;
 // dead-lettered when it can never be handled, and abandoned for redelivery when a handler throws. Service Bus moves a
 // message to the dead-letter queue itself once it has been delivered MaxDeliveryCount times. A query is answered to its
 // ReplyTo and ReplyToSessionId before it is completed.
-public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
+public class ServiceBusReceiveLoop : IAsyncDisposable, IReceivePathProbe
 {
     // The dead-letter reason Route66 gives a message it rejects; the description says why.
     public const string RejectedDeadLetterReason = "Route66.Rejected";
@@ -32,6 +32,7 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly object _state = new();
     private volatile ReceiverSnapshot _snapshot;
+    private volatile ReceivePathSnapshot _receivePath = new();
     private CancellationTokenSource? _cooldown;
     private int _stops;
     private bool _disposed;
@@ -104,6 +105,20 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
     internal bool UsesSessions => _sessions is not null;
 
     public ReceiverSnapshot Snapshot => _snapshot;
+    public ReceivePathSnapshot ReceivePath => _receivePath;
+
+    /// <summary>After an independent receive check succeeds, submit the snapshot taken before that check.
+    /// A newer error or lifecycle change invalidates the evidence. Queue depth is not receive evidence.</summary>
+    public bool ConfirmReceivePath(ReceivePathSnapshot observed)
+    {
+        lock (_state)
+        {
+            if (_disposed || Snapshot.State != ReceiverState.Active || observed != _receivePath) return false;
+            _receivePath = new ReceivePathSnapshot(lastRecoveryAtUtc: _clock.GetUtcNow());
+            return true;
+        }
+    }
+
     public string? EndpointId => _messages.Endpoint ?? _endpoint?.Id;
     public int ActiveCallbacks => Volatile.Read(ref _callbacks);
     private int _callbacks;
@@ -114,6 +129,9 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
     // the state lock because StopProcessingAsync waits for the processor's callbacks to return.
     private void Transition(ReceiverState state, ReceiverCause cause = ReceiverCause.None)
     {
+        // Invalidate an outstanding check without treating a quiet restart as proof of recovery.
+        _receivePath = new ReceivePathSnapshot(_receivePath.ConsecutiveErrors, _receivePath.FirstFailureAtUtc,
+            _receivePath.LastRecoveryAtUtc);
         _snapshot = new ReceiverSnapshot(EntityPath, state, _clock.GetUtcNow(), cause);
         // The cooldown token also governs automatic SDK startup. Only a competing
         // lifecycle request should cancel it, not the restart's own transitions.
@@ -372,6 +390,16 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
         // Restrict admission to a live generation, including callbacks during SDK startup.
         if (Snapshot.State is ReceiverState.Starting or ReceiverState.Active)
         {
+            // Intake succeeded even if parsing, handling or settlement fails later.
+            var observed = _receivePath;
+            if (observed.ConsecutiveErrors > 0 && !args.CancellationToken.IsCancellationRequested)
+            {
+                lock (_state)
+                {
+                    if (_receivePath == observed && Snapshot.State is ReceiverState.Starting or ReceiverState.Active)
+                        _receivePath = new ReceivePathSnapshot(lastRecoveryAtUtc: _clock.GetUtcNow());
+                }
+            }
             return HandleAsync(args);
         }
 
@@ -522,6 +550,18 @@ public class ServiceBusReceiveLoop : IAsyncDisposable, IReceiverProbe
         // has actually stopped can be restarted by the caller.
         lock (_state)
         {
+            if (Snapshot.State is ReceiverState.Starting or ReceiverState.Active &&
+                args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession &&
+                !args.CancellationToken.IsCancellationRequested && args.Exception is not OperationCanceledException &&
+                !(args.ErrorSource == ServiceBusErrorSource.AcceptSession &&
+                    args.Exception is ServiceBusException { Reason: ServiceBusFailureReason.ServiceTimeout }))
+            {
+                var count = _receivePath.ConsecutiveErrors;
+                var first = _receivePath.FirstFailureAtUtc ?? _clock.GetUtcNow();
+                var recovered = _receivePath.LastRecoveryAtUtc;
+                _receivePath = new ReceivePathSnapshot(count == int.MaxValue ? count : count + 1,
+                    first < recovered ? recovered : first, recovered);
+            }
             if (Snapshot.State == ReceiverState.Active && !(_processor?.IsProcessing ?? _sessions!.IsProcessing))
             {
                 Transition(ReceiverState.Faulted, ReceiverCause.ReceiveFailed);

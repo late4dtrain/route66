@@ -24,7 +24,7 @@ public static class ReceiverProbeRegistration
         });
     }
 
-    private sealed class Probe : IReceiverProbe
+    private sealed class Probe : IReceivePathProbe
     {
         private readonly ReceiverSnapshot _initial;
         private IReceiverProbe? _receiver;
@@ -37,6 +37,7 @@ public static class ReceiverProbeRegistration
 
         public string? EndpointId { get; }
         public ReceiverSnapshot Snapshot => Volatile.Read(ref _receiver)?.Snapshot ?? _initial;
+        public ReceivePathSnapshot? ReceivePath => (Volatile.Read(ref _receiver) as IReceivePathProbe)?.ReceivePath;
         public int ActiveCallbacks => Volatile.Read(ref _receiver)?.ActiveCallbacks ?? 0;
         public void Attach(IReceiverProbe receiver) => Volatile.Write(ref _receiver, receiver);
     }
