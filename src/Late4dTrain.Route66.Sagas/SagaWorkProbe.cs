@@ -85,12 +85,23 @@ public sealed partial class SagaRecoveryOperations : IWorkProbe
                 }
                 if (history.Deadlines is { } deadlines)
                 {
+                    var busy = history.MaintenanceLeaseUntil > now;
                     foreach (var deadline in deadlines)
                     {
+                        if (deadline.QuarantineRevision is not null)
+                        {
+                            quarantined++;
+                            continue;
+                        }
                         if (deadline.DueAt <= now) Earliest(ref overdue, deadline.DueAt);
                         if (deadline.LeaseUntil > now) leased++;
-                        var available = deadline.LeaseUntil ?? deadline.DueAt;
-                        if (pending || available > now) continue;
+                        var available = deadline.EligibleAt;
+                        if (pending || busy || available > now) continue;
+                        if (deadline.FirstFailure.HasValue)
+                        {
+                            retries++;
+                            Earliest(ref oldestRetry, available);
+                        }
                         due++;
                         Earliest(ref oldest, available);
                     }

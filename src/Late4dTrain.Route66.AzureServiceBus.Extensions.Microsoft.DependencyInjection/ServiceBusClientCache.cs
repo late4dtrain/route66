@@ -103,13 +103,14 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
         }
     }
 
-    // One per answer queue, receiving a session of its own, shared by every query route that names the queue.
+    // One session per client and answer queue unless this registration opts into its own query limits.
     public ServiceBusAnswerReceiver GetAnswerReceiver(Route66AzureServiceBusOptions registration, string queueName, ILoggerFactory? loggerFactory, Route66Metrics metrics)
     {
         lock (_answerReceivers)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ServiceBusClientCache));
-            if (!_answerReceivers.TryGetValue((registration.ClientKey, queueName), out var answerReceiver))
+            var key = registration.QueryLimits is null ? registration.ClientKey : registration;
+            if (!_answerReceivers.TryGetValue((key, queueName), out var answerReceiver))
             {
                 var sessionId = Guid.NewGuid().ToString("N");
                 var processor = GetClient(registration).CreateSessionProcessor(queueName, new ServiceBusSessionProcessorOptions
@@ -122,9 +123,10 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
                 answerReceiver = new ServiceBusAnswerReceiver(
                     processor,
                     sessionId,
-                    new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics),
+                    new PendingQueries(loggerFactory?.CreateLogger<PendingQueries>(), metrics, registration.QueryLimits,
+                        _provider.GetService<TimeProvider>()),
                     loggerFactory?.CreateLogger<ServiceBusAnswerReceiver>());
-                _answerReceivers.Add((registration.ClientKey, queueName), answerReceiver);
+                _answerReceivers.Add((key, queueName), answerReceiver);
             }
 
             return answerReceiver;
@@ -151,27 +153,30 @@ internal class ServiceBusClientCache : IAsyncDisposable, IDisposable
             _answerReceivers.Clear();
         }
 
-        foreach (var answerReceiver in answerReceivers)
+        try
         {
-            await answerReceiver.DisposeAsync();
+            // Start every independent shutdown budget before awaiting any one processor.
+            await Task.WhenAll(Array.ConvertAll(answerReceivers, receiver => receiver.DisposeAsync().AsTask())).ConfigureAwait(false);
         }
-
-        lock (_answerSenders)
+        finally
         {
-            _answerSenders.Clear();
-        }
+            lock (_answerSenders)
+            {
+                _answerSenders.Clear();
+            }
 
-        ServiceBusClient[] clients;
-        lock (_clients)
-        {
-            clients = new ServiceBusClient[_clients.Count];
-            _clients.Values.CopyTo(clients, 0);
-            _clients.Clear();
-        }
+            ServiceBusClient[] clients;
+            lock (_clients)
+            {
+                clients = new ServiceBusClient[_clients.Count];
+                _clients.Values.CopyTo(clients, 0);
+                _clients.Clear();
+            }
 
-        foreach (var client in clients)
-        {
-            await client.DisposeAsync();
+            foreach (var client in clients)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 

@@ -156,7 +156,9 @@ public class SagaRecoveryPrefixTests
 
         public async Task ThenTheSagaAndNoticeWereNotSaved()
         {
-            _failure.ShouldBeOfType<JsonException>();
+            // Direct rejects invalid restored identities before routing, ahead of saga JSON capture.
+            _failure.ShouldBeOfType<InvalidOperationException>();
+            _recorder.Starts.ShouldBeEmpty();
             (await Store.FindAsync("workflow", "one")).ShouldBeNull();
             _recorder.Attempts.ShouldBeEmpty();
         }

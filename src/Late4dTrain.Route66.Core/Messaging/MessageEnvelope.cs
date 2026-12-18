@@ -50,6 +50,10 @@ public class MessageEnvelope
     // The id of the message whose handler sent this one, or null when it wasn't sent from a handler.
     public string? CausationId { get; }
 
+    /// <summary>Check the supplied identifiers and source before processing a delivery or saving it for replay.</summary>
+    public bool HasValidIdentity() =>
+        MessageMetadata.IsValidIdentity(Id, CorrelationId, CausationId) && DeliveryIdentity.IsUnicode(Source);
+
     public ReadOnlyMemory<byte> Data { get; }
 
     // The W3C trace context of the span the message was sent from, so a receiver's spans join the same trace. Null when

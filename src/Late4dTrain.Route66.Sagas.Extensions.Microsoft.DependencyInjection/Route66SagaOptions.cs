@@ -36,6 +36,9 @@ public class Route66SagaOptions
     /// <summary>Opt in to durable deferral and quarantine of failed saga sends.</summary>
     public SagaSendRetryPolicy? SendRetryPolicy { get; set; }
 
+    /// <summary>Override the execution and retry budgets for durable deadlines.</summary>
+    public SagaDeadlinePolicy? DeadlinePolicy { get; set; }
+
     /// <summary>Accept a withdrawn event wire name on a saved saga send or deadline.</summary>
     public void MapSavedEvent<T>(string oldWireName, Func<JsonElement, T>? convert = null) where T : IEvent =>
         Map(1, "event", oldWireName, convert);

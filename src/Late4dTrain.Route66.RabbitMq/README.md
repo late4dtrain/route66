@@ -56,7 +56,8 @@ Pass a configured `RabbitMQ.Client.ConnectionFactory` to `UseRabbitMq` to custom
 | `Publish<TEvent>().To(string exchangeName, string routingKey = "")` | | Publishes `TEvent` to the exchange with the routing key. Every queue bound to it for that key gets a copy. |
 | `Publish<TEvent>().RequireRoute().To(exchangeName, routingKey)` | Off | Requests a broker return if no queue receives the event. Applies to [immediate and scheduled events](#requiring-a-route). |
 | `Query<TQuery>().To(string queueName)` | | Sends the query `TQuery` straight to the queue of the application that answers it, and waits for the answer; see [Queries](#queries) |
-| `QueryTimeout` | 30 seconds | How long `QueryAsync` waits for an answer before throwing `QueryTimeoutException`; also the query's `expiration` |
+| `QueryTimeout` | 30 seconds | Reply wait after sending, and upper bound on the request TTL |
+| `QueryLimits` | None | Optional [total timeout and outstanding query limits](#query-limits) |
 | `Receive<TMessage>().From(string queueName)` | | Handles `TMessage`, a command, event or query, when it arrives on the queue; see [Receiving](#receiving) |
 | `Receive<TMessage>().WithHandler<THandler>().From(queue)` | | Registers the specified handler as transient; omit `WithHandler` to use existing DI registrations, including saga handlers |
 | `….From(queueName).BoundTo(string exchangeName, string bindingKey = "#")` | | For `EnsureCreated()`: binds the queue to the exchange. Can be called more than once. |
@@ -100,7 +101,7 @@ Set both options on `AddRoute66` to control the CloudEvents metadata shared by t
 | Publisher confirms | Yes: completes when the broker confirms; a nack throws | Yes | Yes |
 | Persistent | Yes | Yes | No: a query is no use after a broker restart |
 | Mandatory | Yes. An unroutable message raises a `PublishException` with `IsReturn` set. | Optional with `RequireRoute()`. By default an event with no matching binding can be dropped. | Yes, as for commands. |
-| Expires | No | No | After `QueryTimeout` |
+| Expires | No | No | At the [request TTL](#query-limits) |
 
 Persistent messages survive a broker restart only in durable queues.
 
@@ -295,6 +296,12 @@ Import stops on the first empty read. The importer acknowledges each delivery on
 options.UseRabbitMq(connectionString, rabbitMq =>
 {
     rabbitMq.QueryTimeout = TimeSpan.FromSeconds(10);
+    rabbitMq.QueryLimits = new Late4dTrain.Route66.Querying.BrokerQueryOptions
+    {
+        TotalTimeout = TimeSpan.FromSeconds(15),
+        MaxPending = 64,
+        ShutdownTimeout = TimeSpan.FromSeconds(5)
+    };
     rabbitMq.Query<GetDrinks>().To("bar-queries");
 });
 
@@ -303,13 +310,21 @@ options.UseRabbitMq(connectionString, rabbitMq =>
     rabbitMq.Receive<GetDrinks>().WithHandler<GetDrinksHandler>().From("bar-queries"));
 ```
 
-- **Direct reply-to** — Each publishing connection has a dedicated query channel. It consumes the pseudo-queue `amq.rabbitmq.reply-to` without acknowledgements and publishes each query on the same channel with `reply_to` set to that name. The broker routes each answer straight back to the channel. There's no answer queue to declare, and nothing is left behind when the application stops.
+- **Direct reply-to** — By default each publishing connection has a dedicated query channel. It consumes the pseudo-queue `amq.rabbitmq.reply-to` without acknowledgements and publishes each query on the same channel with `reply_to` set to that name. The broker routes each answer straight back to the channel. There's no answer queue to declare, and nothing is left behind when the application stops.
 - **Query channel** — Route66 opens it on first use and creates a replacement if the channel is closed at the next query. Publishes on the channel are serialised and use publisher confirms. Waiting calls can time out if their reply channel is lost.
-- **Timeouts** — Route66 sets the request's `expiration` to `QueryTimeout` rounded up to whole milliseconds. The caller waits up to `QueryTimeout` after the send. Cancelling the wait does not stop a handler that is already running.
+- **Timeouts** — The reply wait starts after sending. The request TTL uses the shorter of `QueryTimeout` and the remaining total budget at publication, rounded up to whole milliseconds. A timeout cannot withdraw a query already accepted by the broker.
 - **Answers** — Replies go through the default exchange as transient messages with mandatory delivery disabled. If an answer arrives after the caller stops waiting, Route66 ignores it.
 - **Failures** — `QueryAsync` throws `QueryFailedException` for a failure answer, `QueryTimeoutException` if the wait expires or `PublishException` with `IsReturn` set if the query cannot be routed. See [Queries over brokers](../../README.md#queries-over-brokers).
 - **What an answer looks like**, for anyone watching the broker: a CloudEvent whose `cloudEvents_type` is the query's type plus `.answered` or `.failed`, whose `cloudEvents_causationid` is the query's ID, with `delivery_mode` 1 and no `expiration`. A failed answer's body is a `QueryFailure`.
 - **Publishing failures** — A nack, a return or a closed channel surfaces to the caller. Route66 does not replay failed publishes during connection recovery.
+
+### Query limits
+
+Set `QueryLimits` in the registration callback or configuration. Registration freezes the settings and gives the query routes in that registration their own query channel. Without this option, compatible registrations may share a query channel.
+
+- `TotalTimeout` is optional. It bounds admission, reply channel acquisition and confirmation, serialization, the reply wait and deserialization together. Both timeouts raise `QueryTimeoutException`. A cancelled caller receives `OperationCanceledException`.
+- `MaxPending` is optional and accepts 1–65,536 concurrent queries. Exceeding it rejects the call with `BrokerOverloadedException` and reason `pending_queries`. Waiting for an answer holds no publisher permit. Abandoned work that ignores cancellation still occupies its query slot until it exits, but its answer registration is removed immediately.
+- `ShutdownTimeout` bounds retirement of the query channel during disposal and defaults to 30 seconds. Pending callers receive `ObjectDisposedException`. Both durations in `QueryLimits` accept 1 millisecond through 24 hours. Observe the host's separate shutdown budget for other clients and workers.
 
 ### Restrict query replies
 
@@ -394,6 +409,7 @@ services.AddRoute66(configuration.GetSection("Route66"), routes =>
 | `Capacity` | A section containing the named properties of `BrokerCapacityOptions`. |
 | `PublisherPool` | A section with `Size`, `IdleTimeout`, `RentalTimeout` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
 | `QueryTimeout` | `QueryTimeout`, a `TimeSpan` such as `00:00:10` |
+| `QueryLimits` | Nested `TotalTimeout`, `MaxPending` and `ShutdownTimeout`. Durations use `TimeSpan` syntax. |
 | `EnsureCreated` | `.EnsureCreated()` when `true` |
 | `Send` | `Send<T>().To(Queue)` |
 | `Publish` | `Publish<T>().To(Exchange, RoutingKey)` with optional `RoutingKey`. Set `"RequireRoute": true` on an individual entry to enable mandatory publishing. |
@@ -416,7 +432,7 @@ AMQP 0-9-1 has no CloudEvents binding, so Route66 applies the conventions of the
 | `timestamp` | Supplied occurrence time in whole seconds, omitted if unknown |
 | `delivery_mode` | 2 (persistent); 1 for a query or an answer |
 | `reply_to` | For a query, `amq.rabbitmq.reply-to`, which the broker replaces with the asking channel's own address |
-| `expiration` | For a query, `QueryTimeout` in milliseconds |
+| `expiration` | For a query, the [request TTL](#query-limits) in milliseconds |
 | `cloudEvents_specversion` header | `1.0` |
 | `cloudEvents_id` header | The message ID |
 | `cloudEvents_source` header | `Source` |
@@ -505,7 +521,7 @@ Check each result before retrying. A nack or mandatory return marks the item `Fa
 - **When they open:** the publishing connection opens on the first send, so an application that only sends starts without a reachable broker. One that receives, or uses `EnsureCreated()`, opens its connection as the host starts, and the start fails if the broker can't be reached.
 - **Answers** to received queries go out on the *publishing* connection, so an application that only answers queries still holds both.
 - **Recovery** — URI registrations retain RabbitMQ.Client defaults. Factory registrations retain the application's explicit recovery settings. With automatic recovery disabled, the next channel request replaces a closed connection. An interrupted publish still fails and is never automatically repeated.
-- **Channels** — Each ordinary send opens a confirmed channel by default. [Capacity and pooling](#capacity-and-pooling) explains how to opt into reuse. Queries share the connection's dedicated query channel.
+- **Channels** — Each ordinary send opens a confirmed channel by default. [Capacity and pooling](#capacity-and-pooling) explains how to opt into reuse. Queries share the connection's dedicated query channel unless a registration specifies [query limits](#query-limits).
 - **Disposal** — The container owns connections, query channels and receive loops. Use `await using` for a manually built provider with receive routes because `RabbitMqReceiveLoop` implements `IAsyncDisposable`.
 - **Startup failures** — If setting prefetch or starting a consumer fails or is cancelled, Route66 disposes that channel. A later start or query opens a new channel.
 - **Shutdown** — The consumer stops accepting deliveries and drains tracked work before closing the channel. Cancelling the stop token interrupts pending retry delays and signals running handlers. Handlers that ignore cancellation can still delay shutdown. Channel disposal also runs if stopping fails.

@@ -1,8 +1,7 @@
 namespace Late4dTrain.Route66.Querying;
 
-// Thrown by QueryAsync when no answer to a query sent over a broker arrives in time: nothing receives from its queue,
-// or the answer took longer than the route's query timeout. The query expires from the queue at the same time, so it
-// isn't answered after the caller has stopped waiting.
+// Thrown on reply timeout or expiry of an explicit total query budget. A timeout cannot establish
+// whether a broker accepted the query or whether a handler executed.
 public class QueryTimeoutException : TimeoutException
 {
     public QueryTimeoutException(Type queryType, string messageId, string destinationName, TimeSpan timeout)

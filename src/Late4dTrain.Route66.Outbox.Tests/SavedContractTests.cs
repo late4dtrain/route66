@@ -7,6 +7,7 @@ using Late4dTrain.Route66.Outbox.Tests.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using static Late4dTrain.Route66.Outbox.Tests.Fixtures.SavedContractFixture;
 
@@ -81,6 +82,56 @@ public class SavedContractTests
             Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<OutboxDispatcher>());
         else
             provider.GetRequiredService<OutboxDispatcher>().ShouldNotBeNull();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task ABlockedSavedMessageConverterCannotOutliveTheDeliveryBudget(Guid id)
+    {
+        var services = new ServiceCollection();
+        var clock = new FakeTimeProvider();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limit = TimeSpan.FromSeconds(3);
+        var timeout = TimeSpan.FromSeconds(1);
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddRoute66(routes =>
+        {
+            routes.Source = new Uri($"urn:shop:{id:N}");
+            routes.UseDirect(direct => direct.Publish<NewOrder>());
+            routes.UseOutbox(options =>
+            {
+                options.UseInMemoryStore();
+                options.DeliveryTimeout = timeout;
+                options.MaxDeliveryAttempts = 1;
+                options.MapSavedEvent<NewOrder>(Previous, _ =>
+                {
+                    entered.TrySetResult();
+                    release.Task.GetAwaiter().GetResult();
+                    return new NewOrder(41);
+                });
+            });
+        });
+        await using var service = services.BuildServiceProvider();
+        var worker = service.GetRequiredService<OutboxDispatcher>();
+        using var input = new StreamReader(typeof(SavedContractFixture).Assembly.GetManifestResourceStream("Phase3Batch.json")!);
+        await using (var receipt = (await worker.Store.BeginAsync(worker.Owner, "original", default)).ShouldNotBeNull())
+            await receipt.CommitAsync(await input.ReadToEndAsync(), null, [], default);
+        var draining = Task.Run(() => worker.DrainAsync());
+        try
+        {
+            await entered.Task.WaitAsync(limit);
+            clock.Advance(timeout);
+            (await draining.WaitAsync(limit)).ShouldBe(1);
+            var failure = (await service.GetRequiredService<OutboxRecovery>().ListAsync()).ShouldHaveSingleItem();
+            failure.MessageId.ShouldBe("ordinary");
+            failure.Attempts.ShouldBe(1);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await draining.WaitAsync(limit);
+        }
     }
 
     [Theory]

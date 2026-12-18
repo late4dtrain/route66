@@ -19,17 +19,19 @@ internal static class HandlerGroup
         }
 
         IHandlerExecutionPolicy? policy = null;
+        var checkedOwnership = false;
         if (inspectFactory is not null)
         {
             // A factory hides the handler type. Check for a duplicate before constructing it.
             // A reservation-only policy retains its deferred activation contract.
             policy = selection.Resolve(services);
-            var ownership = await policy.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token);
+            var ownership = await ProbeAsync(policy, delivery, ProbePurpose.PreviousOwnership, token);
             if (ownership == ProbeResult.Committed)
             {
                 return;
             }
-            independent = ownership != ProbeResult.Unsupported && inspectFactory();
+            checkedOwnership = ownership != ProbeResult.Unsupported;
+            independent = checkedOwnership && inspectFactory();
         }
 
         if (independent && selection.ProbePreviousOwnership)
@@ -38,7 +40,7 @@ internal static class HandlerGroup
             if (!duplicate && policy is null)
             {
                 var owner = selection.Resolve(services);
-                duplicate = await owner.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed;
+                duplicate = await ProbeAsync(owner, delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed;
             }
 
             if (duplicate)
@@ -57,11 +59,13 @@ internal static class HandlerGroup
             return;
         }
 
-        var probeBeforeRead = selection.HasRecovery || delivery.Endpoint is not null && selection.ProbePreviousOwnership;
-        if (broker is not null && probeBeforeRead)
+        var probeBeforeRead = selection.ProbePreviousOwnership;
+        // Reuse a read-only factory lookup. A reservation-only policy still needs
+        // the ordinary probe, which may open and roll back a reservation.
+        if (broker is not null && probeBeforeRead && !checkedOwnership)
         {
-            policy = selection.Resolve(services);
-            if (await policy.ProbeAsync(delivery, ProbePurpose.BeforeMaterialization, token) == ProbeResult.Committed)
+            policy ??= selection.Resolve(services);
+            if (await ProbeAsync(policy, delivery, ProbePurpose.BeforeMaterialization, token) == ProbeResult.Committed)
             {
                 if (selection.HasRecovery) await RecoverAsync<T>(services, delivery, token);
                 return;
@@ -94,6 +98,16 @@ internal static class HandlerGroup
         }
     }
 
+    // A store can finish a lookup after cancellation. Never turn that race into an
+    // acknowledgement, a handler activation or a duplicate recovery callback.
+    private static async ValueTask<ProbeResult> ProbeAsync(IHandlerExecutionPolicy policy, DeliveryInfo delivery,
+        ProbePurpose purpose, CancellationToken token)
+    {
+        var result = await policy.ProbeAsync(delivery, purpose, token);
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
     // A registration may have been lost after an earlier deployment committed this delivery.
     // Only a positive probe may bypass the route fault. Never reserve fresh work with no handler.
     public static async Task MissingHandlerAsync<T>(IServiceProvider services, DeliveryInfo delivery,
@@ -106,7 +120,7 @@ internal static class HandlerGroup
             try
             {
                 var policy = selection.Resolve(services);
-                ownership = await policy.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token);
+                ownership = await ProbeAsync(policy, delivery, ProbePurpose.PreviousOwnership, token);
             }
             catch (Exception probeError) when (probeError is not OperationCanceledException)
             {
@@ -116,7 +130,6 @@ internal static class HandlerGroup
                     inner: error is null ? probeError : new AggregateException(error, probeError));
             }
 
-            token.ThrowIfCancellationRequested();
             if (ownership == ProbeResult.Committed)
             {
                 if (selection.HasRecovery)
@@ -147,7 +160,7 @@ internal static class HandlerGroup
         ExecutionPolicy selection, BrokerDelivery broker, CancellationToken token) where T : IMessage
     {
         var owner = selection.Resolve(services);
-        var committed = await owner.ProbeAsync(delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed;
+        var committed = await ProbeAsync(owner, delivery, ProbePurpose.PreviousOwnership, token) == ProbeResult.Committed;
         if (!committed && (selection.HasRecovery || selection.UseBrokerCache))
             committed = await broker.CheckCacheAsync();
         if (!committed) return;

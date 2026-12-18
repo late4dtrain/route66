@@ -52,7 +52,7 @@ public sealed class MessageProcessTelemetry : IDisposable
             tags.Add(MessagingTags.SubscriptionName, subscriptionName);
         }
 
-        metrics.ConsumedMessages.Add(1, tags);
+        metrics.ConsumedMessages.TryAdd(1, tags);
 
         return new MessageProcessTelemetry(metrics, messagingSystem, tags, StartActivity(destinationName, tags, envelope));
     }
@@ -116,7 +116,7 @@ public sealed class MessageProcessTelemetry : IDisposable
             _activity?.SetTag("route66.settlement.outcome", outcome);
             // The process destination can include a producer-supplied routing key. The new counter
             // only needs bounded endpoint identities and a small set of results.
-            _metrics.Settlements.Add(1, new TagList
+            _metrics.Settlements.TryAdd(1, new TagList
             {
                 { MessagingTags.System, _system },
                 { "route66.endpoint", endpoint },
@@ -137,7 +137,7 @@ public sealed class MessageProcessTelemetry : IDisposable
             tags.Add(MessagingTags.ErrorType, _errorType);
         }
 
-        _metrics.ProcessDuration.Record(Durations.SecondsSince(_startedAt), tags);
+        _metrics.ProcessDuration.TryRecord(Durations.SecondsSince(_startedAt), tags);
     }
 
     internal static Activity? StartReplay(MessageEnvelope envelope)

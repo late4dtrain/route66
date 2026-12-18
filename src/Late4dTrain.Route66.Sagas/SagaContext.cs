@@ -21,7 +21,8 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     private readonly SagaHistory _history;
     private readonly IReadOnlyDictionary<Type, SagaMessageMapping> _mappings;
     private readonly bool _supportsMaintenance;
-    private bool _closed;
+    private readonly object _gate = new();
+    private volatile bool _closed;
 
     public SagaContext(IMessageContext<TMessage> context, IRoute66Router router, string sagaKey, TState state, bool isNew,
         MessageMetadata metadata, SagaContracts contracts, SagaHistory history,
@@ -57,7 +58,27 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     // Stored with the saga's state, then sent; see ISagaContext.
     public List<UnsentMessage> HeldMessages { get; } = new();
 
-    internal void Close() => _closed = true;
+    // Never hold the gate during user code or serialization. A capture racing the
+    // return of the callback either joins this step's snapshot or fails visibly.
+    internal void Close()
+    {
+        lock (_gate) _closed = true;
+    }
+
+    private void EnsureOpen()
+    {
+        if (_closed) throw new InvalidOperationException("The saga step has closed. Await all work inside the handler.");
+    }
+
+    private Task Capture(UnsentMessage message)
+    {
+        lock (_gate)
+        {
+            EnsureOpen();
+            HeldMessages.Add(message);
+        }
+        return Task.CompletedTask;
+    }
 
     void ISagaDeadlineWriter.SetDeadline<T>(string name, DateTimeOffset dueAt, T message)
     {
@@ -76,10 +97,10 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
         var contract = _contracts.CurrentName(typeof(T), _mappings
             .Where(pair => pair.Value.Role == SagaLifecycleRole.Continue && SagaContracts.Kind(pair.Key) == kind)
             .Select(pair => pair.Key));
-        var deadlines = _history.Deadlines ??= new();
+        if (!MessageMetadata.IsValidIdentifier(contract))
+            throw new InvalidOperationException("The deadline contract cannot be stored.");
         var metadata = NextMessage();
-        deadlines.RemoveAll(existing => existing.Name == name);
-        deadlines.Add(new SagaDeadline
+        var deadline = new SagaDeadline
         {
             Version = 1,
             Kind = kind,
@@ -89,17 +110,27 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
             Generation = Guid.NewGuid().ToString("N"),
             DueAt = dueAt.ToUniversalTime(),
             MessageId = metadata.MessageId,
-            CorrelationId = CorrelationId,
-            CausationId = MessageId,
+            CorrelationId = metadata.CorrelationId,
+            CausationId = metadata.CausationId!,
             Contract = contract,
             Message = snapshot
-        });
+        };
+        lock (_gate)
+        {
+            EnsureOpen();
+            var deadlines = _history.Deadlines ??= new();
+            deadlines.RemoveAll(existing => existing.Name == name);
+            deadlines.Add(deadline);
+        }
     }
 
     bool ISagaDeadlineWriter.CancelDeadline(string name)
     {
-        EnsureDeadlineWriter();
-        return _history.Deadlines?.RemoveAll(existing => existing.Name == name) > 0;
+        lock (_gate)
+        {
+            EnsureDeadlineWriter();
+            return _history.Deadlines?.RemoveAll(existing => existing.Name == name) > 0;
+        }
     }
 
     private void EnsureDeadlineWriter()
@@ -112,12 +143,20 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
 
     public void Finish()
     {
-        SetOutcome(SagaOutcome.Finished);
+        lock (_gate)
+        {
+            EnsureOpen();
+            SetOutcome(SagaOutcome.Finished);
+        }
     }
 
     public void Cancel()
     {
-        SetOutcome(SagaOutcome.Cancelled);
+        lock (_gate)
+        {
+            EnsureOpen();
+            SetOutcome(SagaOutcome.Cancelled);
+        }
     }
 
     public void ApplyLifecycleRole(SagaLifecycleRole role)
@@ -148,6 +187,7 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     // Held until the state is saved; see ISagaContext. Each gets its identity now, as if sent from this step's handler.
     public Task SendAsync<TCommand>(TCommand message, CancellationToken cancellationToken = default) where TCommand : ICommand
     {
+        EnsureOpen();
         cancellationToken.ThrowIfCancellationRequested();
         var routes = UnsentMessages.RoutesFor(_router).CommandTypes;
         if (!routes.Contains(typeof(TCommand)))
@@ -155,12 +195,12 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
             throw new InvalidOperationException($"No route found for command type {typeof(TCommand).FullName}");
         }
 
-        HeldMessages.Add(UnsentMessages.Command(message, NextMessage(), _inputReceipt, _contracts.CurrentName(typeof(TCommand), routes)));
-        return Task.CompletedTask;
+        return Capture(UnsentMessages.Command(message, NextMessage(), _inputReceipt, _contracts.CurrentName(typeof(TCommand), routes)));
     }
 
     public Task PublishAsync<TEvent>(TEvent message, CancellationToken cancellationToken = default) where TEvent : IEvent
     {
+        EnsureOpen();
         cancellationToken.ThrowIfCancellationRequested();
         var routes = UnsentMessages.RoutesFor(_router).EventTypes;
         if (!routes.Contains(typeof(TEvent)))
@@ -168,49 +208,55 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
             throw new InvalidOperationException($"No route found for event type {typeof(TEvent).FullName}");
         }
 
-        HeldMessages.Add(UnsentMessages.Event(message, NextMessage(), _inputReceipt, _contracts.CurrentName(typeof(TEvent), routes)));
-        return Task.CompletedTask;
+        return Capture(UnsentMessages.Event(message, NextMessage(), _inputReceipt, _contracts.CurrentName(typeof(TEvent), routes)));
     }
 
     public Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default)
         where TCommand : ICommand
     {
+        EnsureOpen();
         return _context.ScheduleSendAsync(message, deliverAt, cancellationToken);
     }
 
     public Task<ScheduledMessage> ScheduleSendAsync<TCommand>(TCommand message, TimeSpan delay, CancellationToken cancellationToken = default)
         where TCommand : ICommand
     {
+        EnsureOpen();
         return _context.ScheduleSendAsync(message, delay, cancellationToken);
     }
 
     public Task<bool> CancelScheduledSendAsync<TCommand>(string scheduledMessageId, CancellationToken cancellationToken = default)
         where TCommand : ICommand
     {
+        EnsureOpen();
         return _context.CancelScheduledSendAsync<TCommand>(scheduledMessageId, cancellationToken);
     }
 
     public Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, DateTimeOffset deliverAt, CancellationToken cancellationToken = default)
         where TEvent : IEvent
     {
+        EnsureOpen();
         return _context.SchedulePublishAsync(message, deliverAt, cancellationToken);
     }
 
     public Task<ScheduledMessage> SchedulePublishAsync<TEvent>(TEvent message, TimeSpan delay, CancellationToken cancellationToken = default)
         where TEvent : IEvent
     {
+        EnsureOpen();
         return _context.SchedulePublishAsync(message, delay, cancellationToken);
     }
 
     public Task<bool> CancelScheduledPublishAsync<TEvent>(string scheduledMessageId, CancellationToken cancellationToken = default)
         where TEvent : IEvent
     {
+        EnsureOpen();
         return _context.CancelScheduledPublishAsync<TEvent>(scheduledMessageId, cancellationToken);
     }
 
     public Task<TResult> QueryAsync<TQuery, TResult>(TQuery message, CancellationToken cancellationToken = default)
         where TQuery : IQuery<TResult>
     {
+        EnsureOpen();
         return _context.QueryAsync<TQuery, TResult>(message, cancellationToken);
     }
 
@@ -218,6 +264,9 @@ internal class SagaContext<TState, TMessage> : ISagaContext<TState, TMessage>, I
     {
         using var scope = MessageScope.BeginHandling(Metadata);
         var child = MessageMetadata.ForNewMessage();
-        return MessageMetadata.FromSnapshot(child.MessageId, _context.CorrelationId, _context.MessageId, child.Event);
+        var correlation = _context.CorrelationId;
+        var cause = _context.MessageId;
+        MessageMetadata.ValidateIdentity(cause, correlation, _context.CausationId);
+        return MessageMetadata.FromSnapshot(child.MessageId, correlation, cause, child.Event);
     }
 }

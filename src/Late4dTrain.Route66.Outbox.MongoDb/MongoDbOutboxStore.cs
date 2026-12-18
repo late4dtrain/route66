@@ -6,7 +6,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Outbox.MongoDb;
 
 /// <summary>Transactional outbox for a MongoDB replica set or sharded cluster. An injected database remains caller-owned.</summary>
-public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain, IDisposable
+public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxLeaseStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain, IDisposable
 {
     public object ReservationDomain { get; }
 
@@ -29,7 +29,8 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
     private static readonly FilterDefinition<BsonDocument> RecoveryData = Scalar("recoveryData", BsonType.String);
     private static readonly FilterDefinition<BsonDocument> NotQuarantined = Filter.Exists("quarantineRevision", false);
     private static readonly FilterDefinition<BsonDocument> Claimable =
-        Dispatchable & NotQuarantined & (Filter.Exists("recoveryData", false) | RecoveryData);
+        Dispatchable & NotQuarantined & (Filter.Exists("recoveryData", false) | RecoveryData)
+        & (Filter.Exists("attemptData", false) | Scalar("attemptData", BsonType.String));
     private static readonly TransactionOptions Options = new(
         readConcern: ReadConcern.Snapshot, readPreference: ReadPreference.Primary, writeConcern: WriteConcern.WMajority);
 
@@ -256,7 +257,18 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         return receipt is null ? null : new OutboxBatch(owner, receipt["_id"]["id"].AsString, leaseId,
             receipt["payload"].AsString, receipt["nextIndex"].AsInt32,
             receipt.TryGetValue("dueAt", out var due) ? DateTimeOffset.FromUnixTimeMilliseconds(due.AsBsonDateTime.MillisecondsSinceEpoch) : null,
-            receipt.TryGetValue("recoveryData", out var data) ? data.AsString : null);
+            receipt.TryGetValue("recoveryData", out var data) ? data.AsString : null,
+            receipt.TryGetValue("attemptData", out var attempt) ? attempt.AsString : null);
+    }
+
+    public async Task<bool> TryRenewAsync(OutboxBatch batch, int cursor, TimeSpan leaseDuration, string? attemptData, CancellationToken token)
+    {
+        var match = Owned(batch) & Claimable & Filter.Eq("nextIndex", cursor)
+            & Scalar("leaseId", BsonType.String) & Filter.Exists("completedAt", false);
+        if (attemptData is not null) match &= Filter.Exists("attemptData", false);
+        var result = await _receipts.UpdateOneAsync(match, AvailableAfter(leaseDuration, batch.LeaseId, attemptData),
+            new UpdateOptions { Collation = Collation.Simple }, token);
+        return result.MatchedCount == 1;
     }
 
     public async Task<bool> AdvanceAsync(OutboxBatch batch, int nextIndex, bool completed, CancellationToken token)
@@ -268,7 +280,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
             return completed && nextIndex == 1 && await FinishChildAsync(expected, token, batch.RecoveryData is not null);
         }
 
-        var update = completed ? FinishWork(nextIndex) : Update.Set("nextIndex", nextIndex);
+        var update = completed ? FinishWork(nextIndex) : Update.Set("nextIndex", nextIndex).Unset("attemptData");
         var result = await _receipts.UpdateOneAsync(expected & PendingParent, update,
             cancellationToken: token);
         return result.MatchedCount == 1;
@@ -296,7 +308,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         var child = keepAudit
             ? await _receipts.FindOneAndUpdateAsync(session, expected & ScheduledChild,
                 Update.Set("reservationId", Guid.NewGuid().ToString("N")).Set("outstanding", 0).Set("nextIndex", 1)
-                    .CurrentDate("completedAt").Unset("availableAt").Unset("leaseId").Unset("payload"),
+                    .CurrentDate("completedAt").Unset("availableAt").Unset("leaseId").Unset("payload").Unset("attemptData"),
                 cancellationToken: token)
             : await _receipts.FindOneAndDeleteAsync(session, expected & ScheduledChild, cancellationToken: token);
         if (child is null)
@@ -331,7 +343,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         if (immediateCursor is { } cursor)
         {
             values["nextIndex"] = cursor;
-            values["payload"] = values["availableAt"] = values["leaseId"] = "$$REMOVE";
+            values["payload"] = values["availableAt"] = values["leaseId"] = values["attemptData"] = "$$REMOVE";
         }
         return Update.Pipeline(new[] { new BsonDocument("$set", values) });
     }
@@ -347,6 +359,7 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         var values = new BsonDocument
         {
             ["recoveryData"] = new BsonDocument("$literal", recoveryData),
+            ["attemptData"] = "$$REMOVE",
             ["leaseId"] = "$$REMOVE",
             ["quarantineRevision"] = quarantineRevision?.ToString("N") ?? "$$REMOVE",
             ["availableAt"] = quarantineRevision.HasValue
@@ -504,13 +517,14 @@ public sealed class MongoDbOutboxStore : IBorrowedOutboxStore, IOutboxRecoverySt
         return Scalar(field, BsonType.DateTime) & new BsonDocument("$expr", due);
     }
 
-    private static UpdateDefinition<BsonDocument> AvailableAfter(TimeSpan delay, string? leaseId)
+    private static UpdateDefinition<BsonDocument> AvailableAfter(TimeSpan delay, string? leaseId, string? attemptData = null)
     {
         var values = new BsonDocument
         {
             ["availableAt"] = new BsonDocument("$add", new BsonArray { "$$NOW", Milliseconds(delay) }),
             ["leaseId"] = leaseId ?? "$$REMOVE"
         };
+        if (attemptData is not null) values["attemptData"] = new BsonDocument("$literal", attemptData);
         return Update.Pipeline(new[] { new BsonDocument("$set", values) });
     }
 

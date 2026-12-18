@@ -32,6 +32,21 @@ public class DurableScheduleTests
 
     [Theory]
     [AutoData]
+    public async Task ThrowingLatenessListenerCannotPreventScheduledDelivery(Scenario scenario)
+    {
+        await using (scenario)
+        {
+            scenario.GivenAnEnrolledHandler();
+            using var listener = new Testing.ThrowingMeterListener(scenario.Metrics, "route66.outbox.schedule.lateness");
+            await scenario.WhenARolledBackDeliveryIsRetried();
+            await scenario.ThenOnlyTheCommittedScheduleSurvivesAndProtectsTheHandler();
+            await scenario.AndLateDeliveryHasTheOriginalCauseAndRecordsLateness(checkMetric: false);
+            listener.ThenTheListenerRan();
+        }
+    }
+
+    [Theory]
+    [AutoData]
     public async Task AFailedAttemptNeverReopensTheCancellationWindow(Scenario scenario)
     {
         await using (scenario)
@@ -162,6 +177,7 @@ public class DurableScheduleTests
         private MetricCollector<double> _lateness = null!;
         private IProducerOutbox Producer => _services.GetRequiredService<IProducerOutbox>();
         private OutboxDispatcher Dispatcher => _services.GetRequiredService<OutboxDispatcher>();
+        public Route66Metrics Metrics => _services.GetRequiredService<Route66Metrics>();
 
         public void GivenAnEnrolledHandler()
         {
@@ -232,13 +248,16 @@ public class DurableScheduleTests
             _events.ShouldBe(0);
         }
 
-        public async Task AndLateDeliveryHasTheOriginalCauseAndRecordsLateness()
+        public Task AndLateDeliveryHasTheOriginalCauseAndRecordsLateness() =>
+            AndLateDeliveryHasTheOriginalCauseAndRecordsLateness(checkMetric: true);
+
+        public async Task AndLateDeliveryHasTheOriginalCauseAndRecordsLateness(bool checkMetric)
         {
             _clock.Advance(4);
             (await Dispatcher.DrainAsync()).ShouldBe(1);
             _events.ShouldBe(1);
             _cause.ShouldBe("original");
-            _lateness.GetMeasurementSnapshot().ShouldHaveSingleItem().Value.ShouldBe(3d);
+            if (checkMetric) _lateness.GetMeasurementSnapshot().ShouldHaveSingleItem().Value.ShouldBe(3d);
             await DeliverAsync();
             _attempts.ShouldBe(2);
             _clock.Advance(2);

@@ -12,16 +12,21 @@ namespace Late4dTrain.Route66.Querying;
 // The queries this application has sent over a broker and is still waiting on, by message id. A broker transport has
 // one per address its answers come back to: everything that arrives there goes to TryAnswer, which finds the query by
 // the answer's causation id.
-public class PendingQueries
+public partial class PendingQueries
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<MessageEnvelope>> _waiting = new();
     private readonly ILogger _logger;
     private readonly Route66Metrics _metrics;
 
     public PendingQueries(ILogger? logger = null, Route66Metrics? metrics = null)
+        : this(logger, metrics, null, null) { }
+
+    public PendingQueries(ILogger? logger, Route66Metrics? metrics, BrokerQueryOptions? limits, TimeProvider? clock)
     {
         _logger = logger ?? NullLogger.Instance;
         _metrics = metrics ?? Route66Metrics.Shared;
+        _limits = limits?.Snapshot() ?? new BrokerQueryOptions();
+        _clock = clock ?? TimeProvider.System;
     }
 
     // How many queries are waiting for their answer.
@@ -96,10 +101,8 @@ public class PendingQueries
             string? errorType = null;
             try
             {
-                var answer = await WaitAsync(timeout, cancellationToken);
-                var result = await ReadResultAsync<TResult>(answer, serializer, cancellationToken);
-                CoreLog.QueryAnswered(_pending._logger, _queryType.FullName, _query.Id, Durations.SecondsSince(_startedAt) * 1000);
-
+                var result = await ReadCoreAsync<TResult>(timeout, serializer, cancellationToken);
+                LogSuccess();
                 return result;
             }
             catch (Exception exception)
@@ -114,15 +117,25 @@ public class PendingQueries
             }
         }
 
+        internal async Task<TResult> ReadCoreAsync<TResult>(TimeSpan timeout, IMessageSerializer serializer,
+            CancellationToken cancellationToken, TimeSpan? totalBudget = null)
+        {
+            var answer = await WaitAsync(timeout, cancellationToken, totalBudget);
+            return await ReadResultAsync<TResult>(answer, serializer, cancellationToken);
+        }
+
+        internal void LogSuccess() =>
+            CoreLog.QueryAnswered(_pending._logger, _queryType.FullName, _query.Id, Durations.SecondsSince(_startedAt) * 1000);
+
         public void Dispose()
         {
             _pending.StopWaiting(_query.Id, _answer);
         }
 
-        private async Task<MessageEnvelope> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        private async Task<MessageEnvelope> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken, TimeSpan? totalBudget)
         {
             using var stopWaiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var timedOut = Task.Delay(timeout, stopWaiting.Token);
+            var timedOut = _pending._clock.Delay(timeout, stopWaiting.Token);
             var finished = await Task.WhenAny(_answer.Task, timedOut);
             stopWaiting.Cancel();
 
@@ -132,7 +145,7 @@ public class PendingQueries
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            throw new QueryTimeoutException(_queryType, _query.Id, _destinationName, timeout);
+            throw new QueryTimeoutException(_queryType, _query.Id, _destinationName, totalBudget ?? timeout);
         }
 
         private async Task<TResult> ReadResultAsync<TResult>(MessageEnvelope answer, IMessageSerializer serializer, CancellationToken cancellationToken)
@@ -154,7 +167,7 @@ public class PendingQueries
                 $"The answer is a {answer.Type}, not {QueryAnswers.AnsweredType(_query.Type)} or {QueryAnswers.FailedType(_query.Type)}.");
         }
 
-        private void RecordDuration(string? errorType)
+        internal void RecordDuration(string? errorType)
         {
             var tags = new TagList
             {
@@ -167,7 +180,7 @@ public class PendingQueries
                 tags.Add(MessagingTags.ErrorType, errorType);
             }
 
-            _pending._metrics.QueryDuration.Record(Durations.SecondsSince(_startedAt), tags);
+            _pending._metrics.QueryDuration.TryRecord(Durations.SecondsSince(_startedAt), tags);
         }
     }
 }

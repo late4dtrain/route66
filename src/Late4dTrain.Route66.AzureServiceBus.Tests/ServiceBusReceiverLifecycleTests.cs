@@ -36,6 +36,21 @@ public sealed class ServiceBusReceiverLifecycleTests
     }
 
     [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task AThrowingListenerPreservesTheFailedCompletion(bool cancel, Guid id)
+    {
+        await using var fixture = new Scenario(id);
+        using var listener = new Testing.ThrowingMeterListener(fixture.Metrics, "route66.settlements");
+        this.Given(_ => fixture.GivenAReceiverThatCannotSettle("complete", cancel))
+            .When(_ => fixture.WhenReceivingAsync())
+            .Then(_ => fixture.ThenTheOriginalSettlementFailureShouldEscape(cancel))
+            .And(_ => fixture.AndOnlyCompletionWasAttempted())
+            .And(_ => listener.ThenTheListenerRan())
+            .BDDfy();
+    }
+
+    [Theory]
     [AutoData]
     public async Task InvalidHandlerPausesTheProcessorUntilExplicitRestart(Guid id)
     {
@@ -161,6 +176,10 @@ public sealed class ServiceBusReceiverLifecycleTests
                 return scenario._fail ? Task.FromException(new IOException()) : Task.CompletedTask;
             }
         }
+
+        public Route66Metrics Metrics => _provider.GetRequiredService<Route66Metrics>();
+
+        public void AndOnlyCompletionWasAttempted() => _receiver.Operations.ShouldHaveSingleItem().ShouldBe("complete");
 
         public void GivenAReceiverThatCannotSettle(string operation, bool cancel)
         {

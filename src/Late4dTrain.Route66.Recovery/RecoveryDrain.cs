@@ -14,7 +14,9 @@ public sealed partial class RecoveryDispatcher
         var page = await _store.ScanAsync(_owner, RecoveryScan.Due, now, null, _policy.BatchSize, token);
         if (page.Count != 0)
         {
-            _age.Record(Math.Max(0, (now - page[0].AvailableAt) / (double)TimeSpan.TicksPerSecond));
+            var age = Math.Max(0, (now - page[0].AvailableAt) / (double)TimeSpan.TicksPerSecond);
+            try { _age.Record(age); }
+            catch (Exception) { /* A broken listener must not stall this page. */ }
         }
         var claimed = 0;
         foreach (var entry in page)

@@ -118,8 +118,8 @@ internal static class UnsentMessages
     private static void Validate(UnsentMessage? message)
     {
         if (message is null || message.Version is not (0 or 1) || string.IsNullOrWhiteSpace(message.InputReceipt)
-            || string.IsNullOrWhiteSpace(message.MessageId) || string.IsNullOrWhiteSpace(message.CorrelationId)
-            || message.Kind is not (CommandKind or EventKind) || string.IsNullOrWhiteSpace(message.Type)
+            || !MessageMetadata.IsValidIdentity(message.MessageId, message.CorrelationId, message.CausationId)
+            || message.Kind is not (CommandKind or EventKind) || !MessageMetadata.IsValidIdentifier(message.Type)
             || message.Message.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
             throw new JsonException("Invalid saga outbox message.");
@@ -277,6 +277,7 @@ internal static class UnsentMessages
     private static UnsentMessage Create<TMessage>(string kind, TMessage message, MessageMetadata metadata, string inputReceipt,
         string? wireName)
     {
+        MessageMetadata.ValidateIdentity(metadata.MessageId, metadata.CorrelationId, metadata.CausationId);
         var messageType = typeof(TMessage);
 
         var pending = new UnsentMessage

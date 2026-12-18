@@ -509,7 +509,14 @@ public class SagaDurableRecoveryTests
             if (mode is "wrong-kind" or "future")
             {
                 Payments.ShouldBeEmpty();
-                (await _store.FindAsync("orders", "one")).ShouldNotBeNull().Version.ShouldBe(_deadlineVersion);
+                var saved = (await _store.FindAsync("orders", "one")).ShouldNotBeNull();
+                if (mode == "future") saved.Version.ShouldBe(_deadlineVersion);
+                else
+                {
+                    var timer = (await Recovery.ListDeadlinesAsync("orders", "one")).ShouldHaveSingleItem();
+                    timer.Quarantined.ShouldBeTrue();
+                    timer.ReasonCode.ShouldBe("mapping");
+                }
                 return;
             }
             (await TotalAsync()).ShouldBe(5);

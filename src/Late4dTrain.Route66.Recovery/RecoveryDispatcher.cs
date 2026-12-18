@@ -66,8 +66,12 @@ public sealed partial class RecoveryDispatcher : IBrokerRecovery
         }
     }
 
-    private void Count(string outcome) =>
-        _outcomes.Add(1, new KeyValuePair<string, object?>("route66.outcome", outcome));
+    private void Count(string outcome)
+    {
+        // Keep a failing listener out of the handoff and lease state machine.
+        try { _outcomes.Add(1, new KeyValuePair<string, object?>("route66.outcome", outcome)); }
+        catch (Exception) { }
+    }
 
     private async Task<RecoveryRow?> FindAsync(string key, CancellationToken token)
     {

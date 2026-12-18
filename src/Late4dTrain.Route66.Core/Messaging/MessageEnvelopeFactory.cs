@@ -33,14 +33,20 @@ public class MessageEnvelopeFactory
     public string Source { get; }
     public MessageTypeNames TypeNames { get; }
 
-    public async Task<MessageEnvelope> CreateAsync<TMessage>(
+    public Task<MessageEnvelope> CreateAsync<TMessage>(
         TMessage message,
         IMessageSerializer serializer,
         CancellationToken cancellationToken = default)
+        where TMessage : IMessage =>
+        CreateAsync(message, serializer, null, cancellationToken);
+
+    // A broker query needs its identity before admission, even if the operation times out before encoding.
+    internal async Task<MessageEnvelope> CreateAsync<TMessage>(
+        TMessage message, IMessageSerializer serializer, MessageMetadata? metadata, CancellationToken cancellationToken)
         where TMessage : IMessage
     {
+        metadata ??= MessageMetadata.ForNewMessage();
         var data = await serializer.SerializeAsync(message, cancellationToken);
-        var metadata = MessageMetadata.ForNewMessage();
 
         // The transport's send span when tracing is on, so the message carries the context it was created in.
         var activity = Activity.Current is { IdFormat: ActivityIdFormat.W3C } current ? current : null;

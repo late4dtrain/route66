@@ -38,8 +38,7 @@ public sealed class BatchDispatch<T> where T : IMessage
             _items[i] = item;
         }
 
-        static bool Valid(string id) => !string.IsNullOrWhiteSpace(id) && id.Length <= 1024 &&
-            DeliveryIdentity.IsUnicode(id) && !id.Any(char.IsControl);
+        static bool Valid(string id) => id is { Length: <= 1024 } && MessageMetadata.IsValidIdentifier(id);
     }
 
     public int Count => _items.Length;

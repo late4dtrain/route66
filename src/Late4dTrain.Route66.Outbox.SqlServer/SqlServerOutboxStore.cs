@@ -6,7 +6,7 @@ using Late4dTrain.Route66.Relational;
 namespace Late4dTrain.Route66.Outbox.SqlServer;
 
 /// <summary>SQL Server outbox receipts and enlisted writes on one connection per attempt.</summary>
-public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
+public sealed class SqlServerOutboxStore : IBorrowedOutboxStore, IOutboxRecoveryStore, IOutboxLeaseStore, IOutboxReceiptLookup, IOutboxWorkQuery, IReservationDomain
 {
     public object ReservationDomain { get; }
 
@@ -66,14 +66,14 @@ DELETE FROM expired;";
         _transactions = new OutboxTransactions(_database, names, reserve,
             $"SELECT operation_data FROM {table} WITH (READCOMMITTED) WHERE owner_id = @owner AND receipt_id = @id;",
             $"DELETE FROM {table} OUTPUT deleted.parent_id WHERE {finishChild};",
-            $@"UPDATE {table} SET next_index = 1, lease_id = NULL, payload = NULL,
+            $@"UPDATE {table} SET next_index = 1, lease_id = NULL, payload = NULL, attempt_data = NULL,
 available_at_ms = NULL, completed_at_ms = {Now} OUTPUT inserted.parent_id WHERE {finishChild};",
             $"SELECT 1 FROM {table} WITH (UPDLOCK) WHERE {cancellable};",
             $"DELETE FROM {table} OUTPUT deleted.parent_id WHERE {cancellable};");
         _claimNext = Claim(table, string.Empty);
         _claimById = Claim(table, " AND receipt_id = @id");
-        _advance = $"UPDATE {table} SET next_index = @next WHERE {owned} AND parent_id IS NULL AND next_index = @next - 1;";
-        _finish = $@"UPDATE {table} SET next_index = @next, payload = NULL, lease_id = NULL,
+        _advance = $"UPDATE {table} SET next_index = @next, attempt_data = NULL WHERE {owned} AND parent_id IS NULL AND next_index = @next - 1;";
+        _finish = $@"UPDATE {table} SET next_index = @next, payload = NULL, lease_id = NULL, attempt_data = NULL,
 available_at_ms = NULL, completed_at_ms = CASE WHEN pending_children = 0 THEN {Now} END
 WHERE {owned} AND parent_id IS NULL AND next_index = @next - 1;";
         _defer = $"UPDATE {table} SET lease_id = NULL, available_at_ms = {Now} + @duration WHERE {owned};";
@@ -95,6 +95,7 @@ BEGIN
         receipt_id nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
         operation_data nvarchar(max) NULL,
         recovery_data nvarchar(max) NULL,
+        attempt_data nvarchar(max) NULL,
         quarantine_revision nvarchar(32) COLLATE Latin1_General_100_BIN2 NULL,
         parent_id nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL,
         pending_children int NOT NULL DEFAULT 0,
@@ -108,7 +109,7 @@ BEGIN
     );
 END;
 -- Require every outbox column before provisioning indexes on an existing table.
-SELECT owner_id, receipt_id, operation_data, recovery_data, quarantine_revision, parent_id, pending_children, payload,
+SELECT owner_id, receipt_id, operation_data, recovery_data, attempt_data, quarantine_revision, parent_id, pending_children, payload,
        next_index, lease_id, due_at_ms, available_at_ms, completed_at_ms
 FROM {names.Table} WHERE 1 = 0;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'U')
@@ -148,7 +149,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(@outbox, N'
     ORDER BY available_at_ms, receipt_id
 )
 UPDATE candidate SET lease_id = @lease, available_at_ms = {Now} + @duration
-OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_at_ms, inserted.recovery_data;";
+OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_at_ms, inserted.recovery_data, inserted.attempt_data;";
 
     public async Task<OutboxBatch?> ClaimAsync(string owner, string? id, TimeSpan leaseDuration, CancellationToken token)
     {
@@ -160,7 +161,8 @@ OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_
         return await reader.ReadAsync(token)
             ? new OutboxBatch(owner, reader.GetString(0), lease, reader.GetString(1), reader.GetInt32(2),
                 reader.IsDBNull(3) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)),
-                reader.IsDBNull(4) ? null : reader.GetString(4))
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(5) ? null : reader.GetString(5))
             : null;
     }
 
@@ -185,6 +187,9 @@ OUTPUT inserted.receipt_id, inserted.payload, inserted.next_index, inserted.due_
         ReceiptDatabase.AddDuration(command, delay);
         await command.ExecuteNonQueryAsync(token);
     }
+
+    public Task<bool> TryRenewAsync(OutboxBatch batch, int cursor, TimeSpan leaseDuration, string? attemptData, CancellationToken token) =>
+        _recovery.TryRenewAsync(batch, cursor, leaseDuration, attemptData, token);
 
     public Task<bool> TryFailAsync(OutboxBatch batch, int cursor, string recoveryData, Guid? quarantineRevision,
         TimeSpan retryDelay, CancellationToken token) =>

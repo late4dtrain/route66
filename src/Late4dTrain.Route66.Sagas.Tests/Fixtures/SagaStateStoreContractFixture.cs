@@ -32,6 +32,8 @@ public abstract class SagaStateStoreContractFixture
 
     internal SagaContractTests.Scenario ReplayScenario(Guid id) => new(id, CreateStore());
 
+    internal SagaDeadlineRecoveryTests.Scenario DeadlineScenario(Guid id) => new(id, CreateStore());
+
     private static readonly DateTimeOffset Cutoff = DateTimeOffset.UnixEpoch.AddDays(15).AddTicks(1);
     private ISagaMaintenanceQuery Maintenance => (ISagaMaintenanceQuery)Store;
 

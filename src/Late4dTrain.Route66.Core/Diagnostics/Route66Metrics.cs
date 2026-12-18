@@ -63,7 +63,7 @@ public sealed class Route66Metrics
     /// <summary>Record a skipped delivery with a stable, low-cardinality reason.</summary>
     public void RecordSkipped(Type contract, string reason)
     {
-        SkippedMessages.Add(1, new TagList { { "route66.message.type", contract.FullName }, { "route66.skip_reason", reason } });
+        SkippedMessages.TryAdd(1, new TagList { { "route66.message.type", contract.FullName }, { "route66.skip_reason", reason } });
         Activity.Current?.SetTag("route66.skip_reason", reason);
     }
 

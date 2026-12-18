@@ -21,6 +21,49 @@ namespace Late4dTrain.Route66.Recovery.Tests;
 public class RecoveryStoreTests
 {
     [Theory]
+    [InlineAutoData("route66.recovery.oldest_due")]
+    [InlineAutoData("route66.recovery.operations")]
+    public async Task ThrowingListenerCannotBlockRecovery(string instrument, Guid id)
+    {
+        var clock = new Clock();
+        var projection = new Projection();
+        await using var host = Build(new InMemoryRecoveryStore(), clock, projection);
+        var worker = host.GetRequiredService<RecoveryDispatcher>();
+        var endpoint = host.GetRequiredService<BrokerEndpoint>();
+        using var listener = new Testing.ThrowingMeterListener(host.GetRequiredService<Route66Metrics>(), instrument);
+        (await worker.ProcessAsync(endpoint, Input(id.ToString()))).IsHandled.ShouldBeTrue();
+        projection.Error = null;
+        clock.Advance(2);
+        (await worker.DrainAsync()).ShouldBe(1);
+        (await worker.DrainAsync()).ShouldBe(0);
+        projection.Seen.ShouldHaveSingleItem().ShouldBe(id + ":placed");
+        listener.ThenTheListenerRan();
+    }
+
+    [Theory]
+    [InlineAutoData("source")]
+    [InlineAutoData("message")]
+    [InlineAutoData("correlation")]
+    [InlineAutoData("causation")]
+    public async Task InvalidIdentitiesCannotBecomeReplayableDuringImport(string field, Guid id)
+    {
+        var projection = new Projection { Error = null };
+        await using var host = Build(new InMemoryRecoveryStore(), new Clock(), projection);
+        var worker = host.GetRequiredService<RecoveryDispatcher>();
+        var endpoint = host.GetRequiredService<BrokerEndpoint>();
+        var source = Input(id.ToString());
+        var malformed = new MessageEnvelope(field == "message" ? "\ud800" : source.Id,
+            field == "source" ? "urn:\ud800" : source.Source, source.Type, source.Time, source.DataContentType,
+            field == "correlation" ? " " : source.CorrelationId, field == "causation" ? "\n" : source.CausationId, source.Data);
+        (await worker.ProcessAsync(endpoint, malformed)).IsHandled.ShouldBeFalse();
+        projection.Seen.ShouldBeEmpty();
+        await worker.ImportAsync(endpoint, malformed, "import", malformed.Data);
+        var item = (await worker.ListQuarantinedAsync(endpoint.Id)).ShouldHaveSingleItem();
+        item.CanResume.ShouldBeFalse();
+        item.Contract.ShouldBeNull();
+    }
+
+    [Theory]
     [InlineAutoData("actor")]
     [InlineAutoData("operation")]
     [InlineAutoData("reason")]

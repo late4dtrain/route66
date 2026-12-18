@@ -144,16 +144,20 @@ public class HandlerRunner
                 return HandlerGroup.MissingHandlerAsync<T>(services, delivery, selection, token);
             }
 
-            if (handlers.Length == 0)
-            {
-                return broker?.ReadUnhandledAsync() ?? Task.CompletedTask;
-            }
+            if (handlers.Length == 0 && broker is null) return Task.CompletedTask;
 
+            // An empty optional group, like an independent group, can have an old receipt.
+            // It may probe previous ownership but must never reserve a new delivery.
             var independent = selection is not null && handlers.All(handler => handler is IIndependentHandler);
             return HandlerGroup.RunAsync<T>(services, delivery, selection, independent, direct, broker, InvokeAsync, token);
 
             async Task InvokeAsync(T message, CancellationToken invocationToken)
             {
+                if (handlers.Length == 0)
+                {
+                    broker!.MarkUnhandled();
+                    return;
+                }
                 var context = new MessageContext<T>(message, metadata, services.GetRequiredService<IRoute66Router>());
                 if (metadata.Endpoint is { } name)
                 {
@@ -206,6 +210,8 @@ public class HandlerRunner
     private async Task ExecuteAsync(Type contract, HandlerOperation operation, MessageMetadata metadata, CancellationToken token,
         Func<IServiceProvider, DeliveryInfo, Task> handle)
     {
+        if (!metadata.IsBrokerDelivery)
+            MessageMetadata.ValidateIdentity(metadata.MessageId, metadata.CorrelationId, metadata.CausationId);
         using var independent = OutgoingCaptureScope.Suppress();
         var policy = (metadata.Endpoint is { } name ? _endpointRetry?.Invoke(name, contract) : null)
             ?? _policyFor?.Invoke(contract);

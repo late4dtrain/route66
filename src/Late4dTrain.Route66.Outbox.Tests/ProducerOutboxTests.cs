@@ -29,6 +29,19 @@ public class ProducerOutboxTests
     }
 
     [Theory]
+    [AutoData]
+    public async Task ExplicitIdsSurviveLookupAndScheduledDeliveryWithoutNormalization(Scenario scenario)
+    {
+        await using (scenario)
+        {
+            this.Given(_ => scenario.GivenTwoReplicas())
+                .When(_ => scenario.WhenUsingDistinctUnicodeIds())
+                .Then(_ => scenario.ThenTheOriginalIdentitiesAreReplayed())
+                .BDDfy();
+        }
+    }
+
+    [Theory]
     [InlineAutoData(false)]
     [InlineAutoData(true)]
     public async Task CancellationIsTransactionalAndHandlesCannotCancelAnotherGeneration(bool rollback, Scenario scenario)
@@ -52,7 +65,10 @@ public class ProducerOutboxTests
     [InlineAutoData("overflow")]
     [InlineAutoData("utc-limit")]
     [InlineAutoData("identity")]
+    [InlineAutoData("lossy-ids")]
+    [InlineAutoData("invalid-schedule")]
     [InlineAutoData("duplicate-id")]
+    [InlineAutoData("duplicate-before-serialization")]
     [InlineAutoData("early-commit")]
     [InlineAutoData("unreadable")]
     [InlineAutoData("unreadable-schedule")]
@@ -149,6 +165,34 @@ public class ProducerOutboxTests
             _deliveries.ShouldBeEmpty();
         }
 
+        private const string Composed = "A-\u00e9-\U0001f680";
+        private const string Decomposed = "A-e\u0301-\U0001f680";
+
+        public async Task WhenUsingDistinctUnicodeIds()
+        {
+            _result = await Producer.ExecuteAsync("order", "request", async (writer, token) =>
+            {
+                using (MessageScope.BeginSendingAs(new MessageMetadata(Composed, Decomposed, Composed)))
+                    await writer.SendAsync(new Command("now"), token);
+                using (MessageScope.BeginSendingAs(new MessageMetadata(Decomposed, Composed, Decomposed)))
+                    await writer.SchedulePublishAsync(new Notice(), TimeSpan.FromSeconds(1), token);
+            });
+            _duplicate = await Replica.ExecuteAsync("order", "request", ProduceAsync);
+        }
+
+        public async Task ThenTheOriginalIdentitiesAreReplayed()
+        {
+            _attempts.ShouldBe(0);
+            _result.MessageIds.ShouldBe(new[] { Composed, Decomposed });
+            _duplicate.MessageIds.ShouldBe(_result.MessageIds);
+            (await Replica.FindAsync("order", "request")).ShouldNotBeNull().MessageIds.ShouldBe(_result.MessageIds);
+            _clock.Advance(1);
+            (await Worker.DrainAsync()).ShouldBe(1);
+            _messages.Select(m => m.MessageId).ShouldBe(_result.MessageIds);
+            _messages.Select(m => m.CausationId).ShouldBe(_result.MessageIds);
+            _messages.Select(m => m.CorrelationId).ShouldBe(new[] { Decomposed, Composed });
+        }
+
         public async Task WhenRetryingAfterCommit()
         {
             using var conversation = MessageScope.BeginConversation("correlation");
@@ -240,11 +284,28 @@ public class ProducerOutboxTests
                         await writer.GetRequired<IOutboxTransaction>().CommitAsync(null, null, [], token);
                         break;
                     case "duplicate-id":
+                    case "duplicate-before-serialization":
                         using (MessageScope.BeginSendingAs(new MessageMetadata("duplicate", "conversation", null)))
                         {
                             await writer.SendAsync(new Command("first"), token);
                         }
                         using (MessageScope.BeginSendingAs(new MessageMetadata("duplicate", "conversation", null)))
+                        {
+                            if (failure == "duplicate-before-serialization")
+                                await writer.SchedulePublishAsync(WriteOnly.Create(), TimeSpan.Zero, token);
+                            else
+                                await writer.SchedulePublishAsync(new Notice(), TimeSpan.FromSeconds(5), token);
+                        }
+                        break;
+                    case "lossy-ids":
+                        foreach (var id in new[] { "A\ud800", "A\ud801" })
+                        {
+                            using var identity = MessageScope.BeginSendingAs(new MessageMetadata(id, "conversation", null));
+                            await writer.SendAsync(new Command("one"), token);
+                        }
+                        break;
+                    case "invalid-schedule":
+                        using (MessageScope.BeginSendingAs(new MessageMetadata("child", "conversation", "cause\ud800")))
                         {
                             await writer.SchedulePublishAsync(new Notice(), TimeSpan.FromSeconds(5), token);
                         }

@@ -8,6 +8,28 @@ namespace Late4dTrain.Route66.RabbitMq.Tests;
 public class RabbitMqReceiveTests
 {
     [Theory]
+    [InlineAutoData("messaging.client.consumed.messages", 0)]
+    [InlineAutoData("route66.handler.duration", 0)]
+    [InlineAutoData("route66.handler.retries", 1)]
+    [InlineAutoData("route66.settlements", 0)]
+    [InlineAutoData("messaging.process.duration", 0)]
+    [InlineAutoData("route66.handler.duration", 3)]
+    public void ThrowingListenerCannotChangeSettlement(string instrument, int failures, RabbitMqReceiveFixture fixture)
+    {
+        var metrics = new Diagnostics.Route66Metrics();
+        using var meter = metrics.Meter;
+        using var listener = new Testing.ThrowingMeterListener(metrics, instrument);
+        this.Given(_ => fixture.GivenMetrics(metrics))
+            .And(_ => fixture.GivenAMessageSentFromInsideAnotherHandler())
+            .When(_ => fixture.WhenDeliveringWithRetriesAsync(failures, false, RetryExhaustionAction.DeadLetter))
+            .Then(_ => fixture.ThenEachAttemptShouldHaveTheIncomingId(Math.Min(failures + 1, 3)))
+            .And(_ => listener.ThenTheListenerRan())
+            .BDDfy();
+        if (failures == 3) fixture.ThenTheDeliveryShouldBeRejected(requeue: false);
+        else fixture.ThenTheDeliveryShouldBeAcknowledged();
+    }
+
+    [Theory]
     [InlineAutoData(true)]
     [InlineAutoData(false)]
     public async Task Receive_WhenPublishingTheReplyFails_RequeuesOnlyIfTheQueryWasNotRejected(

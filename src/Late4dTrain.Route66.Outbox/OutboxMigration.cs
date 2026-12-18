@@ -7,6 +7,8 @@ namespace Late4dTrain.Route66.Outbox;
 // Bind the conversion to a typed send at registration. Persisted names never select CLR types.
 internal sealed class OutboxMigration
 {
+    internal sealed class ConversionFailure : Exception { }
+
     private readonly Func<OutboxDispatcher, JsonElement, Func<CancellationToken, Task>> _prepare;
 
     private OutboxMigration(Type target, Func<OutboxDispatcher, JsonElement, Func<CancellationToken, Task>> prepare)
@@ -41,7 +43,7 @@ internal sealed class OutboxMigration
         {
             // Converter exceptions may contain customer data. Keep the original snapshot for repair.
             token.ThrowIfCancellationRequested();
-            throw new JsonException("The saved outbox message could not be converted.");
+            throw new ConversionFailure();
         }
     }
 }

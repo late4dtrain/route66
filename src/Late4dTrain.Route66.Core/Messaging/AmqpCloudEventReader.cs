@@ -39,10 +39,8 @@ public static class AmqpCloudEventReader
         Func<string, object?> readProperty, string? contentType, string? nativeMessageId, ReadOnlyMemory<byte> data,
         out string? rejectionReason, IEnumerable<string> propertyNames)
     {
-        string? Read(string attribute)
-        {
-            return AsString(readProperty(CloudEventAttributes.AmqpPrefix + attribute) ?? readProperty(ColonPrefix + attribute));
-        }
+        object? Raw(string key) => readProperty(CloudEventAttributes.AmqpPrefix + key) ?? readProperty(ColonPrefix + key);
+        string? Read(string attribute) => AsString(Raw(attribute));
 
         var specVersion = Read(CloudEventAttributes.SpecVersion);
         if (specVersion is not null && specVersion != MessageEnvelope.SpecVersion)
@@ -58,12 +56,12 @@ public static class AmqpCloudEventReader
             return null;
         }
 
-        var rawId = readProperty(CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Id) ??
-            readProperty(ColonPrefix + CloudEventAttributes.Id);
-        var rawSource = readProperty(CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Source) ??
-            readProperty(ColonPrefix + CloudEventAttributes.Source);
+        var rawId = Raw(CloudEventAttributes.Id);
+        var rawSource = Raw(CloudEventAttributes.Source);
+        var rawCorrelation = Raw(CloudEventAttributes.CorrelationId);
+        var rawCausation = Raw(CloudEventAttributes.CausationId);
         if (!IsIdentityValue(rawId) || !IsIdentityValue(rawSource) ||
-            rawId is null && nativeMessageId is not null && !DeliveryIdentity.IsUnicode(nativeMessageId))
+            !IsIdentityValue(rawCorrelation) || !IsIdentityValue(rawCausation))
         {
             rejectionReason = "Invalid CloudEvents identity field.";
             return null;
@@ -76,8 +74,15 @@ public static class AmqpCloudEventReader
             return null;
         }
 
-        var occurredAt = ReadTime(readProperty(CloudEventAttributes.AmqpPrefix + CloudEventAttributes.Time) ??
-            readProperty(ColonPrefix + CloudEventAttributes.Time));
+        var correlation = AsString(rawCorrelation) ?? id;
+        var causation = AsString(rawCausation);
+        if (!MessageMetadata.IsValidIdentity(id, correlation, causation))
+        {
+            rejectionReason = "Invalid CloudEvents identity field.";
+            return null;
+        }
+
+        var occurredAt = ReadTime(Raw(CloudEventAttributes.Time));
         EventMetadata metadata;
         try
         {
@@ -92,13 +97,17 @@ public static class AmqpCloudEventReader
                     throw new FormatException();
                 if (attribute is null) continue;
                 if (!seen.Add(attribute)) throw new FormatException();
+                // Only an absent attribute can use the native ID or start a new conversation.
+                if (attribute == CloudEventAttributes.Id && rawId is null ||
+                    attribute == CloudEventAttributes.CorrelationId && rawCorrelation is null ||
+                    attribute == CloudEventAttributes.CausationId && rawCausation is null)
+                    throw new FormatException();
                 if (EventMetadata.IsReserved(attribute)) continue;
                 EventMetadata.ValidateName(attribute);
                 if (extensions.Count >= 16 || !extensions.TryAdd(attribute, Text(readProperty(key)) ?? throw new FormatException()))
                     throw new FormatException();
             }
-            string? Attribute(string name) =>
-                Text(readProperty(CloudEventAttributes.AmqpPrefix + name) ?? readProperty(ColonPrefix + name));
+            string? Attribute(string name) => Text(Raw(name));
             long? sequence = null;
             if (Attribute("sequence") is { } value)
                 sequence = long.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture);
@@ -119,8 +128,8 @@ public static class AmqpCloudEventReader
             type!,
             occurredAt ?? DateTimeOffset.UtcNow,
             contentType ?? string.Empty,
-            Read(CloudEventAttributes.CorrelationId) ?? id!,
-            Read(CloudEventAttributes.CausationId),
+            correlation!,
+            causation,
             data,
             Read(CloudEventAttributes.TraceParent),
             Read(CloudEventAttributes.TraceState))
