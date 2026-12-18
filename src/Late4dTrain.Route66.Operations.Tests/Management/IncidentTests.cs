@@ -81,16 +81,56 @@ public class IncidentTests
         await incident.AndOnlyTheOriginalBoardEffectRuns();
     }
 
-    private sealed class LostReplyStore : IRecoveryStore
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task ConcurrentRepairsCanPersistOnlyOneDecision(bool identical, Guid id)
+    {
+        var store = new LostReplyStore();
+        await using var incident = new Incident(id, store: store);
+        await incident.GivenOnlyTheBoardFailed();
+        var target = incident.Item;
+        // Both callers must have inspected the original revision before either conditional write.
+        var bothReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        store.BeforeCommit = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 2) bothReady.TrySetResult();
+            return bothReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        };
+        var decisions = new AcceptedResume?[2];
+        var failures = await Task.WhenAll(Enumerable.Range(0, 2).Select(number => Record.ExceptionAsync(async () =>
+        {
+            decisions[number] = await incident.Management.ResumeAsync(Incident.Operator, Incident.Owner, Incident.Board,
+                target.RecordId, target.Revision, identical ? "repair" : "repair-" + number, Incident.Reason);
+        })));
+        attempts.ShouldBe(2);
+        failures.Count(error => error is null).ShouldBe(identical ? 2 : 1);
+        if (!identical)
+            failures.Single(error => error is not null).ShouldBeOfType<ManagementException>().Failure.ShouldBe(ManagementFailure.Conflict);
+        var audit = (await incident.Worker.PreviewAsync(target.RecordId)).ShouldNotBeNull().Audit.ShouldHaveSingleItem();
+        foreach (var decision in decisions.OfType<AcceptedResume>())
+            decision.Revision.ShouldBe(audit.Revision);
+    }
+
+    internal sealed class LostReplyStore : IRecoveryStore, IRecoveryEndpointQuery
     {
         private readonly InMemoryRecoveryStore _inner = new();
         // Simulate a durable provider whose first conditional resume acknowledgement is lost.
         public bool IsDurable => true;
         public bool LoseNextReply { get; set; }
+        public Func<Task>? BeforeCommit { get; set; }
         public Action? AfterCommit { get; set; }
         public int Lost { get; private set; }
+        public bool Offline { get; set; }
+        public Task<IReadOnlyList<RecoveryIndex>> ScanQuarantinedAsync(string owner, string endpointId, string? after,
+            int limit, CancellationToken token) =>
+            Offline ? throw new IOException("private store details") :
+            _inner.ScanQuarantinedAsync(owner, endpointId, after, limit, token);
         public Task InitializeAsync(CancellationToken token) => _inner.InitializeAsync(token);
         public Task<RecoveryRow?> FindAsync(string owner, string key, CancellationToken token) => _inner.FindAsync(owner, key, token);
+        public Task<RecoveryRow?> FindEndpointAsync(string owner, string endpointId, string key, string? revision,
+            CancellationToken token) => _inner.FindEndpointAsync(owner, endpointId, key, revision, token);
         public Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after,
             int limit, CancellationToken token) => _inner.ScanAsync(owner, scan, now, after, limit, token);
         public Task<bool> TryPurgeAsync(string owner, string key, string revision, long now, CancellationToken token) =>
@@ -98,6 +138,7 @@ public class IncidentTests
 
         public async Task<bool> TryWriteAsync(RecoveryRow row, string? expectedRevision, long? leaseCutoff, CancellationToken token)
         {
+            if (BeforeCommit is not null) await BeforeCommit();
             var saved = await _inner.TryWriteAsync(row, expectedRevision, leaseCutoff, token);
             if (!saved || !LoseNextReply || row.Status != RecoveryStatus.Pending) return saved;
             LoseNextReply = false;

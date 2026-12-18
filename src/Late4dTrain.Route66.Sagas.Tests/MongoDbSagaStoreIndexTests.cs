@@ -8,6 +8,21 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 // query that includes the index's own condition.
 public class MongoDbSagaStoreIndexTests
 {
+    [SkippableTheory]
+    [Trait("Category", "Integration")]
+    [AutoData]
+    public void ReadPageAsync_SkipsDocumentsThatCannotBeLoaded(MongoDbSagaStoreIndexFixture fixture)
+    {
+        fixture.SkipUnlessMongoDbIsAvailable();
+        using (fixture)
+        {
+            this.Given(_ => fixture.GivenACollectionTheStoreHasCreated())
+                .And(_ => fixture.AndMalformedVersionsAndPayloadFields())
+                .Then(_ => fixture.AndOnlyCanonicalKeysCanOccupyAPhysicalPage())
+                .BDDfy();
+        }
+    }
+
     [Theory]
     [AutoData]
     public void TheResendersQuery_IncludesTheConditionTheUnsentIndexIsBuiltOn(MongoDbSagaStoreIndexFixture fixture)
@@ -28,9 +43,11 @@ public class MongoDbSagaStoreIndexTests
         {
             this.Given(_ => fixture.GivenACollectionTheStoreHasCreated())
                 .And(_ => fixture.AndAnArrayContainingThePendingJson())
+                .And(_ => fixture.AndMalformedAndAliasedIdentities())
                 .When(_ => fixture.WhenFindingPendingDeliveries())
                 .Then(_ => fixture.ThenOnlyTheStringBatchShouldMatch())
                 .And(_ => fixture.AndOnlyTheStringBatchCanOccupyAResenderPage())
+                .And(_ => fixture.AndOnlyCanonicalKeysCanOccupyAPhysicalPage())
                 .BDDfy();
         }
     }

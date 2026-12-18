@@ -13,6 +13,8 @@
 
     <ItemGroup>
       <PackageReference Include="Azure.Data.Tables" Version="12.13.0" />
+      <!-- The netstandard asset of Azure.Data.Tables still permits an affected JSON dependency. -->
+      <PackageReference Include="System.Text.Json" Version="10.0.16" />
     </ItemGroup>
 
     <ItemGroup>

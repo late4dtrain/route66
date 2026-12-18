@@ -8,6 +8,19 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 public class ServiceBusQueryTests
 {
     [Theory]
+    [AutoData]
+    public void AnswerReceiver_AfterCancellation_IgnoresTheLateAnswerAndDeliversTheNext(ServiceBusQueryFixture fixture)
+    {
+        this.Given(_ => fixture.GivenAFrontOfHouseThatQueriesTheKitchen())
+            .And(_ => fixture.GivenTheFirstQueryWasCancelledAfterSending())
+            .When(_ => fixture.WhenItAsksForADinner())
+            .And(_ => fixture.WhenTheCancelledQueryIsAnswered())
+            .Then(_ => fixture.ThenOnlyTheNewQueryShouldStillBeWaiting())
+            .And(_ => fixture.ThenTheNextAnswerShouldCompleteTheNewQuery())
+            .BDDfy();
+    }
+
+    [Theory]
     [InlineAutoData(AmqpMessageBodyType.Value)]
     [InlineAutoData(AmqpMessageBodyType.Sequence)]
     public void AnswerReceiver_UnsupportedAmqpBody_IgnoresItAndWarns(AmqpMessageBodyType type, ServiceBusQueryFixture fixture)

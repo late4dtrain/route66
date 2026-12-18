@@ -13,7 +13,7 @@ namespace Late4dTrain.Route66.Sagas.MongoDb;
 // Keeps saga records in one MongoDB collection, one document per saga, so the state, the unsent messages and the handled
 // message IDs are written together. The document's _id is the saga's name and key, so MongoDB itself keeps them unique. Both are kept as JSON text,
 // so no value changes on the way through BSON; every update and delete checks a version counter.
-public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, IDisposable
+public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, ISagaPageQuery, IDisposable
 {
     // MongoDB's error code when a collection that already exists is created.
     private const int NamespaceExists = 48;
@@ -79,6 +79,10 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
                 PartialFilterExpression = Builders<BsonDocument>.Filter.Type("maintenanceTicks", BsonType.Int64)
             });
         await _sagas.Indexes.CreateOneAsync(dueIndex, cancellationToken: cancellationToken);
+        var pageIndex = new CreateIndexModel<BsonDocument>(
+            Builders<BsonDocument>.IndexKeys.Ascending("_id.sagaName").Ascending("_id.sagaKey"),
+            new CreateIndexOptions { Name = "saga_keys", Collation = Collation.Simple });
+        await _sagas.Indexes.CreateOneAsync(pageIndex, cancellationToken: cancellationToken);
     }
 
     /// <summary>Read-only deployment check for a collection whose default collation preserves exact string identities.</summary>
@@ -190,7 +194,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         // A literal search can rule out only a plain, unescaped leading receipt.
         var prefix = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix) + @"[^""\\]*""");
         var receipt = new BsonRegularExpression("^" + Regex.Escape(PendingDeliveryFilter.Prefix + receiptId + "\""));
-        var candidates = HasPendingBatch & filter.Eq("_id.sagaName", sagaName)
+        var candidates = CanonicalIdentity & HasPendingBatch & filter.Eq("_id.sagaName", sagaName)
             & (filter.Not(filter.Regex("unsentMessages", prefix)) | filter.Regex("unsentMessages", receipt));
         using var rows = await _sagas.Find(candidates, new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("updatedAt"))
@@ -218,7 +222,8 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         token.ThrowIfCancellationRequested();
         if (limit < 1) return Array.Empty<SagaWorkRow>();
         var filter = Builders<BsonDocument>.Filter;
-        var match = filter.Eq("_id.sagaName", sagaName) & (HasPendingBatch | filter.Type("maintenanceTicks", BsonType.Int64));
+        var match = filter.Eq("_id.sagaName", sagaName) & CanonicalIdentity &
+            (HasPendingBatch | filter.Type("maintenanceTicks", BsonType.Int64));
         var rows = await _sagas.Aggregate(new AggregateOptions { Collation = Collation.Simple }).Match(match)
             .Limit(limit).Project<BsonDocument>(new BsonDocument
             {
@@ -235,25 +240,39 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
         string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (maxCount <= 0)
-        {
-            return Array.Empty<string>();
-        }
+        if (maxCount <= 0) return Array.Empty<string>();
+        var kind = dueBy is null ? SagaPageKind.Pending : SagaPageKind.Maintenance;
+        var page = await ((ISagaPageQuery)this).ReadPageAsync(sagaName, kind, dueBy ?? DateTimeOffset.MaxValue,
+            afterKey, null, maxCount, cancellationToken);
+        return page.Items.Select(item => item.Key).ToList();
+    }
 
+    async Task<SagaKeyPage> ISagaPageQuery.ReadPageAsync(string sagaName, SagaPageKind kind, DateTimeOffset cutoff,
+        string? afterKey, string? continuation, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(limit));
         var filter = Builders<BsonDocument>.Filter;
-        var query = filter.Eq("_id.sagaName", sagaName) & (dueBy.HasValue
-            ? filter.Type("maintenanceTicks", BsonType.Int64) & filter.Lte("maintenanceTicks", dueBy.Value.UtcDateTime.Ticks)
-            : HasPendingBatch);
-        if (afterKey is not null)
+        var hasDeadline = filter.Type("maintenanceTicks", BsonType.Int64);
+        var predicate = kind switch
         {
-            query &= filter.Gt("_id.sagaKey", afterKey);
-        }
+            SagaPageKind.Pending when cutoff == DateTimeOffset.MaxValue => HasPendingBatch,
+            SagaPageKind.Pending => UnsentChangedBefore(cutoff),
+            SagaPageKind.Maintenance => hasDeadline & filter.Lte("maintenanceTicks", cutoff.UtcDateTime.Ticks),
+            SagaPageKind.Timers => HasPendingBatch | hasDeadline,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var query = filter.Eq("_id.sagaName", sagaName) & CanonicalIdentity & ReadableFields & predicate;
+        if (afterKey is not null) query &= filter.Gt("_id.sagaKey", afterKey);
+
         var rows = await _sagas.Find(query, new FindOptions { Collation = Collation.Simple })
             .Sort(Builders<BsonDocument>.Sort.Ascending("_id.sagaKey"))
-            .Limit(maxCount)
-            .Project(Builders<BsonDocument>.Projection.Include("_id"))
-            .ToListAsync(cancellationToken);
-        return rows.Select(row => row["_id"]["sagaKey"].AsString).ToList();
+            .Limit(limit)
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("version"))
+            .ToListAsync(token);
+        var items = rows.Select(row => new SagaCandidate(row["_id"]["sagaKey"].AsString,
+            VersionText(row["version"].AsInt64))).ToList();
+        return new SagaKeyPage(items, items.Count == limit);
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(
@@ -264,7 +283,7 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
             return Array.Empty<SagaIdentity>();
         }
 
-        var filter = UnsentChangedBefore(changedBefore);
+        var filter = UnsentChangedBefore(changedBefore) & CanonicalIdentity;
         if (sagaNames is not null)
         {
             filter &= Builders<BsonDocument>.Filter.In("_id.sagaName", sagaNames);
@@ -297,6 +316,39 @@ public class MongoDbSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOut
     {
         return HasPendingBatch & Builders<BsonDocument>.Filter.Lt("updatedAt", changedBefore.UtcDateTime);
     }
+
+    // A dotted match can include an array, a missing key, or a distinct embedded
+    // document that would alias the same logical key. Apply the point-lookup shape
+    // before sorting and limiting, so such records cannot pin a page.
+    private static FilterDefinition<BsonDocument> CanonicalIdentity { get; } =
+        new BsonDocument("$expr", new BsonDocument("$and", new BsonArray
+        {
+            new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$_id.sagaName"), "string" }),
+            new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$_id.sagaKey"), "string" }),
+            new BsonDocument("$eq", new BsonArray { "$_id", Id("$_id.sagaName", "$_id.sagaKey") })
+        }));
+
+    // A malformed field would otherwise throw during point lookup and prevent an inspector
+    // advancing past the row. Aggregation $type tests the field itself, including for arrays.
+    private static FilterDefinition<BsonDocument> ReadableFields { get; } =
+        new BsonDocument("$expr", new BsonDocument("$and", new BsonArray
+        {
+            new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$version"), "long" }),
+            OptionalString("state"), OptionalString("handledMessageIds"), OptionalString("unsentMessages"),
+            new BsonDocument("$or", new BsonArray
+            {
+                new BsonDocument("$in", new BsonArray { new BsonDocument("$type", "$maintenanceTicks"), new BsonArray { "null", "missing" } }),
+                new BsonDocument("$and", new BsonArray
+                {
+                    new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$maintenanceTicks"), "long" }),
+                    new BsonDocument("$gte", new BsonArray { "$maintenanceTicks", 0L }),
+                    new BsonDocument("$lte", new BsonArray { "$maintenanceTicks", DateTimeOffset.MaxValue.Ticks })
+                })
+            })
+        }));
+
+    private static BsonDocument OptionalString(string field) =>
+        new("$in", new BsonArray { new BsonDocument("$type", "$" + field), new BsonArray { "string", "null", "missing" } });
 
     // Field order matters when MongoDB compares embedded documents, so the id is always built the same way.
     private static BsonDocument Id(string sagaName, string sagaKey)

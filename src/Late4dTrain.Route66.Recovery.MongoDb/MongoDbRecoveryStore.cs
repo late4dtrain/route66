@@ -4,7 +4,7 @@ using MongoDB.Driver;
 namespace Late4dTrain.Route66.Recovery.MongoDb;
 
 /// <summary>One document per delivery. All transitions compare the current revision in the same write.</summary>
-public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
+public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery, IRecoveryEndpointQuery
 {
     private static readonly FilterDefinitionBuilder<BsonDocument> Filter = Builders<BsonDocument>.Filter;
     // MongoDB otherwise matches scalar predicates against elements of a BSON array.
@@ -12,7 +12,7 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
         Filter.Type(field, type) & Filter.Not(Filter.Type(field, BsonType.Array));
     private static readonly FilterDefinition<BsonDocument> Valid =
         Scalar("_id", BsonType.Binary) & Scalar("owner", BsonType.String) & Scalar("key", BsonType.String)
-        & Scalar("revision", BsonType.String) & Scalar("status", BsonType.Int32)
+        & Scalar("endpoint", BsonType.String) & Scalar("revision", BsonType.String) & Scalar("status", BsonType.Int32)
         & Scalar("available", BsonType.Int64) & Scalar("document", BsonType.String);
     private readonly IMongoCollection<BsonDocument> _rows;
 
@@ -35,8 +35,11 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
         {
             new CreateIndexModel<BsonDocument>(keys.Ascending("owner").Ascending("status").Ascending("available").Ascending("key"),
                 new CreateIndexOptions { Name = "recovery_due", Collation = Collation.Simple }),
+            // An inconsistent binary _id must not introduce a second position with the same logical key.
             new CreateIndexModel<BsonDocument>(keys.Ascending("owner").Ascending("key"),
-                new CreateIndexOptions { Name = "recovery_page", Collation = Collation.Simple })
+                new CreateIndexOptions { Name = "recovery_page", Collation = Collation.Simple, Unique = true }),
+            new CreateIndexModel<BsonDocument>(keys.Ascending("owner").Ascending("endpoint").Ascending("status").Ascending("key"),
+                new CreateIndexOptions { Name = "recovery_scope", Collation = Collation.Simple })
         }, cancellationToken: token);
     }
 
@@ -45,7 +48,8 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
         new(System.Text.Encoding.UTF8.GetBytes(owner.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + owner + key));
 
     private static RecoveryRow Read(BsonDocument row) => new(row["owner"].AsString, row["key"].AsString,
-        row["revision"].AsString, (RecoveryStatus)row["status"].AsInt32, row["available"].AsInt64, row["document"].AsString);
+        row["revision"].AsString, (RecoveryStatus)row["status"].AsInt32, row["available"].AsInt64, row["document"].AsString,
+        row["endpoint"].AsString);
 
     private static FilterDefinition<BsonDocument> Identity(string owner, string key) =>
         Valid & Filter.Eq("_id", Id(owner, key)) & Filter.Eq("owner", owner) & Filter.Eq("key", key);
@@ -60,12 +64,23 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
         return Read(row);
     }
 
+    public async Task<RecoveryRow?> FindEndpointAsync(string owner, string endpointId, string key, string? quarantineRevision,
+        CancellationToken token)
+    {
+        var filter = Identity(owner, key) & Filter.Eq("endpoint", endpointId);
+        if (quarantineRevision is not null)
+            filter &= Filter.Eq("status", (int)RecoveryStatus.Quarantined) & Filter.Eq("revision", quarantineRevision);
+        var row = await _rows.Find(filter, new FindOptions { Collation = Collation.Simple }).FirstOrDefaultAsync(token);
+        return row is null ? null : Read(row);
+    }
+
     public async Task<bool> TryWriteAsync(RecoveryRow row, string? expectedRevision, long? leaseCutoff, CancellationToken token)
     {
         var document = new BsonDocument
         {
             ["_id"] = Id(row.Owner, row.Key),
             ["owner"] = row.Owner,
+            ["endpoint"] = row.EndpointId,
             ["key"] = row.Key,
             ["revision"] = row.Revision,
             ["status"] = (int)row.Status,
@@ -87,7 +102,8 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
             }
         }
 
-        var filter = Identity(row.Owner, row.Key) & Filter.Eq("revision", expectedRevision);
+        var filter = Identity(row.Owner, row.Key) & Filter.Eq("revision", expectedRevision)
+            & (Filter.Eq("endpoint", row.EndpointId) | Filter.Eq("endpoint", string.Empty));
         if (leaseCutoff.HasValue)
             filter &= Filter.Eq("status", (int)RecoveryStatus.Leased) & Filter.Gt("available", leaseCutoff.Value);
         var result = await _rows.ReplaceOneAsync(filter, document, new ReplaceOptions { Collation = Collation.Simple }, token);
@@ -121,6 +137,28 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
             pair.Value.Count, pair.Value.First)).ToArray();
     }
 
+    public async Task<IReadOnlyList<RecoveryIndex>> ScanQuarantinedAsync(string owner, string endpointId, string? after,
+        int limit, CancellationToken token)
+    {
+        if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        var filter = Valid & Filter.Eq("owner", owner) & Filter.Eq("endpoint", endpointId)
+            & Filter.Eq("status", (int)RecoveryStatus.Quarantined) & Filter.Gt("key", after ?? "")
+            & Filter.Regex("key", new BsonRegularExpression(@"\A[0-9A-F]{64}\z"));
+        var rows = await _rows.Find(filter, new FindOptions { Collation = Collation.Simple })
+            .Sort(Builders<BsonDocument>.Sort.Ascending("key")).Limit(limit)
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("key").Include("revision")
+                .Include("available").Include("endpoint")).ToListAsync(token);
+        return rows.Select(row =>
+        {
+            var key = row["key"].AsString;
+            // Keep the physical position of an inconsistent index entry so later pages
+            // still advance. An empty revision cannot authorise a payload lookup.
+            var revision = row["_id"].Equals(Id(owner, key)) ? row["revision"].AsString : string.Empty;
+            return new RecoveryIndex(owner, key, revision, RecoveryStatus.Quarantined, row["available"].AsInt64,
+                row["endpoint"].AsString);
+        }).ToArray();
+    }
+
     public async Task<IReadOnlyList<RecoveryIndex>> ScanAsync(string owner, RecoveryScan scan, long now, string? after,
         int limit, CancellationToken token)
     {
@@ -139,7 +177,7 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
         using var cursor = await _rows.Find(filter, new FindOptions { Collation = Collation.Simple, BatchSize = limit })
             .Sort(scan == RecoveryScan.All ? sort.Ascending("key") : sort.Ascending("available").Ascending("key"))
             .Project(Builders<BsonDocument>.Projection.Include("_id").Include("key").Include("status")
-                .Include("revision").Include("available")).ToCursorAsync(token);
+                .Include("revision").Include("available").Include("endpoint")).ToCursorAsync(token);
         var page = new List<RecoveryIndex>();
         while (await cursor.MoveNextAsync(token))
         {
@@ -148,7 +186,7 @@ public sealed class MongoDbRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
                 var key = row["key"].AsString;
                 if (!row["_id"].Equals(Id(owner, key))) continue;
                 page.Add(new RecoveryIndex(owner, key, row["revision"].AsString,
-                    (RecoveryStatus)row["status"].AsInt32, row["available"].AsInt64));
+                    (RecoveryStatus)row["status"].AsInt32, row["available"].AsInt64, row["endpoint"].AsString));
                 if (page.Count == limit) return page;
             }
         }

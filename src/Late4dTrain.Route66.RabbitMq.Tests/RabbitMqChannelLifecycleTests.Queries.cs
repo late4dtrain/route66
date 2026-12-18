@@ -1,15 +1,107 @@
 using AutoFixture.Xunit2;
+using Late4dTrain.Route66.Abstractions.Handlers;
+using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Capacity;
+using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Diagnostics;
+using Late4dTrain.Route66.Handling;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Querying;
+using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 using Shouldly;
 
 namespace Late4dTrain.Route66.RabbitMq.Tests;
 
 public partial class RabbitMqChannelLifecycleTests
 {
+    private sealed class StrictAnswer : IQueryHandler<Ask, bool>
+    {
+        public Task<bool> HandleAsync(IQueryContext<Ask> context, CancellationToken cancellationToken)
+            => Task.FromResult(true);
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task DeniedReplyCannotOpenAPublisherOrBlockApprovedTraffic(bool unknown, Guid id)
+    {
+        var activations = 0;
+        var services = new ServiceCollection();
+        services.AddTransient<IQueryHandler<Ask, bool>>(_ => { activations++; return new StrictAnswer(); });
+        services.AddRoute66(_ => { });
+        await using var provider = services.BuildServiceProvider();
+        var options = new Route66RabbitMqOptions { StrictReplies = new() { Queues = ["answers"] } };
+        var serializer = new SystemTextJsonMessageSerializer();
+        var processor = new ReceivedMessageProcessor(provider.GetMessageTypesByName([typeof(Ask)]), serializer,
+            provider.GetRequiredService<HandlerRunner>())
+        { Replies = options.Snapshot().Replies };
+        var broker = new PublisherBroker();
+        await using var connection = broker.GivenPublisher();
+        await using var loop = new RabbitMqReceiveLoop(connection, "requests", 1, processor, NullLogger.Instance);
+        var envelope = await new MessageEnvelopeFactory(new Uri("urn:caller")).CreateAsync(new Ask(), serializer);
+        var channel = new TestChannel();
+        var consumer = channel.Open(new CreateChannelOptions(false, false));
+        async Task Deliver(ulong tag, string queue)
+        {
+            var properties = RabbitMqMessageFactory.CreateQueryProperties(envelope, TimeSpan.FromSeconds(2));
+            if (unknown && tag == 1) properties.Headers!["cloudEvents_type"] = "unknown";
+            properties.ReplyTo = queue;
+            await loop.HandleAsync(consumer, new BasicDeliverEventArgs("tag", tag, false, "", "requests",
+                properties, envelope.Data, default));
+        }
+
+        await Deliver(1, id.ToString());
+        channel.Rejection.ShouldBe((1UL, false));
+        channel.SettlementAttempts.ShouldBe(1);
+        activations.ShouldBe(0);
+        broker.Openings.ShouldBe(0);
+        await Deliver(2, "answers");
+        channel.Acknowledged.ShouldBe(2UL);
+        channel.SettlementAttempts.ShouldBe(2);
+        activations.ShouldBe(1);
+        var answer = broker.Writes.ShouldHaveSingleItem();
+        answer.Key.ShouldBe("answers");
+        answer.Mandatory.ShouldBeFalse();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task LateAnswerAfterCancellationCannotCompleteTheNextQuery(string queue)
+    {
+        var broker = new PublisherBroker();
+        await using var connection = broker.GivenPublisher();
+        await using var channel = new RabbitMqQueryChannel(connection, new PendingQueries());
+        var transport = GivenQueryTransport(channel, queue);
+        using var caller = new CancellationTokenSource();
+        var cancelled = transport.QueryAsync<Ask, bool>(new Ask(), caller.Token);
+        await UntilAsync(() => broker.Published == 1);
+        caller.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => cancelled.WaitAsync(TimeSpan.FromSeconds(2)));
+        channel.Pending.Count.ShouldBe(0);
+
+        var next = transport.QueryAsync<Ask, bool>(new Ask());
+        await UntilAsync(() => broker.Published == 2);
+        await DeliverAnswer(0, false);
+        channel.Pending.Count.ShouldBe(1);
+        next.IsCompleted.ShouldBeFalse();
+        await DeliverAnswer(1, true);
+        (await next.WaitAsync(TimeSpan.FromSeconds(2))).ShouldBeTrue();
+        channel.Pending.Count.ShouldBe(0);
+
+        async Task DeliverAnswer(int index, bool result)
+        {
+            var query = RabbitMqMessageReader.TryRead(broker.Writes[index].Properties, "{}"u8.ToArray(), out _).ShouldNotBeNull();
+            var answer = await new MessageEnvelopeFactory(new Uri("urn:kitchen"))
+                .CreateAnswerAsync(query, result, new SystemTextJsonMessageSerializer());
+            channel.HandleAnswer(RabbitMqMessageFactory.CreateAnswerProperties(answer), answer.Data);
+        }
+    }
+
     [Theory]
     [AutoData]
     public async Task ExpiryBeforeHandoffDoesNotOpenTheDestinationCircuit(string queue)

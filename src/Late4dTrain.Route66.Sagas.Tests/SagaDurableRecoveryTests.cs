@@ -431,7 +431,7 @@ public class SagaDurableRecoveryTests
             sample.Estimated.ShouldBeTrue();
             sample.Quarantined.ShouldBe(1);
             var page = await Recovery.ListAsync("orders", pageSize: 1);
-            page.AfterKey.ShouldBe("one");
+            page.AfterKey.ShouldNotBeNull().ShouldNotBe("one");
             _quarantined = page.Items.ShouldHaveSingleItem();
             _quarantined.SagaKey.ShouldBe("one");
             await Assert.ThrowsAsync<InvalidOperationException>(() =>

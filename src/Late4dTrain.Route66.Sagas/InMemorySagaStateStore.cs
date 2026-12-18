@@ -9,7 +9,7 @@ namespace Late4dTrain.Route66.Sagas;
 
 // Keeps saga records in memory, for tests and local development: they are lost when the application stops and aren't
 // shared between instances of it.
-public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
+public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, ISagaPageQuery
 {
     private readonly Dictionary<(string SagaName, string SagaKey), (SagaRecord Record, long Version, DateTimeOffset ChangedAt)> _sagas = new();
     // Allocate under the dictionary lock, across keys, so deleting a saga never resets its version.
@@ -52,6 +52,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
 
             var version = checked(++_lastVersion);
             _sagas[(sagaName, sagaKey)] = (record, version, _clock.GetUtcNow());
+            Index(sagaName, sagaKey, record);
             return Task.FromResult(VersionText(version));
         }
     }
@@ -64,6 +65,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
             EnsureVersion(sagaName, sagaKey, version);
             var newVersion = checked(++_lastVersion);
             _sagas[(sagaName, sagaKey)] = (record, newVersion, _clock.GetUtcNow());
+            Index(sagaName, sagaKey, record);
             return Task.FromResult(VersionText(newVersion));
         }
     }
@@ -75,6 +77,7 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
         {
             EnsureVersion(sagaName, sagaKey, version);
             _sagas.Remove((sagaName, sagaKey));
+            Index(sagaName, sagaKey, null);
         }
 
         return Task.CompletedTask;
@@ -130,6 +133,60 @@ public class InMemorySagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOu
                     record.UnsentMessages is null ? null : pair.Value.ChangedAt));
             }
             return Task.FromResult<IReadOnlyList<SagaWorkRow>>(rows);
+        }
+    }
+
+    Task<SagaKeyPage> ISagaPageQuery.ReadPageAsync(string sagaName, SagaPageKind kind, DateTimeOffset cutoff,
+        string? afterKey, string? continuation, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(limit));
+        lock (_sagas)
+        {
+            var results = new List<SagaCandidate>();
+            // A page of ineligible keys must yield the lock too. Only an empty page
+            // carries a physical continuation, otherwise resume from the last result.
+            var start = string.CompareOrdinal(continuation, afterKey) > 0 ? continuation : afterKey;
+            if (!_work.TryGetValue(sagaName, out var keys) || string.CompareOrdinal(keys.Max, start) <= 0)
+                return Task.FromResult(new SagaKeyPage(results, false));
+
+            var last = keys.Max!;
+            var scanned = 0;
+            foreach (var key in start is null ? keys : keys.GetViewBetween(start, last))
+            {
+                token.ThrowIfCancellationRequested();
+                if (key == start) continue;
+                var row = _sagas[(sagaName, key)];
+                var match = kind switch
+                {
+                    SagaPageKind.Pending => row.Record.UnsentMessages is not null && row.ChangedAt < cutoff,
+                    SagaPageKind.Maintenance => row.Record.MaintenanceAt <= cutoff,
+                    SagaPageKind.Timers => true,
+                    _ => throw new ArgumentOutOfRangeException(nameof(kind))
+                };
+                if (match) results.Add(new SagaCandidate(key, VersionText(row.Version)));
+                if (++scanned == limit)
+                    return Task.FromResult(new SagaKeyPage(results, true, results.Count == 0 ? key : null));
+            }
+            return Task.FromResult(new SagaKeyPage(results, false));
+        }
+    }
+
+    // Keep a key-only index of records that can contribute work. Update it under the version lock.
+    private readonly Dictionary<string, SortedSet<string>> _work = new(StringComparer.Ordinal);
+
+    private void Index(string name, string key, SagaRecord? record)
+    {
+        if (record?.UnsentMessages is not null || record?.MaintenanceAt is not null)
+        {
+            if (!_work.TryGetValue(name, out var keys))
+                _work[name] = keys = new SortedSet<string>(StringComparer.Ordinal);
+            keys.Add(key);
+        }
+        else if (_work.TryGetValue(name, out var previous))
+        {
+            previous.Remove(key);
+            if (previous.Count == 0) _work.Remove(name);
         }
     }
 

@@ -36,7 +36,7 @@ public sealed partial class RecoveryDispatcher
             {
                 // Preserve evidence and allow later rows to advance. Never execute an invalid document.
                 var parked = new RecoveryRow(_owner, row.Key, Guid.NewGuid().ToString("N"),
-                    RecoveryStatus.Quarantined, 0, row.Document);
+                    RecoveryStatus.Quarantined, 0, row.Document, row.EndpointId);
                 if (await _store.TryWriteAsync(parked, row.Revision, null, token)) Count("invalid_record");
                 continue;
             }
@@ -86,7 +86,7 @@ public sealed partial class RecoveryDispatcher
                 var current = claim.Row;
                 var now = Now;
                 var renewal = new RecoveryRow(_owner, current.Key, Guid.NewGuid().ToString("N"), current.Status,
-                    (now + _policy.LeaseDuration).UtcDateTime.Ticks, current.Document);
+                    (now + _policy.LeaseDuration).UtcDateTime.Ticks, current.Document, current.EndpointId);
                 // Do not cancel an in-flight renewal when the callback finishes. Its revision
                 // must be known before the final conditional transition.
                 if (now.UtcDateTime.Ticks >= current.AvailableAt ||

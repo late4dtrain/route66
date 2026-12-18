@@ -152,7 +152,7 @@ internal sealed class SavedDelivery
 
     internal RecoveryRow Row(RecoveryStatus status, long availableAt, string? revision = null) =>
         new(DeliveryIdentity.ConsumerKey(Consumer), Key, revision ?? Guid.NewGuid().ToString("N"), status,
-            availableAt, JsonSerializer.Serialize(this));
+            availableAt, JsonSerializer.Serialize(this), EndpointId);
 
     internal static SavedDelivery Read(RecoveryRow row)
     {
@@ -169,6 +169,7 @@ internal sealed class SavedDelivery
         if (row.Status is not (RecoveryStatus.Pending or RecoveryStatus.Leased or RecoveryStatus.Completed or RecoveryStatus.Quarantined) ||
             row.AvailableAt < 0 || row.AvailableAt > DateTime.MaxValue.Ticks || string.IsNullOrWhiteSpace(row.Revision) ||
             item is null || item.Version != 1 || string.IsNullOrWhiteSpace(item.EndpointId) ||
+            row.EndpointId.Length > 0 && row.EndpointId != item.EndpointId ||
             string.IsNullOrWhiteSpace(item.Binding) || string.IsNullOrWhiteSpace(item.Consumer) ||
             item.Audit is null || item.Audit.Exists(x => x is null || string.IsNullOrEmpty(x.OperationId)) ||
             item.Audit.Select(x => x.OperationId).Distinct(StringComparer.Ordinal).Count() != item.Audit.Count ||

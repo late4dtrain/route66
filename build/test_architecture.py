@@ -13,6 +13,19 @@ class PackageBoundaries(unittest.TestCase):
     def setUpClass(cls):
         cls.projects = release.read_projects()
 
+    def test_json_security_floor_and_table_driver_are_scoped_to_the_provider(self):
+        cases = {name: (set(refs), drivers) for name, refs, drivers in smoke_packages.consumers(self.projects)}
+        self.assertEqual(({smoke_packages.TABLES}, {"Azure.Data.Tables"}), cases["Tables.Standard"])
+        self.assertEqual(({smoke_packages.TABLES, release.PREFIX + "Outbox.Extensions.Microsoft.DependencyInjection",
+                           release.PREFIX + "Serialization.SystemTextJson"}, {"Azure.Data.Tables"}), cases["Tables.Combined"])
+        for project in self.projects.values():
+            packages = {p.get("Include"): p.get("Version") for p in ElementTree.parse(project.path).findall(".//PackageReference")}
+            if project.name == smoke_packages.TABLES:
+                self.assertEqual(smoke_packages.JSON_MINIMUM, packages["System.Text.Json"])
+                self.assertIn("Azure.Data.Tables", packages)
+            else:
+                self.assertNotIn("Azure.Data.Tables", packages)
+
     def test_production_friends_are_released_together(self):
         tests = {path.stem for path in release.SOURCE.glob("*.Tests/*.Tests.csproj")}
         for project in self.projects.values():

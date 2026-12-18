@@ -82,6 +82,7 @@ public class SagaResendIntervalTests
     private sealed class ManualClock : TimeProvider
     {
         private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+        private TimeSpan? _resendInterval;
         public TaskCompletionSource<(TimeSpan Duration, Action Elapse)> FirstDelay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondDelay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -91,7 +92,9 @@ public class SagaResendIntervalTests
         {
             // Keep the timer dormant until the test advances the clock.
             var timer = TimeProvider.System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            if (FirstDelay.Task.IsCompleted) SecondDelay.TrySetResult();
+            // Ignore budget timers for individual store reads.
+            if (_resendInterval == dueTime) SecondDelay.TrySetResult();
+            _resendInterval ??= dueTime;
             FirstDelay.TrySetResult((dueTime, () =>
             {
                 _now += dueTime;
@@ -102,15 +105,15 @@ public class SagaResendIntervalTests
         }
     }
 
-    private sealed class RecordingStore : InMemorySagaStateStore, ISagaOutboxQuery
+    private sealed class RecordingStore : InMemorySagaStateStore, ISagaPageQuery
     {
         public TaskCompletionSource<DateTimeOffset> FirstCutoff { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        Task<IReadOnlyList<SagaIdentity>> ISagaOutboxQuery.FindWithUnsentMessagesAsync(
-            IReadOnlyCollection<string> sagaNames, DateTimeOffset changedBefore, int maxCount, CancellationToken cancellationToken)
+        Task<SagaKeyPage> ISagaPageQuery.ReadPageAsync(string name, SagaPageKind kind, DateTimeOffset cutoff,
+            string? afterKey, string? continuation, int limit, CancellationToken token)
         {
-            FirstCutoff.TrySetResult(changedBefore);
-            return Task.FromResult<IReadOnlyList<SagaIdentity>>(Array.Empty<SagaIdentity>());
+            if (kind == SagaPageKind.Pending) FirstCutoff.TrySetResult(cutoff);
+            return Task.FromResult(new SagaKeyPage([], false));
         }
     }
 }

@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "rabbitmq": {
+    "virtualHost": "/",
+    "exchanges": {
+      "orders.events": "topic",
+      "orders.failures": "direct"
+    },
+    "queues": [
+      {
+        "name": "projection",
+        "type": "quorum",
+        "durable": true,
+        "autoDelete": false,
+        "scheduled": true,
+        "deliveryLimit": 5,
+        "deadLetter": {
+          "exchange": "orders.failures",
+          "routingKey": "projection.error",
+          "queue": "projection.dlq"
+        }
+      },
+      {
+        "name": "projection.dlq",
+        "type": "quorum",
+        "durable": true,
+        "autoDelete": false
+      }
+    ],
+    "bindings": [
+      {
+        "exchange": "orders.events",
+        "queue": "projection",
+        "bindingKey": "order.*"
+      },
+      {
+        "exchange": "orders.failures",
+        "queue": "projection.dlq",
+        "bindingKey": "projection.error"
+      }
+    ]
+  },
+  "serviceBus": {
+    "namespace": "orders-test",
+    "queues": [
+      {
+        "name": "answers",
+        "requiresSession": true,
+        "answerQueue": true
+      }
+    ],
+    "topics": [
+      "orders"
+    ],
+    "subscriptions": [
+      {
+        "topic": "orders",
+        "name": "projection",
+        "requiresSession": true,
+        "types": [
+          "order.v2"
+        ],
+        "aliases": [
+          "order.v1"
+        ],
+        "subjects": [
+          "placed"
+        ]
+      }
+    ]
+  }
+}

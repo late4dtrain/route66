@@ -14,7 +14,7 @@ namespace Late4dTrain.Route66.Sagas.PostgreSql;
 // as jsonb in one row, so they are written together, with a version counter that every update and delete checks. jsonb normalises the JSON text it returns, which the saga engine doesn't mind.
 // Uses NpgsqlConnection, which Npgsql pools by connection string, rather than NpgsqlDataSource: on .NET 8 and later the
 // latter's base class isn't the one this .NET Standard build was compiled against, so it fails to load.
-public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
+public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, ISagaPageQuery
 {
     private const int SagaNameLength = 200;
     private const int SagaKeyLength = 250;
@@ -39,6 +39,7 @@ public class PostgreSqlSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         var index = $"\"{(options.TableName + "_unsent").Replace("\"", "\"\"")}\"";
 
         var dueIndex = $"\"{(options.TableName + "_due").Replace("\"", "\"\"")}\"";
+        var workIndex = $"\"{(options.TableName + "_work").Replace("\"", "\"\"")}\"";
         return $@"CREATE SCHEMA IF NOT EXISTS {options.QualifiedSchemaName};
 CREATE TABLE IF NOT EXISTS {table} (
     saga_name varchar({SagaNameLength}) NOT NULL,
@@ -53,6 +54,8 @@ CREATE TABLE IF NOT EXISTS {table} (
     PRIMARY KEY (saga_name, saga_key)
 );
 CREATE INDEX IF NOT EXISTS {index} ON {table} (updated_at) WHERE unsent_messages IS NOT NULL;
+CREATE INDEX IF NOT EXISTS {workIndex} ON {table} (saga_name COLLATE ""C"", saga_key COLLATE ""C"")
+    WHERE unsent_messages IS NOT NULL OR maintenance_ticks IS NOT NULL;
 CREATE INDEX IF NOT EXISTS {dueIndex} ON {table} (saga_name, maintenance_ticks) WHERE maintenance_ticks IS NOT NULL;";
     }
 
@@ -232,32 +235,45 @@ LIMIT @count", connection);
         string sagaName, DateTimeOffset? dueBy, string? afterKey, int maxCount, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (maxCount <= 0)
-        {
-            return Array.Empty<string>();
-        }
+        if (maxCount <= 0) return Array.Empty<string>();
+        var kind = dueBy is null ? SagaPageKind.Pending : SagaPageKind.Maintenance;
+        var page = await ((ISagaPageQuery)this).ReadPageAsync(sagaName, kind, dueBy ?? DateTimeOffset.MaxValue,
+            afterKey, null, maxCount, cancellationToken);
+        return page.Items.Select(item => item.Key).ToList();
+    }
 
-        await using var connection = await OpenAsync(cancellationToken);
-        var predicate = dueBy is null ? "unsent_messages IS NOT NULL" : "maintenance_ticks <= @due";
-        await using var command = new NpgsqlCommand($@"SELECT saga_key FROM {_table}
-WHERE saga_name COLLATE ""C"" = @name AND {predicate}
-  AND (@after IS NULL OR saga_key COLLATE ""C"" > @after)
+    async Task<SagaKeyPage> ISagaPageQuery.ReadPageAsync(string sagaName, SagaPageKind kind, DateTimeOffset cutoff,
+        string? afterKey, string? continuation, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(limit));
+        await using var connection = await OpenAsync(token);
+        var predicate = kind switch
+        {
+            SagaPageKind.Pending when cutoff == DateTimeOffset.MaxValue => "unsent_messages IS NOT NULL",
+            SagaPageKind.Pending => "unsent_messages IS NOT NULL AND updated_at < @cutoff",
+            SagaPageKind.Maintenance => "maintenance_ticks <= @due",
+            SagaPageKind.Timers => "(unsent_messages IS NOT NULL OR maintenance_ticks IS NOT NULL)",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var seek = afterKey is null ? string.Empty : @" AND saga_key COLLATE ""C"" > @after";
+        await using var command = new NpgsqlCommand($@"SELECT saga_key, version FROM {_table}
+WHERE saga_name COLLATE ""C"" = @name AND {predicate}{seek}
 ORDER BY saga_key COLLATE ""C"" LIMIT @count", connection);
         command.Parameters.AddWithValue("name", sagaName);
-        command.Parameters.AddWithValue("after", NpgsqlDbType.Text, (object?)afterKey ?? DBNull.Value);
-        command.Parameters.AddWithValue("count", maxCount);
-        if (dueBy.HasValue)
-        {
-            command.Parameters.AddWithValue("due", dueBy.Value.UtcDateTime.Ticks);
-        }
+        if (afterKey is not null)
+            command.Parameters.AddWithValue("after", NpgsqlDbType.Text, afterKey);
+        command.Parameters.AddWithValue("count", limit);
+        if (kind == SagaPageKind.Maintenance)
+            command.Parameters.AddWithValue("due", cutoff.UtcDateTime.Ticks);
+        if (kind == SagaPageKind.Pending && cutoff != DateTimeOffset.MaxValue)
+            command.Parameters.AddWithValue("cutoff", NpgsqlDbType.TimestampTz, cutoff.UtcDateTime);
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var keys = new List<string>();
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            keys.Add(reader.GetString(0));
-        }
-        return keys;
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var items = new List<SagaCandidate>();
+        while (await reader.ReadAsync(token))
+            items.Add(new SagaCandidate(reader.GetString(0), VersionText(reader.GetInt64(1))));
+        return new SagaKeyPage(items, items.Count == limit);
     }
 
     private async Task<IReadOnlyList<SagaIdentity>> FindPendingAsync(

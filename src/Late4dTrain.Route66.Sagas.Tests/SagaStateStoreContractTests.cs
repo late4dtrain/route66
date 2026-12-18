@@ -10,6 +10,19 @@ public abstract class SagaStateStoreContractTests<TFixture> where TFixture : Sag
 {
     [SkippableTheory]
     [AutoData]
+    public void ReadPageAsync_PreservesExclusiveProgressAndScope(TFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        this.Given(_ => fixture.GivenDeadlineRecordsAndAnUnrelatedOwner())
+            .And(_ => fixture.AndPendingRecordsAcrossNames())
+            .When(_ => fixture.WhenPagingAndReplacingCandidates())
+            .Then(_ => fixture.ThenOnlyTheExpectedRowsWereVisited())
+            .And(_ => fixture.AndTimerInspectionIncludesBusyKeysButMaintenanceDoesNot())
+            .BDDfy();
+    }
+
+    [SkippableTheory]
+    [AutoData]
     public async Task Deadline_QuarantineAndResumeFenceCompetingWorkers(TFixture fixture, Guid id)
     {
         fixture.SkipUnlessTheStoreIsAvailable();
@@ -458,6 +471,20 @@ public class MongoDbSagaStateStoreTests : SagaStateStoreContractTests<MongoDbSag
 [Trait("Category", "Integration")]
 public class AzureTableSagaStateStoreTests : SagaStateStoreContractTests<AzureTableSagaStateStoreFixture>
 {
+    [SkippableTheory]
+    [AutoData]
+    public async Task ReadPageAsync_AliasesCannotSkipCanonicalRows(AzurePendingPagesFixture fixture)
+    {
+        fixture.SkipUnlessTheStoreIsAvailable();
+        await using (fixture)
+        {
+            this.Given(_ => fixture.GivenAnEscapedAliasBeforeAValidPendingRow())
+                .When(_ => fixture.WhenReadingOnePhysicalRowAtATime())
+                .Then(_ => fixture.ThenOnlyTheCanonicalRowIsReachable())
+                .BDDfy();
+        }
+    }
+
     [SkippableTheory]
     [AutoData]
     public void ADeadlineExceedingTheHistoryLimitCannotAdvanceTheEntity(AzureTableSagaStateStoreFixture fixture)

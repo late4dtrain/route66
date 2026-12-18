@@ -21,6 +21,30 @@ namespace Late4dTrain.Route66.Recovery.Tests;
 public class RecoveryStoreTests
 {
     [Theory]
+    [InlineAutoData("")]
+    [InlineAutoData("projection")]
+    public void CustomStoresCanRoundTripRecoveryRecordsAsJson(string endpoint, Guid id)
+    {
+        var revision = id.ToString("N");
+        var index = new RecoveryIndex("owner", "key", revision, RecoveryStatus.Quarantined, 0, endpoint);
+        var row = new RecoveryRow("owner", "key", revision, index.Status, 0, "{}", endpoint);
+        var restored = JsonSerializer.Deserialize<RecoveryRow>(JsonSerializer.Serialize(row)).ShouldNotBeNull();
+        restored.Document.ShouldBe(row.Document);
+        restored.EndpointId.ShouldBe(endpoint);
+        restored.Revision.ShouldBe(revision);
+        var metadata = JsonSerializer.Deserialize<RecoveryIndex>(JsonSerializer.Serialize(index)).ShouldNotBeNull();
+        metadata.EndpointId.ShouldBe(endpoint);
+        metadata.Revision.ShouldBe(revision);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(31)]
+    [InlineData(33)]
+    public void CursorProtectionRejectsAnIncorrectSecretLength(int length) =>
+        Assert.Throws<ArgumentException>(() => new RecoveryPolicy().UseCursorSigningKey(new byte[length]));
+
+    [Theory]
     [InlineAutoData("route66.recovery.oldest_due")]
     [InlineAutoData("route66.recovery.operations")]
     public async Task ThrowingListenerCannotBlockRecovery(string instrument, Guid id)
@@ -110,6 +134,40 @@ public class RecoveryStoreTests
     [Theory]
     [AutoData]
     public Task InMemoryStorePreservesDeliveryAndFencesExpiredClaims(Guid id) => ExerciseAsync("memory", id);
+
+    [SkippableTheory]
+    [Trait("Category", "Integration")]
+    [InlineAutoData("ROUTE66_POSTGRESQL_CONNECTION_STRING")]
+    [InlineAutoData("ROUTE66_SQLSERVER_CONNECTION_STRING")]
+    [InlineAutoData("ROUTE66_MONGODB_CONNECTION_STRING")]
+    public async Task EndpointPagingUsesTheScopedStoreIndex(string variable, Guid id)
+    {
+        var settings = Environment.GetEnvironmentVariable(variable);
+        Skip.If(string.IsNullOrWhiteSpace(settings), "Configure a disposable recovery store.");
+        await using var scenario = new EndpointPageFixture(id, variable, settings!);
+        this.Given(_ => scenario.GivenSparseQuarantines())
+            .When(_ => scenario.WhenPagingAfterRestart())
+            .Then(_ => scenario.ThenOnlyMatchingRowsWereRead())
+            .And(_ => scenario.AndTheQueryUsedTheScopeIndex())
+            .And(_ => scenario.AndMalformedKeysCannotBlockTheNextValidPage())
+            .And(_ => scenario.AndEndpointMatchesAreExactBeforeLimitingReadingOrWriting())
+            .And(_ => scenario.AndAPhysicalDuplicateCannotShadowAValidMongoKey())
+            .BDDfy();
+    }
+
+    [Theory]
+    [AutoData]
+    public async Task PagingStaysBoundedWhenTheIndexChanges(Guid id)
+    {
+        await using var scenario = new EndpointPageFixture(id);
+        this.Given(_ => scenario.GivenSparseQuarantines())
+            .When(_ => scenario.WhenPagingAfterRestart())
+            .Then(_ => scenario.ThenOnlyMatchingRowsWereRead())
+            .And(_ => scenario.AndAStalePageCannotHideLaterWork())
+            .And(_ => scenario.AndMalformedKeysCannotBlockTheNextValidPage())
+            .And(_ => scenario.AndEndpointMatchesAreExactBeforeLimitingReadingOrWriting())
+            .BDDfy();
+    }
 
     [SkippableTheory]
     [Trait("Category", "Integration")]

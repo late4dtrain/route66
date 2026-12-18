@@ -57,6 +57,7 @@ internal sealed class Component
     private Sample? _sample;
     private DateTimeOffset? _observed;
     private bool _allowGrace;
+    private bool _seenActive;
     private DateTimeOffset? _interruptedAt;
     private DateTimeOffset _changed;
     private string? _failure;
@@ -86,7 +87,12 @@ internal sealed class Component
     private async Task<Sample?> ObserveAsync(DateTimeOffset now, CancellationToken token)
     {
         if (_receiver?.Snapshot is { } receiver)
-            return new Sample { Receiver = receiver, ActiveCallbacks = _receiver.ActiveCallbacks };
+            return new Sample
+            {
+                Receiver = receiver,
+                ReceivePath = (_receiver as IReceivePathProbe)?.ReceivePath,
+                ActiveCallbacks = _receiver.ActiveCallbacks
+            };
         if (_worker?.Read() is { } worker) return new Sample { Worker = worker, WorkerInterval = _worker.Interval };
         if (_work is not null && await _work.ReadAsync(now, token) is { } counts)
             return new Sample { Work = counts };
@@ -132,6 +138,7 @@ internal sealed class Component
         var completed = clock.GetUtcNow();
         // These timestamps describe this process, unlike work ages reported by a storage server.
         if (result?.Receiver?.ChangedAtUtc > completed || result?.ActiveCallbacks < 0 ||
+            result?.ReceivePath?.FirstFailureAtUtc > completed || result?.ReceivePath?.LastRecoveryAtUtc > completed ||
             result?.Worker is { } worker && (result.WorkerInterval <= TimeSpan.Zero ||
                 worker.LastSuccess > completed || worker.FailedSince > completed))
         {
@@ -143,7 +150,7 @@ internal sealed class Component
             if (result is null)
             {
                 _failure = error;
-                _interruptedAt ??= completed;
+                if (_interruptedAt is null || completed < _interruptedAt) _interruptedAt = completed;
                 return;
             }
             if (_failure is not null || _observed is null ||
@@ -153,21 +160,51 @@ internal sealed class Component
                 _changed = completed;
             _failure = null;
             _observed = completed;
-            TrackInterruption(result);
+            TrackInterruption(result, completed);
             _sample = result;
         }
     }
 
     // A new failure reason is not evidence of recovery. Only a healthy receiver or a
     // successful worker sweep can grant another grace period after an interruption.
-    private void TrackInterruption(Sample result)
+    private void TrackInterruption(Sample result, DateTimeOffset completed)
     {
+        // Intake can recover and the processor can pause again between two polls.
+        // Apply the evidence before deciding which interruption is now in progress.
+        var previous = _sample?.ReceivePath;
+        if (_interruptedAt is not null && result.ReceivePath?.LastRecoveryAtUtc is { } recovered &&
+            recovered != previous?.LastRecoveryAtUtc && recovered >= (previous?.FirstFailureAtUtc ?? _interruptedAt))
+        {
+            _interruptedAt = null;
+            _allowGrace = true;
+        }
         if (result.Receiver is { State: not ReceiverState.Active } receiver)
         {
-            _interruptedAt ??= receiver.ChangedAtUtc;
+            if (_interruptedAt is null || receiver.ChangedAtUtc < _interruptedAt) _interruptedAt = receiver.ChangedAtUtc;
             if (receiver.State is not (ReceiverState.Paused or ReceiverState.Recovering) ||
                 receiver.Cause == ReceiverCause.InvalidHandler)
                 _allowGrace = false;
+            return;
+        }
+        if (result.Receiver is not null && !_seenActive)
+        {
+            // The initial stopped/starting interval belongs to startup. Later restarts
+            // cannot erase an existing interruption without positive receive evidence.
+            _seenActive = true;
+            _interruptedAt = null;
+        }
+        if (result.ReceivePath is { FirstFailureAtUtc: { } first } path &&
+            path.ConsecutiveErrors >= _settings.ReceiveFailureThreshold)
+        {
+            if (_interruptedAt is null)
+            {
+                // The counter can remain below threshold through a long idle period.
+                // Charge grace only once both the count and duration are established.
+                var since = DateTimeOffset.MaxValue - first < _settings.ReceiveFailureDuration
+                    ? DateTimeOffset.MaxValue : first + _settings.ReceiveFailureDuration;
+                _interruptedAt = since > completed ? since : completed;
+                _allowGrace = true;
+            }
             return;
         }
         if (result.Worker is { } worker)
@@ -238,7 +275,13 @@ internal sealed class Component
             if (_sample is null) return Starting();
             if (state is not null)
             {
-                if (state.State == ReceiverState.Active) return Result(ComponentStatus.Healthy, "active");
+                if (state.State == ReceiverState.Active)
+                {
+                    if (_interruptedAt is { } since && now >= since)
+                        return Down("receive_failed", since, !_allowGrace);
+                    var recovered = _sample.ReceivePath?.LastRecoveryAtUtc;
+                    return Result(ComponentStatus.Healthy, "active", recovered > changed ? recovered : changed);
+                }
                 if (state.State == ReceiverState.Starting) return Starting();
                 if (state.State == ReceiverState.Stopped && state.Cause == ReceiverCause.None && state.ChangedAtUtc <= _started)
                     return Starting();

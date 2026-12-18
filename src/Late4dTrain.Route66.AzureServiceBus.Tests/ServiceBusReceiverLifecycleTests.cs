@@ -21,6 +21,19 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests;
 public sealed class ServiceBusReceiverLifecycleTests
 {
     [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task OnlyVerifiedIntakeClearsConsecutiveReceiveFailures(bool independent, Guid id)
+    {
+        await using var fixture = new Scenario(id);
+        this.Given(_ => fixture.GivenARunningProcessorAsync())
+            .When(_ => fixture.WhenIntakeFailsWhileProcessing())
+            .Then(_ => fixture.ThenAQuietRestartPreservesTheFault())
+            .And(_ => fixture.AndPositiveEvidenceRestoresIntake(independent))
+            .BDDfy();
+    }
+
+    [Theory]
     [InlineAutoData("complete", "handled", false)]
     [InlineAutoData("abandon", "failed", false)]
     [InlineAutoData("dead_letter", "rejected", false)]
@@ -430,6 +443,59 @@ public sealed class ServiceBusReceiverLifecycleTests
 
         public Task WhenTheProcessorReportsAnErrorAsync() => _processor.ReportErrorAsync();
 
+        public async Task WhenIntakeFailsWhileProcessing()
+        {
+            foreach (var source in new[] { ServiceBusErrorSource.Complete, ServiceBusErrorSource.Abandon,
+                ServiceBusErrorSource.RenewLock, ServiceBusErrorSource.ProcessMessageCallback, ServiceBusErrorSource.CloseSession })
+                await _processor.ReportErrorAsync(source);
+            await _processor.ReportErrorAsync(error: new OperationCanceledException());
+            await _processor.ReportErrorAsync(token: new CancellationToken(true));
+            await _processor.ReportErrorAsync(ServiceBusErrorSource.AcceptSession,
+                new ServiceBusException("Idle", ServiceBusFailureReason.ServiceTimeout));
+            _loop.ReceivePath.ConsecutiveErrors.ShouldBe(0);
+            var start = _clock.GetUtcNow();
+            await _processor.ReportErrorAsync();
+            var first = _loop.ReceivePath;
+            _clock.Advance(5);
+            await _processor.ReportErrorAsync(ServiceBusErrorSource.AcceptSession);
+            _clock.Advance(5);
+            await _processor.ReportErrorAsync(error: new ServiceBusException("Disconnected", ServiceBusFailureReason.ServiceCommunicationProblem));
+            _loop.ConfirmReceivePath(first).ShouldBeFalse();
+            _loop.ReceivePath.FirstFailureAtUtc.ShouldBe(start);
+            _loop.ReceivePath.ConsecutiveErrors.ShouldBe(3);
+            _loop.Snapshot.ShouldBeSameAs(_active);
+            _processor.IsProcessing.ShouldBeTrue();
+            _processor.Stopped.Task.IsCompleted.ShouldBeFalse();
+        }
+
+        public async Task ThenAQuietRestartPreservesTheFault()
+        {
+            var observed = _loop.ReceivePath;
+            await _loop.StopAsync();
+            await _processor.ReportErrorAsync();
+            _loop.ConfirmReceivePath(observed).ShouldBeFalse();
+            await _loop.StartAsync();
+            _loop.ConfirmReceivePath(observed).ShouldBeFalse();
+            _loop.ReceivePath.FirstFailureAtUtc.ShouldBe(observed.FirstFailureAtUtc);
+            _loop.ReceivePath.ConsecutiveErrors.ShouldBe(3);
+        }
+
+        public async Task AndPositiveEvidenceRestoresIntake(bool independent)
+        {
+            _clock.Advance(3);
+            if (independent) _loop.ConfirmReceivePath(_loop.ReceivePath).ShouldBeTrue();
+            await WhenReceivingAsync();
+            _calls.ShouldBe(1);
+            _receiver.Operations.ShouldHaveSingleItem().ShouldBe("complete");
+            _loop.ReceivePath.ConsecutiveErrors.ShouldBe(0);
+            _loop.ReceivePath.FirstFailureAtUtc.ShouldBeNull();
+            _loop.ReceivePath.LastRecoveryAtUtc.ShouldBe(_clock.GetUtcNow());
+            _clock.Advance(3);
+            await _processor.ReportErrorAsync();
+            _loop.ReceivePath.FirstFailureAtUtc.ShouldBe(_clock.GetUtcNow());
+            _loop.ReceivePath.ConsecutiveErrors.ShouldBe(1);
+        }
+
         public void ThenTheReceiverShouldRemainActive()
         {
             _loop.Snapshot.ShouldBeSameAs(_active);
@@ -470,6 +536,10 @@ public sealed class ServiceBusReceiverLifecycleTests
 
     private sealed class Clock : TimeProvider
     {
+        private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(int seconds) => _now = _now.AddSeconds(seconds);
+
         public TaskCompletionSource<(TimeSpan Delay, Action Advance)> Timer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -519,8 +589,9 @@ public sealed class ServiceBusReceiverLifecycleTests
 
         public Task DeliverAsync(ProcessMessageEventArgs args) => OnProcessMessageAsync(args);
 
-        public Task ReportErrorAsync() => OnProcessErrorAsync(new ProcessErrorEventArgs(new IOException(),
-            ServiceBusErrorSource.Receive, "local", EntityPath, "test", default));
+        public Task ReportErrorAsync(ServiceBusErrorSource source = ServiceBusErrorSource.Receive, Exception? error = null,
+            CancellationToken token = default) => OnProcessErrorAsync(new ProcessErrorEventArgs(error ?? new IOException(),
+            source, "local", EntityPath, "test", token));
 
         public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }

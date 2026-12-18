@@ -95,7 +95,7 @@ Each JSON field uses `NVARCHAR(MAX)`. Choose bounded correlation keys, and keep 
 
 [Duplicate recovery](../Late4dTrain.Route66.Sagas/README.md#shared-events-and-ordinary-receipts) searches pending rows by the exact saga name and the first pending message's `InputReceipt`. The lookup decodes JSON escapes and ignores unrelated matches in payloads or later messages. The runner reloads each candidate and checks ownership before replay.
 
-The filtered index covers rows with pending messages. The [resender](../Late4dTrain.Route66.Sagas/README.md#consistency) processes up to 100 eligible sagas per sweep, oldest update first. On a full sweep, it tries to refresh `UpdatedAt` and `Version` for failed deliveries so later rows get a turn. Use these queries with the default table to inspect outstanding work and count active sagas separately.
+The [resender](../Late4dTrain.Route66.Sagas/README.md#bounded-scans-and-inspection) seeks by `SagaNameBytes` and `SagaKeyBytes` in primary-key order and retains the `UpdatedAt` cutoff throughout a pass. It skips keys with odd byte counts because they cannot represent complete UTF-16 code units. Blocked and failed records no longer require timestamp refresh to reach later keys. Use these queries with the default table to inspect outstanding work and count active sagas separately.
 
 ```sql
 SELECT [SagaName], [SagaKey], [UpdatedAt]

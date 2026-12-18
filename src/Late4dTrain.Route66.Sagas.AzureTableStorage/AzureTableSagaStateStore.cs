@@ -10,7 +10,7 @@ namespace Late4dTrain.Route66.Sagas.AzureTableStorage;
 // Keeps saga records in one Azure table, one entity per saga, so the state and the unsent messages are written together:
 // the saga name is the partition key and the saga key the row key, both escaped because Azure doesn't allow / \ # ? in
 // keys. The entity's ETag is the version, so Azure itself rejects stale updates.
-public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery
+public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISagaOutboxQuery, ISagaPendingDeliveryQuery, ISagaMaintenanceQuery, ISagaWorkQuery, ISagaPageQuery
 {
     // Azure Table Storage stores a string property in at most 64 KiB of UTF-16. The state and the unsent messages are
     // separate properties, so each has this limit.
@@ -172,6 +172,45 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
             if (rows.Count == limit) break;
         }
         return rows;
+    }
+
+    async Task<SagaKeyPage> ISagaPageQuery.ReadPageAsync(string sagaName, SagaPageKind kind, DateTimeOffset cutoff,
+        string? afterKey, string? continuation, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(limit));
+        var filter = TableClient.CreateQueryFilter($"PartitionKey eq {Escape(sagaName)}");
+        filter += kind switch
+        {
+            SagaPageKind.Pending when cutoff == DateTimeOffset.MaxValue =>
+                TableClient.CreateQueryFilter($" and HasUnsentMessages eq {true}"),
+            SagaPageKind.Pending =>
+                TableClient.CreateQueryFilter($" and HasUnsentMessages eq {true} and Timestamp lt {cutoff}"),
+            SagaPageKind.Maintenance => TableClient.CreateQueryFilter($" and MaintenanceTicks le {cutoff.UtcDateTime.Ticks}"),
+            SagaPageKind.Timers =>
+                TableClient.CreateQueryFilter($" and (HasUnsentMessages eq {true} or MaintenanceTicks ge {0L})"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        if (afterKey is not null) filter += TableClient.CreateQueryFilter($" and RowKey gt {Escape(afterKey)}");
+
+        // A filtered partition can return no rows and a continuation. Do not follow it in this call.
+        var size = Math.Min(limit, 1000);
+        var query = _table.QueryAsync<TableEntity>(filter, size, new[] { "RowKey", "Timestamp" }, token);
+        await foreach (var page in query.AsPages(continuation, size))
+        {
+            var items = new List<SagaCandidate>();
+            foreach (var row in page.Values)
+            {
+                var key = Uri.UnescapeDataString(row.RowKey);
+                // Only an exact round trip can be used for point lookup and the next RowKey seek.
+                // A page of aliases still advances via the service continuation below.
+                if (Escape(key) == row.RowKey)
+                    items.Add(new SagaCandidate(key, row.ETag.ToString()));
+            }
+            return new SagaKeyPage(items, page.ContinuationToken is not null,
+                items.Count == 0 ? page.ContinuationToken : null);
+        }
+        return new SagaKeyPage(Array.Empty<SagaCandidate>(), false);
     }
 
     async Task<IReadOnlyList<string>> ISagaMaintenanceQuery.FindMaintenanceKeysAsync(

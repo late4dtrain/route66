@@ -1,9 +1,10 @@
 namespace Late4dTrain.Route66.Recovery;
 
 /// <summary>For deterministic tests only. All handoffs are lost when the process exits.</summary>
-public sealed class InMemoryRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
+public sealed class InMemoryRecoveryStore : IRecoveryStore, IRecoveryWorkQuery, IRecoveryEndpointQuery
 {
     private readonly Dictionary<(string Owner, string Key), RecoveryRow> _rows = new();
+    private readonly Dictionary<(string Owner, string Endpoint), SortedSet<string>> _quarantine = new();
 
     public bool IsDurable => false;
 
@@ -34,8 +35,60 @@ public sealed class InMemoryRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
             {
                 return Task.FromResult(false);
             }
+            if (current?.EndpointId.Length > 0 && current.EndpointId != row.EndpointId) return Task.FromResult(false);
+            if (current?.Status == RecoveryStatus.Quarantined && RecoveryDispatcher.IsKey(row.Key))
+            {
+                var prior = (row.Owner, current.EndpointId);
+                var keys = _quarantine[prior];
+                keys.Remove(row.Key);
+                if (keys.Count == 0) _quarantine.Remove(prior);
+            }
+            if (row.Status == RecoveryStatus.Quarantined && RecoveryDispatcher.IsKey(row.Key))
+            {
+                var target = (row.Owner, row.EndpointId);
+                if (!_quarantine.TryGetValue(target, out var keys))
+                    _quarantine.Add(target, keys = new SortedSet<string>(StringComparer.Ordinal));
+                keys.Add(row.Key);
+            }
             _rows[key] = row;
             return Task.FromResult(true);
+        }
+    }
+
+    public Task<RecoveryRow?> FindEndpointAsync(string owner, string endpointId, string key, string? quarantineRevision,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_rows)
+        {
+            var row = _rows.GetValueOrDefault((owner, key));
+            if (row?.EndpointId != endpointId || quarantineRevision is not null &&
+                (row.Status != RecoveryStatus.Quarantined || row.Revision != quarantineRevision))
+                row = null;
+            return Task.FromResult(row);
+        }
+    }
+
+    public Task<IReadOnlyList<RecoveryIndex>> ScanQuarantinedAsync(string owner, string endpointId, string? after,
+        int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        lock (_rows)
+        {
+            var results = new List<RecoveryIndex>(limit);
+            if (_quarantine.TryGetValue((owner, endpointId), out var keys) && string.CompareOrdinal(keys.Max, after) > 0)
+            {
+                foreach (var key in keys.GetViewBetween(after ?? string.Empty, keys.Max!))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (key == after) continue;
+                    var row = _rows[(owner, key)];
+                    results.Add(new RecoveryIndex(owner, row.Key, row.Revision, row.Status, row.AvailableAt, endpointId));
+                    if (results.Count == limit) break;
+                }
+            }
+            return Task.FromResult<IReadOnlyList<RecoveryIndex>>(results);
         }
     }
 
@@ -65,7 +118,7 @@ public sealed class InMemoryRecoveryStore : IRecoveryStore, IRecoveryWorkQuery
                     : row.Status is RecoveryStatus.Pending or RecoveryStatus.Leased))
                     .OrderBy(row => row.AvailableAt).ThenBy(row => row.Key, StringComparer.Ordinal);
             return Task.FromResult<IReadOnlyList<RecoveryIndex>>(ordered.Take(limit)
-                .Select(row => new RecoveryIndex(owner, row.Key, row.Revision, row.Status, row.AvailableAt)).ToArray());
+                .Select(row => new RecoveryIndex(owner, row.Key, row.Revision, row.Status, row.AvailableAt, row.EndpointId)).ToArray());
         }
     }
 
