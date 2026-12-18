@@ -1,8 +1,14 @@
+import contextlib
+import io
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import local_results
 
 
 SCRIPT = Path(__file__).with_name("verify_azure_test_results.py")
@@ -260,6 +266,113 @@ class VerifyAzureResultsTests(unittest.TestCase):
                     failed = self.check_results(outcomes, classes, "--integration", "--azurite")
                     self.assertNotEqual(0, failed.returncode)
                     self.assertIn(method, failed.stderr)
+
+
+class LocalInventoryTests(unittest.TestCase):
+    since = "2026-01-01T10:00:00Z"
+    trx = """<TestRun xmlns="urn:test">
+      <Times start="2026-01-01T10:01:00Z" finish="2026-01-01T10:02:00Z"/>
+      <TestDefinitions><UnitTest id="a" storage="bin/One.Tests.dll">
+        <TestMethod className="Example" name="Theory"/></UnitTest></TestDefinitions>
+      <Results><UnitTestResult executionId="e1" testId="a" outcome="Passed"
+        startTime="2026-01-01T10:01:01Z" endTime="2026-01-01T10:01:02Z"/>
+      <UnitTestResult executionId="e2" testId="a" outcome="Passed"
+        startTime="2026-01-01T10:01:02Z" endTime="2026-01-01T10:01:03Z"/></Results>
+      <ResultSummary outcome="Completed"><Counters passed="2" executed="2" total="2"
+        failed="0" notExecuted="0" timeout="0" error="0" aborted="0"/></ResultSummary></TestRun>"""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.file = self.folder / "test.trx"
+        self.file.write_text(self.trx)
+
+    def read(self, *names):
+        return local_results.validate(self.folder, local_results.utc(self.since), set(names))
+
+    def test_all_theory_executions_belong_to_exactly_one_assembly(self):
+        self.assertEqual(2, self.read("one.tests.dll")["one.tests.dll"]["passed"])
+        with self.assertRaises(ValueError):
+            self.read("one.tests.dll", "two.tests.dll")
+        (self.folder / "copy.trx").write_text(self.trx)
+        with self.assertRaises(ValueError):
+            self.read("one.tests.dll")
+
+    def test_rejects_old_skipped_failed_or_unaccounted_results_even_with_green_counters(self):
+        for old, new in (("10:01", "09:59"), ("10:02", "09:59"), ("Completed", "Aborted"),
+                         ("Passed", "NotExecuted"), ("Passed", "Failed"), ("e2", "e1"),
+                         ("10:01:01", "10:00:01"), ("10:01:03", "10:03:00"), ("10:01:01", "10:01:03"),
+                         ('name="Theory"', 'name=""'), ('passed="2"', 'passed="3"'), ('testId="a"', 'testId="b"')):
+            self.file.write_text(self.trx.replace(old, new, 1))
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                self.read("one.tests.dll")
+
+    def test_extra_integration_rows_cannot_replace_missing_component_theory_rows(self):
+        for name in ("components", "full"):
+            (self.folder / name).mkdir()
+        (self.folder / "components/a.trx").write_text(self.trx)
+
+        def inventory(name):
+            return local_results.validate(self.folder / name, local_results.utc(self.since), {"one.tests.dll"})
+
+        components = inventory("components")
+        path = self.folder / "full/a.trx"
+        path.write_text(self.trx)
+        full = inventory("full")
+        self.assertEqual(0, local_results.integration_count(self.folder, components, full))
+        path.write_text(self.trx.replace('</TestDefinitions>', '<UnitTest id="b" storage="bin/One.Tests.dll">'
+                                         '<TestMethod className="Example" name="Extra"/></UnitTest></TestDefinitions>')
+                        .replace('executionId="e2" testId="a"', 'executionId="e2" testId="b"'))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            local_results.integration_count(self.folder, components, full)
+        with self.assertRaisesRegex(ValueError, "omitted"):
+            local_results.integration_count(self.folder, components, inventory("full"))
+
+    def missing_checks(self, suite, method, marker=""):
+        fixture = self.trx.replace('className="Example"', f'className="Late4dTrain.Route66.{suite}"')
+        fixture = fixture.replace('name="Theory"', f'name="{method}"')
+        self.file.write_text(fixture.replace('testId="a"', f'testId="a" testName="{marker}"'))
+        argv = [str(SCRIPT), str(self.folder), "--local-since", self.since, "--integration", "--sql-server"]
+        with (patch.object(sys, "argv", argv), patch.object(local_results, "assemblies", return_value={"one.tests.dll"}),
+              contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit)):
+            runpy.run_path(str(SCRIPT), run_name="__main__")
+        return errors.getvalue()
+
+    def test_local_mode_requires_namespace_provisioning_and_session_query_outcomes(self):
+        suite = "AzureServiceBus.Tests.ServiceBusNamespaceTests"
+        provision = "EnsureCreated_CreatesEntitiesThatCarryTheApplicationsMessages_AndFiltersTheSubscriptionByType"
+        failure = "Query_WhoseHandlerThrows_FailsWithQueryFailedException"
+        for present, missing in ((provision, failure), (failure, provision)):
+            errors = self.missing_checks(suite, present)
+            self.assertNotIn("ServiceBusNamespaceTests/" + present, errors)
+            self.assertIn("ServiceBusNamespaceTests/" + missing, errors)
+
+    def test_duplicate_rows_cannot_substitute_for_missing_variations(self):
+        for suite, method, marker, seen, missing in (
+            ("AzureServiceBus.Tests.ServiceBusNamespaceTests",
+             "Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue",
+             "restricted: False", "restricted-False", "restricted-True"),
+            ("Operations.Tests.Management.IncidentTests", "ConcurrentRepairsCanPersistOnlyOneDecision",
+             "identical: True", "identical-True", "identical-False"),
+            ("Operations.Tests.Management.HttpTests", "HostAndEndpointPoliciesProtectTheSingleItemCommand",
+             "mode: &quot;wrong-owner&quot;", "wrong-owner", "anonymous"),
+            ("RabbitMq.Tests.RabbitMqBrokerTests", "ARequiredEventReachesEveryMatchingQueue",
+             "queues: 1, alternate: True", "queues-1/alternate-True", "queues-1/alternate-False"),
+        ):
+            with self.subTest(method=method):
+                errors = self.missing_checks(suite, method, marker)
+                self.assertNotIn(method + "/" + seen, errors)
+                self.assertIn(method + "/" + missing, errors)
+
+    def test_strict_mode_refuses_reduced_coverage_and_never_emits_success_evidence(self):
+        evidence = self.folder / "local.json"
+        for args in ([], ["--integration"], ["--integration", "--sql-server", "--azurite"],
+                     ["--integration", "--sql-server"]):
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), self.folder, "--local-since",
+                                     self.since, "--evidence", evidence, *args], capture_output=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertFalse(evidence.exists())
 
 
 if __name__ == "__main__":

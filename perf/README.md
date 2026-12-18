@@ -10,6 +10,47 @@ dotnet run --project perf/Route66.Perf -c Release --no-build -- --count 500 --ra
 
 An external run needs **disposable infrastructure**, the explicit `--external` switch and the corresponding private environment variables from [Running the tests](../README.md#running-the-tests). Provide the broker version or emulator image tag with `--broker-version`. Never pass credentials as driver arguments. The parent publishes and starts a child per consumer replica. The first child provisions randomly named queues and an exchange or topic. Workers share each logical subscription and receipt owner. The parent stops these children and removes only this run's generated entities and store table or collection, including on failed runs. If the process is forcibly stopped or cleanup fails, inspect the recorded run ID on the disposable service and remove residual resources before repeating.
 
+## Local certification profiles
+
+Run the [Phase 9A runner](../build/certify_local.py) from the repository root with the local simulator configured as described in [Running the tests](../README.md#running-the-tests). Use the SQL Server flag only after accepting the container licence terms. Keep the Docker engine local. No credentials are passed on the command line.
+
+```powershell
+# Short validation, including real loopback services
+python -B build/certify_local.py --accept-sql-server-eula
+
+# Separate reservation on a quiet, dedicated host for the extended profile
+python -B build/certify_local.py --accept-sql-server-eula --dedicated-host
+```
+
+The [performance stage](certify.py) runs after integration and incident testing. Keep the source checkout and toolchain fixed. It rebuilds one copy of the current driver against isolated Git archives of Phase 5 (`81195e6`), Phase 6 (`28dc50c`) and the candidate. Only the Phase 5 build uses the compatibility switch. The source tree, driver files, compiled driver and resolved dependency graph are fingerprinted. Each child receives only its required local service settings.
+
+| Evidence | Short validation | Dedicated host |
+|---|---|---|
+| Dispatch | One 50-event RabbitMQ trial per revision | Compare Phase 5 with Phase 6, Phase 5 with the candidate, and Phase 6 with the candidate. Each comparison uses three rotating rounds of baseline, disabled and tuned modes plus an identical baseline control each round. |
+| Heap | Five seconds of traffic and two diagnostic checkpoints in the tuned candidate | Three sequential two-hour soaks at 10/s with 1,500 warm-ups each. Run the two references with defaults and the candidate with four pooled channels, eight permits, eight waiting slots and prefetch four. |
+| Recovery | One-second stages at a reference rate of 10/s | One-minute stages using the candidate's highest stable rate from the Phase 6 comparison. Demand doubles for one minute and returns to half rate for five minutes. |
+| Aged receipts | Ten expired records per provider and receipt type | Seed 500 expired records per case and offer 600 inputs at 50/s. Both profiles test Inbox and Outbox against SQL Server, PostgreSQL and replica-set MongoDB. |
+
+The short profile validates execution and reconciliation. Its capacity decision always remains **unverified**. Reserve more than six hours just for the extended soaks, plus setup, comparisons and recovery. Keep unrelated work off the machine and record other host activity and resource limits with the results.
+
+Check `tunedP99MissesMs` even when every delivery reconciles. It records every tuned trial with an effect p99 above 2,000 ms, including interruptions, overload, soaks and higher offered rates. Any such miss blocks a passing extended capacity decision. A successful validation profile confirms the experiment ran and its effects reconciled. It does not approve a configuration that missed its latency objective.
+
+For extended comparisons, offer 3,000 1 KiB events with 100 warm-ups at each of 100 and 150/s. Run one subscriber with four workers, eight publishers and a 2,048-call driver queue. Tune only the pool to four. Continue to 225, 340, 510, 765 and 1,150/s until all three modes miss a step. A step holds if each repeat delivers at least 95% of the offered rate with effect and settlement p99 at most 2,000 ms. Stop crediting higher rates after a miss. The tested ceiling alone cannot demonstrate a throughput improvement over a baseline that also reaches it. Review the [Phase 9 criteria](../plan/production-readiness-09-production-certification.md#a4-local-acceptance-criteria) alongside the measured rates.
+
+At 100 and 150/s the disabled medians must meet the 5% tolerance, and each tuned p99 must be within budget. Require at least 10% more sustained throughput or at least 10% less median CPU per effect. The runner records the last stable rate for all three repetitions and the median of their individual last stable rates. To establish a throughput gain, the tuned median must beat the first rate above the baseline median by at least 10%. A baseline that holds 100/s and misses 150/s could sustain 149/s. A tuned result of 150/s alone leaves the improvement inconclusive. A reference unable to hold even the first step cannot establish a comparison.
+
+Check the spread across all six runs of the reference binary at each rate, including the three rotating baselines and three controls. Divide the range by the median. Spread over 5% for throughput, CPU per effect or p99 makes the relative comparison inconclusive. The driver records full collections in each managed heap window separately from the two diagnostic endpoints. Each 15-minute window needs 810 samples and evidence of a full collection to support a pass.
+
+Control, worker restart, slow receipt transaction and broker interruption are separate overload runs. The restart uses PostgreSQL Inbox receipts. The slow profile adds 100 ms inside the handler while the transaction is open. This models a slow transaction without changing database server settings. The interruption pauses only the disposable broker for about three seconds. Record the time to finish effects and settlements from the burst. Cleanup checks that purges progress and that the foreign receipt, pending parent, scheduled child and quarantined batch survive.
+
+Read `interruption.pausedMs` for the interval between Docker confirming the pause and the runner requesting unpause. The surrounding `callbackMs` includes both Docker commands. The driver timestamps `requestAtMs` and `restorationObservedAtMs` are relative to the first scheduled input and include polling delay. The full interruption counts towards the 2,000 ms objective.
+
+Use `lateEffects` to count inputs whose last effect exceeded the budget. Of these, `lateAtOffer` and `lateAtSendStart` count inputs already late at those stages. These counts overlap. For each broker trial `slowestEffectMs` follows the single slowest input from scheduled arrival through the publisher queue, confirmation, effect and settlement. The signed difference between effect and confirmation can be negative when the consumer observes delivery before the sender observes confirmation. With 60 measured inputs, nearest-rank p99 is the slowest input. With longer trials inspect the individual distributions as well.
+
+During each soak, the runner samples the private broker's connection and channel counts. The first consumer uses a [provisioning connection](../src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/RabbitMqServiceProviderExtensions.cs) and a separate [intake connection](../src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/RabbitMqConnectionCache.cs). The publisher accounts for a third. The steady-state channel bound is one receiving channel plus four pooled channels or up to eight concurrent unpooled publishers. These are sampled counts. The runner also checks shutdown samples for each expected process, outstanding rentals, callers and permits, and matching counts of created and discarded pooled channels. A fresh broker observation after shutdown must show zero connections and zero channels.
+
+Inspect `performance/performance.json` within the run directory for individual commands, hashes, outcome counts, latency distributions, comparisons and decision. Keep the raw ledgers and process data private. A delivery failure stops the run and preserves the attempted case. Missing evidence, noisy comparisons and unverified resource or heap coverage prevent extended sign-off.
+
 ## Workloads
 
 Run these commands in PowerShell after the build. Substitute the actual service versions. Record the source commit with `--revision` for archive builds. With a Git checkout the assembly informational versions include the build revision. Record uncommitted changes alongside the results.

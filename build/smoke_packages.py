@@ -767,8 +767,14 @@ def check_json_version(value):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audit-report", type=Path, help="Also audit the solution and packed consumers using nuget.org")
+    parser.add_argument("--pack-root", type=Path, help="Build in a new private directory for subsequent local drills")
     args = parser.parse_args()
     if args.audit_report:
         dependency_audit.initialize(args.audit_report)
-    with tempfile.TemporaryDirectory(prefix="route66-pack-") as directory:
-        smoke_test(Path(directory), args.audit_report)
+    if args.pack_root:
+        root = args.pack_root.resolve()
+        root.mkdir(mode=0o700)
+        smoke_test(root, args.audit_report)
+    else:
+        with tempfile.TemporaryDirectory(prefix="route66-pack-") as directory:
+            smoke_test(Path(directory), args.audit_report)
