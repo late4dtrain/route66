@@ -594,6 +594,7 @@ public class InboxRegistrationTests
 
         public void GivenAnInboxWithScheduledCleanup()
         {
+            _services.AddSingleton<TimeProvider>(new CleanupClock());
             _services.AddRoute66(routes => routes.UseInbox(o =>
             {
                 o.UseStore(_store);
@@ -618,6 +619,10 @@ public class InboxRegistrationTests
             try
             {
                 _batch = await _store.Purged.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                // The store signals on entry. Stop only once the worker has recorded
+                // success and scheduled the next sweep, so cancellation cannot abort the purge.
+                var clock = (CleanupClock)provider.GetRequiredService<TimeProvider>();
+                (await clock.DelayStarted.Task.WaitAsync(TimeSpan.FromSeconds(5))).ShouldBe(status.Interval);
             }
             finally
             {
@@ -631,6 +636,18 @@ public class InboxRegistrationTests
 
         public void ThenTheWorkerPurgedOnePageForTheConfiguredOwner() =>
             _batch.ShouldBe((_owner, TimeSpan.FromHours(4), 12));
+    }
+
+    private sealed class CleanupClock : TimeProvider
+    {
+        public TaskCompletionSource<TimeSpan> DelayStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            DelayStarted.TrySetResult(dueTime);
+            return timer;
+        }
     }
 
     private static IConfiguration Config(string name, string value) =>
