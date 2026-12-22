@@ -1,0 +1,155 @@
+name: Azure CI preflight
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  identity:
+    if: github.repository == 'late4dtrain/route66' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - name: Compare GitHub claims without signing in to Azure
+        shell: python
+        run: |
+          import base64
+          import http.client
+          import json
+          import os
+          from contextlib import closing
+          from urllib.parse import urlencode, urlsplit
+
+          # Diagnostic only. Never send the assertion to Azure or print it, its claims or error bodies.
+          try:
+              env = os.environ
+              repo = "late4dtrain/route66"
+              ref = "refs/heads/main"
+              if (env["GITHUB_REPOSITORY"] != repo or env["GITHUB_REF"] != ref
+                      or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"):
+                  raise ValueError()
+              audience = "api://AzureADTokenExchange"
+              url = urlsplit(env["ACTIONS_ID_TOKEN_REQUEST_URL"])
+              if (url.scheme != "https" or not url.hostname.endswith(".actions.githubusercontent.com")
+                      or url.username is not None or url.port not in (None, 443)):
+                  raise ValueError()
+              query = "&".join(filter(None, [url.query, urlencode({"audience": audience})]))
+              with closing(http.client.HTTPSConnection(url.hostname, timeout=20)) as connection:
+                  connection.request("GET", url.path + "?" + query, headers={
+                      "Authorization": "Bearer " + env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      raise ValueError()
+                  data = response.read(16385)
+                  if len(data) > 16384:
+                      raise ValueError()
+              _, payload, _ = json.loads(data)["value"].split(".")
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+              owner_id = env["GITHUB_REPOSITORY_OWNER_ID"]
+              repo_id = env["GITHUB_REPOSITORY_ID"]
+              expected = dict(iss="https://token.actions.githubusercontent.com", aud=audience,
+                              repository=repo, repository_id=repo_id, repository_owner_id=owner_id,
+                              ref=ref, sha=env["GITHUB_SHA"], event_name="workflow_dispatch")
+              if any(claims.get(k) != v for k, v in expected.items()):
+                  raise ValueError()
+              subjects = {
+                  f"repo:{repo}:ref:{ref}": "classic",
+                  f"repo:late4dtrain@{owner_id}/route66@{repo_id}:ref:{ref}": "immutable",
+              }
+              matched = subjects[claims["sub"]]
+          except Exception:
+              raise SystemExit("Unable to verify the expected GitHub main subject.") from None
+          print(f"Verified {matched} main subject.")
+
+  handoff:
+    needs: identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    strategy:
+      matrix:
+        incoming: [recipient, envelope]
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PR_NUMBER: '0'
+      HEAD_SHA: ${{ github.sha }}
+      BASE_SHA: ${{ github.sha }}
+      CANDIDATE_SHA: ${{ github.sha }}
+      ORIGINAL_DEPLOYMENT: ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install checksum-verified age 1.4.0
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+      - name: Generate an ephemeral recipient on the receiving runner
+        if: matrix.incoming == 'envelope'
+        run: python3 -B build/azure_handoff.py prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.incoming == 'envelope'
+        with:
+          path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-recipient
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+      - name: Wait for the other runner
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B build/azure_handoff.py wait ${{ matrix.incoming }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.artifact.outputs.id }}
+          digest-mismatch: error
+          skip-decompress: true
+          merge-multiple: true
+          path: ${{ runner.temp }}/incoming
+      - name: Validate the recipient and encrypt synthetic data
+        if: matrix.incoming == 'recipient'
+        env:
+          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
+        run: |
+          python3 -B build/azure_handoff.py recipient
+          python3 -B build/azure_preflight.py send
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.incoming == 'recipient'
+        with:
+          path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-envelope
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+      - name: Decrypt and verify the synthetic data
+        if: matrix.incoming == 'envelope'
+        env:
+          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
+        run: python3 -B build/azure_preflight.py receive
+
+  purge:
+    needs: [identity, handoff]
+    if: always() && needs.identity.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Delete only this attempt's two handoff artifacts
+        env:
+          ORIGINAL_DEPLOYMENT: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B build/azure_handoff.py purge
