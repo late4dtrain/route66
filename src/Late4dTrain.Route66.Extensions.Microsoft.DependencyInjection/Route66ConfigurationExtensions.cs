@@ -9,6 +9,19 @@ namespace Late4dTrain.Route66.DependencyInjection;
 // misspelt setting the same way: by its full path, such as Route66:AzureServiceBus:Send:0:Queue.
 public static class Route66ConfigurationExtensions
 {
+    internal static T? ReadSettings<T>(this IConfiguration section, string name, params string[] keys) where T : class, new()
+    {
+        var settings = section.GetChildren().FirstOrDefault(child => string.Equals(child.Key, name, StringComparison.OrdinalIgnoreCase));
+        if (settings is null) return null;
+        if (settings.Value is not null || !settings.GetChildren().Any())
+            throw new InvalidOperationException($"{settings.Path} must contain named settings.");
+        settings.EnsureOnlyKnownSettings(keys);
+        foreach (var child in settings.GetChildren()) settings.GetOptionalSetting(child.Key);
+        var options = new T();
+        settings.Bind(options);
+        return options;
+    }
+
     // Fails when the section has a setting that isn't one of knownKeys: a misspelt setting would otherwise be ignored.
     public static void EnsureOnlyKnownSettings(this IConfiguration section, params string[] knownKeys)
     {

@@ -100,6 +100,27 @@ public class AuthorizationTests
     }
 
     [Theory]
+    [InlineAutoData(63, 'A', false)]
+    [InlineAutoData(64, 'a', false)]
+    [InlineAutoData(64, 'G', true)]
+    public async Task MalformedRecoveryKeysCannotPreviewOrResumeWork(int length, char value, bool cancelled, Guid id)
+    {
+        await using var incident = new Incident(id);
+        await incident.GivenOnlyTheBoardFailed();
+        var endpoint = new RecoveryManagementEndpoint(Owner, Board, incident.Worker);
+        var key = new string(value, length);
+        var token = new CancellationToken(cancelled);
+
+        (await endpoint.PreviewAsync(key, token)).ShouldBeNull();
+        var error = await Assert.ThrowsAsync<ManagementException>(() =>
+            endpoint.ResumeAsync(key, incident.Item.Revision, Operation, Reason, "on-call", token));
+        error.Failure.ShouldBe(ManagementFailure.NotFound);
+        var saved = (await incident.Worker.PreviewAsync(incident.Item.RecordId)).ShouldNotBeNull();
+        saved.Audit.ShouldBeEmpty();
+        saved.Revision.ShouldBe(incident.Item.Revision);
+    }
+
+    [Theory]
     [InlineAutoData("actor")]
     [InlineAutoData("reason")]
     public async Task InvalidTextCannotChangeAnAuditDecisionDuringSerialization(string field, Guid id)

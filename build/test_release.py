@@ -169,6 +169,24 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             release.verify(plan, self.root, False)
 
+    def test_broker_runtime_requires_its_own_client_and_no_host_irrespective_of_consumer_name(self):
+        self.project("Core", "core")
+        self.project("RabbitMq", "rabbitmq", "Core")
+        projects = release.read_projects()
+        versions = {name: "1.0.0" for name in projects}
+        packages = [name + "/1.0.0" for name in projects]
+
+        def verify(extras):
+            smoke_packages.check_consumer("BrokerOnly", [PREFIX + "RabbitMq"], set(),
+                                          packages + extras, projects, versions)
+
+        client = "RabbitMQ.Client/7.0.0"
+        verify([client])
+        for extras in ([], [client, "Azure.Messaging.ServiceBus/7.0.0"],
+                       [client, "Microsoft.Extensions.Hosting.Abstractions/10.0.0"]):
+            with self.subTest(extras=extras), self.assertRaises(release.ReleaseError):
+                verify(extras)
+
     def test_clean_consumer_must_restore_exact_versions_and_no_spurious_drivers(self):
         self.project("Core", "core")
         self.project("Feature", "feature", "Core")

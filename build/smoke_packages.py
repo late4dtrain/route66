@@ -20,6 +20,7 @@ DRIVERS = {
     "AzureTableStorage": "Azure.Data.Tables",
 }
 FEATURES = ("Inbox", "Outbox", "Sagas", "Recovery")
+FEATURE_DI = {feature: release.PREFIX + feature + ".Extensions.Microsoft.DependencyInjection" for feature in FEATURES}
 RECOVERY = release.PREFIX + "Recovery"
 RECOVERY_BROKER = release.PREFIX + "RabbitMq.Extensions.Microsoft.DependencyInjection"
 SESSION_BROKER = release.PREFIX + "AzureServiceBus.Extensions.Microsoft.DependencyInjection"
@@ -27,6 +28,21 @@ EF_ADAPTER = release.PREFIX + "Outbox.EntityFrameworkCore"
 OPERATIONS = release.PREFIX + "Operations"
 OPERATIONS_DI = OPERATIONS + ".Extensions.Microsoft.DependencyInjection"
 WEB = OPERATIONS + ".AspNetCore"
+# The combined samples do not exercise these packages in isolation. Each value
+# names a public type a standalone consumer must be able to compile against.
+STANDALONE_APIS = {
+    "Core": "Abstractions.Messages.IMessage",
+    "Extensions.Microsoft.DependencyInjection": "DependencyInjection.Route66Builder",
+    "Serialization.SystemTextJson": "Serialization.SystemTextJson.SystemTextJsonMessageSerializer",
+    "Direct": "Direct.DirectCommandTransport",
+    "RabbitMq": "RabbitMq.RabbitMqReceiveLoop",
+    "AzureServiceBus": "AzureServiceBus.ServiceBusReceiveLoop",
+    "Inbox": "Inbox.IInboxStore",
+    "Outbox": "Outbox.IOutboxStore",
+    "Sagas": "Sagas.ISagaStateStore",
+    "Operations.Extensions.Microsoft.DependencyInjection": "DependencyInjection.OperationsRegistration",
+    "Operations.Recovery": "Operations.Recovery.RecoveryManagementEndpoint",
+}
 EF_PROVIDERS = {
     "SqlServer": ("Microsoft.EntityFrameworkCore.SqlServer", "UseSqlServer"),
     "PostgreSql": ("Npgsql.EntityFrameworkCore.PostgreSQL", "UseNpgsql"),
@@ -38,10 +54,12 @@ DIRECT_PACKAGES = {
     DIRECT_DI, release.PREFIX + "Direct", release.PREFIX + "Core",
     release.PREFIX + "Extensions.Microsoft.DependencyInjection",
 }
-BROKERS_AND_HOSTING = {
-    "Azure.Messaging.ServiceBus", "RabbitMQ.Client",
-    "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Hosting.Abstractions",
+BROKER_CLIENTS = {
+    release.PREFIX + "RabbitMq": "RabbitMQ.Client",
+    release.PREFIX + "AzureServiceBus": "Azure.Messaging.ServiceBus",
 }
+HOSTING = {"Microsoft.Extensions.Hosting", "Microsoft.Extensions.Hosting.Abstractions"}
+HOSTED_REGISTRATIONS = {RECOVERY_BROKER, SESSION_BROKER, OPERATIONS_DI, *FEATURE_DI.values()}
 DIRECT_PROGRAM = """using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
@@ -128,18 +146,15 @@ def check_contents(feed, project, version):
 
 
 def consumers(projects):
+    for package in STANDALONE_APIS:
+        yield "Standalone." + package, [release.PREFIX + package], set()
     yield "Direct", [DIRECT_DI], set()
     yield "Tables.Standard", [TABLES], {"Azure.Data.Tables"}
     yield "Tables.Combined", [TABLES, release.PREFIX + "Serialization.SystemTextJson",
                               release.PREFIX + "Outbox.Extensions.Microsoft.DependencyInjection"], {"Azure.Data.Tables"}
-    # The DI package is the entry point when a feature has separate runtime and registration packages.
-    memory = []
-    for feature in FEATURES:
-        packages = [p for p in projects.values() if p.component == feature.lower()]
-        [entry] = {p.name for p in packages} - {ref for p in packages for ref in p.references}
-        memory.append(entry)
-        yield feature, [entry], set()
-    yield "Combined", memory, set()
+    for feature, registration in FEATURE_DI.items():
+        yield feature, [registration], set()
+    yield "Combined", list(FEATURE_DI.values()), set()
     yield "Recovery.Runtime", [RECOVERY], set()
     yield "Capacity.RabbitMq", [RECOVERY_BROKER], set()
     yield "Capacity.ServiceBus", [SESSION_BROKER], set()
@@ -175,13 +190,19 @@ def write_consumer(directory, references, versions):
     directory.mkdir()
     project = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
     properties = ET.SubElement(project, "PropertyGroup")
-    framework = "netstandard2.1" if directory.name == "Tables.Standard" else "net10.0"
+    standalone = directory.name.startswith("Standalone.")
+    framework = "netstandard2.1" if standalone or directory.name == "Tables.Standard" else "net10.0"
     ET.SubElement(properties, "TargetFramework").text = framework
     ET.SubElement(properties, "WarningsAsErrors").text = "$(WarningsAsErrors);NU1605;NU1608"
     items = ET.SubElement(project, "ItemGroup")
     for name in references:
         ET.SubElement(items, "PackageReference", Include=name, Version=f"[{versions[name]}]")
-    if directory.name in ("Tables.Standard", "Tables.Combined", "Sagas.AzureTableStorage"):
+    if standalone:
+        api = STANDALONE_APIS[directory.name.removeprefix("Standalone.")]
+        (directory / "Consumer.cs").write_text(
+            f"public static class Consumer {{ public static System.Type Api => typeof({release.PREFIX}{api}); }}\n",
+            encoding="utf-8")
+    elif directory.name in ("Tables.Standard", "Tables.Combined", "Sagas.AzureTableStorage"):
         write_tables_consumer(directory, properties)
     elif directory.name == "Direct":
         ET.SubElement(properties, "OutputType").text = "Exe"
@@ -662,22 +683,22 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
         raise release.ReleaseError(f"{name} unexpectedly requires EF Core: {sorted(ef)}.")
     if EF_ADAPTER in references and "Microsoft.EntityFrameworkCore.Relational" not in ef:
         raise release.ReleaseError(f"Missing EF Core Relational in {name}.")
-    brokers = actual & {"RabbitMQ.Client", "Azure.Messaging.ServiceBus"}
-    expected_brokers = {client for broker, client in ((RECOVERY_BROKER, "RabbitMQ.Client"),
-                                                     (SESSION_BROKER, "Azure.Messaging.ServiceBus"))
-                        if broker in references}
+    brokers = actual & set(BROKER_CLIENTS.values())
+    expected_brokers = {client for broker, client in BROKER_CLIENTS.items()
+                        if broker in references or broker + ".Extensions.Microsoft.DependencyInjection" in references}
     if brokers != expected_brokers:
         raise release.ReleaseError(f"{name} expected broker clients {sorted(expected_brokers)}, found {sorted(brokers)}.")
-    if name in ("Recovery.Runtime", "Operations.Runtime") and actual & BROKERS_AND_HOSTING:
-        raise release.ReleaseError(f"{name} must not require a host or broker client.")
+    # Registration packages may bring hosting abstractions. No Route66 package
+    # chooses a host for its consumer, including when a provider pulls in DI.
+    allowed = {"Microsoft.Extensions.Hosting.Abstractions"} if actual & HOSTED_REGISTRATIONS else set()
+    unexpected = (actual & HOSTING) - allowed
+    if unexpected:
+        raise release.ReleaseError(f"{name} unexpectedly requires hosting: {sorted(unexpected)}.")
     if name == "Direct":
         # The project graph itself might have acquired an unwanted dependency.
         packages = {pkg for pkg in actual if pkg.startswith(release.PREFIX)}
         if packages != DIRECT_PACKAGES:
             raise release.ReleaseError(f"Unexpected Route66 packages in Direct: {sorted(packages)}.")
-        optional = actual & BROKERS_AND_HOSTING
-        if optional:
-            raise release.ReleaseError(f"Direct pulled in optional dependencies: {sorted(optional)}.")
 
     # Resolve exactly the expected transitive packages at the synthetic versions. Sibling
     # providers must never appear, even through a mistakenly added project reference.

@@ -1932,7 +1932,9 @@ For example, `rabbitmq` depends on `core`. After publishing `core/v1.0.0`, you c
 
 For [online vulnerability checks](build/dependency-audit.md), run `python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json`. Component CI requires a complete audit of the solution and clean packed consumers and rejects unresolved high or critical findings. The separate JSON artifact records the tested SDK, runtime, package coverage and findings.
 
-After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses synthetic versions, the local NuGet cache for third-party packages and a temporary feed. It checks package dependencies, symbols, READMEs and consumer builds, including driver isolation. It also runs a Direct application that sends a command, publishes an event and queries the result. The test checks that the application pulls in no optional Route66 features, broker clients, database drivers or hosting packages. It requires no release tag and publishes nothing.
+After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses synthetic versions, the local NuGet cache for third-party packages and a temporary feed. Every Route66 package is the only Route66 package reference in at least one consumer. Additional consumers combine features and providers. The checks inspect the restored packages, versions, drivers, broker clients and hosting dependencies as well as the packaged assemblies, symbols and READMEs.
+
+The test also runs a Direct application that sends a command, publishes an event and queries the result. It verifies that the application pulls in no optional Route66 features, broker clients, database drivers or hosting packages. No release tag is required and nothing is published.
 
 ```sh
 python -B build/smoke_packages.py
@@ -1981,6 +1983,8 @@ The [solution](src/Route66.slnx) groups projects by component. The [package inde
 For example, a new Inbox provider implements `IInboxStore` and exposes `Use…Store` from its own package. It can implement `IInboxReceiptLookup` for read-only checks and register a scoped session proxy for enlisted writes. An application using only the in-memory store should still install and run without the new driver. Share small, proven ADO.NET helpers through [linked source](src/Shared/Relational/) when two providers need the same behaviour.
 
 For new execution behaviour, start with the [public extension points](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#execution-and-persistence-extensions). One policy can own the transaction around the complete handler group. Independent recovery participants run in registration order. Keep outgoing capture separate so that a committed receipt can skip ordinary work while pending sends still recover.
+
+The [architecture tests](build/test_architecture.py) specify the allowed direct dependencies and release components independently of the project files. They also check which providers may compile each shared source file. The [release verifier](build/release.py) compares packed dependencies with project references, and the [consumer builds](build/smoke_packages.py) check the dependencies NuGet actually installs. Run all three checks when a dependency changes.
 
 **Before merging a boundary change**
 
