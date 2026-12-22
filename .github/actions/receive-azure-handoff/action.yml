@@ -1,0 +1,57 @@
+name: Receive Azure handoff
+description: Exchange an ephemeral recipient or receive its encrypted test envelope on a trusted checkout.
+inputs:
+  incoming:
+    description: Either recipient on the provisioning runner or envelope on the isolated test runner
+    required: true
+outputs:
+  digest:
+    description: Expected SHA256 of the single unarchived file
+    value: ${{ steps.artifact.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Require a supported handoff direction
+      shell: bash
+      env:
+        INCOMING: ${{ inputs.incoming }}
+      run: '[[ "$INCOMING" == recipient || "$INCOMING" == envelope ]]'
+    - name: Install checksum-verified age 1.4.0
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+        echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+        tar -xzf age.tar.gz age/age age/age-keygen
+        echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+    - name: Generate an ephemeral recipient on the receiving runner
+      if: inputs.incoming == 'envelope'
+      shell: bash
+      run: python3 -B build/azure_handoff.py prepare
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: inputs.incoming == 'envelope'
+      with:
+        path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-recipient
+        archive: false
+        if-no-files-found: error
+        retention-days: 1
+    - name: Wait for the other runner
+      id: artifact
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INCOMING: ${{ inputs.incoming }}
+      shell: bash
+      run: python3 -B build/azure_handoff.py wait "$INCOMING"
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.artifact.outputs.id }}
+        digest-mismatch: error
+        skip-decompress: true
+        merge-multiple: true
+        path: ${{ runner.temp }}/incoming
+    - name: Validate the bound recipient before provisioning
+      if: inputs.incoming == 'recipient'
+      shell: bash
+      env:
+        ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
+      run: python3 -B build/azure_handoff.py recipient

@@ -2,6 +2,7 @@ using Late4dTrain.Route66.Sagas.AzureTableStorage;
 using Late4dTrain.Route66.Sagas.MongoDb;
 using Late4dTrain.Route66.Sagas.PostgreSql;
 using Late4dTrain.Route66.Sagas.SqlServer;
+using Late4dTrain.Route66.Testing;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 
@@ -14,7 +15,7 @@ public static class DurableStores
     public const string MongoDbVariable = "ROUTE66_MONGODB_CONNECTION_STRING";
     public const string AzureTablesVariable = "ROUTE66_AZURE_TABLES_CONNECTION_STRING";
 
-    public static string? ConnectionString(string variable) => Environment.GetEnvironmentVariable(variable);
+    public static string? ConnectionString(string variable) => SqlTestDatabase.Settings(variable);
 
     public static string? Unavailable(string variable, string store) =>
         ConnectionString(variable) is null ? $"Set {variable} to test the {store} store." : null;
@@ -32,7 +33,7 @@ public static class DurableStores
 public class SqlServerSagaStateStoreFixture : SagaStateStoreContractFixture
 {
     private static readonly Lazy<SqlServerSagaStateStore> Store = new(() =>
-        DurableStores.Created(new SqlServerSagaStateStore(new SqlServerSagaStoreOptions { ConnectionString = DurableStores.ConnectionString(DurableStores.SqlServerVariable)! })));
+        DurableStores.Created(new SqlServerSagaStateStore(new SqlServerSagaStoreOptions(), SqlTestDatabase.Connect)));
 
     protected override string? Unavailable => DurableStores.Unavailable(DurableStores.SqlServerVariable, "SQL Server");
 
@@ -62,9 +63,9 @@ public class MongoDbSagaStateStoreFixture : SagaStateStoreContractFixture
 public class AzureTableSagaStateStoreFixture : SagaStateStoreContractFixture
 {
     private static readonly Lazy<AzureTableSagaStateStore> Store = new(() =>
-        DurableStores.Created(new AzureTableSagaStateStore(new AzureTableSagaStoreOptions { ConnectionString = DurableStores.ConnectionString(DurableStores.AzureTablesVariable)!, TableName = "Route66SagasTests" })));
+        DurableStores.Created(new AzureTableSagaStateStore(AzureTableTestSettings.Options("Route66SagasTests"))));
 
-    protected override string? Unavailable => DurableStores.Unavailable(DurableStores.AzureTablesVariable, "Azure Table Storage");
+    protected override string? Unavailable => AzureTableTestSettings.Unavailable;
 
     protected override ISagaStateStore CreateStore() => Store.Value;
 }

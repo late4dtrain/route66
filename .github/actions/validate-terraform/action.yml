@@ -1,0 +1,8 @@
+name: Validate Terraform
+description: Check the three candidate roots in separate offline containers using a pinned provider mirror.
+runs:
+  using: composite
+  steps:
+    - name: Check formatting, validate and run mocked tests
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/validate.sh"

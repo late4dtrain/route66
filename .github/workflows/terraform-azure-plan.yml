@@ -3,10 +3,6 @@ name: Terraform Azure plan
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - 'deploy/azure/terraform/**'
-      - 'build/**'
-      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions: {}
@@ -16,26 +12,67 @@ concurrency:
   queue: max
 
 jobs:
+  readiness:
+    name: Azure prerequisites
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Report missing live switches and network configuration without any secrets
+        env:
+          ROUTE66_CI_SQL_SERVER: ${{ vars.ROUTE66_CI_SQL_SERVER }}
+          ROUTE66_AZURE_RECOVERY_ENABLED: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
+          ROUTE66_AZURE_ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
+          ROUTE66_AZURE_PR_ENABLED: ${{ vars.ROUTE66_AZURE_PR_ENABLED }}
+          RUNNERS_READY: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER != '' && vars.ROUTE66_AZURE_TEST_RUNNER != '' && vars.ROUTE66_AZURE_SETUP_RUNNER != vars.ROUTE66_AZURE_TEST_RUNNER && vars.ROUTE66_SQL_SETUP_IPV4 != '' && vars.ROUTE66_SQL_TEST_IPV4 != '' }}
+        shell: bash
+        run: |
+          failed=0
+          for flag in ROUTE66_CI_SQL_SERVER ROUTE66_AZURE_RECOVERY_ENABLED ROUTE66_AZURE_ENABLED ROUTE66_AZURE_PR_ENABLED; do
+            if [[ "${!flag}" != true ]]; then
+              echo "::error::$flag is missing or disabled. Review the Azure setup and approvals before activation."
+              failed=1
+            fi
+          done
+          if [[ "$RUNNERS_READY" != true ]]; then
+            echo "::error::Separate setup and test runners with approved fixed egress are required."
+            failed=1
+          fi
+          echo "Configuration only. Require the separate Route66 / Azure integration live status before merge." >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+
   validate:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      # Forks and bots supply the Terraform files, never the host action.
+      CONTROL_SHA: >-
+        ${{ (github.event_name == 'workflow_dispatch' ||
+        (github.event.pull_request.head.repo.id != null &&
+        github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User'))
+        && github.sha || github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: candidate
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          terraform_version: 1.16.6
-          terraform_wrapper: false
-      - name: Format and validate without a backend
-        working-directory: deploy/azure/terraform
+          path: control
+          ref: ${{ env.CONTROL_SHA }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/validate-terraform
+      - name: Verify the action revision
+        shell: bash
         run: |
-          terraform fmt -check -recursive
-          terraform init -backend=false -input=false -lockfile=readonly
-          terraform validate -no-color
-          terraform test -no-color
+          [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C control rev-parse HEAD)" = "$CONTROL_SHA"
+      - uses: ./control/.github/actions/validate-terraform
 
   target:
     needs: validate

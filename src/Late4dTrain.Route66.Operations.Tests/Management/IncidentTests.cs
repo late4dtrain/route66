@@ -14,6 +14,7 @@ using Late4dTrain.Route66.Recovery.MongoDb;
 using Late4dTrain.Route66.Recovery.PostgreSql;
 using Late4dTrain.Route66.Recovery.SqlServer;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using MongoDB.Driver;
@@ -31,7 +32,7 @@ public class IncidentTests
     [InlineAutoData("ROUTE66_MONGODB_CONNECTION_STRING")]
     public Task AuthorizedResumeSurvivesRestartAndPreservesEndpointIsolation(string variable, Guid id)
     {
-        Skip.If(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(variable)), "Configure a disposable recovery store.");
+        Skip.If(string.IsNullOrWhiteSpace(SqlTestDatabase.Settings(variable)), "Configure a disposable recovery store.");
         return ExerciseAsync(variable, id);
     }
 
@@ -200,7 +201,7 @@ internal sealed class Incident(Guid id, string? variable = null, IRecoveryStore?
         var settings = Environment.GetEnvironmentVariable(variable)!;
         return variable switch
         {
-            "ROUTE66_SQLSERVER_CONNECTION_STRING" => new SqlServerRecoveryStore(settings),
+            "ROUTE66_SQLSERVER_CONNECTION_STRING" => new SqlServerRecoveryStore(SqlTestDatabase.Connect),
             "ROUTE66_POSTGRESQL_CONNECTION_STRING" => new PostgreSqlRecoveryStore(settings),
             _ => new MongoDbRecoveryStore((_mongo ??= new MongoClient(settings)).GetDatabase("route66_tests"))
         };

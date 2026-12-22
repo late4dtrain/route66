@@ -55,8 +55,12 @@ class AzurePullRequestTests(unittest.TestCase):
         self.pending = {"state": "pending", "target_url": RUN_URL, "context": "Route66 / Azure integration",
                         "description": f"PR 13 base {BASE} merge {MERGE}"}
         self.posts = []
+        self.jobs = [dict(name=name, run_id=200, run_attempt=2, head_sha=HEAD, status="completed",
+                          conclusion="success" if name != "fork-components" else "skipped")
+                     for name in ("test", "Containers (full)", "Containers (azure-sql)", "fork-components")]
         self.statuses = {"sha": HEAD, "total_count": 0, "statuses": []}
         self.responses = {
+            "actions/runs/200/attempts/2/jobs?per_page=100": {"total_count": 4, "jobs": self.jobs},
             "actions/workflows/component-tests.yml": self.workflow,
             "pulls/13": self.pr,
             f"git/commits/{MERGE}": self.merge,
@@ -110,6 +114,8 @@ class AzurePullRequestTests(unittest.TestCase):
                 self.posts.clear()
                 self.statuses.update(total_count=0, statuses=[])
                 self.run["head_sha"] = self.event["workflow_run"]["head_sha"] = commit
+                for job in self.jobs:
+                    job["head_sha"] = commit
                 self.responses[self.history(commit)] = self.runs
                 self.responses[self.history(HEAD if commit == MERGE else MERGE)] = {"total_count": 0, "workflow_runs": []}
                 self.assertEqual(0, self.invoke("select"))
@@ -119,6 +125,17 @@ class AzurePullRequestTests(unittest.TestCase):
                 self.assertEqual(0, self.invoke("recheck"))
                 self.assertEqual(0, self.invoke("status", "success"))
                 self.assertEqual([self.pending, self.pending | {"state": "success"}], self.posts)
+
+    def test_gate_requires_each_container_and_component_job_from_the_exact_attempt(self):
+        for job in self.jobs[:3]:
+            for change in (dict(name="other"), dict(status="queued"), dict(conclusion="skipped"),
+                           dict(conclusion="failure"), dict(run_id=201), dict(run_attempt=1), dict(head_sha=OTHER)):
+                with self.subTest(name=job["name"], change=change), patch.dict(job, change):
+                    self.assertEqual(0, self.invoke("select"))
+                    self.assertEqual("eligible=false\n", self.output.read_text())
+        with patch.dict(self.jobs[-1], self.jobs[1]):
+            self.assertEqual(0, self.invoke("select"))
+            self.assertEqual("eligible=false\n", self.output.read_text())
 
     def test_requires_trusted_main_and_successful_unambiguous_component_event(self):
         trigger = self.event["workflow_run"]
@@ -215,6 +232,25 @@ class AzurePullRequestTests(unittest.TestCase):
         self.responses["actions/runs/250"]["status"] = "completed"
         self.assertEqual(0, self.invoke("select"))
         self.assertIn("eligible=true", self.output.read_text())
+
+    def test_blocked_only_reports_failure_on_current_same_repo_candidate_even_before_opt_in(self):
+        with patch.dict(os.environ, ROUTE66_AZURE_MAINTAINERS=""):
+            self.assertEqual(0, self.invoke("blocked"))
+            self.assertEqual([self.pending | {"state": "failure"}], self.posts)
+            self.posts.clear()
+            for target, change in ((self.pr["head"], {"sha": OTHER}), (self.pr, {"state": "closed"}),
+                                   (self.run, {"run_attempt": 3}), (self.pr["head"], {"repo": {"id": 666}})):
+                with patch.dict(target, change):
+                    self.assertEqual(1, self.invoke("blocked"))
+                    self.assertEqual([], self.posts)
+
+    def test_new_component_attempt_can_replace_older_live_success(self):
+        self.statuses.update(total_count=1, statuses=[self.pending | {
+            "state": "success", "created_at": "2026-01-01T00:00:00Z"}])
+        self.event["workflow_run"]["run_started_at"] = "2026-01-01T00:00:01Z"
+        self.assertEqual(0, self.invoke("select"))
+        self.assertIn("eligible=true", self.output.read_text())
+        self.assertEqual(0, self.invoke("status", "pending"))
 
     def test_require_this_coordinators_pending_status_even_on_failure(self):
         for previous in (self.pending | {"state": "success"}, self.pending | {"target_url": RUN_URL + "1"},

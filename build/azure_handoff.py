@@ -11,8 +11,9 @@ from pathlib import Path
 
 from azure_scope import DEPLOYMENT, NUMBER, REPOSITORY, SHA, capture, github, require, setting, utc
 
-LIMIT = 16384
-KEYS = {"servicebus_connection_string", "storage_connection_string"}
+from live_identity import validate_manifest
+
+LIMIT = 65536
 
 
 def binding():
@@ -48,7 +49,7 @@ def artifact(kind, attempt=None):
     if not entries:
         return None
     item = entries[0]
-    require(item["name"] == expected and not item["expired"] and 0 < item["size_in_bytes"] <= LIMIT
+    require(item["name"] == expected and not item["expired"] and 0 < item["size_in_bytes"] <= (16384 if kind == "recipient" else LIMIT)
             and re.fullmatch(NUMBER, str(item["id"])) and re.fullmatch("sha256:[a-f0-9]{64}", item["digest"]),
             "Invalid artifact metadata")
     if item.get("workflow_run"):
@@ -75,6 +76,7 @@ def purge():
         item = artifact(kind, attempt)
         if item:
             capture("gh", "api", "--method", "DELETE", f"repos/{REPOSITORY}/actions/artifacts/{item['id']}")
+            require(artifact(kind, attempt) is None, "Artifact purge is unconfirmed")
 
 
 def read(kind):
@@ -103,41 +105,45 @@ def public_key():
     return data["key"]
 
 
-def encrypt(record, credentials):
-    require(set(credentials) == KEYS and record["candidate"] == os.environ["CANDIDATE_SHA"],
-            "Unexpected credential set")
-    resources = record["resources"]
+def deployment():
+    context = binding()
+    return f"ci-{context['GITHUB_RUN_ID']}-{context['GITHUB_RUN_ATTEMPT']}"
+
+
+def encrypt(record, manifest):
+    require(record["candidate"] == os.environ["CANDIDATE_SHA"] and record["deployment"] == deployment(),
+            "Unexpected release target")
+    validate_manifest(manifest, deployment())
+    recipient = public_key()
     packet = dict(context=binding(), expires=min(utc() + 600, record["expires"]),
-                  namespace=resources["namespace"].rsplit("/", 1)[1], account=resources["storage"].rsplit("/", 1)[1],
-                  credentials=credentials)
-    ciphertext = capture("age", "-r", public_key(), input=json.dumps(packet).encode())
+                  recipient=hashlib.sha256(recipient.encode()).hexdigest(), manifest=manifest)
+    require(packet["expires"] > utc(), "Deployment expired")
+    ciphertext = capture("age", "-r", recipient, input=json.dumps(packet).encode())
     require(len(ciphertext) <= LIMIT, "Oversize envelope")
     (folder() / name("envelope")).write_bytes(ciphertext)
 
 
 def validate_recipient():
-    # Require the pinned tool to validate the full recipient before any Azure sign-in.
     capture("age", "-r", public_key(), input=b"")
 
 
 def decrypt():
     key = folder() / "identity"
     try:
+        recipient = capture("age-keygen", "-y", str(key)).strip()
         packet = json.loads(capture("age", "-d", "-i", str(key), input=read("envelope")))
     finally:
         key.unlink(missing_ok=True)
-    require(set(packet) == {"context", "expires", "namespace", "account", "credentials"}
+    require(set(packet) == {"context", "expires", "recipient", "manifest"}
             and packet["context"] == binding() and utc() < packet["expires"] <= utc() + 600
-            and set(packet["credentials"]) == KEYS and re.fullmatch(r"r66t[a-f0-9]{20}", packet["account"])
-            and packet["namespace"] == "route66-tests-" + packet["account"][4:], "Invalid envelope")
-    return packet
+            and packet["recipient"] == hashlib.sha256(recipient).hexdigest(), "Invalid envelope")
+    validate_manifest(packet["manifest"], deployment())
+    return packet["manifest"]
 
 
 def execute():
     from run_live_tests import run
-    packet = decrypt()
-    result = run(Path("candidate").resolve(), packet["credentials"], packet["namespace"], packet["account"],
-                 os.environ["SQL_ACCEPTED"] == "true")
+    result = run(Path("candidate").resolve(), decrypt(), os.environ["SQL_ACCEPTED"] == "true")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(os.environ["CANDIDATE_SHA"], result, file=output)
 

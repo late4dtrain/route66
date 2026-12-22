@@ -24,7 +24,7 @@ ENVIRONMENT = {
 CLAIMS = {
     "iss": "https://token.actions.githubusercontent.com", "aud": AUDIENCE,
     "repository": "late4dtrain/route66", "repository_id": "202", "repository_owner_id": "101",
-    "ref": "refs/heads/main", "sha": "a" * 40, "event_name": "workflow_dispatch", "sub": CLASSIC,
+    "ref": "refs/heads/main", "sha": "a" * 40, "event_name": "workflow_dispatch", "sub": IMMUTABLE,
 }
 
 
@@ -63,25 +63,26 @@ class AzurePreflightIdentityTests(unittest.TestCase):
         self.assertEqual("", self.stderr.getvalue())
 
     def test_accepts_exact_main_subjects_and_requests_only_the_azure_audience(self):
-        for kind, subject in (("classic", CLASSIC), ("immutable", IMMUTABLE)):
-            with self.subTest(kind=kind):
-                self.https.reset_mock()
-                self.response.read.return_value = response_body(CLAIMS | {"sub": subject})
-                exec(self.script, {"__name__": "__main__"})
-                self.assertEqual(f"Verified {kind} main subject.\n", self.stdout.getvalue())
-                self.assertEqual("", self.stderr.getvalue())
-                self.stdout.seek(0)
-                self.stdout.truncate()
-                self.https.assert_called_once()
-                self.assertEqual("example.actions.githubusercontent.com", self.https.call_args.args[0])
-                self.connection.request.assert_called_once()
-                request = self.connection.request.call_args
-                self.assertEqual("GET", request.args[0])
-                target = urlsplit(request.args[1])
-                self.assertEqual("/oidc", target.path)
-                self.assertEqual({"api-version": ["2.0"], "audience": [AUDIENCE]}, parse_qs(target.query))
-                self.assertEqual("Bearer request-marker", request.kwargs["headers"]["Authorization"])
-                self.response.read.assert_called_once_with(16385)
+        self.response.read.return_value = response_body(CLAIMS | {"sub": IMMUTABLE})
+        exec(self.script, {"__name__": "__main__"})
+        self.assertEqual("Verified immutable main subject.\n", self.stdout.getvalue())
+        self.assertEqual("", self.stderr.getvalue())
+        self.stdout.seek(0)
+        self.stdout.truncate()
+        self.https.assert_called_once()
+        self.assertEqual("example.actions.githubusercontent.com", self.https.call_args.args[0])
+        self.connection.request.assert_called_once()
+        request = self.connection.request.call_args
+        self.assertEqual("GET", request.args[0])
+        target = urlsplit(request.args[1])
+        self.assertEqual("/oidc", target.path)
+        self.assertEqual({"api-version": ["2.0"], "audience": [AUDIENCE]}, parse_qs(target.query))
+        self.assertEqual("Bearer request-marker", request.kwargs["headers"]["Authorization"])
+        self.response.read.assert_called_once_with(16385)
+
+    def test_classic_subject_cannot_approve_managed_identity_access(self):
+        self.response.read.return_value = response_body(CLAIMS | {"sub": CLASSIC})
+        self.assert_rejected()
 
     def test_rejects_missing_or_mismatched_claims(self):
         mismatches = {

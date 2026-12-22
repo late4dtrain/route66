@@ -16,7 +16,15 @@ dotnet add package Late4dTrain.Route66.Sagas.AzureTableStorage
 
 The package includes the saga registration layer and database driver. Choose one store per service collection. All replicas of the application must use the same storage account and table.
 
-Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with the following registration. Supply `connectionString` from application secrets.
+Import `Late4dTrain.Route66.DependencyInjection`. In the [saga quick start](../Late4dTrain.Route66.Sagas/README.md#quick-start), replace `sagas.UseInMemoryStore()` inside `UseSagas` with one of the following registrations.
+
+For Microsoft Entra authentication, supply your trusted HTTPS Table service endpoint and an application-owned `Azure.Core.TokenCredential` such as a managed identity credential. The application selects the identity and manages its lifetime. The SDK requests tokens from that credential. Scope [Table data permissions](https://learn.microsoft.com/en-us/azure/storage/tables/authorize-access-azure-active-directory) to the resources the application uses.
+
+```csharp
+sagas.UseAzureTableStorageStore(new Uri("https://example.table.core.windows.net"), credential);
+```
+
+For Azurite or a connection-string deployment, supply `connectionString` from private application settings.
 
 ```csharp
 sagas.UseAzureTableStorageStore(connectionString);
@@ -30,11 +38,12 @@ await provider.EnsureSagaStoreCreatedAsync();
 
 With the .NET Generic Host, use `sagas.UseAzureTableStorageStore(connectionString).EnsureCreated()` for automatic setup at startup. Start the host to run the background resender.
 
-For [configuration binding](../../README.md#store-registration-and-configuration), pass `configuration.GetSection("Route66")` to `AddRoute66` and call `sagas.UseAzureTableStorageStore()`. Supply `Route66__Sagas__Store__ConnectionString` privately. The `Route66:Sagas:Store` section accepts these settings.
+For [configuration binding](../../README.md#store-registration-and-configuration), pass `configuration.GetSection("Route66")` to `AddRoute66`. Configure either `Endpoint` and call `sagas.UseAzureTableStorageStore(o => o.Credential = credential)`, or supply `Route66__Sagas__Store__ConnectionString` privately and call `sagas.UseAzureTableStorageStore()`. Supplying both modes or omitting the credential for an endpoint fails at registration. Credentials are supplied only in code. The `Route66:Sagas:Store` section accepts these settings.
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `ConnectionString` | Required | Connects `Azure.Data.Tables` to the storage account or Azurite |
+| `ConnectionString` | Required for connection-string mode | Connects `Azure.Data.Tables` to the storage account or Azurite |
+| `Endpoint` | Required for token mode | HTTPS service root without a table name, credentials, query or fragment |
 | `TableName` | `Route66Sagas` | Use 3 to 63 letters or digits, starting with a letter |
 | `EnsureCreated` | `false` | Creates the table if missing when the host starts |
 
@@ -79,4 +88,4 @@ An entity with no `State` and pending messages must stay until delivery succeeds
 
 ## Testing
 
-Follow the [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) to opt in with `ROUTE66_AZURE_TABLES_CONNECTION_STRING`. Use Azurite or a dedicated test account. The contract tests use `Route66SagasTests` and the schema tests create additional tables with generated names.
+Follow the [saga test guide](../Late4dTrain.Route66.Sagas.Tests/README.md) to opt in locally with `ROUTE66_AZURE_TABLES_CONNECTION_STRING`. The separate live workflow uses a short-lived data token and an isolated storage account. The contract tests use `Route66SagasTests` and the schema tests create additional tables with generated names.

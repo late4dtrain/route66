@@ -105,93 +105,15 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      DOTNET_NOLOGO: "true"
-      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
-      ROUTE66_RABBITMQ_CONNECTION_STRING: amqp://route66:route66@localhost:5672/
-      ROUTE66_POSTGRESQL_CONNECTION_STRING: Host=localhost;Port=5432;Username=route66;Password=route66;Database=route66
-      ROUTE66_MONGODB_CONNECTION_STRING: mongodb://localhost:27017
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - name: Run offline integration tests
+        uses: ./.github/actions/offline-integration
         with:
-          dotnet-version: 10.0.x
-
-      - name: Start RabbitMQ, PostgreSQL and MongoDB
-        run: |
-          docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine
-          docker run -d --name postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=route66 -e POSTGRES_PASSWORD=route66 -e POSTGRES_DB=route66 postgres:17
-          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet route66 --bind_ip_all
-
-      - name: Start SQL Server
-        if: inputs.sql_server
-        run: |
-          password="R66-a$(openssl rand -hex 16)"
-          echo "::add-mask::$password"
-          docker run -d --name sqlserver -p 127.0.0.1:1433:1433 -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$password" mcr.microsoft.com/mssql/server:2022-latest
-          for attempt in $(seq 1 60); do
-            docker exec -e "SQLCMDPASSWORD=$password" sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1" >/dev/null 2>&1 && break
-            if [ "$attempt" = 60 ]; then echo "::error::SQL Server didn't start"; docker logs sqlserver; exit 1; fi
-            sleep 2
-          done
-          docker exec -e "SQLCMDPASSWORD=$password" sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "CREATE DATABASE route66_tests"
-          echo "ROUTE66_SQLSERVER_CONNECTION_STRING=Server=localhost,1433;Database=route66_tests;User ID=sa;Password=$password;TrustServerCertificate=true" >> "$GITHUB_ENV"
-
-      - name: Start Azurite
-        run: |
-          account_key="$(openssl rand -base64 64 | tr -d '\n')"
-          echo "::add-mask::$account_key"
-          export AZURITE_ACCOUNTS="route66:$account_key"
-          docker run -d --name azurite -p 127.0.0.1:10002:10002 -e AZURITE_ACCOUNTS mcr.microsoft.com/azure-storage/azurite:3.37.0 azurite-table --tableHost 0.0.0.0 --loose
-          echo "ROUTE66_AZURE_TABLES_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=route66;AccountKey=$account_key;TableEndpoint=http://127.0.0.1:10002/route66;" >> "$GITHUB_ENV"
-
-      # Waiting on the logs rather than running rabbitmq-diagnostics in the container: an early docker exec can create
-      # the Erlang cookie with the wrong owner and stop the broker from starting.
-      - name: Wait for the containers
-        run: |
-          wait_for() {
-            for _ in $(seq 1 90); do
-              if eval "$2"; then return 0; fi
-              sleep 2
-            done
-            echo "::error::$1 didn't start"
-            docker logs "$1"
-            return 1
-          }
-          wait_for rabbitmq "docker logs rabbitmq 2>&1 | grep -q 'Server startup complete'"
-          wait_for postgres "docker exec postgres pg_isready -U route66 -d route66 >/dev/null 2>&1"
-          wait_for mongo "docker logs mongo 2>&1 | grep -q 'Waiting for connections'"
-          # The inbox and outbox tests enlist business writes in MongoDB transactions.
-          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"route66",members:[{_id:0,host:"localhost:27017"}]})'
-          wait_for mongo "docker exec mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'"
-          echo "ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
-          echo "ROUTE66_INBOX_MONGODB_CONNECTION_STRING=${ROUTE66_MONGODB_CONNECTION_STRING}/?replicaSet=route66&directConnection=true" >> "$GITHUB_ENV"
-          if docker inspect azurite >/dev/null 2>&1; then
-            wait_for azurite "docker logs azurite 2>&1 | grep -Eq 'Azurite Table service successfully (started|listening)'"
-          fi
-
-      - name: Test
-        id: tests
-        run: |
-          # SDK exceptions and TRX attachments can contain endpoints, credentials and message bodies.
-          if ! dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results > "$RUNNER_TEMP/route66-tests.log" 2>&1; then
-            echo "::error::Integration tests failed. Review the test counts and reproduce locally for diagnostics."
-            exit 1
-          fi
-
-      - name: Summarise test results without raw logs or attachments
-        if: always() && steps.tests.outcome != 'skipped'
-        run: python3 -B build/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Check every enabled integration service ran successfully
-        run: |
-          checks=(--integration --azurite)
-          if [[ "${{ inputs.sql_server }}" == true ]]; then checks+=(--sql-server); fi
-          python3 -B build/verify_azure_test_results.py test-results "${checks[@]}"
+          sql_server: ${{ toJSON(inputs.sql_server) }}
 
   provision:
     needs: validate
@@ -222,7 +144,7 @@ jobs:
   live:
     needs: validate
     if: inputs.azure
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.ROUTE66_AZURE_TEST_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -238,50 +160,36 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install checksum-verified age 1.4.0
-        shell: bash
-        working-directory: ${{ runner.temp }}
+      - name: Verify test egress and isolate containers from link-local metadata
+        env:
+          AZURE_SQL_TEST_IPV4: ${{ vars.ROUTE66_SQL_TEST_IPV4 }}
         run: |
-          curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
-          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
-          tar -xzf age.tar.gz age/age age/age-keygen
-          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+          python3 -B build/azure_readiness.py --runner test
+          sudo -n iptables -I DOCKER-USER 1 -d 169.254.0.0/16 -j REJECT
+          sudo -n iptables -C DOCKER-USER -d 169.254.0.0/16 -j REJECT
       - name: Fetch the exact candidate without persistent credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.candidate_sha || github.sha }}
           path: candidate
           persist-credentials: false
-      - name: Verify the checkout and create a single-use recipient
-        env:
-          ORIGINAL_DEPLOYMENT: ${{ needs.validate.outputs.deployment }}
-        run: |
-          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          python3 -B build/azure_handoff.py prepare
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-recipient
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
-      - name: Await this attempt's envelope
+      - name: Verify the candidate checkout
+        run: test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: ./.github/actions/receive-azure-handoff
         id: handoff
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B build/azure_handoff.py wait envelope
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          ORIGINAL_DEPLOYMENT: ${{ needs.validate.outputs.deployment }}
         with:
-          artifact-ids: ${{ steps.handoff.outputs.id }}
-          digest-mismatch: error
-          skip-decompress: true
-          merge-multiple: true
-          path: ${{ runner.temp }}/incoming
+          incoming: envelope
       - name: Run the full Release suite in isolation
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
           SQL_ACCEPTED: ${{ inputs.sql_server }}
         run: python3 -B build/azure_handoff.py monitor
+      - name: Remove the recipient key even if provisioning or handoff failed
+        if: always()
+        run: python3 -c 'import os, pathlib; (pathlib.Path(os.environ["RUNNER_TEMP"]) / "identity").unlink(missing_ok=True)'
 
   cleanup:
     needs: [validate, provision, live]

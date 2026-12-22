@@ -52,10 +52,17 @@ public class ServiceBusEndpointNamespaceTests(ITestOutputHelper output)
         }
     }
 
+    internal static async Task ProvisionSessionSubscriptionsAsync(ITestOutputHelper output)
+    {
+        await using var scenario = new Scenario(Guid.Empty, output);
+        await using var provider = scenario.Build();
+        await provider.EnsureServiceBusEntitiesCreatedAsync();
+    }
+
     private sealed class Scenario(Guid id, ITestOutputHelper output) : IAsyncDisposable
     {
-        private readonly string _settings = Environment.GetEnvironmentVariable(ServiceBusNamespaceTheoryAttribute.ConnectionStringVariable)!;
-        private readonly string _topic = $"route66-board-{id:N}";
+        private readonly ServiceBusTestSettings _settings = new();
+        private string Topic => _settings.IsLocal ? $"route66-board-{id:N}" : _settings.Entity("board");
         private readonly Projection _board = new(2);
         private readonly Projection _mail = new(1);
         private readonly DateTimeOffset _occurred = DateTimeOffset.UnixEpoch.AddDays(18000);
@@ -65,7 +72,7 @@ public class ServiceBusEndpointNamespaceTests(ITestOutputHelper output)
         private IReceiverProbe[] _probes = Array.Empty<IReceiverProbe>();
         private string _firstId = null!;
 
-        public async Task GivenTwoSessionSubscriptions()
+        public ServiceProvider Build()
         {
             var services = new ServiceCollection();
             services.AddRoute66(routes =>
@@ -77,18 +84,26 @@ public class ServiceBusEndpointNamespaceTests(ITestOutputHelper output)
                     c.Subject("dinner");
                 });
                 routes.EventContract<Ready>("mail", c => c.Subject("dinner"));
-                routes.UseAzureServiceBus(_settings, bus =>
+                _settings.Register(routes, bus =>
                 {
-                    bus.Publish<Ready>().UseSessions().To(_topic);
+                    bus.Publish<Ready>().UseSessions().To(Topic);
                     bus.Receive<Ready>().UseSessions().Endpoint("board").WithHandler(_ => _board)
-                        .RequireHandler().From(_topic, "board");
+                        .RequireHandler().From(Topic, "board");
                     bus.Receive<Ready>().UseSessions().Endpoint("mail").WithHandler(_ => _mail)
-                        .RequireHandler().From(_topic, "mail");
-                }).EnsureCreated();
+                        .RequireHandler().From(Topic, "mail");
+                }, create: true);
             });
-            _provider = services.BuildServiceProvider(validateScopes: true);
-            _admin = new ServiceBusAdministrationClient(_settings);
-            await _provider.EnsureServiceBusEntitiesCreatedAsync();
+            return services.BuildServiceProvider(validateScopes: true);
+        }
+
+        public async Task GivenTwoSessionSubscriptions()
+        {
+            _provider = Build();
+            if (_settings.IsLocal)
+            {
+                _admin = _settings.Administration();
+                await _provider.EnsureServiceBusEntitiesCreatedAsync();
+            }
             _probes = _provider.GetServices<IReceiverProbe>().ToArray();
             _probes.Length.ShouldBe(2);
             _probes.ShouldAllBe(probe => probe.Snapshot.State == ReceiverState.Stopped);
@@ -119,8 +134,8 @@ public class ServiceBusEndpointNamespaceTests(ITestOutputHelper output)
 
         public async Task WhenAnOldPublisherAndANewPublisherShareAStream()
         {
-            await using var client = new ServiceBusClient(_settings);
-            await using var sender = client.CreateSender(_topic);
+            await using var client = _settings.Client();
+            await using var sender = client.CreateSender(Topic);
             using (MessageScope.BeginEvent(new EventMetadata(_occurred, "dinner", streamKey: "order-7", sequence: 1)))
             {
                 var first = await new MessageEnvelopeFactory(new Uri("urn:orders"))
@@ -156,14 +171,14 @@ public class ServiceBusEndpointNamespaceTests(ITestOutputHelper output)
         public async ValueTask DisposeAsync()
         {
             if (_provider is not null) await _provider.DisposeAsync();
-            if (_admin is null || !(await _admin.TopicExistsAsync(_topic)).Value) return;
+            if (_admin is null || !(await _admin.TopicExistsAsync(Topic)).Value) return;
             try
             {
-                await _admin.DeleteTopicAsync(_topic);
+                await _admin.DeleteTopicAsync(Topic);
             }
             catch (ServiceBusException)
             {
-                if ((await _admin.TopicExistsAsync(_topic)).Value) throw;
+                if ((await _admin.TopicExistsAsync(Topic)).Value) throw;
             }
         }
     }

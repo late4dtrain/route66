@@ -2,6 +2,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Sagas.SqlServer;
 using Late4dTrain.Route66.Sagas.Tests.Fixtures;
 using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Shouldly;
 using TestStack.BDDfy;
 
@@ -62,7 +63,7 @@ public class SqlServerSagaWriteTests
 
         private static SqlConnection OpenWithNoCount()
         {
-            var connection = new SqlConnection(DurableStores.ConnectionString(DurableStores.SqlServerVariable));
+            var connection = SqlTestDatabase.Connect();
             try
             {
                 connection.Open();
@@ -100,9 +101,8 @@ public class SqlServerSagaWriteTests
         public void GivenANameContainingClosingBracketsAndQuotes() =>
             _store = new SqlServerSagaStateStore(new SqlServerSagaStoreOptions
             {
-                ConnectionString = DurableStores.ConnectionString(DurableStores.SqlServerVariable)!,
                 TableName = DurableStores.FreshName("My]Sagas'")
-            });
+            }, SqlTestDatabase.Connect);
 
         public async Task WhenTheStoreIsInitializedTwice()
         {

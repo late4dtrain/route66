@@ -57,6 +57,8 @@ Set only the relevant environment variable privately and run `dotnet test src/La
 | [MongoDB](../Late4dTrain.Route66.Sagas.MongoDb/README.md) | `ROUTE66_MONGODB_CONNECTION_STRING` | `route66_tests`, fresh databases, collections and indexes |
 | [Azure Table Storage or Azurite](../Late4dTrain.Route66.Sagas.AzureTableStorage/README.md) | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` | `Route66SagasTests` and fresh tables |
 
+The managed-identity workflow supplies the [Table fixtures](Fixtures/AzureTableTestSettings.cs) with a run-specific HTTPS endpoint and a short-lived Table data credential. The same credential is used for the store, schema checks and paging observer. The live profile rejects an ambient storage connection string. [Credential tests](AzureTableCredentialTests.cs) exercise registration, mode conflicts, endpoint validation and data scope offline.
+
 [Store contract tests](SagaStateStoreContractTests.cs) check that stale updates and deletes cannot affect a replacement saga under the same key. They also cover pending messages without live state, the cutoff for resending and the built-in stores' pending-delivery lookup by saga name and receipt, including cancellation and rejection of batches without `InputReceipt`. [SQL Server write tests](SqlServerSagaWriteTests.cs) cover suppressed row counts and quoted object names. [Schema tests](SagaStoreSchemaTests.cs) call `EnsureCreatedAsync` twice to check that existing data survives. [MongoDB index tests](MongoDbSagaStoreIndexTests.cs) compare filters locally. On a real server, they create and drop a test collection, inspect the query plan and verify that an array containing a string cannot block a valid pending message.
 
 ### Local containers

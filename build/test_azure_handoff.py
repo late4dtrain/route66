@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import azure_handoff as handoff
+from azure_preflight import synthetic
 
 
 class HandoffTests(unittest.TestCase):
@@ -35,7 +36,7 @@ class HandoffTests(unittest.TestCase):
         item = dict(name="route66-91-1-recipient", id=56, expired=False, size_in_bytes=500,
                     workflow_run={"id": 91}, digest="sha256:" + "1" * 64)
         with patch.object(handoff, "github") as api, patch.object(handoff, "capture") as delete:
-            api.side_effect = [dict(total_count=1, artifacts=[item]), dict(total_count=0, artifacts=[])]
+            api.side_effect = [dict(total_count=1, artifacts=[item]), dict(total_count=0, artifacts=[]), dict(total_count=0, artifacts=[])]
             handoff.purge()
             delete.assert_called_once_with("gh", "api", "--method", "DELETE",
                                            "repos/late4dtrain/route66/actions/artifacts/56")
@@ -49,11 +50,11 @@ class HandoffTests(unittest.TestCase):
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), patch.object(handoff, "github") as api, \
                 patch.object(handoff, "capture") as delete:
             api.side_effect = [dict(total_count=0, artifacts=[]), dict(total_count=1, artifacts=[
-                dict(name="route66-91-1-envelope", id=57, expired=False, size_in_bytes=800, digest="sha256:" + "1" * 64)])]
+                dict(name="route66-91-1-envelope", id=57, expired=False, size_in_bytes=800, digest="sha256:" + "1" * 64)]), dict(total_count=0, artifacts=[])]
             handoff.purge()
             self.assertEqual([c.args[0] for c in api.call_args_list],
                              [f"actions/runs/91/artifacts?name=route66-91-1-{kind}&per_page=2"
-                              for kind in ("recipient", "envelope")])
+                              for kind in ("recipient", "envelope", "envelope")])
             delete.assert_called_once_with("gh", "api", "--method", "DELETE",
                                            "repos/late4dtrain/route66/actions/artifacts/57")
             with self.assertRaises(ValueError):
@@ -98,14 +99,20 @@ class HandoffTests(unittest.TestCase):
 
     def test_no_stale_or_cross_run_credentials(self):
         context = handoff.binding()
-        packet = dict(context=context, credentials={k: "fake" for k in handoff.KEYS},
-                      expires=300, namespace="route66-tests-" + "a" * 20, account="r66t" + "a" * 20)
+        now = handoff.utc()
+        packet = dict(context=context, manifest=synthetic(now), expires=now + 300,
+                      recipient=hashlib.sha256(b"synthetic").hexdigest())
         self.deliver("envelope", b"synthetic")
-        for bad in (dict(expires=100), dict(expires=701), dict(context=context | dict(HEAD_SHA="d" * 40)),
-                    dict(context=context | dict(GITHUB_RUN_ATTEMPT="2")), dict(account="other"), dict(credentials={})):
-            with patch.object(handoff, "capture", return_value=json.dumps(packet | bad)), patch.object(handoff, "utc", return_value=100):
+        for bad in (dict(expires=now), dict(expires=now + 900), dict(context=context | dict(HEAD_SHA="d" * 40)),
+                    dict(context=context | dict(GITHUB_RUN_ATTEMPT="2")), dict(recipient="other"), dict(credentials={})):
+            with patch.object(handoff, "capture", side_effect=[b"synthetic", json.dumps(packet | bad)]):
                 with self.assertRaises(ValueError):
                     handoff.decrypt()
+
+    def test_unconfirmed_artifact_deletion_blocks_the_live_gate(self):
+        with patch.object(handoff, "artifact", return_value={"id": 5}), patch.object(handoff, "capture"):
+            with self.assertRaises(ValueError):
+                handoff.purge()
 
     @unittest.skipUnless(shutil.which("age-keygen") and shutil.which("age"), "Install pinned age for the real round trip")
     def test_ephemeral_key_round_trip(self):
@@ -114,14 +121,15 @@ class HandoffTests(unittest.TestCase):
         key = self.deliver("recipient", path.read_bytes())
         self.assertNotIn(b"AGE-SECRET", key.read_bytes())
         handoff.validate_recipient()
-        credentials = {key: "synthetic-secret-" + key for key in handoff.KEYS}
-        resources = dict(namespace="/namespaces/route66-tests-" + "7" * 20, storage="/storageAccounts/r66t" + "7" * 20)
-        handoff.encrypt(dict(resources=resources, candidate="a" * 40, expires=handoff.utc() + 600), credentials)
+        manifest = synthetic(handoff.utc())
+        handoff.encrypt(dict(deployment="ci-91-1", candidate="a" * 40, expires=handoff.utc() + 600), manifest)
         key.unlink()
         data = (self.root / handoff.name("envelope")).read_bytes()
-        self.assertNotIn(b"synthetic-secret", data)
+        self.assertNotIn(b"preflight-marker", data)
         self.deliver("envelope", data)
-        self.assertEqual(handoff.decrypt()["credentials"], credentials)
+        self.assertEqual(handoff.decrypt(), manifest)
+        with self.assertRaises(subprocess.CalledProcessError):
+            handoff.decrypt()
         self.assertFalse((self.root / "identity").exists())
 
     def test_close_or_change_stops_the_live_test(self):

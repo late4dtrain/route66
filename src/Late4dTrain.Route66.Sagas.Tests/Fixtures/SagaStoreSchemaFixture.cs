@@ -2,6 +2,7 @@ using Late4dTrain.Route66.Sagas.AzureTableStorage;
 using Late4dTrain.Route66.Sagas.MongoDb;
 using Late4dTrain.Route66.Sagas.PostgreSql;
 using Late4dTrain.Route66.Sagas.SqlServer;
+using Late4dTrain.Route66.Testing;
 using Shouldly;
 
 namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
@@ -79,10 +80,9 @@ public class SqlServerSagaStoreSchemaFixture : SagaStoreSchemaFixture
 
     protected override ISagaStateStore CreateStoreWhereNothingExistsYet() => new SqlServerSagaStateStore(new SqlServerSagaStoreOptions
     {
-        ConnectionString = DurableStores.ConnectionString(DurableStores.SqlServerVariable)!,
         Schema = DurableStores.FreshName("route66"),
         TableName = DurableStores.FreshName("Sagas")
-    });
+    }, SqlTestDatabase.Connect);
 }
 
 public class PostgreSqlSagaStoreSchemaFixture : SagaStoreSchemaFixture
@@ -115,11 +115,8 @@ public class MongoDbSagaStoreSchemaFixture : SagaStoreSchemaFixture
 
 public class AzureTableSagaStoreSchemaFixture : SagaStoreSchemaFixture
 {
-    protected override string? Unavailable => DurableStores.Unavailable(DurableStores.AzureTablesVariable, "Azure Table Storage");
+    protected override string? Unavailable => AzureTableTestSettings.Unavailable;
 
-    protected override ISagaStateStore CreateStoreWhereNothingExistsYet() => new AzureTableSagaStateStore(new AzureTableSagaStoreOptions
-    {
-        ConnectionString = DurableStores.ConnectionString(DurableStores.AzureTablesVariable)!,
-        TableName = DurableStores.FreshName("Sagas")
-    });
+    protected override ISagaStateStore CreateStoreWhereNothingExistsYet() =>
+        new AzureTableSagaStateStore(AzureTableTestSettings.Options(DurableStores.FreshName("Sagas")));
 }

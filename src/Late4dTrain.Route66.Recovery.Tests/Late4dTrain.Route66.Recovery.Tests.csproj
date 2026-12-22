@@ -6,6 +6,8 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <Compile Include="..\Testing\SqlTestDatabase.cs" Link="Fixtures\SqlTestDatabase.cs" />
+        <Compile Include="..\Testing\LiveAccessToken.cs" Link="Fixtures\LiveAccessToken.cs" />
         <Compile Include="..\Testing\ThrowingMeterListener.cs" Link="Fixtures\ThrowingMeterListener.cs" />
         <Compile Include="..\Shared\Relational\Recovery\RecoveryPageSql.cs" Link="Fixtures\RecoveryPageSql.cs" />
         <PackageReference Include="AutoFixture.Xunit2" Version="4.18.1" />

@@ -119,6 +119,18 @@ def check_latest(trigger, candidate, workflow_id, maintainers):
             and all(current[field]["login"] == trigger[field]["login"] for field in ("actor", "triggering_actor"))
             and run_link(current, workflow_id, maintainers) == run_link(trigger, workflow_id, maintainers),
             "The event no longer identifies the latest successful Component tests attempt.")
+    attempt = number(current["run_attempt"])
+    run_id = number(current["id"])
+    result = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    jobs = result["jobs"]
+    required = {"test", "Containers (full)", "Containers (azure-sql)"}
+    require(len(jobs) == result["total_count"] and all(
+        job["run_id"] == run_id and job["run_attempt"] == attempt and job["head_sha"] == current["head_sha"]
+        and job["status"] == "completed" for job in jobs), "Invalid job evidence for the exact attempt.")
+    for name in required:
+        selected = [job for job in jobs if job["name"] == name]
+        require(len(selected) == 1 and selected[0]["conclusion"] == "success",
+                "Missing, skipped, ambiguous or unsuccessful component or container test job.")
 
 
 def sensitive(path):
@@ -158,8 +170,12 @@ def pr_snapshot(pr_number):
     return snapshot
 
 
-def resolve(trigger):
-    maintainers = {name.strip().lower() for name in os.environ["ROUTE66_AZURE_MAINTAINERS"].split(",")}
+def resolve(trigger, *, failure_only=False):
+    # Reporting a failure on a verified current same-repository PR does not
+    # authorize a deployment. It must also work before an allowlist exists.
+    maintainers = ({trigger[key]["login"].lower() for key in ("actor", "triggering_actor")}
+                   if failure_only else
+                   {name.strip().lower() for name in os.environ["ROUTE66_AZURE_MAINTAINERS"].split(",")})
     require(all(re.fullmatch("[a-z0-9][a-z0-9-]{0,38}", name) for name in maintainers),
             "Configure a comma-separated maintainer login allowlist before enabling live checks.")
     workflow = api(f"actions/workflows/{WORKFLOW}")
@@ -169,7 +185,7 @@ def resolve(trigger):
     pr = pr_snapshot(pr_number)
     repo = number(os.environ["GITHUB_REPOSITORY_ID"])
     require(pr["number"] == pr_number and pr["id"] == pr_id and pr["state"] == "open"
-            and pr["draft"] is False and pr["mergeable"] is True and trusted(pr["user"], maintainers)
+            and pr["draft"] is False and pr["mergeable"] is True and (failure_only or trusted(pr["user"], maintainers))
             and pr["head"]["repo_id"] == repo == pr["base"]["repo_id"] and pr["base"]["ref"] == "main"
             and pr["base"]["sha"] == os.environ["GITHUB_SHA"] and pr["head"]["sha"] == head,
             "Expected a current, open, mergeable, non-draft maintainer PR to main.")
@@ -180,7 +196,8 @@ def resolve(trigger):
             "Merge parents differ from the selected base and head.")
     check_latest(trigger, candidate, workflow_id, maintainers)
     reviewers = maintainers - {pr["user"]["login"].lower(), trigger["actor"]["login"].lower()}
-    check_review(pr, candidate, reviewers)
+    if not failure_only:
+        check_review(pr, candidate, reviewers)
     require(pr_snapshot(pr_number) == pr, "The PR changed during the eligibility check.")
     require(api("git/ref/heads/main")["object"]["sha"] == candidate.base_sha, "Main moved after Component tests.")
     return candidate
@@ -200,10 +217,19 @@ def current_status(candidate):
     return matches[0] if matches else None
 
 
-def check_available(candidate):
+def new_attempt(trigger, status):
+    # Older green evidence cannot cover a new Component tests attempt. GitHub
+    # emits both timestamps as UTC seconds. Missing or ambiguous data fails closed.
+    started, finished = trigger.get("run_started_at", ""), status.get("created_at", "")
+    return all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp)
+               for stamp in (started, finished)) and started > finished
+
+
+def check_available(candidate, trigger):
     status = current_status(candidate)
     if status and status["description"] == candidate.description:
-        require(status["state"] != "success", "This candidate has already passed Azure integration.")
+        require(status["state"] != "success" or new_attempt(trigger, status),
+                "This candidate has already passed Azure integration.")
         if status["state"] == "pending":
             # A cancelled coordinator might not have reached its final status job.
             prefix = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
@@ -226,9 +252,14 @@ def post_status(candidate, state):
 
 def execute(args):
     trigger = event()
+    if args.command == "blocked":
+        candidate = resolve(trigger, failure_only=True)
+        check_available(candidate, trigger)
+        post_status(candidate, "failure")
+        return
     if args.command == "select":
         candidate = resolve(trigger)
-        check_available(candidate)
+        check_available(candidate, trigger)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for name, value in vars(candidate).items():
                 print(f"{name}={value}", file=output)
@@ -245,7 +276,8 @@ def execute(args):
         require(resolve(trigger) == candidate, "The tested merge candidate has changed.")
     if args.command == "status" and args.state == "pending":
         current = current_status(candidate)
-        require(not current or current["description"] != candidate.description or current["state"] != "success",
+        require(not current or current["description"] != candidate.description or current["state"] != "success"
+                or new_attempt(trigger, current),
                 "This candidate has already passed Azure integration.")
     else:
         check_pending(candidate)
@@ -257,6 +289,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("select")
+    commands.add_parser("blocked")
     commands.add_parser("recheck")
     commands.add_parser("status").add_argument("state", choices=("pending", "success", "failure"))
     args = parser.parse_args(argv)

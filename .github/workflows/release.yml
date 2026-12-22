@@ -24,6 +24,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
+      statuses: read
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
@@ -49,7 +50,7 @@ jobs:
         id: plan
         run: python3 -B build/release.py plan "$GITHUB_REF_NAME"
 
-      - name: Require a merged PR with passing component tests
+      - name: Require successful PR checks and the main build of the exact tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B build/release_gate.py
@@ -123,8 +124,29 @@ jobs:
           path: artifacts/packages/
           if-no-files-found: error
 
-  publish:
+  recheck:
     needs: [plan, pack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck PR and main evidence after live testing and packaging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 -B build/release_gate.py
+
+  publish:
+    needs: [plan, pack, recheck]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: nuget

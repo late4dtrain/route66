@@ -8,11 +8,11 @@ for name in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID TERRAFORM_STATE_RESO
     exit 1
   fi
 done
-if [[ ! "$DEPLOYMENT_ID" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
-  echo '::error::Deployment ID must contain 1-63 lowercase letters, digits, or interior hyphens.'
+if [[ ! "$DEPLOYMENT_ID" =~ ^ci-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$ ]]; then
+  echo '::error::Expected the original CI run ID and attempt.'
   exit 1
 fi
-if [[ ! "$ARM_SUBSCRIPTION_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+if [[ ! "$ARM_SUBSCRIPTION_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}[0-9a-fA-F]{12}$ ]]; then
   echo '::error::Invalid subscription ID.'
   exit 1
 fi

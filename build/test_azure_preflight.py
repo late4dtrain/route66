@@ -35,9 +35,8 @@ class PreflightTests(unittest.TestCase):
                 decrypt.assert_not_called()
 
     def test_receive_rejects_different_payload(self):
-        packet = dict(namespace=preflight.NAMESPACE, account=preflight.ACCOUNT, credentials=preflight.MARKERS)
-        for change in (dict(namespace="route66-tests-" + "1" * 20), dict(account="r66t" + "1" * 20),
-                       dict(credentials=preflight.MARKERS | {"storage_connection_string": "unexpected"})):
+        packet = preflight.synthetic(preflight.utc())
+        for change in (dict(version=1), dict(targets={}), dict(extra="unexpected")):
             with patch.object(handoff, "decrypt", return_value=packet | change), self.assertRaises(ValueError):
                 preflight.run("receive")
 

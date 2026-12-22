@@ -6,7 +6,7 @@ using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Outbox.PostgreSql;
 using Late4dTrain.Route66.Outbox.SqlServer;
-using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -27,7 +27,7 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
 
     public RelationalOutboxFixture(string variable)
     {
-        var value = Environment.GetEnvironmentVariable(variable);
+        var value = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this outbox integration test.");
         if (variable == PostgreSql)
         {
@@ -40,7 +40,7 @@ internal sealed class RelationalOutboxFixture : IAsyncDisposable
         }
         else
         {
-            _connect = () => new SqlConnection(value);
+            _connect = SqlTestDatabase.Connect;
             _register = options => options.UseSqlServerStore(_connect).EnsureCreated();
             _createStore = () => new SqlServerOutboxStore(_connect);
         }

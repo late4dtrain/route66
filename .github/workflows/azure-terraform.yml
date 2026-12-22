@@ -38,7 +38,7 @@ permissions: {}
 
 jobs:
   terraform:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -54,6 +54,12 @@ jobs:
       AZURE_CORE_OUTPUT: none
       AZURE_ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
       AZURE_TEST_LOCATION: ${{ vars.ROUTE66_AZURE_LOCATION || 'westeurope' }}
+      AZURE_SQL_SETUP_IPV4: ${{ vars.ROUTE66_SQL_SETUP_IPV4 }}
+      AZURE_SQL_TEST_IPV4: ${{ vars.ROUTE66_SQL_TEST_IPV4 }}
+      AZURE_SQL_ADMIN_ID: ${{ vars.ROUTE66_PLAN_SQL_ADMIN_ID }}
+      AZURE_SQL_ADMIN_LOGIN: ${{ vars.ROUTE66_PLAN_SQL_ADMIN_LOGIN }}
+      AZURE_BOOTSTRAP_ACCOUNT: ${{ vars.ROUTE66_BOOTSTRAP_ACCOUNT }}
+      AZURE_BOOTSTRAP_CONTAINER: ${{ vars.ROUTE66_BOOTSTRAP_CONTAINER }}
       ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
     steps:
       - name: Reserve time for graceful Terraform shutdown
@@ -85,34 +91,24 @@ jobs:
             cleanup) ;;
             *) exit 1 ;;
           esac
-      - name: Install checksum-verified age 1.4.0
-        if: inputs.operation == 'provision'
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
-          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
-          tar -xzf age.tar.gz age/age age/age-keygen
-          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
-      - name: Await this attempt's recipient
-        if: inputs.operation == 'provision'
-        id: handoff
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B build/azure_handoff.py wait recipient
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Verify setup egress before authentication
+        if: inputs.operation == 'provision' || inputs.operation == 'apply'
+        run: python3 -B build/azure_readiness.py --runner setup
+      - name: Require exact immutable identity before opening a deployment
+        if: inputs.operation == 'provision' || inputs.operation == 'apply' || inputs.operation == 'plan'
+        run: python3 -B build/azure_access.py issuer
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: inputs.operation == 'provision'
         with:
-          artifact-ids: ${{ steps.handoff.outputs.id }}
-          digest-mismatch: error
-          skip-decompress: true
-          merge-multiple: true
-          path: ${{ runner.temp }}/incoming
-      - name: Validate recipient before spending
+          dotnet-version: 10.0.x
+      - name: Compile the trusted SQL probe before acquiring data tokens
         if: inputs.operation == 'provision'
-        env:
-          ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
-        run: python3 -B build/azure_handoff.py recipient
+        run: dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release
+      - uses: ./.github/actions/receive-azure-handoff
+        if: inputs.operation == 'provision'
+        id: handoff
+        with:
+          incoming: recipient
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.16.6

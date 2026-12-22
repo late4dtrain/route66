@@ -9,7 +9,7 @@ using Late4dTrain.Route66.Recovery.MongoDb;
 using Late4dTrain.Route66.Recovery.PostgreSql;
 using Late4dTrain.Route66.Recovery.Relational;
 using Late4dTrain.Route66.Recovery.SqlServer;
-using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -57,8 +57,8 @@ internal sealed class EndpointPageFixture : IAsyncDisposable
                 _store = new(new PostgreSqlRecoveryStore(settings, _name));
                 break;
             case "ROUTE66_SQLSERVER_CONNECTION_STRING":
-                _database = new SqlConnection(settings);
-                _store = new(new SqlServerRecoveryStore(settings, _name));
+                _database = SqlTestDatabase.Connect();
+                _store = new(new SqlServerRecoveryStore(SqlTestDatabase.Connect, _name));
                 break;
             case "ROUTE66_MONGODB_CONNECTION_STRING":
                 var config = MongoClientSettings.FromConnectionString(settings);

@@ -6,17 +6,19 @@ import os
 import signal
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import azure_deployment as deploy
 import azure_scope
-from azure_plan import ADDRESSES, tags
+from azure_plan import ADDRESSES, endpoints, tags
 
 GUID = "11111111-1111-1111-1111-111111111111"
 SHA = "b" * 40
 TARGET = "ci-55-1"
 STATE = TARGET + ".tfstate"
 SETTINGS = dict(ARM_CLIENT_ID=GUID, ARM_TENANT_ID=GUID, ARM_SUBSCRIPTION_ID=GUID,
+                AZURE_SQL_ADMIN_ID="22222222-2222-2222-2222-222222222222", AZURE_SQL_ADMIN_LOGIN="test-admin",
+                AZURE_SQL_SETUP_IPV4="8.8.8.8", AZURE_SQL_TEST_IPV4="9.9.9.9",
                 ARM_USE_OIDC="true", ARM_USE_CLI="false", ARM_USE_AZUREAD="true",
                 AZURE_TEST_LOCATION="westeurope", AZURE_TEST_RESOURCE_GROUP="tests",
                 TERRAFORM_STATE_RESOURCE_GROUP_NAME="persistent", TERRAFORM_STATE_STORAGE_ACCOUNT_NAME="persistent",
@@ -44,7 +46,7 @@ class Storage(azure_scope.Scope):
         self.etags[key] = (etag or 0) + 1
         return self.etags[key]
 
-    def inventory(self, record):
+    def inventory(self, record, *, complete=False):
         return self.found.copy()
 
     def persist(self, *resources):
@@ -81,8 +83,11 @@ class DeploymentTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, SETTINGS))
         self.scope = Storage()
+        self.access = self.enterContext(patch.object(deploy, "azure_access", autospec=True))
+        self.verify = self.enterContext(patch.object(self.scope, "verify_services"))
         self.deployment = deploy.Deployment(self.scope)
         self.tf = self.enterContext(patch.object(deploy, "Terraform")).return_value
+        self.tf.endpoints.side_effect = lambda record: endpoints(record["resources"])
         self.enterContext(patch.object(deploy.time, "sleep"))
         self.tf.plan.return_value = set(ADDRESSES)
         self.tf.apply.side_effect = lambda: self.scope.persist(*ADDRESSES)
@@ -109,6 +114,10 @@ class DeploymentTests(unittest.TestCase):
     def test_plan_never_applies_or_reuses_an_id(self):
         self.deployment.create("plan", ".")
         self.tf.apply.assert_not_called()
+        self.access.prepare_settings.assert_not_called()
+        self.access.before_apply.assert_not_called()
+        self.access.authorize.assert_not_called()
+        self.access.verify_clean.assert_called_once()
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "clean")
         with self.assertRaises(ValueError):
             self.deployment.reserve()
@@ -125,6 +134,59 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn(STATE, self.scope.data)
         deploy.Deployment(self.scope).recover("cleanup", ".")
         self.assertEqual(self.tf.apply.call_count, 2)
+
+    def test_independent_approval_and_azure_checks_precede_data_tokens(self):
+        self.access.before_apply.side_effect = lambda _: self.tf.apply.assert_not_called()
+        self.verify.side_effect = lambda _: self.access.authorize.assert_not_called()
+        self.deployment.create("provision", ".")
+        record = self.deployment.record
+        self.access.prepare_settings.assert_called_once_with(self.scope, TARGET)
+        self.access.before_apply.assert_called_once_with(record)
+        self.verify.assert_called_once_with(record)
+        self.access.authorize.assert_called_once_with(record, endpoints(record["resources"]))
+        with patch.dict(os.environ, AZURE_SQL_TEST_IPV4="10.0.0.1"):
+            self.assertEqual("9.9.9.9", deploy.variables(self.scope, record)["sql_test_ipv4"])
+
+    def test_unverified_service_authentication_prevents_authorization(self):
+        self.verify.side_effect = ValueError("Unexpected service authentication")
+        with self.assertRaises(ValueError):
+            self.deployment.create("provision", ".")
+        self.assertEqual("applying", self.scope.data[deploy.ACTIVE]["phase"])
+        self.access.authorize.assert_not_called()
+
+    def test_recovery_requires_revocation_even_with_an_empty_group(self):
+        self.deployment.reserve()
+        self.access.revoke.side_effect = ValueError("Independent revocation not confirmed")
+        with self.assertRaisesRegex(ValueError, "Independent revocation"):
+            self.deployment.recover("cleanup", ".")
+        self.assertEqual("destroying", self.scope.data[deploy.ACTIVE]["phase"])
+        self.tf.apply.assert_not_called()
+        self.access.revoke.side_effect = None
+        self.access.verify_clean.side_effect = ValueError("Bootstrap record incomplete")
+        with self.assertRaisesRegex(ValueError, "Bootstrap record"):
+            self.deployment.recover("cleanup", ".")
+        self.assertNotIn("records/" + TARGET + ".json", self.scope.data)
+
+    def test_revoke_even_when_ownership_blocks_cleanup_and_never_adopt_a_reservation_collision(self):
+        self.deployment.reserve()
+        self.scope.found.add("namespace")
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "Unexpected resources before apply"):
+                deploy.Deployment(self.scope).recover("cleanup", ".")
+        self.assertEqual(2, self.access.revoke.call_count)
+        self.tf.run.assert_not_called()
+        self.tf.apply.assert_not_called()
+
+    def test_sweeper_checks_independent_record_when_no_azure_record_or_group_resources_remain(self):
+        with patch.object(self.scope, "management", return_value={"value": []}):
+            self.deployment.recover("sweep", ".")
+        self.access.verify_clean.assert_called_once_with(None)
+
+    def test_sweeper_also_checks_independent_active_record_after_prior_clean_operation(self):
+        self.deployment.create("plan", ".")
+        self.access.verify_clean.reset_mock()
+        self.deployment.recover("sweep", ".")
+        self.assertEqual([call(self.deployment.record), call(None)], self.access.verify_clean.call_args_list)
 
     def test_wrong_attempt_cannot_create_again_or_clean_another_run(self):
         self.deployment.reserve()
@@ -190,9 +252,24 @@ class DeploymentTests(unittest.TestCase):
         self.tf.apply.side_effect = remove
         deploy.Deployment(self.scope).recover("cleanup", ".")
         self.tf.run.assert_called_once_with("import", "-input=false", "-lock-timeout=90s",
-                                            ADDRESSES["storage"], self.scope.targets(TARGET)["storage"])
+                                            ADDRESSES["storage"], self.scope.targets(TARGET)["storage"] + "?api-version=2023-05-01")
         self.assertEqual(self.tf.plan.call_count, 2)
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "clean")
+
+    def test_sql_server_import_precedes_owned_children_and_revoke_precedes_removal(self):
+        self.deployment.reserve()
+        self.deployment.save("applying")
+        keys = ["sql_server", "sql_database", "setup_firewall"]
+        self.scope.found.update(keys)
+        self.tf.plan.return_value = set(keys)
+        self.tf.run.side_effect = lambda *args: self.scope.persist(*keys)
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        self.access.revoke.side_effect = lambda _: self.tf.run.assert_not_called()
+        self.deployment.recover("cleanup", ".")
+        self.access.revoke.assert_called_once()
+        self.assertEqual(self.tf.run.call_args_list, [
+            call("import", "-input=false", "-lock-timeout=90s", ADDRESSES[key], self.scope.targets(TARGET)[key])
+            for key in keys])
 
     def test_scope_drift_lineage_and_legacy_state_fail_closed(self):
         self.deployment.create("apply", ".")
@@ -246,7 +323,7 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(scope, "management", side_effect=[listed, namespace | dict(tags={})]):
             with self.assertRaises(ValueError):
                 scope.inventory(record)
-        with patch.object(scope, "management", side_effect=[listed, None, None, dict(value=[]), None, None]):
+        with patch.object(scope, "management", side_effect=[listed, None, None, None, dict(value=[]), None, None, None]):
             self.assertFalse(scope.inventory(record))
         with patch.object(scope, "management", return_value=dict(value=[dict(id="unknown")])):
             with self.assertRaises(ValueError):

@@ -118,6 +118,18 @@ class PackageBoundaries(unittest.TestCase):
         standalone = {refs[0] for _, refs, _ in smoke_packages.consumers(self.projects) if len(refs) == 1}
         self.assertEqual(set(self.projects), standalone)
 
+    def test_live_token_helpers_stay_with_their_integration_suites(self):
+        sql = {"Inbox", "Outbox", "Outbox.EntityFrameworkCore", "Recovery", "Operations", "Sagas"}
+        azure = {"AzureServiceBus", "Sagas"}
+        for helper, suites in (("SqlTestDatabase", sql), ("LiveAzureCredential", azure),
+                               ("LiveAccessToken", sql | azure)):
+            with self.subTest(helper=helper):
+                expected = {release.PREFIX + name + ".Tests" for name in suites}
+                actual = {path.stem for path in release.SOURCE.glob("*/*.csproj")
+                          if any(item.get("Include", "").replace("\\", "/") == f"../Testing/{helper}.cs"
+                                 for item in ElementTree.parse(path).iter("Compile"))}
+                self.assertEqual(expected, actual)
+
     def test_operations_is_opt_in_and_the_web_adapter_alone_requires_aspnet(self):
         runtime = release.PREFIX + "Operations"
         di = runtime + ".Extensions.Microsoft.DependencyInjection"

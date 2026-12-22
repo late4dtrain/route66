@@ -21,7 +21,7 @@ public class ServiceBusNamespaceTests
     [AutoData]
     public void ExpiredLock_FailsCompletionAfterTheCallbackReturns(ServiceBusNamespaceFixture fixture)
     {
-        this.Given(_ => fixture.GivenAQueueWithAManualReceiver())
+        this.Given(_ => fixture.GivenAQueueWithAManualReceiver(true))
             .When(_ => fixture.WhenProcessingTheFirstDeliveryAfterItsLockExpires())
             .Then(_ => fixture.ThenCompletionShouldHaveFailedWithLockLoss())
             .BDDfy();

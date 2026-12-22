@@ -8,6 +8,7 @@ using Late4dTrain.Route66.Outbox.PostgreSql;
 using Late4dTrain.Route66.Outbox.SqlServer;
 using Late4dTrain.Route66.Outbox.Tests.Fixtures;
 using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Shouldly;
@@ -183,12 +184,11 @@ public class RelationalProducerTests
 
         public Scenario(string variable, Guid id)
         {
-            var connection = Environment.GetEnvironmentVariable(variable);
+            var connection = SqlTestDatabase.Settings(variable);
             Skip.If(string.IsNullOrWhiteSpace(connection), $"Set {variable} to exercise producer transactions.");
             _postgres = variable == RelationalOutboxFixture.PostgreSql;
             _table = $"route66_producer_{id:N}";
-            // Keep the connection-string registration path and pooling across replicas,
-            // with a separate pool for each independently disposed scenario.
+            // Keep a separate PostgreSQL pool for each independently disposed scenario.
             _connection = _postgres
                 ? new NpgsqlConnectionStringBuilder(connection!) { ApplicationName = _table }.ConnectionString
                 : connection!;
@@ -202,7 +202,7 @@ public class RelationalProducerTests
 
         public IOutboxStore Open() => _postgres
             ? new PostgreSqlOutboxStore(new PostgreSqlOutboxStoreOptions { ConnectionString = _connection, TableName = _table })
-            : new SqlServerOutboxStore(new SqlServerOutboxStoreOptions { ConnectionString = _connection, TableName = _table });
+            : new SqlServerOutboxStore(SqlTestDatabase.Connect, new SqlServerOutboxStoreOptions { TableName = _table });
 
         private ServiceProvider Build()
         {
@@ -221,7 +221,7 @@ public class RelationalProducerTests
                     }
                     else
                     {
-                        options.UseSqlServerStore(_connection, settings => settings.TableName = _table);
+                        options.UseSqlServerStore(SqlTestDatabase.Connect, settings => settings.TableName = _table);
                     }
                 });
             });
@@ -234,7 +234,7 @@ public class RelationalProducerTests
             return Task.CompletedTask;
         }
 
-        private DbConnection CreateConnection() => _postgres ? new NpgsqlConnection(_connection) : new SqlConnection(_connection);
+        private DbConnection CreateConnection() => _postgres ? new NpgsqlConnection(_connection) : SqlTestDatabase.Connect();
 
         private async Task<object?> ExecuteAsync(string sql)
         {

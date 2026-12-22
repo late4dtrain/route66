@@ -1,3 +1,4 @@
+import copy
 import os
 import signal
 import subprocess
@@ -7,138 +8,107 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import call, patch
 
+import azure_preflight
 import run_live_tests as live
-
-
-SUFFIX = "f" * 20
-NAMESPACE = "route66-tests-" + SUFFIX
-ACCOUNT = "r66t" + SUFFIX
-BUS = "servicebus_connection_string"
-TABLES = "storage_connection_string"
-KEY = "x" * 43 + "="
-PROFILES = {
-    BUS: f"Endpoint=sb://{NAMESPACE}.servicebus.windows.net/;SharedAccessKeyName=route66-tests;SharedAccessKey={KEY}",
-    TABLES: f"DefaultEndpointsProtocol=https;AccountName={ACCOUNT};AccountKey={KEY};EndpointSuffix=core.windows.net",
-}
+from container_tests import Cancelled
 
 
 class LiveTests(unittest.TestCase):
-    def test_acceptance_and_recorded_endpoints_are_required_before_starting_services(self):
-        with patch.object(live, "LiveServices") as services, patch("socket.create_connection") as connect:
-            for acceptance in (False, "true", 1):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, GITHUB_RUN_ID="72", GITHUB_RUN_ATTEMPT="1",
+            GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_REPOSITORY_ID="34", PR_NUMBER="0",
+            CANDIDATE_SHA="b" * 40, HEAD_SHA="b" * 40, BASE_SHA="b" * 40, GITHUB_SHA="b" * 40))
+        self.manifest = azure_preflight.synthetic(live.utc())
+
+    def test_legacy_credentials_wrong_targets_and_swapped_or_expired_tokens_abort_before_docker(self):
+        m = self.manifest
+        with patch.object(live, "LiveServices") as factory:
+            for bad in (dict(version=1), dict(credentials={}), dict(deployment="ci-72-2"),
+                        dict(subscription="0" * 36), dict(grants={}),
+                        dict(grants=m["grants"] | {"sql_setup": m["grants"]["sql_schema"]})):
                 with self.assertRaises(ValueError):
-                    live.run(Path("."), PROFILES, NAMESPACE, ACCOUNT, acceptance)
-            for profiles, namespace, account in (
-                (PROFILES, NAMESPACE + ".other", ACCOUNT), (PROFILES, NAMESPACE, ACCOUNT[:-1] + "0"),
-                ({**PROFILES, "other": "ignored"}, NAMESPACE, ACCOUNT),
-                ({BUS: PROFILES[BUS]}, NAMESPACE, ACCOUNT),
-            ):
+                    live.run(Path("."), m | bad, True)
+            for key in m["targets"]:
                 with self.assertRaises(ValueError):
-                    live.run(Path("."), profiles, namespace, account, True)
-            for field, value in (
-                (BUS, PROFILES[BUS].replace(NAMESPACE, "other")),
-                (BUS, PROFILES[BUS].replace(NAMESPACE + ".servicebus.windows.net", "localhost")),
-                (BUS, PROFILES[BUS].replace("route66-tests;", "RootManageSharedAccessKey;")),
-                (BUS, PROFILES[BUS] + ";Endpoint=sb://localhost/"),
-                (BUS, PROFILES[BUS].replace(KEY, "")),
-                (TABLES, PROFILES[TABLES].replace(ACCOUNT, "devstoreaccount1")),
-                (TABLES, PROFILES[TABLES].replace("https", "http")),
-                (TABLES, PROFILES[TABLES] + ";TableEndpoint=http://127.0.0.1"),
-                (TABLES, PROFILES[TABLES].replace(KEY, "x\n")),
-            ):
-                with self.subTest(field=field), self.assertRaises(ValueError):
-                    live.run(Path("."), {**PROFILES, field: value}, NAMESPACE, ACCOUNT, True)
-            services.assert_not_called()
-            connect.assert_not_called()
+                    live.run(Path("."), m | {"targets": m["targets"] | {key: "localhost"}}, True)
+            for field, value in (("expires", 0), ("token", m["grants"]["tables"]["token"]),
+                                 ("client", m["tenant"]), ("principal", m["tenant"])):
+                bad = copy.deepcopy(m)
+                bad["grants"]["bus"][field] = value
+                with self.assertRaises(ValueError):
+                    live.run(Path("."), bad, True)
+            with self.assertRaises(ValueError):
+                live.run(Path("."), m, False)
+            factory.assert_not_called()
 
-    def test_only_private_snapshot_and_fresh_results_go_to_the_test_container(self):
-        with (tempfile.TemporaryDirectory() as workspace, patch.object(live, "LiveServices") as factory,
-              patch.object(live, "tls_ready", return_value=True) as probe, patch.object(live, "verify") as verify):
-            candidate = Path(workspace) / "candidate"
-            candidate.mkdir()
-            (candidate / "README.md").touch()
-            (candidate / ".git").mkdir()
-            (Path(workspace) / "control").touch()
-
-            def test(source, results, targets):
-                self.assertFalse((source / ".git").exists())
-                self.assertFalse((source / "control").exists())
-                self.assertTrue((source / "README.md").exists())
-                self.assertNotEqual(candidate, source)
-                self.assertFalse(list(results.iterdir()))
-                self.assertEqual({"SERVICEBUS", "AZURE_TABLES", "SQLSERVER"}, targets.keys())
-                return "timestamp"
-
+    def test_every_identity_boundary_uses_a_fresh_build_network_and_result_set(self):
+        with (patch.object(live, "LiveServices") as factory, patch.object(live, "tls_ready", return_value=True),
+              patch.object(live, "verify_stage", return_value="OK") as verify):
             services = factory.return_value
-            services.network.return_value = nullcontext()
+            services.running.side_effect = nullcontext
             services.provision_data_services.return_value = {"SQLSERVER": "generated"}
-            services.wait.side_effect = lambda name, check: check()
-            services.test.side_effect = test
-            self.assertEqual(verify.return_value, live.run(candidate, PROFILES, NAMESPACE, ACCOUNT, True))
-            self.assertEqual([call(NAMESPACE + ".servicebus.windows.net", 443),
-                              call(NAMESPACE + ".servicebus.windows.net", 5671),
-                              call(ACCOUNT + ".table.core.windows.net", 443)], probe.call_args_list)
-            source, results, _ = services.test.call_args.args
-            verify.assert_called_once_with(results, "timestamp")
-            self.assertFalse(source.exists() or results.exists())
+            services.wait.side_effect = lambda name, probe: probe()
+            services.test.return_value = "start"
+            self.assertEqual("OK OK OK", live.run(Path("candidate"), self.manifest, True))
+            self.assertEqual([call(s) for s in live.STAGES], factory.call_args_list)
+            self.assertEqual([{}, {"SQLSERVER": "generated"}, {}], [c.args[2] for c in services.test.call_args_list])
+            self.assertEqual(3, services.build.call_count)
+            self.assertEqual(3, len({c.args[1] for c in verify.call_args_list}))
+            self.assertTrue(all(not c.args[1].exists() for c in verify.call_args_list))
 
-    def test_container_never_gets_runner_identity_control_files_or_filtered_tests(self):
-        targets = live.live_targets(PROFILES, NAMESPACE, ACCOUNT)
-        services = live.LiveServices()
-        with (patch.object(os, "getuid", return_value=1000, create=True),
-              patch.object(services, "docker", side_effect=["a" * 64, "", "0"]) as docker):
-            services.test(Path("source"), Path("results"), targets)
-        create = docker.call_args_list[0]
-        args = create.args
-        self.assertNotIn(KEY, str(args))
-        self.assertFalse(set(args) & {"--publish", "--privileged", "--filter", "--volume"})
-        self.assertEqual(["type=bind,source=source,target=/source", "type=bind,source=results,target=/results"],
-                         [args[i + 1] for i, option in enumerate(args) if option == "--mount"])
-        self.assertEqual({"ROUTE66_SERVICEBUS_CONNECTION_STRING", "ROUTE66_AZURE_TABLES_CONNECTION_STRING",
-                          "DOTNET_NOLOGO", "DOTNET_CLI_TELEMETRY_OPTOUT", "HOME"}, create.kwargs["variables"].keys())
-        self.assertEqual("none", args[args.index("--log-driver") + 1])
-        self.assertEqual("ALL", args[args.index("--cap-drop") + 1])
-        self.assertIn("no-new-privileges", args)
-        self.assertEqual(("dotnet", "test", "src/Route66.slnx", "--configuration", "Release",
-                          "--logger", "trx", "--results-directory", "/results"), args[args.index("dotnet"):])
-        self.assertEqual(call("wait", "a" * 64, timeout=1800), docker.call_args)
+    def test_candidate_gets_only_stage_specific_data_tokens_on_test_exec(self):
+        for stage, roles in live.STAGES.items():
+            services = live.LiveServices(stage)
+            services.created["sdk"] = "a" * 64
+            with patch.object(services, "docker") as docker:
+                services.test(stage, self.manifest, {"SQLSERVER": "local"} if stage == "full" else {})
+            invocation = docker.call_args
+            self.assertNotIn("preflight-marker", str(invocation.args))
+            self.assertNotIn("--mount", invocation.args)
+            self.assertFalse(invocation.kwargs["capture"])
+            self.assertEqual(stage != "full", "--filter" in invocation.args)
+            variables = invocation.kwargs["variables"]
+            self.assertEqual(stage == "full", "ROUTE66_SQLSERVER_CONNECTION_STRING" in variables)
+            for name, grant in self.manifest["grants"].items():
+                self.assertEqual(name in roles, grant["token"] in variables.values())
+            self.assertEqual({k for k in variables if not k.startswith("ROUTE66_")}, set())
 
     def test_cleanup_on_timeout_only_removes_the_created_network_after_containers(self):
-        services = live.LiveServices()
+        services = live.LiveServices("full")
         network = "b" * 64
-        with (patch.object(services, "check_engine"),
-              patch.object(services, "docker", side_effect=[network, "", "", network, ""]) as docker,
+        with (patch.object(services, "check_engine"), patch.object(services, "pull"),
+              patch.object(services, "docker", side_effect=[network, "", "", network, "", ""]) as docker,
               self.assertRaises(subprocess.TimeoutExpired)):
-            with services.network():
+            with services.running():
                 raise subprocess.TimeoutExpired("docker", 1)
-        self.assertEqual(["network", "ps", "ps", "network", "network"], [c.args[0] for c in docker.call_args_list])
-        self.assertEqual("label=" + services.label, docker.call_args_list[-2].args[-1])
-        self.assertEqual(call("network", "rm", network), docker.call_args)
+        self.assertEqual(["network", "ps", "ps", "network", "network", "network"], [c.args[0] for c in docker.call_args_list])
+        self.assertEqual("label=" + services.label, docker.call_args_list[-1].args[-1])
+        self.assertEqual(call("network", "rm", network), docker.call_args_list[-2])
 
     def test_termination_during_a_probe_interrupts_retries_and_cleans_up(self):
-        services = live.LiveServices()
+        services = live.LiveServices("full")
         previous = signal.getsignal(signal.SIGTERM)
         network, cid = "b" * 64, "c" * 64
-        with (patch.object(services, "check_engine"),
-              patch.object(services, "docker", side_effect=[network, cid, "", "", network, ""]) as docker,
-              self.assertRaises(live.Cancelled)):
-            with services.network():
+        with (patch.object(services, "check_engine"), patch.object(services, "pull"),
+              patch.object(services, "docker", side_effect=[network, cid, "", "", network, "", ""]) as docker,
+              self.assertRaises(Cancelled)):
+            with services.running():
                 services.wait("service", lambda: signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None))
         self.assertEqual(previous, signal.getsignal(signal.SIGTERM))
         self.assertIn(call("rm", "--force", "--volumes", cid), docker.call_args_list)
-        self.assertEqual(call("network", "rm", network), docker.call_args)
+        self.assertEqual(call("network", "rm", network), docker.call_args_list[-2])
 
     def test_interrupted_network_creation_reconciles_the_label_and_restores_signal_handling(self):
-        services = live.LiveServices()
+        services = live.LiveServices("full")
         previous = signal.getsignal(signal.SIGTERM)
         network = "d" * 64
-        with (patch.object(services, "check_engine"),
-              patch.object(services, "docker", side_effect=[RuntimeError(), "", "", network, ""]) as docker,
+        with (patch.object(services, "check_engine"), patch.object(services, "pull"),
+              patch.object(services, "docker", side_effect=[RuntimeError(), "", "", network, "", ""]) as docker,
               self.assertRaises(RuntimeError)):
-            with services.network():
+            with services.running():
                 self.fail("network creation failed")
         self.assertEqual(previous, signal.getsignal(signal.SIGTERM))
-        self.assertEqual(call("network", "rm", network), docker.call_args)
+        self.assertEqual(call("network", "rm", network), docker.call_args_list[-2])
 
     def test_trusted_verifier_requires_a_successful_exit_and_only_aggregate_output(self):
         summary = "12 passed across 11 assemblies, 126 required checks, 0 skipped."

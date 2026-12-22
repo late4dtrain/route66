@@ -1,96 +1,154 @@
 # Temporary Azure test infrastructure
 
-The [Phase 9B plan](../../../plan/phase-9b-temporary-azure-pr-tests.md) covers a full Release run against **Azure Service Bus Standard** and **Azure Tables in a Standard LRS StorageV2 account**. These resources incur charges until deletion. The authorization rule supports the entity management exercised by the transport tests. Both services contain synthetic data only.
+Use this runbook for the [live Azure checks](../../../plan/phase-9b-temporary-azure-pr-tests.md) on a PR, a prerelease or a stable release. **Every applicable check must pass before merge.** A release tag also requires a fresh live run before publication. Disabled or unavailable Azure access leaves the gate blocked. A container run, synthetic preflight or manual trial alone cannot satisfy it.
 
-**New deployments default to off.** No role, identity, state blob or Azure resource is created by merging the workflows. A successful live run requires provisioning, the complete suite, removal of handoff artifacts and confirmed teardown. Keep the [component lane](../../../.github/workflows/component-tests.yml) available to all PRs.
+Keep new deployments off until the account owner approves the identities, access, network, spend and recovery procedure. All test data must be synthetic. An expiry tag records a deadline. It cannot stop charges.
+
+## Operator setup
+
+Run the [readiness audit](../readiness.md) to locate missing GitHub settings, branch safeguards and runner prerequisites. Prepare [exact Entra federation](../federation.md) separately for the main and release apps. Review the [provisioning access root](../access/README.md) and [shared backend conditions](../state-access.md) independently of the per-run [identity bootstrap](../bootstrap/README.md). Preparing files or passing mock tests does not create access.
+
+The PR exposes **Azure prerequisites** even before the new default-branch coordinator is installed. It fails if live activation switches or static runner settings are missing. Its success means configuration was supplied. The separate live integration status must still pass. The coordinator ignores post-merge pushes to main, whose component build is verified by the release gate.
 
 ## State and prerequisites
 
-1. Finish any previous group-owning deployments with their original root, state and lock before switching. Never point this root at legacy state.
-2. Have an administrator pre-register `Microsoft.ServiceBus` and `Microsoft.Storage`. Reserve one empty, dedicated group in the approved subscription and region. This root only reads the group. Separate it from the existing state group, account and private container. Check provider quotas, network access and applicable policies. CI requires public Azure endpoints reachable from fresh GitHub-hosted Ubuntu runners.
-3. Define an owner, weekly budget alert and escalation route. Enable workflow failure notifications for the owner and monitor the age of the active record independently. Verify the alert reaches someone able to recover the deployment. Azure billing, retained state versions and GitHub runner charges can continue after a failed run.
-4. Use a separate single-tenant CI identity with GitHub [OIDC federation](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect). Leave the sign-in proof app without roles. Confirm the actual issuer, audience, repository IDs and exact trusted main subject from a controlled sign-in before granting permissions. Keep tokens private. Never trust a generic PR subject. Use a separate release identity and verify its exact trusted tag subject before any future release. Protect main, tag creation and workflow changes, including every workflow that can mint a token on a trusted ref.
-5. Limit the management role to the **test group**. Validate the following permissions during both provisioning and teardown in an authorised trial. Exclude group changes, provider registration, role assignments and access to other groups and backend keys. Do not grant subscription Contributor or Owner. Stop if the provider needs a broader role than approved.
-   - Allow group and resource-list reads. Allow read, write and delete for the Service Bus namespace, its authorization rules and the test storage account. Allow listing keys for the rules and test account.
-   - AzureRM 5.10.0 reads the [Service Bus network rules](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.10.0/internal/services/servicebus/servicebus_namespace_resource.go#L550-L553) during refresh. Include `Microsoft.ServiceBus/namespaces/networkrulesets/read`.
-   - For [storage service properties and migration status](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.10.0/internal/services/storage/storage_account_resource.go#L2157-L2186), include `Microsoft.Storage/storageAccounts/blobServices/read`, `Microsoft.Storage/storageAccounts/fileServices/read` and `Microsoft.Storage/storageAccounts/accountMigrations/read`.
-6. Give the identity Entra Blob data-plane access only at the existing container, with [Azure role conditions](https://learn.microsoft.com/azure/storage/blobs/storage-auth-abac-examples) restricting both blob paths and list prefixes to the approved Route66 path. Review inherited access. Verify read, create, write, metadata, lease and permitted deletion using disposable fixtures. Test denied reads, writes, listings and leases outside the prefix with operator-owned dummy blobs. Verify Terraform 1.16.6 [AzureRM backend](https://developer.hashicorp.com/terraform/language/backend/azurerm) behaviour with these conditions. If it needs a broader list or other permissions, keep provisioning disabled and agree a dedicated container first.
+The [disposable root](main.tf) reads an existing, empty resource group. The group remains in place so its access boundary can be reused. After each attempt, verify that the group lists zero resources and that the independent operator has removed the temporary identities and grants. On each deployment it creates exactly six resources. The backend, identity group and independent administrator's stores are outside this group.
 
-Only the operator's private setup record contains the actual backend coordinates. The backend uses OIDC and Entra data-plane authentication. Key and metadata paths inside the existing container are
-
-| Path under `route66/<lowercase-subscription-id>/` | Purpose |
+| Target | Boundary |
 |---|---|
-| `ci-<run-id>-<original-attempt>.tfstate` | One new Terraform state blob per deployment. Terraform creates it. No empty upload or state migration. |
-| `records/active.json` | Single active deployment. Conditional writes prevent races. Holds original run and PR evidence, target fingerprint, deterministic IDs, phase, lineage and two-hour expiry. |
-| `records/ci-<run-id>-<original-attempt>.json` | Completed record created only after Terraform and Azure agree that resources are absent. |
+| Service Bus namespace | Standard with topics and subscriptions, TLS 1.2 and local authentication disabled |
+| Storage account for Tables | StorageV2, Standard LRS, HTTPS and TLS 1.2, no anonymous blob or shared key access |
+| SQL logical server | [Microsoft Entra-only authentication](https://learn.microsoft.com/en-us/azure/azure-sql/database/authentication-azure-ad-only-authentication?view=azuresql) from creation, TLS 1.2 and the independent SQL setup identity as administrator |
+| SQL user database | `route66_tests`, Basic tier, 2 GB ceiling, local backup redundancy |
+| Two SQL firewall rules | Exactly the approved setup and test runner IPv4 addresses, each as a single address. No subnets or all-Azure exception |
 
-Use only the default workspace. State and saved plans can contain credentials. Never publish their contents, debug logs or raw test reports. Retain failed state for recovery. Review versioning, soft-deleted data and the retention of empty state and completed records with the backend owner. Do not change retention for other projects.
+The namespace, account and server names include a deterministic suffix derived from the subscription and original deployment ID. The [plan guard](../../../build/azure_plan.py) checks the pinned providers, identities, names, scope, service settings, network rules and eight [outputs](outputs.tf). Those outputs are four resource IDs, three endpoints and a database name. The [inventory check](../../../build/azure_scope.py) also verifies the deployed settings. Service Bus and Storage use AzAPI 2.14.0 for ARM resource operations to avoid AzureRM key reads. SQL uses AzureRM 5.10.0. Prove the entire lifecycle without key access in the authorised trial.
+
+1. Drain any previous deployments with their original checked-out configuration, lock file and backend. Never adopt unrelated or legacy state. Have the subscription administrator register `Microsoft.ServiceBus`, `Microsoft.Storage`, `Microsoft.Sql` and `Microsoft.ManagedIdentity`. Confirm region, quotas, policy and the SQL tier.
+2. Agree an owner, cleanup contact, per-run and weekly limits, charge alerts and escalation route. Include runner time, network traffic and retained storage. Test notification delivery and monitor both active records independently of Actions.
+3. Configure separate trusted provisioning identities for `main` and releases. Leave the proof app unchanged. Use the [independent administrator procedure](../bootstrap/README.md) for the six run-specific user-assigned managed identities, federations and grants. The administrator uses a trusted checkout and a separate state account, with no administrator federation to Route66. Protect main, release tags and every workflow and write path that can obtain a token on those refs. Keep live access disabled if those controls are unavailable.
+4. At the test group only, allow group and resource-list reads and the operations needed to create, read and delete the exact six targets. Include the SQL server administrator and Entra-only configuration permissions needed at creation and for readback. Check SQL database and firewall lists as well as resource reads. Verify the minimal role against Azure activity logs during the trial. Exclude provider registration, group changes, role assignments, identity management, service key listing and subscription-wide rights. Stop on an unexpected permission request.
+5. Keep the existing private CI state container. Configure the [AzureRM backend](https://developer.hashicorp.com/terraform/language/backend/azurerm) with OIDC and Entra Blob authentication through [init-ci.sh](init-ci.sh). Use the default workspace. Apply [Blob role conditions](https://learn.microsoft.com/en-us/azure/storage/blobs/storage-auth-abac-examples) to the approved path and list prefix. Verify state read, create, write, metadata and leases. Prove denied reads, writes, lists and leases against operator-owned neighbouring fixtures. If the backend needs broader privileges, stop and review storage isolation. The provisioning identity also needs read-only access to the separate bootstrap attestations. Never grant it access to the administrator's approval or state container.
+
+The existing CI container uses the private prefix `route66/<lowercase-subscription-id>/`.
+
+| Relative path | Purpose |
+|---|---|
+| `ci-<run-id>-<original-attempt>.tfstate` | Terraform creates a fresh blob for each deployment and locks it. Recovery reuses the original key. |
+| `records/active.json` | Conditional reservation of one deployment. Records the repository, PR, trusted and candidate revisions, region, approved network and administrator, expected IDs, backend fingerprint, apply progress, lineage when available and two-hour deadline. |
+| `records/ci-<run-id>-<original-attempt>.json` | Completion evidence after the state, resource inventory and independent cleanup checks pass. |
+
+Keep backend coordinates, state, plans, tokens, command output and raw test reports private. Review retention of empty state blobs and completed records with the backend owner. Preserve failed state and shared retention settings.
 
 ## GitHub Actions setup
 
-Configure the following **Actions secrets** privately. Replace the old backend variables in a coordinated change. These workflows use no deployment environment for Azure. A private repository may lack environment protections. Restrict write access to trusted maintainers, including everyone who can edit same-repository workflows or push commits to eligible branches. Repository secrets are visible to workflows that reference them. If these controls are inadequate, keep automatic testing disabled and use a separately controlled dispatcher.
+Configure the following **repository secrets** outside source control. Restrict same-repository workflow authors and repository writers. The Azure workflows do not rely on deployment environment approvals.
 
 | Secret | Value |
 |---|---|
-| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Dedicated main identity and approved target |
-| `AZURE_TEST_RESOURCE_GROUP` | Existing empty group reserved for the test lane |
-| `TERRAFORM_STATE_RESOURCE_GROUP_NAME`, `TERRAFORM_STATE_STORAGE_ACCOUNT_NAME`, `TERRAFORM_STATE_CONTAINER_NAME` | Existing, independently managed state backend |
-| `AZURE_RELEASE_CLIENT_ID` | Separately trusted identity for an eventual release, scoped to the same target |
+| `AZURE_CLIENT_ID`, `AZURE_RELEASE_CLIENT_ID` | Separate provisioning clients for trusted main and approved release tags |
+| `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TEST_RESOURCE_GROUP` | Approved directory, subscription and existing disposable test group |
+| `TERRAFORM_STATE_RESOURCE_GROUP_NAME`, `TERRAFORM_STATE_STORAGE_ACCOUNT_NAME`, `TERRAFORM_STATE_CONTAINER_NAME` | Existing CI backend coordinates |
 
-Set these **repository variables** only after the corresponding controls are in place.
+Keep the sign-in proof app and its settings separate. Configure `NUGET_USER` only in the publishing environment as described in [release setup](../../../README.md#one-time-setup). Neither an Azure trial nor a PR needs publishing credentials.
 
-| Variable | Meaning |
+Configure these **repository variables**. Keep flags off until their prerequisites are verified.
+
+| Variable | Value or activation condition |
 |---|---|
-| `ROUTE66_AZURE_LOCATION` | Approved group location, default `westeurope` |
-| `ROUTE66_AZURE_MAINTAINERS` | Comma-separated GitHub logins. Limit push permissions separately. An event actor alone cannot establish who wrote every commit. |
-| `ROUTE66_AZURE_RECOVERY_ENABLED` | Set to `true` first, after verifying recovery access. Enables manual destruction and scheduled reconciliation. Keep on during rollback. |
-| `ROUTE66_AZURE_ENABLED` | Set to `true` for authorised manual deployments and live tests. Also required for any future release. |
-| `ROUTE66_CI_SQL_SERVER` | Set to `true` only after approval of the [SQL Server container terms](https://go.microsoft.com/fwlink/?linkid=857698) for CI. A live run always requires SQL Server. |
-| `ROUTE66_AZURE_PR_ENABLED` | Set to `true` last, after the isolation and recovery trials. |
-| `ROUTE66_RELEASE_SQL_SERVER` | Additional SQL Server opt-in required only by the protected tag workflow. |
+| `ROUTE66_AZURE_LOCATION` | Region of the test group, default `westeurope` |
+| `ROUTE66_AZURE_MAINTAINERS` | Comma-separated human GitHub logins. Provide an independent reviewer for sensitive changes. |
+| `ROUTE66_BOOTSTRAP_ACCOUNT`, `ROUTE66_BOOTSTRAP_CONTAINER` | Separate administrator-managed account and shared attestation container |
+| `ROUTE66_AZURE_SETUP_RUNNER`, `ROUTE66_AZURE_TEST_RUNNER` | Labels of isolated, disposable Linux runners with independently approved static egress. The default `ubuntu-24.04` label provides no egress guarantee. |
+| `ROUTE66_SQL_SETUP_IPV4`, `ROUTE66_SQL_TEST_IPV4` | Approved public IPv4 addresses of those runners. Match the independent operator settings. The runner checks its address against both `api.ipify.org` and `checkip.amazonaws.com`. |
+| `ROUTE66_PLAN_SQL_ADMIN_ID`, `ROUTE66_PLAN_SQL_ADMIN_LOGIN` | Entra object ID and login for manual plan validation. Apply and live provisioning obtain the real administrator from the independent preparation record. |
+| `ROUTE66_AZURE_RECOVERY_ENABLED` | Set to `true` first for manual destruction and scheduled reconciliation. Keep enabled during rollback. |
+| `ROUTE66_AZURE_ENABLED` | Set to `true` for approved new deployments including live releases. |
+| `ROUTE66_CI_SQL_SERVER` | Set to `true` only with approval for the [SQL Server container terms](https://go.microsoft.com/fwlink/?linkid=857698). Required for every live test. |
+| `ROUTE66_AZURE_PR_ENABLED` | Set to `true` only after trial and recovery evidence is accepted. Required for automatic PR certification. |
+| `ROUTE66_RELEASE_SQL_SERVER` | Additional SQL Server opt-in for the protected release workflow, including prereleases. |
 
-### PR execution and the merge check
+Allow two runners to run simultaneously. The candidate runner needs Docker with Linux containers, the ability to deny forwarded traffic to link-local metadata endpoints, access to the pinned images and package sources, and connectivity to the test services. Confirm DNS, TLS and network policy from each runner. If the approved IPs cannot be verified, block the run. Never widen the SQL rules to accommodate a changing runner address.
 
-[Component tests](../../../.github/workflows/component-tests.yml) runs on open, reopen, synchronization and ready-for-review. The [default-branch coordinator](../../../.github/workflows/azure-pr-tests.yml) serializes completed events. It verifies the workflow, run, attempt, repository, open PR, maintainer identities and current base, head and merge parents through GitHub. No fork, bot, draft, stale or duplicate success qualifies. For sensitive changes, obtain independent maintainer approval on this exact head and rerun **Component tests** if approval comes later. The sensitive set includes workflows, build scripts, infrastructure, dependency inputs, unknown paths and both sides of renames. A single maintainer cannot self-approve. Promote reviewed external changes through a trusted branch.
-
-The coordinator posts `Route66 / Azure integration` to the PR head and checks the evidence again before applying and reporting success. Require this status where supported. During merge review, confirm the successful run URL, current approval, PR number and **both** full SHAs in `PR <number> base <sha> merge <sha>` against the current main and PR merge commit. GitHub statuses follow the head even when the base changes. A missing, skipped, pending, failed or stale result is insufficient. Refresh the branch and rerun Component tests if the base changed. A new coordinator run is required for a new test. Never rerun a stale coordinator to obtain a pass.
-
-The [integration workflow](../../../.github/workflows/integration-tests.yml) uses separate hosted runners. Only [trusted infrastructure jobs](../../../.github/workflows/azure-terraform.yml) can request Azure tokens. They materialize the original committed Terraform root in a private directory, verify group and identity, check state and ownership and apply only an inspected saved plan. [The plan guard](../../../build/azure_plan.py) limits changes to the derived namespace, rule and account. No PR code runs on those runners.
-
-Two runners must be available simultaneously. The test runner sends an ephemeral age recipient. The infrastructure runner sends only encrypted temporary service credentials and identifying metadata. The [handoff](../../../build/azure_handoff.py) checks same-run artifact IDs, digests, size, context and expiry. The private key stays on the test runner. Dedicated cleanup removes both artifacts, with one-day retention as fallback. The [launcher](../../../build/run_live_tests.py) copies the candidate without Git metadata into a non-root Docker workload with no runner control files, Docker socket, backend credentials, publishing access or Azure management token. **The candidate can read the temporary service credentials and has outbound network access.** This is a trusted-code test.
-
-The full solution runs in Release with RabbitMQ, PostgreSQL, a MongoDB replica set and SQL Server in containers. The launcher checks the expected Azure endpoints and TLS before execution. The trusted [TRX verifier](../../../build/verify_azure_test_results.py) requires fresh results from every expected assembly, all Service Bus and Azure Tables scenarios (including parameter variants), and zero skips. Only aggregate counts and run evidence go to GitHub. The test job times out after 60 minutes. Closing or changing the PR requests early termination during testing. Cleanup has its own 30-minute timeout. Each infrastructure job reserves its final four minutes for shutdown. A Terraform timeout sends one interrupt and allows up to two minutes to persist state and release the lease. If a lease remains, escalate to the backend owner to verify that every writer has stopped.
+The [Terraform action](../../../.github/actions/validate-terraform/action.yml) runs all three mock suites in offline containers. The [offline integration action](../../../.github/actions/offline-integration/action.yml) runs the optional manual Docker profile. The [handoff action](../../../.github/actions/receive-azure-handoff/action.yml) installs the pinned encryption tool, verifies recipient and artifact metadata and passes only a digest back to its caller. Identity permissions, review decisions and cleanup jobs remain visible in the workflows.
 
 ## Local usage
 
-Validate the root in a clean checkout without Azure access.
+From the repository root, use Terraform 1.16.6 with the committed locks, Python 3.11 or newer and age 1.4.0. The following checks use mock providers and no backend. Provider installation may need network access.
 
 ```sh
-cd deploy/azure/terraform
-terraform fmt -check -recursive
-terraform init -backend=false -input=false -lockfile=readonly
-terraform validate -no-color
-terraform test -no-color
+set -e
+for root in deploy/azure/terraform deploy/azure/bootstrap deploy/azure/access; do
+  terraform -chdir="$root" fmt -check -recursive
+  terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly
+  terraform -chdir="$root" validate -no-color
+  terraform -chdir="$root" test -no-color
+done
+python3 -B -m unittest discover -s build -p 'test_*.py'
 ```
 
-From the repository root, run `python -B -m unittest discover -s build -p "test_*.py"`. Install age 1.4.0 for the encryption round trip. For local library testing use the [simulator and containers](../../../README.md#running-the-tests).
-
-For an authorised local demo use a **separate** disposable group and private backend outside the CI scope. Never share the active record or CI state. From a clean Terraform directory use a private copy of [backend.hcl.example](backend.hcl.example) named `backend.hcl`. Set the group, account, container and a new unique demo key. Select the approved Azure CLI subscription and set `ARM_USE_CLI=true` and `ARM_USE_OIDC=false` without other credential overrides. In an ignored `demo.auto.tfvars` provide `subscription_id`, `resource_group`, `location`, a unique `deployment_id` starting with `demo-`, `pr_number = "0"`, `revision` from `git rev-parse HEAD`, and `created_at` and `expires_at` in UTC seconds such as `2026-01-01T12:00:00Z`. Use the current time and at most a two-hour interval. The expiry tag does not trigger CI cleanup for demos.
-
-In a private terminal run `terraform init -backend-config=backend.hcl -lockfile=readonly` and `terraform plan -lock-timeout=90s -out=tfplan`. Inspect the group, names, tags and three creates, then apply only that plan with `terraform apply -lock-timeout=90s tfplan`. Use the [Service Bus demo](../../../demo/servicebus/README.md#test-namespace-from-terraform) while the deployment is active. When finished, run `terraform plan -destroy -lock-timeout=90s -out=tfplan`, verify only those exact resources will be removed, then apply that plan. Confirm actual absence. Keep all state, plan files and terminal output private.
+For local library tests, [run both container jobs](../../../build/local-certification.md#reproduce-a-job). This CI root accepts only recorded CI deployment IDs. Keep personal demos on separate resources and outside both CI state and identity scopes. It exports no demo credentials.
 
 ## First authorised trial
 
-1. From **Actions**, run [Azure CI preflight](../../../.github/workflows/azure-preflight.yml) manually on the reviewed `main` revision before federation. Require a passing identity check, both handoff jobs and artifact deletion. The identity job prints only which [GitHub subject format](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) matched the exact main branch, repository and owner IDs. The other runners exchange synthetic data through the live handoff code. This consumes runner time and requires no Azure login or secrets. Stop on a mismatch. A custom subject that depends on the caller or event requires verification on the actual workflow path.
-2. Verify the admission policy, federation and negative permission tests above. Enable recovery and the general Azure switch, leaving automatic PR runs off.
-3. Use [Terraform Azure plan](../../../.github/workflows/terraform-azure-plan.yml) on main. A manual plan gets its own ID and creates no test resources. [Terraform Azure apply](../../../.github/workflows/terraform-azure-apply.yml) requires `APPLY`, makes its own checked plan and leaves a short-lived deployment for deliberate recovery testing. Use **Terraform Azure destroy** immediately with its original ID and `DESTROY`.
-4. Dispatch **Integration tests** on main with Azure and SQL Server selected. Verify one new state key, both live endpoints, every suite, the confirmed teardown and unchanged neighbouring state. Default manual execution uses Azurite without Service Bus. A partial run is never live evidence.
-5. Exercise a failed apply, test failure, lock contention, cancellation, interrupted runner and cleanup-only retry. Verify the alert, recovery and billing evidence. Test fork, duplicate and rapid PR changes in a controlled rollout with trusted maintainers. Enable automatic admission only after verifying these controls. Do not use a release tag for a trial.
+**First adoption requires independent planning.** The PR coordinator runs from the default branch. An older `main` cannot prove the new workflow and access model simply because the PR contains them. If the trusted coordinator cannot produce the required evidence, block the merge and escalate to the maintainers for a separately reviewed rollout. Never run privileged scripts from the candidate, post a substitute status or merge first to obtain proof later.
+
+1. Run [Azure CI preflight](../../../.github/workflows/azure-preflight.yml) on the reviewed trusted `main` revision. Require the immutable identity check, both synthetic handoff jobs and purge. Synthetic markers exercise the envelope, simulated renewal and rejection of invalid, expired and wrong-audience grants without logging into Azure. This consumes runner time.
+2. Independently verify the [immutable GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) against the owner and repository IDs. The expected main subject is `repo:late4dtrain@<owner-id>/route66@<repository-id>:ref:refs/heads/main`, issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`. Confirm manual and release paths separately. Use only an exact approved `refs/tags/v…` for release trust. Never use a wildcard or generic PR subject.
+3. After approval, verify the restricted grants, fixed egress and recovery access. Arrange the [bootstrap operator](../bootstrap/README.md) before starting. Run the recovery drill with a verified clean bootstrap record. On a new backend, the operator can reserve an approved unused drill ID and verify absence with `clean` before creating any bootstrap state. Never fabricate an attestation. Enable recovery, then approved manual deployments. Keep automatic PR deployment off during trials.
+4. Dispatch [Terraform Azure plan](../../../.github/workflows/terraform-azure-plan.yml) on `main`. Confirm the cloud plan job actually ran. It validates a fresh target without applying it. For a separately authorised teardown drill, [Terraform Azure apply](../../../.github/workflows/terraform-azure-apply.yml) requires `APPLY`, a new run ID and the prepared administrator. It leaves the resources in place. Coordinate immediate revocation and [destroy](../../../.github/workflows/terraform-azure-destroy.yml) with its original ID and `DESTROY`.
+5. Dispatch [Integration tests](../../../.github/workflows/integration-tests.yml) on `main` with both Azure and SQL Server selected. Follow the live sequence below. Verify that an ordinary runtime identity cannot administer entities, access the backend or reach adjacent resources. Confirm a token from an earlier deployment cannot access a later one. Confirm no changes to neighbouring state and no remaining test resources.
+6. Exercise denied access, a failed partial apply, interrupted grant and revocation, test failure, cancellation, lock contention, an interrupted runner and cleanup-only retry. Record alert delivery, recovery time and actual costs. Check duplicate events and rapid revisions under controlled rollout. Enable PR admission only after independent acceptance. Never use a release tag as a trial.
+
+## Live execution and evidence
+
+Use the owner run ID, original attempt and exact candidate SHA for **both** operators. An operator approval is specific to one deployment. Do not reuse it for retries that create a new deployment.
+
+| Stage | What must happen |
+|---|---|
+| Prepare | The [administrator](../bootstrap/README.md) reserves the deployment, prepares six managed identities and attests `prepared`. No federation or data role is needed at this stage. The trusted runner verifies the setup identity, approved IPs, empty group, fresh key and conditional reservation. |
+| Provision | The [trusted job](../../../.github/workflows/azure-terraform.yml) reconstructs the pinned root from the trusted revision. It checks the saved plan and rechecks PR eligibility before applying. Confirm all six targets, SQL administrator, authentication settings, network rules, state and endpoints. |
+| Grant | The administrator checks the actual targets, approves the exact temporary federations and four data-role assignments, then attests `active`. The [trusted access helper](../../../build/azure_access.py) exchanges OIDC assertions for audience-specific grants and runs the separate SQL setup, runtime and schema probes. |
+| Test | The isolated runner executes the three stages below against the same candidate. The status writer receives only verified results. |
+| Revoke and destroy | Stop token issuance. The operator removes the deployment's federations, grants and identities and attests verified absence. The [recovery code](../../../build/azure_deployment.py) requires independent revocation before it can apply the checked destroy plan. Verify the six targets are gone, the group is empty and both records are clean. Verify handoff deletion independently. |
+
+The [encrypted handoff](../../../build/azure_handoff.py) binds the recipient, repository, run, attempt, candidate and expiry to a versioned endpoint and token manifest. The runner checks artifact IDs, digests and size. The recipient key stays on the receiver. The test process can read its own short-lived grants and has outbound connectivity. Never include infrastructure tokens, OIDC assertions, SQL administrator credentials, refresh tokens, raw state or service keys. Keep the candidate off privileged runners and out of administrator checkouts.
+
+The [launcher](../../../build/run_live_tests.py) starts a fresh non-root SDK container for each stage. It checks reports after the container stops. Require all of the following.
+
+1. The isolated Service Bus management test passes with its dedicated namespace identity.
+2. The full Release suite passes with live Service Bus delivery and Azure Tables plus SQL Server, PostgreSQL, MongoDB and RabbitMQ in containers. The [trusted verifier](../../../build/verify_azure_test_results.py) requires fresh results for every assembly with zero skips.
+3. A fresh, separate run of the [SQL inventory](../../../build/container_sql.py) passes against the real Azure SQL database with the limited schema-test identity. Only the enumerated non-SQL provider rows may skip here. Their full-suite executions must pass.
+
+Allow for identity propagation within each five-minute operator wait, a seven-minute recipient wait, a 25-minute envelope wait and a maximum ten-minute envelope lifetime after creation. The test executor stops before a grant expires. An expired handoff or insufficient token lifetime fails the run. The live job has a 60-minute limit. Each infrastructure job has 30 minutes, including time reserved for shutdown. Record elapsed time and require the complete lifecycle to fit the two-hour expiry.
+
+### PR execution and the merge check
+
+Every PR needs [Component tests](../../../.github/workflows/component-tests.yml) and [Terraform validation](../../../.github/workflows/terraform-azure-plan.yml). Require `test`, `Containers (full)`, `Containers (azure-sql)`, `validate` and `Azure prerequisites` on the final revision. Terraform validation must pass before spending and again before the live success status. The Azure [coordinator](../../../.github/workflows/azure-pr-tests.yml) uses GitHub metadata from the latest Component tests attempt. It does not execute candidate artifacts on the privileged runner.
+
+When admission fails, the coordinator can post a failure only after identifying the current same-repository head. A missing status also blocks the merge. A green offline workflow cannot override either result.
+
+- Use an open, mergeable, non-draft PR from a trusted branch in this repository into `main`. The author, actor and rerun initiator must pass the [maintainer checks](../../../build/azure_pr.py). For external contributions, promote reviewed changes onto a trusted branch and run the full checks there.
+- Obtain independent approval on the exact head for sensitive changes, including workflows, build inputs and infrastructure. If approval arrives later, rerun all Component tests jobs. A stale coordinator rerun cannot certify a different candidate.
+- Require `Route66 / Azure integration` on the current head. Follow its run URL and verify the trusted pending and success statuses, the PR number, both full SHAs in `PR <number> base <sha> merge <sha>` and the triggering component run and attempt in the report job. Check provisioning, all tests, cleanup, purge and final verification. A successful job on an older base is stale even if the PR head did not change.
+
+Immediately before merge, run the [evidence check](../../../build/release_gate.py) from a clean, trusted checkout of the current `main` using a read-authorised GitHub CLI session. Set `PR_NUMBER` to the open PR number.
+
+```sh
+export GITHUB_REPOSITORY=late4dtrain/route66
+export GITHUB_REPOSITORY_ID="$(gh api repos/late4dtrain/route66 --jq '.id')"
+python3 -B build/release_gate.py --pr "$PR_NUMBER"
+```
+
+Require branch rules where supported and enforce the same review manually where unavailable. This command checks evidence and does not merge. Check all other applicable workflows and outstanding reviews. Block merge on missing, skipped, failed, stale or ambiguous required evidence. Guard the merge against head changes and repeat verification if the base moves. Use a fresh revision when the prior successful Azure result is no longer bound to the latest component run.
+
+For **both prereleases and stable releases**, the [release workflow](../../../.github/workflows/release.yml) requires the exact merged commit on `main`, the tested tree, successful pre-merge evidence and the passing Component tests push run on that merge commit. The workflow rechecks the evidence after packaging. It runs live integration and cleanup again under the separately approved tag identity. Only then can packing, verification and [NuGet publication](../../../README.md#release-workflow) proceed. A tag can incur charges and publish publicly. Obtain separate approval for the version and publication.
 
 ## Migration and interrupted runs
 
-1. Disable `ROUTE66_AZURE_PR_ENABLED` and `ROUTE66_AZURE_ENABLED` to stop new spending. Keep recovery enabled and preserve the original settings, identity and backend. A failed or cancelled action may still be billable.
-2. Find the original `ci-<run-id>-<attempt>` in the provisioning summary or active record. Verify repository and run IDs, trusted revision, fingerprint, timestamps, group, IDs, tags, state lineage and any leases. Do not release a lock automatically or reuse a deployment ID. A cleanup-only retry uses the original attempt for both Azure state and handoff artifacts. Start a fresh complete workflow for a new deployment.
-3. [Terraform Azure destroy](../../../.github/workflows/terraform-azure-destroy.yml) accepts the original ID with `DESTROY` on main after the owner run completes. The independent schedule runs at minutes 17 and 47 UTC and attempts recovery only after two hours. Schedules can be delayed. Check GitHub failure notifications and monitor open records separately. A failed apply has an immediate cleanup path even if the test runner is waiting.
-4. Recovery rechecks the original trusted Terraform revision and conditional run record. It verifies all ownership tags and permits additional Azure Policy tags. It imports a missing state entry only for an exact owned target after partial creation. It inspects a fresh destroy plan, retries transient failures and checks both Terraform state and Azure resource IDs. A remaining resource, lock, ambiguous tag, missing proof or changed target blocks further work. Escalate to the owner to reconcile manually before retrying. Never delete a group, erase state or sweep by name prefix.
-5. Verify the group is empty, the backend is intact, the active record is clean and historical state is protected. A late resource or state entry invalidates a clean record. Escalate the discrepancy before resuming submissions. For older deployments or local demos use their original checkout and backend, review each planned deletion and confirm absence manually. Restore new submissions only after the owner confirms recovery.
+1. Disable `ROUTE66_AZURE_PR_ENABLED` and `ROUTE66_AZURE_ENABLED` to stop new spending. Retain recovery access and `ROUTE66_AZURE_RECOVERY_ENABLED`. Treat unverified cleanup as billable. Preserve the original checkout, settings, backend, records and notifications.
+2. Find `ci-<run-id>-<original-attempt>` in the provisioning summary or active record. Verify the repository and run, trusted and candidate revisions, backend fingerprint, creation time, ownership tags, expected IDs, lineage and lease state. A cleanup-only retry must use the original key and artifacts. Never force-unlock a lease. Confirm every writer has stopped with the backend owner.
+3. Coordinate [independent revocation](../bootstrap/README.md#revoke-and-recover) even if provisioning failed, state is empty or the group appears empty. Check the entries in both stores. Stop on a missing, conflicting or unverified approval. Access tokens already issued may remain valid until expiry.
+4. After the original owner run has completed, use **Terraform Azure destroy** on `main` with the original ID and `DESTROY`. Scheduled reconciliation runs at minutes 17 and 47 UTC each hour and checks overdue records after two hours. Schedules can be delayed. Monitor both stores separately and escalate unrecorded resources immediately.
+5. Recovery verifies actual scope and ownership before importing any missing entry. Only proven targets of an attempted apply can be imported, with the SQL server before its children. A foreign database, an unexpected firewall rule or ambiguous ownership stops deletion. Never sweep by prefix, delete a group or discard failed state. Use the original trusted root for older deployments.
+6. Require an empty test group, no managed resources in state, verified absence of all temporary identities, federations and grants, intact neighbouring infrastructure, purged recipient and envelope artifacts and reconciled completion records. The existing groups, backend and protected records remain. Investigate late resources, unconfirmed deletion or an outstanding lease before permitting new work.

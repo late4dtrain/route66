@@ -36,6 +36,10 @@ required = {
 # A passing class alone cannot establish that its delivery safeguards were exercised.
 # Keep the class-wide outcome check as well, including every parameterised case.
 scenarios = {}
+if options.live_since:
+    scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusIdentityTests"] = (
+        "NamespaceSetupIsIsolatedFromDelivery",
+    )
 if not options.azurite:
     required["ServiceBusNamespaceTests"] = []
     scenarios["Late4dTrain.Route66.AzureServiceBus.Tests.ServiceBusNamespaceTests"] = (

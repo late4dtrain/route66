@@ -19,23 +19,24 @@ public class ServiceBusNamespaceFixture
 {
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(60);
 
-    private readonly string _connectionString =
-        Environment.GetEnvironmentVariable(ServiceBusNamespaceTheoryAttribute.ConnectionStringVariable) ?? string.Empty;
-
-    private readonly string _queueName = $"route66-tests-{Guid.NewGuid():N}";
-    private readonly string _topicName = $"route66-tests-{Guid.NewGuid():N}";
+    private readonly ServiceBusTestSettings _settings = new();
+    private string _queueName = null!;
+    private string _topicName = null!;
     private readonly Handled _handled = new();
     private ServiceProvider? _serviceProvider;
     private Exception? _settlementFailure;
     private string? _settlementOutcome;
     private string[] _commandIds = [];
 
-    public void GivenAQueueWithAManualReceiver()
+    public void GivenAQueueWithAManualReceiver() => GivenAQueueWithAManualReceiver(false);
+
+    public void GivenAQueueWithAManualReceiver(bool shortLock)
     {
+        _queueName = _settings.Entity(shortLock ? "short-lock" : "batch");
         var services = new ServiceCollection();
         services.AddSingleton(_handled);
         services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
-        services.AddRoute66(routes => routes.UseAzureServiceBus(_connectionString, bus =>
+        services.AddRoute66(routes => _settings.Register(routes, bus =>
         {
             bus.Send<MakeDinner>().To(_queueName);
             bus.Receive<MakeDinner>().From(_queueName);
@@ -45,9 +46,9 @@ public class ServiceBusNamespaceFixture
 
     public async Task WhenSendingAndReceivingABatchAsync()
     {
-        var admin = new ServiceBusAdministrationClient(_connectionString);
+        var admin = _settings.IsLocal ? _settings.Administration() : null;
         await using var provider = _serviceProvider!;
-        await admin.CreateQueueAsync(_queueName);
+        if (admin is not null) await admin.CreateQueueAsync(_queueName);
         try
         {
             var items = Enumerable.Range(0, 3).Select(_ => new BatchItem<MakeDinner>(new MakeDinner(Guid.NewGuid()))).ToArray();
@@ -57,7 +58,7 @@ public class ServiceBusNamespaceFixture
             results.Select(r => r.MessageId).ShouldBe(_commandIds);
             results.ShouldAllBe(r => r.Status == BatchStatus.Confirmed);
 
-            await using var client = new ServiceBusClient(_connectionString);
+            await using var client = _settings.Client();
             await using var receiver = client.CreateReceiver(_queueName);
             var loop = provider.GetRequiredService<ServiceBusReceiveLoop>();
             foreach (var _ in items)
@@ -68,7 +69,7 @@ public class ServiceBusNamespaceFixture
         }
         finally
         {
-            await admin.DeleteQueueAsync(_queueName);
+            if (admin is not null) await admin.DeleteQueueAsync(_queueName);
         }
     }
 
@@ -77,12 +78,13 @@ public class ServiceBusNamespaceFixture
 
     public async Task WhenProcessingTheFirstDeliveryAfterItsLockExpires()
     {
-        var admin = new ServiceBusAdministrationClient(_connectionString);
-        await admin.CreateQueueAsync(new CreateQueueOptions(_queueName) { LockDuration = TimeSpan.FromSeconds(5) });
+        var admin = _settings.IsLocal ? _settings.Administration() : null;
+        if (admin is not null)
+            await admin.CreateQueueAsync(new CreateQueueOptions(_queueName) { LockDuration = TimeSpan.FromSeconds(5) });
         try
         {
             await using var provider = _serviceProvider!;
-            await using var client = new ServiceBusClient(_connectionString);
+            await using var client = _settings.Client();
             await using var receiver = client.CreateReceiver(_queueName);
             using var metrics = new MetricCollector<long>(provider.GetRequiredService<Route66Metrics>().Meter, "route66.settlements");
             await provider.GetRequiredService<ICommandRouter>().SendAsync(new MakeDinner(Guid.NewGuid()));
@@ -98,7 +100,7 @@ public class ServiceBusNamespaceFixture
         }
         finally
         {
-            await admin.DeleteQueueAsync(_queueName);
+            if (admin is not null) await admin.DeleteQueueAsync(_queueName);
         }
     }
 
@@ -111,6 +113,8 @@ public class ServiceBusNamespaceFixture
 
     public void GivenAnApplicationThatCreatesItsQueueTopicAndSubscriptionAndReceivesOnlyDinnerIsReadyFromTheTopic()
     {
+        _queueName = _settings.Entity("dinner-queue");
+        _topicName = _settings.Entity("dinner-topic");
         var services = new ServiceCollection();
         services.AddSingleton(_handled);
         services.AddTransient<ICommandHandler<MakeDinner>, MakeDinnerHandler>();
@@ -118,17 +122,25 @@ public class ServiceBusNamespaceFixture
         services.AddRoute66(route66Options =>
         {
             route66Options.MessageTypePrefix = "com.late4dtrain";
-            route66Options.UseAzureServiceBus(_connectionString, serviceBus =>
+            _settings.Register(route66Options, serviceBus =>
             {
                 serviceBus.Send<MakeDinner>().To(_queueName);
                 serviceBus.Receive<MakeDinner>().From(_queueName);
                 serviceBus.Publish<DinnerIsReady>().To(_topicName);
                 serviceBus.Publish<DinnerCancelled>().To(_topicName);
                 serviceBus.Receive<DinnerIsReady>().From(_topicName, "kitchen");
-            }).EnsureCreated();
+            }, create: true);
         });
 
         _serviceProvider = services.BuildServiceProvider();
+    }
+
+    internal async Task ProvisionDinnerEntitiesAsync()
+    {
+        GivenAnApplicationThatCreatesItsQueueTopicAndSubscriptionAndReceivesOnlyDinnerIsReadyFromTheTopic();
+        await using var provider = _serviceProvider!;
+        await provider.EnsureServiceBusEntitiesCreatedAsync();
+        await AssertDinnerRuleAsync();
     }
 
     public void WhenTheApplicationStarts()
@@ -151,20 +163,18 @@ public class ServiceBusNamespaceFixture
 
     public void ThenTheSubscriptionShouldSelectOnlyDinnerIsReady()
     {
-        WithCleanUpOnFailure(() =>
-        {
-            var administrationClient = new ServiceBusAdministrationClient(_connectionString);
-            var rules = new List<RuleProperties>();
-            var pages = administrationClient.GetRulesAsync(_topicName, "kitchen").GetAsyncEnumerator();
-            while (pages.MoveNextAsync().AsTask().GetAwaiter().GetResult())
-            {
-                rules.Add(pages.Current);
-            }
+        // Setup verifies the live rule. Delivery proves its effect using only send and receive rights.
+        if (_settings.IsLocal) WithCleanUpOnFailure(() => AssertDinnerRuleAsync().GetAwaiter().GetResult());
+    }
 
-            var rule = rules.ShouldHaveSingleItem();
-            rule.Name.ShouldBe("com.late4dtrain.dinner_is_ready");
-            rule.Filter.ShouldBeOfType<CorrelationRuleFilter>().ApplicationProperties.ShouldContainKeyAndValue("cloudEvents_type", "com.late4dtrain.dinner_is_ready");
-        });
+    private async Task AssertDinnerRuleAsync()
+    {
+        var rules = new List<RuleProperties>();
+        await foreach (var item in _settings.Administration().GetRulesAsync(_topicName, "kitchen"))
+            rules.Add(item);
+        var rule = rules.ShouldHaveSingleItem();
+        rule.Name.ShouldBe("com.late4dtrain.dinner_is_ready");
+        rule.Filter.ShouldBeOfType<CorrelationRuleFilter>().ApplicationProperties.ShouldContainKeyAndValue("cloudEvents_type", "com.late4dtrain.dinner_is_ready");
     }
 
     public void ThenTheCommandAndTheReceivedEventShouldBeHandled()
@@ -184,7 +194,7 @@ public class ServiceBusNamespaceFixture
         {
             StopApplication();
 
-            var client = new ServiceBusClient(_connectionString);
+            var client = _settings.Client();
             try
             {
                 var subscription = client.CreateReceiver(_topicName, "kitchen");
@@ -238,7 +248,8 @@ public class ServiceBusNamespaceFixture
     // Deleting the topic deletes its subscriptions too.
     private void DeleteEntities()
     {
-        var administrationClient = new ServiceBusAdministrationClient(_connectionString);
+        if (!_settings.IsLocal) return;
+        var administrationClient = _settings.Administration();
         if (administrationClient.QueueExistsAsync(_queueName).GetAwaiter().GetResult())
         {
             administrationClient.DeleteQueueAsync(_queueName).GetAwaiter().GetResult();
