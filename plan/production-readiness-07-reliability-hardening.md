@@ -1,6 +1,6 @@
 # Phase 7 — Reliability hardening
 
-**Implemented and verified locally · 18 December 2026 · Review baseline [main at 28dc50c](https://github.com/late4dtrain/route66/commit/28dc50c944f00eeca3f5540eb7b3768766928dbe)**
+**Implemented and verified locally · 18 December 2026 · Review baseline [main at b9d36db](https://github.com/late4dtrain/route66/commit/b9d36db5de69ec5df16d770e3a80651660a69f3f)**
 
 [Previous · Performance and capacity](production-readiness-06-performance.md) · [Next · Security and operations](production-readiness-08-security-and-operations.md)
 
@@ -112,7 +112,7 @@ The verifier reads local TRX files. Leave off `--azurite` when testing Service B
 
 ## Local verification record
 
-Implemented on `feature/production-readiness-07-reliability-hardening` from [5567c8a](https://github.com/late4dtrain/route66/commit/5567c8a1110e52463e318cbcdccbcd3d35b4f877) after [the plans PR](https://github.com/late4dtrain/route66/pull/53) merged. The results below cover the local implementation on 18 December 2026.
+Implemented on `feature/production-readiness-07-reliability-hardening` from [d8f6f7d](https://github.com/late4dtrain/route66/commit/d8f6f7d9da3a6c2d97f3fd50b239db4f7cfad076) after [the plans PR](https://github.com/late4dtrain/route66/pull/53) merged. The results below cover the local implementation on 18 December 2026.
 
 The full Release run includes the component tests. The integration column counts the additional cases in the unfiltered run. The TRX verifier also confirmed all 115 required integration checks, including both relational stores, replica-set MongoDB, RabbitMQ, Azurite and the local Service Bus simulator.
 
@@ -144,7 +144,7 @@ Both Release and Debug builds finished with zero warnings and errors. Formatting
 
 ### Review against main
 
-The review covered the complete working tree against `5567c8a`, including untracked source and test files. The fixes below were rechecked in both the component and full local test runs.
+The review covered the complete working tree against `d8f6f7d`, including untracked source and test files. The fixes below were rechecked in both the component and full local test runs.
 
 - **High.** The [deadline maintenance index](../src/Late4dTrain.Route66.Sagas/SagaHistory.cs) now defers competing timer claims and cleanup for a key while its lease is active. The [Outbox dispatcher](../src/Late4dTrain.Route66.Outbox/OutboxDispatcher.cs) now includes saved-contract conversion in the delivery budget and checks cancellation before publication. [Service Bus answer startup](../src/Late4dTrain.Route66.AzureServiceBus/ServiceBusAnswerReceiver.cs) runs independently so the first caller can cancel even when the SDK blocks synchronously.
 - **Medium.** Receipt lookup honours cancellation. Removing the last optional subscriber preserves historical duplicate detection without reserving fresh events. Tests cover failed acknowledgements with a throwing listener on each broker. The query timer now respects the remaining budget and a late response cannot replace the caller's measured outcome.

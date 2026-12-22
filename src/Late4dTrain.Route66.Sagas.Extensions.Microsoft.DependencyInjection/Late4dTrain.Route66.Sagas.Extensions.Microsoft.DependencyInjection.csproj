@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Released with the other "sagas" packages, by a tag sagas/v<version>; see Releasing in the README. -->
     <PropertyGroup>
         <Route66Component>sagas</Route66Component>
         <Description>UseSagas for AddRoute66: registers sagas, their store, and the resender of messages they couldn't send.</Description>

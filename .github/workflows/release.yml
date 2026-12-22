@@ -1,100 +1,158 @@
 name: Release
 
-# Releases one component's packages to nuget.org when a release tag is pushed: <component>/v<semantic version>, such
-# as core/v1.2.0 or sagas-sqlserver/v1.0.0-rc.1. It checks the release can go out, runs every test against real
-# services with the Integration tests workflow, and only then packs and publishes. See Releasing in the README.
 on:
   push:
-    tags:
-      - "*/v*"
+    tags: ["v*"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
 jobs:
   plan:
+    if: github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     outputs:
-      component: ${{ steps.plan.outputs.component }}
       version: ${{ steps.plan.outputs.version }}
+      projects: ${{ steps.plan.outputs.projects }}
+      package_ids: ${{ steps.plan.outputs.package_ids }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the release tags, and main
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Check the tag is on main
+      - name: Require a commit on main
         run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$GITHUB_REF_NAME isn't on main. Releases are tagged on main, so that they contain reviewed code only."
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Release tags must point to a commit on main."
             exit 1
           fi
 
-      # Fails before anything costs money if a component this one depends on is unreleased, or has changed since its release.
-      - name: Plan the release
+      - name: Plan all packages at the tag version
         id: plan
-        run: python3 build/release.py plan "$GITHUB_REF_NAME"
+        run: python3 -B build/release.py plan "$GITHUB_REF_NAME"
+
+      - name: Require a merged PR with passing component tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B build/release_gate.py
 
   test:
     needs: plan
     uses: ./.github/workflows/integration-tests.yml
     permissions:
       contents: read
-      id-token: write # Terraform signs in to Azure with the workflow's OIDC token
+      id-token: write # Terraform signs in to Azure for the integration tests.
     with:
       azure: true
-      # Running the SQL Server tests accepts its container's licence terms, so it's the repository's choice to make.
+      # Enabling SQL Server means accepting the container licence.
       sql_server: ${{ vars.ROUTE66_RELEASE_SQL_SERVER == 'true' }}
-    secrets: inherit
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-  publish:
+  pack:
     needs: [plan, test]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    # nuget.org's Trusted Publishing policy can require this environment, which can also require a reviewer's approval.
-    environment: nuget
-    permissions:
-      contents: read
-      id-token: write # Trusted Publishing exchanges the workflow's OIDC token for a one-hour nuget.org API key
-    env:
-      DOTNET_NOLOGO: "true"
-      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # release.py reads the release tags
-
-      - uses: actions/setup-dotnet@v6
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
-      # The plan again, on this runner: its versions decide each package's version and its dependencies' versions.
-      - name: Pack
+      - name: Pack and verify the complete release
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          PROJECTS: ${{ needs.plan.outputs.projects }}
         run: |
-          python3 build/release.py plan "$GITHUB_REF_NAME" > plan.txt || { cat plan.txt; exit 1; }
-          versions="$(sed -n 's/^versions=//p' plan.txt)"
-          read -ra projects <<<"$(sed -n 's/^projects=//p' plan.txt)"
+          mkdir -p artifacts
+          mkdir artifacts/packages
+          read -ra projects <<< "$PROJECTS"
           for project in "${projects[@]}"; do
-            dotnet pack "$project" --configuration Release -p:Route66Versions="$versions" --output artifacts/packages
+            dotnet pack "$project" --configuration Release -p:Version="$VERSION" --output artifacts/packages
           done
+          python3 -B build/release.py verify "$GITHUB_REF_NAME" artifacts/packages
 
-      - name: Check the packages
-        run: python3 build/release.py verify "$GITHUB_REF_NAME" artifacts/packages --online
-
-      - uses: actions/upload-artifact@v7
+      - name: Preserve the verified packages and symbols
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: packages-${{ needs.plan.outputs.component }}-${{ needs.plan.outputs.version }}
-          path: artifacts/packages
+          name: packages-${{ needs.plan.outputs.version }}-${{ github.run_attempt }}
+          path: artifacts/packages/
+          if-no-files-found: error
 
-      # Requested just before pushing: the key it returns is valid for an hour.
+  publish:
+    needs: [plan, pack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: nuget
+    permissions:
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PACKAGE_IDS: ${{ needs.plan.outputs.package_ids }}
+    steps:
+      # The publishing job runs no code from the checkout. Use the verified artifact from this run.
+      - name: Require a specific package artifact
+        env:
+          ARTIFACT_ID: ${{ needs.pack.outputs.artifact_id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Missing or invalid verified package artifact ID."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.artifact_id }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: packages
+      - name: Require every package and symbol file before sign-in
+        run: |
+          read -ra packages <<< "${PACKAGE_IDS:?Missing release inventory}"
+          for id in "${packages[@]}"; do
+            for suffix in nupkg snupkg; do
+              file="packages/$id.$VERSION.$suffix"
+              if [[ ! -s "$file" ]]; then
+                echo "::error::Missing or empty $file"
+                exit 1
+              fi
+            done
+          done
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
       - name: Sign in to nuget.org
         id: nuget
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ secrets.NUGET_USER }}
 
-      # Symbol packages (.snupkg) go with their packages. A package already published, as when re-running after a
-      # partial failure, is skipped.
-      - name: Publish
+      - name: Push packages and their symbols in dependency order
         env:
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
-        run: dotnet nuget push "artifacts/packages/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: |
+          read -ra packages <<< "$PACKAGE_IDS"
+          for id in "${packages[@]}"; do
+            dotnet nuget push "packages/$id.$VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          done

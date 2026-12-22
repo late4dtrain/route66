@@ -1,6 +1,6 @@
 # Phase 5 of 6 — Operations
 
-**Implemented and verified locally · 17 December 2026 · Based on `main` at `aef29f2` after [PR #50](https://github.com/late4dtrain/route66/pull/50)**
+**Implemented and verified locally · 17 December 2026 · Based on `main` at `dcfac75` after [PR #50](https://github.com/late4dtrain/route66/pull/50)**
 
 [Previous · Event architecture](production-readiness-04-event-architecture.md) · [Next · Performance](production-readiness-06-performance.md)
 

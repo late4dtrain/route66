@@ -31,6 +31,7 @@ jobs:
           python3 -B -m unittest discover -s build -p 'test_*.py' -v
 
       - name: Run component tests
+        id: tests
         run: >-
           dotnet test src/Route66.slnx --configuration Release
           --filter "Category!=Integration"
@@ -47,10 +48,6 @@ jobs:
           path: artifacts/dependency-audit.json
           if-no-files-found: warn
 
-      - name: Upload component test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: component-test-results
-          path: test-results/*.trx
-          if-no-files-found: error
+      - name: Summarise test results without raw logs or attachments
+        if: always() && steps.tests.outcome != 'skipped'
+        run: python3 -B build/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"

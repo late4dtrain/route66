@@ -1,6 +1,6 @@
 # Phase 2 of 6 — Reliable publishing
 
-**Implemented and verified locally · 17 December 2026 · Based on `main` at `132282b` after [PR #47](https://github.com/late4dtrain/route66/pull/47)**
+**Implemented and verified locally · 17 December 2026 · Based on `main` at `c240a1c` after [PR #47](https://github.com/late4dtrain/route66/pull/47)**
 
 [Previous · Correctness](production-readiness-01-correctness.md) · [Next · Recoverability](production-readiness-03-recoverability.md)
 

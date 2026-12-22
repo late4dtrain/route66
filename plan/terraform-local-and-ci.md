@@ -42,7 +42,7 @@ Use backend locking and bounded lock timeouts. Serialize workflow operations on 
 2. Add a manual apply workflow that validates, generates a saved plan and applies that exact plan in the same run and checkout.
 3. Add a guarded manual destroy workflow for named targets and interrupted CI runs. Use the existing `integration-tests` environment and restrict authenticated lifecycle workflows to trusted refs. PR validation must not expose secrets or OIDC permissions to untrusted code.
 4. Update the existing integration workflow to initialize the run-specific remote state, validate, plan and apply, verify both connection-string outputs are nonempty, and mask full values and embedded keys before exporting them to tests.
-5. Run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results` and retain result upload. Ensure Azure-enabled tests actually execute rather than silently skip.
+5. Run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results` and publish only aggregate counts in the job summary. Keep raw test output on the runner. Verify the enabled Azure suites actually ran.
 6. Use a separate `always()` cleanup job that checks out the same revision and reinitializes the same state, including after test failure or partial apply. Cleanup failures must fail the reusable workflow and block release. Preserve the Azure-disabled Azurite path without requiring Azure/backend settings.
 
 An independent job and remote state improve recovery, but cannot guarantee cleanup after cancellation or record an Azure operation interrupted before state persistence. Document manual recovery and tag-based discovery for that case.

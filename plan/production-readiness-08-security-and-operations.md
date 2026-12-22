@@ -1,6 +1,6 @@
 # Phase 8 — Security and operational hardening
 
-**Implemented and verified locally · 18 December 2026 · Review baseline [main at 28dc50c](https://github.com/late4dtrain/route66/commit/28dc50c944f00eeca3f5540eb7b3768766928dbe)**
+**Implemented and verified locally · 18 December 2026 · Review baseline [main at b9d36db](https://github.com/late4dtrain/route66/commit/b9d36db5de69ec5df16d770e3a80651660a69f3f)**
 
 [Previous · Reliability hardening](production-readiness-07-reliability-hardening.md) · [Next · Production certification](production-readiness-09-production-certification.md)
 
@@ -94,7 +94,7 @@ Check both snapshot versions and run the negative fixtures in the Python suite. 
 
 ## Local verification record
 
-The implementation branch `feature/production-readiness-08-security-and-operations` starts at [ff90a3d](https://github.com/late4dtrain/route66/commit/ff90a3df81ec6c79aa1879aadba33e94e7613ef5), the merge of [Phase 7](https://github.com/late4dtrain/route66/pull/54). The following checks ran locally on 18 December 2026 with .NET SDK 10.0.405.
+The implementation branch `feature/production-readiness-08-security-and-operations` starts at [f49c0f6](https://github.com/late4dtrain/route66/commit/f49c0f652036af6546442903fdc8232bfb0fdaed), the merge of [Phase 7](https://github.com/late4dtrain/route66/pull/54). The following checks ran locally on 18 December 2026 with .NET SDK 10.0.405.
 
 Debug and Release builds had zero warnings and errors. The component run excluded integration tests. The full run repeated those tests and added the cases in the integration column. The [TRX verifier](../build/verify_azure_test_results.py) confirmed all 126 required checks against local SQL Server, PostgreSQL, replica-set MongoDB, RabbitMQ, Azurite and the Service Bus simulator.
 
@@ -126,7 +126,7 @@ All 69 Python tests passed, including architecture, audit, broker snapshot and m
 
 ### Review against main
 
-Reviewed the tracked changes and new files against [ff90a3d](https://github.com/late4dtrain/route66/commit/ff90a3df81ec6c79aa1879aadba33e94e7613ef5). The regression cases below reproduced the issues before the fixes. The results above include the fixes.
+Reviewed the tracked changes and new files against [f49c0f6](https://github.com/late4dtrain/route66/commit/f49c0f652036af6546442903fdc8232bfb0fdaed). The regression cases below reproduced the issues before the fixes. The results above include the fixes.
 
 - **High.** [Service Bus](../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/ServiceBusRoute66BuilderExtensions.cs) and [RabbitMQ](../src/Late4dTrain.Route66.RabbitMq.Extensions.Microsoft.DependencyInjection/RabbitMqRoute66BuilderExtensions.cs) registration callbacks could replace a configured deny-all policy or add destinations. Both registrations now validate the original configuration, copy the allowed destinations before invoking the callback and reject wider permissions. Narrowing the list and adding failure mapping remain supported.
 - **High.** [Table storage](../src/Late4dTrain.Route66.Sagas.AzureTableStorage/AzureTableSagaStateStore.cs) could decode an unexpected physical row key to a different continuation and skip eligible work. Only keys that round-trip exactly can advance the logical position. An alias-only page uses the provider continuation. The regression ran against Azurite.

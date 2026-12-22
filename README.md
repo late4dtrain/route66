@@ -181,7 +181,7 @@ The optional EF Core and Operations ASP.NET Core adapters target `net10.0`. All 
 | `Late4dTrain.Route66.Outbox.EntityFrameworkCore` | `Microsoft.EntityFrameworkCore.Relational` 10.0.x |
 | `Late4dTrain.Route66.Sagas.AzureTableStorage` | `Azure.Data.Tables` 12.13.x and `System.Text.Json` 10.0.16 or later |
 
-Route66 versions each component independently. A packed transport declares its dependency on the `core` version it was built against. NuGet resolves this dependency from the configured feeds. See [Releasing](#releasing) for which packages make up each component.
+All Route66 packages share one [release version](#releasing). Install the packages your application uses and keep direct Route66 references on that version. Each package declares the same version as the minimum for its Route66 dependencies. NuGet resolves only the dependencies of the packages you select.
 
 **A container is required.** Route66 resolves handlers through `IServiceScopeFactory`, so it needs `Microsoft.Extensions.DependencyInjection` or another container that implements those abstractions. Receiving from a broker also needs the .NET Generic Host, or ASP.NET Core, to start and stop the receive loops; without one, see the per-transport guides for the `Ensure…CreatedAsync` and receive-loop methods you can call yourself.
 
@@ -1819,7 +1819,7 @@ dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integra
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
-The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all eleven test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. It uploads TRX results even if the smoke test fails. To run the release tooling checks from the repository root, use Python 3.11 or later.
+The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all eleven test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. Both test workflows [summarise the counts](build/summarize_tests.py) in GitHub Actions. Raw TRX files and attachments stay on the runner because they can include test data, machine paths or service details. To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
 python -B build/release.py check
@@ -1863,7 +1863,7 @@ A single-node MongoDB replica set in Docker supports the inbox and outbox transa
 
 For a fully local run, use [the Service Bus simulator](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator) and Azurite. Append `--logger trx --results-directory <fresh-directory>` to the Release test command. With all providers enabled, run `python -B build/verify_azure_test_results.py <fresh-directory> --integration --sql-server`. Omit `--azurite` here because it would exclude the Service Bus checks.
 
-The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from Actions or through the release workflow.
+The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from `main` in Actions or through the release workflow on a release tag. For failure diagnostics, reproduce the run locally. The integration job keeps detailed test output off the public log.
 
 - RabbitMQ, PostgreSQL, MongoDB and optionally SQL Server run in containers.
 - With Azure enabled, [Terraform](deploy/azure/terraform/README.md) uses remote state for the run. A separate job handles cleanup, including after a test failure.
@@ -1872,12 +1872,17 @@ The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Ro
 
 ## Releasing
 
-Each component has its own [semantic version](https://semver.org). Pushing a `<component>/v<version>` tag on `main` starts the release workflow. All versions in this section are examples. For the first release, start with `core`.
+One tag releases **all 35 packages** at the same [semantic version](https://semver.org), even for a change to one provider. Choose the version bump for the most significant change across the library. Merging a PR into `main` does not publish anything.
 
-```sh
-git tag core/v1.0.0
-git push origin core/v1.0.0
-```
+| GitHub tag | NuGet version | Release type |
+|---|---|---|
+| `v1.0.0-pre` | `1.0.0-pre` | Prerelease |
+| `v1.0.0-pre.1` | `1.0.0-pre.1` | Next prerelease |
+| `v1.0.0` | `1.0.0` | Stable, requires a separate tag |
+
+The leading `v` belongs only to the tag. The workflow also accepts other SemVer prerelease suffixes such as `-beta.1`. Each of the three numeric components must fit the SDK's generated assembly version (0–65534). Component tags and build metadata such as `+build.1` are unsupported.
+
+The 25 components below document package boundaries. The dependency column includes transitive component dependencies. [Release planning](build/release.py) checks the graph using `Route66Component` and `ProjectReference`. The architecture checks also cover linked shared source files and access to internal types.
 
 | Component | Packages | Depends on |
 |---|---|---|
@@ -1907,32 +1912,22 @@ git push origin core/v1.0.0
 | `operations-recovery` | `Late4dTrain.Route66.Operations.Recovery` | `operations`, `recovery`, `core` |
 | `operations-aspnetcore` | `Late4dTrain.Route66.Operations.AspNetCore` | `operations`, `core` |
 
-The 35 packages form 25 independently versioned components. The table includes transitive component dependencies. [Release planning](build/release.py) reads each project's `Route66Component` and `ProjectReference` entries. It validates the package and component graphs and checks for changes to dependencies, including linked sources and shared build metadata. A shared SQL helper change can affect several providers.
-
-Publish `core` first, then the transports and features, and finally the providers for those features. Wait for each dependency to be available on the feed before tagging its dependants. Each runtime and its DI package share a component version. A prerelease uses the same tag format, for example `core/v1.0.0-beta.1`.
-
 ### Release workflow
 
-The [workflow](.github/workflows/release.yml) runs four steps.
+Review the PR, wait for **Component tests** to pass on its final revision, and merge into `main`. Complete the [one-time setup](#one-time-setup) and confirm the intended public version and exact merge commit. Pushing a new release tag can incur Azure costs and publish publicly. For a rehearsal use the [local instructions](#verifying-packages-locally).
 
-1. **Plans** the release with `build/release.py`. The workflow stops before provisioning resources if any of these conditions apply.
-   - The tag is outside `main`.
-   - A required component has never been released.
-   - A dependency has changed since its last release, excluding project README edits.
-   - A stable release would depend on a prerelease version.
-2. **Tests** the solution with the [integration workflow](#running-the-tests), including Azure resources. SQL Server coverage requires the release opt-in.
-3. **Packs** each package at the tagged version with a README, description, Source Link and a symbols package (`.snupkg`). Cross-component dependencies use their latest eligible released versions.
+1. **Plan.** The [release workflow](.github/workflows/release.yml) validates the tag and its ancestry. The [PR check](build/release_gate.py) matches the tagged commit to a merged PR into `main` and requires its latest linked Component tests run on the final PR head to have succeeded before merge. Missing or incomplete GitHub evidence stops the release. Review approval and who may create tags are separate repository controls.
+2. **Test.** The [integration workflow](.github/workflows/integration-tests.yml) includes live Azure resources. SQL Server requires the release opt-in. A green PR alone does not publish packages.
+3. **Pack.** A job without publishing access packs each project using the shared SDK version. Verification checks each manifest, direct Route66 dependency, version and payload. It rejects extra files in the upload folder or inside any package or symbol archive. The job uploads one verified artifact.
+4. **Publish.** The publishing job downloads that artifact, checks its digest and uses [Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) to exchange the job's OIDC token for a short-lived NuGet key. Packages are pushed with their symbols in dependency order. No previous Route66 release is required.
 
-   Verification compares the packed package IDs, direct Route66 dependencies and versions against the plan. The online check also looks up dependencies from other components on nuget.org.
-4. **Publishes** to nuget.org with [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing): the workflow's OIDC token is exchanged for an API key valid for one hour, so no key is stored anywhere. Re-running it skips packages that are already published.
-
-For example, `rabbitmq` depends on `core`. After publishing `core/v1.0.0`, you can tag `rabbitmq/v1.0.0`. If `core` subsequently changes, publish its changes before releasing a dependent component.
+NuGet publishes packages individually. If a push fails, stop and compare the feed with the original verified artifact. A duplicate is an error. Reconcile the published subset and any missing symbols before deciding whether to resume with the missing files or release a corrected version. Never move a release tag. Confirm every ID and version on the feed before announcing the release.
 
 ### Verifying packages locally
 
 For [online vulnerability checks](build/dependency-audit.md), run `python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json`. Component CI requires a complete audit of the solution and clean packed consumers and rejects unresolved high or critical findings. The separate JSON artifact records the tested SDK, runtime, package coverage and findings.
 
-After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses synthetic versions, the local NuGet cache for third-party packages and a temporary feed. Every Route66 package is the only Route66 package reference in at least one consumer. Additional consumers combine features and providers. The checks inspect the restored packages, versions, drivers, broker clients and hosting dependencies as well as the packaged assemblies, symbols and READMEs.
+After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses a shared synthetic prerelease version, the local NuGet cache for third-party packages and a temporary feed. Every Route66 package is the only Route66 package reference in at least one consumer. Additional consumers combine features and providers. The checks inspect the restored packages, versions, drivers, broker clients and hosting dependencies as well as the packaged assemblies, symbols and READMEs.
 
 The test also runs a Direct application that sends a command, publishes an event and queries the result. It verifies that the application pulls in no optional Route66 features, broker clients, database drivers or hosting packages. No release tag is required and nothing is published.
 
@@ -1940,22 +1935,30 @@ The test also runs a Direct application that sends a command, publishes an event
 python -B build/smoke_packages.py
 ```
 
-For example, `python -B build/release.py plan core/v1.0.0` prints the projects and versions for that tag. Pack **every** listed project using the same `Route66Versions` value and a clean output directory. Run `python -B build/release.py verify core/v1.0.0 artifacts` against that directory. Add `--online` to check published dependencies for components that depend on other packages.
+To rehearse the exact release locally in PowerShell, use a fresh directory. These commands do not create a Git tag, run a workflow or publish anything.
+
+```powershell
+$tag = 'v1.0.0-pre'
+$lines = python -B build/release.py plan $tag
+if ($LASTEXITCODE -ne 0) { throw ($lines -join [Environment]::NewLine) }
+$release = ConvertFrom-StringData -StringData ($lines -join [Environment]::NewLine)
+$output = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())) -ErrorAction Stop
+foreach ($project in $release.projects.Split(' ')) {
+    dotnet pack $project --configuration Release "-p:Version=$($release.version)" --output $output.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Pack failed for $project" }
+}
+python -B build/release.py verify $tag $output.FullName
+if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
+```
 
 ### One-time setup
 
-1. **On nuget.org:** open your user menu, choose Trusted Publishing, and add a policy with:
-   - Repository Owner: `late4dtrain`;
-   - Repository: `route66`;
-   - Workflow File: `release.yml`;
-   - Environment: `nuget`.
+1. In GitHub, restrict the `nuget` deployment environment to the **Tag** rule `v*`. Do not add a branch rule. Store `NUGET_USER` there using the NuGet profile name. Keep long-lived API keys out of GitHub. Separately restrict creation, movement and deletion of release tags to trusted maintainers. The environment rule alone only checks the ref name and type.
+2. In NuGet Trusted Publishing, create one **GitHub Actions** policy for the intended package owner. Enter repository owner `late4dtrain`, repository `route66`, workflow file `release.yml` and environment `nuget`. Select **Push new packages and package versions**. Leave unlisting, relisting and staging disabled. Enter `Late4dTrain.Route66.*` as the only entry in **Glob Patterns and Packages**.
 
-   The policy's owner (you or an organisation) is the owner of the packages. You can also reserve the `Late4dTrain.Route66` ID prefix, so nobody else can publish under it.
-2. **In GitHub:**
-   - **Environment:** create the environment `nuget`. Give it required reviewers if a person should approve each publish.
-   - **Secret:** add `NUGET_USER`, the nuget.org profile name (not the email address) that owns the policy.
-3. **Azure integration tests** require the identity settings and remote state configuration described in [GitHub Actions setup](deploy/azure/terraform/README.md#github-actions-setup).
-4. **SQL Server tests (optional):** set the repository variable `ROUTE66_RELEASE_SQL_SERVER` to `true` to run them before each release. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
+   The wildcard covers all 35 current packages and future IDs under the same prefix. The release workflow pushes only the verified packages in its plan. Review new or renamed IDs in the PR and check policy activity and package ownership before every release.
+3. Azure integration tests require the identity settings and remote state configuration in [GitHub Actions setup](deploy/azure/terraform/README.md#github-actions-setup).
+4. To include SQL Server tests, set the repository variable `ROUTE66_RELEASE_SQL_SERVER` to `true`. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
 
 ## Licence
 
@@ -2170,11 +2173,12 @@ Outside `src`:
 
 ```
 build/release.py                          Checks the graph, plans a release and verifies packages
-build/smoke_packages.py                   Builds synthetic releases and isolated consumers
+build/release_gate.py                     Checks merged PR and Component tests evidence before release
+build/smoke_packages.py                   Builds a local prerelease and isolated consumers
 build/verify_azure_test_results.py        Verifies enabled integration suites in TRX files
 .github/workflows/component-tests.yml     Package graph, Python tooling and infrastructure-free tests
 .github/workflows/integration-tests.yml   Every test against real services, by hand or before a release
-.github/workflows/release.yml             Releases a component's packages to nuget.org from a <component>/v<version> tag
+.github/workflows/release.yml             Publishes all packages at one version from a v<version> tag
 deploy/azure/terraform/                   The Azure resources the integration tests use
 demo/                                     Runnable demos, one for each transport and one mixing them; see demo/README.md
 ```

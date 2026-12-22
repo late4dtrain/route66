@@ -22,6 +22,19 @@ tfplan
 # Packages from dotnet pack and the release script's dry runs.
 artifacts/
 
+# Private setup evidence, local credentials and raw test reports.
+/docs/local/
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+*.trx
+TestResults/
+/test-results/
+
 # Local codebase index data
 .opencode/index/
 .codebase-index/

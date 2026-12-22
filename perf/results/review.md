@@ -16,7 +16,7 @@ The control with the same Phase 5 binary in round 1 B had p99 of 29 ms, and the 
 
 ## Matched rerun
 
-The [review trials](review-runs.csv) used the same .NET 10 Release driver for both the Phase 5 merge `81195e6` and the reviewed working tree. The host and Docker Desktop limits match the [original method](README.md#method). No other Route66 load or test suite ran during these paired tests. The broker was a disposable RabbitMQ 4.4 container. The driver used 3,000 inputs, 100 warm-up messages, 1 KiB data, eight publishers, four workers, one event subscriber and a driver queue of 2,048 scheduled calls. Only the tuned variant enabled a pool of four. Labels give round and variant. Results include all 54,000 measured inputs.
+The [review trials](review-runs.csv) used the same .NET 10 Release driver for both the Phase 5 merge `931bbdd` and the reviewed working tree. The host and Docker Desktop limits match the [original method](README.md#method). No other Route66 load or test suite ran during these paired tests. The broker was a disposable RabbitMQ 4.4 container. The driver used 3,000 inputs, 100 warm-up messages, 1 KiB data, eight publishers, four workers, one event subscriber and a driver queue of 2,048 scheduled calls. Only the tuned variant enabled a pool of four. Labels give round and variant. Results include all 54,000 measured inputs.
 
 | Inputs/s | Variant | Median effects/s | Median CPU ms/effect | Median p99 | Slowest p99 |
 |---:|---|---:|---:|---:|---:|

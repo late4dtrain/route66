@@ -1,4 +1,4 @@
-"""Pack every component locally, compile clean consumers and run Direct after restoring the solution."""
+"""Pack all libraries at one prerelease version, compile clean consumers and run Direct after restoring the solution."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ import release
 import dependency_audit
 
 
+SMOKE_VERSION = "1.0.0-smoke"
 DRIVERS = {
     "SqlServer": "Microsoft.Data.SqlClient",
     "PostgreSql": "Npgsql",
@@ -197,7 +198,7 @@ def use_test_dependency(items, tests, name):
     ET.SubElement(items, "PackageReference", Include=name, Version=reference.attrib["Version"])
 
 
-def write_consumer(directory, references, versions):
+def write_consumer(directory, references, version):
     directory.mkdir()
     project = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
     properties = ET.SubElement(project, "PropertyGroup")
@@ -207,7 +208,7 @@ def write_consumer(directory, references, versions):
     ET.SubElement(properties, "WarningsAsErrors").text = "$(WarningsAsErrors);NU1605;NU1608"
     items = ET.SubElement(project, "ItemGroup")
     for name in references:
-        ET.SubElement(items, "PackageReference", Include=name, Version=f"[{versions[name]}]")
+        ET.SubElement(items, "PackageReference", Include=name, Version=f"[{version}]")
     if standalone:
         api = STANDALONE_APIS[directory.name.removeprefix("Standalone.")]
         (directory / "Consumer.cs").write_text(
@@ -684,7 +685,7 @@ using Late4dTrain.Route66.Execution;
     (directory / "Consumer.cs").write_text(code, encoding="utf-8")
 
 
-def check_consumer(name, references, drivers, libraries, projects, versions):
+def check_consumer(name, references, drivers, libraries, projects, version):
     actual = {entry.split("/")[0] for entry in libraries}
     found = set(DRIVERS.values()) & actual
     if found != drivers:
@@ -711,7 +712,7 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
         if packages != DIRECT_PACKAGES:
             raise release.ReleaseError(f"Unexpected Route66 packages in Direct: {sorted(packages)}.")
 
-    # Resolve exactly the expected transitive packages at the synthetic versions. Sibling
+    # Resolve exactly the expected transitive packages at the shared version. Sibling
     # providers must never appear, even through a mistakenly added project reference.
     expected = set()
     pending = list(references)
@@ -721,7 +722,7 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
             pending.extend(projects[package].references)
             expected.add(package)
     installed = {entry for entry in libraries if entry.startswith(release.PREFIX)}
-    if installed != {f"{pkg}/{versions[pkg]}" for pkg in expected}:
+    if installed != {f"{pkg}/{version}" for pkg in expected}:
         raise release.ReleaseError(f"Unexpected Route66 packages in {name}: {sorted(installed)}.")
     providers = {pkg for pkg in expected if pkg.split(".")[-1] in DRIVERS}
     if providers - set(references):
@@ -730,9 +731,6 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
 
 def smoke_test(root, audit_report=None):
     projects = release.read_projects()
-    components = sorted({project.component for project in projects.values()})
-    planned = {component: f"1.{i}.0-smoke" for i, component in enumerate(components, 1)}
-    versions = {project.name: planned[project.component] for project in projects.values()}
     feed = root / "feed"
     # Use the existing NuGet cache as a read-only local feed for third-party packages.
     cache = subprocess.check_output(
@@ -744,12 +742,11 @@ def smoke_test(root, audit_report=None):
     ET.ElementTree(libraries).write(root / "Libraries.slnx")
     subprocess.run(["dotnet", "pack", root / "Libraries.slnx", "--configuration", "Release",
                     "--artifacts-path", root / "artifacts", "--verbosity", "quiet",
-                    f"-p:PackageOutputPath={feed}", f"-p:RestoreSources={cache}",
-                    "-p:Route66Versions=" + " ".join(f"{name}={version}" for name, version in planned.items())],
+                    f"-p:PackageOutputPath={feed}", f"-p:RestoreSources={cache}", f"-p:Version={SMOKE_VERSION}"],
                    check=True)
-    release.verify_packages(feed, projects, planned, set(projects), online=False)
+    release.verify_packages(feed, projects, SMOKE_VERSION)
     for project in projects.values():
-        check_contents(feed, project, versions[project.name])
+        check_contents(feed, project, SMOKE_VERSION)
 
     config = ET.Element("configuration")
     sources = ET.SubElement(config, "packageSources")
@@ -763,7 +760,7 @@ def smoke_test(root, audit_report=None):
     solution = ET.Element("Solution")
     cases = list(consumers(projects))
     for name, references, _ in cases:
-        write_consumer(root / name, references, versions)
+        write_consumer(root / name, references, SMOKE_VERSION)
         ET.SubElement(solution, "Project", Path=f"{name}/{name}.csproj")
     ET.ElementTree(solution).write(root / "Consumers.slnx")
     subprocess.run(["dotnet", "build", "Consumers.slnx", "--configuration", "Release",
@@ -771,7 +768,7 @@ def smoke_test(root, audit_report=None):
                    cwd=root, check=True)
     for name, references, drivers in cases:
         assets = json.loads((root / name / "obj/project.assets.json").read_text(encoding="utf-8-sig"))
-        check_consumer(name, references, drivers, assets["libraries"], projects, versions)
+        check_consumer(name, references, drivers, assets["libraries"], projects, SMOKE_VERSION)
         if TABLES in references:
             resolved = [lib.split("/")[1] for lib in assets["libraries"] if lib.startswith("System.Text.Json/")]
             if name == "Tables.Standard" and not resolved:
@@ -784,7 +781,8 @@ def smoke_test(root, audit_report=None):
         ["dotnet", "Sagas.AzureTableStorage/bin/Release/net10.0/Sagas.AzureTableStorage.dll"], cwd=root, text=True))
     check_json_version(runtime["product"])
     print("Loaded JSON assembly:", runtime)
-    print(f"Checked {len(projects)} packages, {len(components)} component versions and {len(cases)} consumers.")
+    components = {project.component for project in projects.values()}
+    print(f"Checked {len(projects)} packages, {len(components)} components and {len(cases)} consumers at {SMOKE_VERSION}.")
     if audit_report:
         dependency_audit.audit(audit_report, [release.SOURCE / "Route66.slnx", root / "Consumers.slnx"], runtime)
 

@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Released with the other "rabbitmq" packages, by a tag rabbitmq/v<version>; see Releasing in the README. -->
     <PropertyGroup>
         <Route66Component>rabbitmq</Route66Component>
         <Description>UseRabbitMq for AddRoute66: routes, receiving and EnsureCreated for RabbitMQ, in code or from configuration.</Description>

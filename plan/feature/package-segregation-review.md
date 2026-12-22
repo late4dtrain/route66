@@ -1,6 +1,6 @@
 # Package segregation review before Phase 9B
 
-**18 December 2026 · Baseline [main at 986dd97](https://github.com/late4dtrain/route66/commit/986dd9712faccbe0e7cd6d3720222923561cca56)**
+**18 December 2026 · Baseline [main at 4035829](https://github.com/late4dtrain/route66/commit/40358299e7464b9cd9ca18ab6273ed2e14c17281)**
 
 The 35 packages remain independently selectable within the [documented dependency rules](../../README.md#project-separation). All 60 direct Route66 references match the intended graph. The 25 release components are acyclic. No public API, target framework, package version policy or dependency change was needed.
 

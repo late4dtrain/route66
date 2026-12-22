@@ -1,32 +1,22 @@
 #!/usr/bin/env python3
-"""Plans and checks the release of one Route66 component, from its tag: <component>/v<semantic version>.
+"""Plan and verify a Route66 release offline.
 
-Each library declares its component in its project file (<Route66Component>), so this script finds a component's
-projects, and the components they depend on, there. A component is released with the version in its tag; every other
-component it depends on goes into its packages' dependencies at that component's latest release.
+One tag such as v1.0.0-beta.1 sets the version of every package and every Route66 dependency.
 
-  release.py check                      Checks the project and component graphs offline, without release tags.
-  release.py plan <tag>                 Prints the release: component, version, versions and projects; in GitHub Actions,
-                                        also as the step's outputs and summary. Fails when a component it depends on has
-                                        no release yet, or has changed since it was released, or is a prerelease under a
-                                        stable release.
-  release.py verify <tag> <directory>   Checks the packages packed into directory: one for each of the component's
-                                        projects, at the tag's version, with every Route66 dependency at its planned
-                                        version. With --online, also that those dependencies are on nuget.org.
+  release.py check                      Check the project and component graphs.
+  release.py plan <tag>                 Print version, projects and package_ids in dependency order.
+  release.py verify <tag> <directory>   Check the full set of NuGet packages and symbols against the graph.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import posixpath
 import re
-import subprocess
 import sys
-import urllib.error
-import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -36,14 +26,11 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 SOURCE = REPOSITORY / "src"
 PREFIX = "Late4dTrain.Route66."
 
-# The pattern semver.org gives for a semantic version.
-SEMANTIC_VERSION = (
-    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?"
-)
-TAG = re.compile(rf"^(?P<component>[a-z0-9-]+)/v(?P<version>{SEMANTIC_VERSION})$")
-VERSION = re.compile(rf"^{SEMANTIC_VERSION}$")
+# SemVer without build metadata, which NuGet ignores when identifying a package.
+NUMBER = r"(?:0|[1-9][0-9]*)"
+IDENTIFIER = rf"(?:{NUMBER}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
+TAG = re.compile(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{IDENTIFIER}(?:\.{IDENTIFIER})*)?")
+PACKAGE_ID = re.compile(rf"{re.escape(PREFIX)}[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*")
 
 
 class ReleaseError(Exception):
@@ -57,6 +44,7 @@ class Project:
     component: str
     references: tuple[str, ...]
     linked_inputs: tuple[str, ...]
+    framework: str
 
 
 def main() -> int:
@@ -68,21 +56,17 @@ def main() -> int:
     verify_command = commands.add_parser("verify")
     verify_command.add_argument("tag")
     verify_command.add_argument("directory", type=Path)
-    verify_command.add_argument("--online", action="store_true", help="also check that dependencies are on nuget.org")
     arguments = parser.parse_args()
 
     try:
         if arguments.command == "check":
             projects = read_projects()
             components = {project.component for project in projects.values()}
-            print(f"Checked {len(projects)} packages in {len(components)} release components.")
-            return 0
-
-        release = plan(arguments.tag)
-        if arguments.command == "plan":
-            write_plan(release)
+            print(f"Checked {len(projects)} packages in {len(components)} components.")
+        elif arguments.command == "plan":
+            write_plan(plan(arguments.tag))
         else:
-            verify(release, arguments.directory, arguments.online)
+            verify_packages(arguments.directory, read_projects(), release_version(arguments.tag))
     except ReleaseError as error:
         print(f"::error::{error}")
         return 1
@@ -90,39 +74,23 @@ def main() -> int:
     return 0
 
 
+def release_version(tag: str) -> str:
+    if not TAG.fullmatch(tag):
+        raise ReleaseError("Expected a release tag such as v1.2.0 or v1.2.0-beta.1 without build metadata.")
+    version = tag[1:]
+    # The SDK derives AssemblyVersion from the numeric part of Version.
+    if any(len(part) > 5 or int(part) > 65534 for part in version.partition("-")[0].split(".")):
+        raise ReleaseError("Each .NET assembly version component must be between 0 and 65534.")
+    return version
+
+
 def plan(tag: str) -> dict[str, str]:
-    match = TAG.match(tag)
-    if match is None:
-        raise ReleaseError(f'"{tag}" isn\'t a release tag. Release tags are <component>/v<semantic version>, such as core/v1.2.0.')
-
-    component, version = match["component"], match["version"]
+    version = release_version(tag)
     projects = read_projects()
-    components = sorted({project.component for project in projects.values()})
-    if component not in components:
-        raise ReleaseError(f'"{component}" isn\'t a component. The components are: {", ".join(components)}.')
-
-    versions = {component: version}
-    for dependency in sorted(dependencies_of(component, projects)):
-        dependency_tag, dependency_version = latest_release(dependency)
-        if not is_prerelease(version) and is_prerelease(dependency_version):
-            raise ReleaseError(
-                f"{tag} is a stable release, but the {dependency} component it depends on was last released as a prerelease, "
-                f"{dependency_tag}. Release a stable {dependency} first.")
-
-        changed = changed_since(dependency_tag, [project for project in projects.values() if project.component == dependency])
-        if changed:
-            raise ReleaseError(
-                f"{dependency}, which {component} depends on, has changed since {dependency_tag}: {', '.join(changed)}. "
-                f"Release {dependency} first, then tag {component} again, so that its packages depend on a published {dependency}.")
-
-        versions[dependency] = dependency_version
-
-    component_projects = sorted(project.path.relative_to(REPOSITORY).as_posix() for project in projects.values() if project.component == component)
     return {
-        "component": component,
         "version": version,
-        "versions": " ".join(f"{name}={versions[name]}" for name in sorted(versions)),
-        "projects": " ".join(component_projects),
+        "projects": " ".join(p.path.relative_to(REPOSITORY).as_posix() for p in projects.values()),
+        "package_ids": " ".join(projects),
     }
 
 
@@ -136,63 +104,91 @@ def write_plan(release: dict[str, str]) -> None:
 
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            summary.write(
-                f"### Releasing {release['component']} {release['version']}\n\n"
-                f"Versions, with the components it depends on: `{release['versions']}`\n\n"
-                f"Projects: {', '.join(f'`{Path(project).stem}`' for project in release['projects'].split())}\n")
+            ids = release["package_ids"].split()
+            summary.write(f"### Route66 {release['version']} ({len(ids)} packages)\n\n")
+            for name in ids:
+                summary.write(f"- `{name}`\n")
 
 
-def verify(release: dict[str, str], directory: Path, online: bool) -> None:
-    projects = read_projects()
-    planned = dict(entry.split("=", 1) for entry in release["versions"].split())
-    expected_ids = {project.name for project in projects.values() if project.component == release["component"]}
-    verify_packages(directory, projects, planned, expected_ids, online)
+def verify_packages(directory: Path, projects: dict[str, Project], version: str) -> None:
+    if not directory.is_dir():
+        raise ReleaseError(f"Missing package directory {directory}.")
+
+    expected = {
+        f"{project.name}.{version}{suffix}": project
+        for project in projects.values() for suffix in (".nupkg", ".snupkg")
+    }
+    # Actions uploads this entire directory. Reject side files, subdirectories and links.
+    actual = set()
+    for entry in directory.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            raise ReleaseError("The release directory must contain only regular package files.")
+        actual.add(entry.name)
+    if actual != expected.keys():
+        raise ReleaseError(
+            f"Missing packages {sorted(expected.keys() - actual)}, unexpected files: {len(actual - expected.keys())}.")
+
+    for filename, project in expected.items():
+        verify_package(directory / filename, project, version)
+    print(f"Verified {len(projects)} packages and their symbols at {version}.")
 
 
-def verify_packages(directory: Path, projects: dict[str, Project], planned: dict[str, str],
-                    expected_ids: set[str], online: bool) -> None:
-    packages = set()
-    for package in sorted(directory.glob("*.nupkg")):
-        package_id, package_version, dependencies, has_license = read_nuspec(package)
-        if package_id not in expected_ids or package_id in packages:
-            raise ReleaseError(f"Unexpected or duplicate package {package_id} in {package.name}.")
-        packages.add(package_id)
-        project = projects[package_id]
-        expected_version = planned[project.component]
-        if package_version != expected_version:
-            raise ReleaseError(f"{package.name} is version {package_version}, not {expected_version}.")
+def verify_package(package: Path, project: Project, version: str) -> None:
+    symbols = package.suffix == ".snupkg"
+    payload = project.name + (".pdb" if symbols else ".dll")
+    expected_path = f"lib/{project.framework}/{payload}"
+    try:
+        with zipfile.ZipFile(package) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)):
+                raise ReleaseError(f"Duplicate archive entries in {package.name}.")
+            manifest = project.name + ".nuspec"
+            # Only the SDK's package metadata and the reviewed public files may ship.
+            expected = {manifest, expected_path, "[Content_Types].xml", "_rels/.rels",
+                        "package/services/metadata/core-properties/nuget.psmdcp"}
+            if not symbols:
+                expected.update({"LICENSE", "README.md"})
+            if set(names) != expected:
+                raise ReleaseError(f"Missing or unexpected archive contents in {package.name}.")
+            root = ElementTree.fromstring(archive.read(manifest))
+            # Read the whole entry to check its CRC and the PE or portable PDB signature.
+            if not archive.read(expected_path).startswith(b"BSJB" if symbols else b"MZ"):
+                raise ReleaseError(f"Invalid {expected_path} in {package.name}.")
+    except (OSError, zipfile.BadZipFile, zlib.error, ElementTree.ParseError) as error:
+        raise ReleaseError(f"Cannot read {package.name}: {error}") from error
 
-        actual = sorted(name for name, _ in dependencies if name.lower().startswith(PREFIX.lower()))
-        if actual != sorted(project.references):
-            raise ReleaseError(f"{package_id} should depend on {sorted(project.references)}, found {actual}.")
+    sections = root.findall("{*}metadata")
+    if len(sections) != 1:
+        raise ReleaseError(f"Expected one metadata element in {package.name}.")
+    metadata = sections[0]
+    if ([item.text for item in metadata.findall("{*}id")] != [project.name]
+            or [item.text for item in metadata.findall("{*}version")] != [version]):
+        raise ReleaseError(f"{package.name} must declare {project.name} {version}.")
 
-        for dependency_id, dependency_version in dependencies:
-            if dependency_id not in projects:
-                continue
+    # Both SDK-generated manifests carry the direct dependency graph. The symbols manifest omits the licence.
+    actual = sorted((dep.get("id", ""), dep.get("version", "")) for dep in metadata.iterfind(".//{*}dependency")
+                    if dep.get("id", "").lower().startswith(PREFIX.lower()))
+    expected = sorted((reference, version) for reference in project.references)
+    if actual != expected:
+        raise ReleaseError(f"{package.name} should depend on {expected}, found {actual}.")
 
-            dependency_component = projects[dependency_id].component
-            if dependency_version != planned.get(dependency_component):
-                raise ReleaseError(
-                    f"{package_id} depends on {dependency_id} {dependency_version}, but the plan has {dependency_component} at "
-                    f"{planned.get(dependency_component)}.")
-
-            if online and dependency_component != project.component and not is_on_nuget_org(dependency_id, dependency_version):
-                raise ReleaseError(
-                    f"{package_id} depends on {dependency_id} {dependency_version}, which isn't on nuget.org yet. If that "
-                    f"release is still running, re-run this job once it has published.")
-
-        if not has_license:
-            print(f"::warning::{package.name} has no licence. Without one, nobody may legally use it; see Releasing in the README.")
-
-        print(f"{package_id} {package_version}: {', '.join(f'{name} {version}' for name, version in dependencies) or 'no dependencies'}")
-
-    if packages != expected_ids:
-        raise ReleaseError(f"Expected packages {sorted(expected_ids)}, found {sorted(packages)}.")
+    if symbols:
+        if metadata.find("{*}packageTypes/{*}packageType[@name='SymbolsPackage']") is None:
+            raise ReleaseError(f"Missing SymbolsPackage type in {package.name}.")
+    elif metadata.findtext("{*}license[@type='expression']") != "MIT":
+        raise ReleaseError(f"Expected the MIT licence expression in {package.name}.")
 
 
 def read_projects() -> dict[str, Project]:
+    """Read the validated package graph with dependencies before their consumers."""
+    # Route66 libraries use one shared target with literal per-project overrides.
+    try:
+        defaults = ElementTree.parse(SOURCE / "Directory.Build.props")
+    except (OSError, ElementTree.ParseError) as error:
+        raise ReleaseError(f"Cannot read Directory.Build.props: {error}") from error
+    default_framework = defaults.findtext("PropertyGroup/TargetFramework", "")
     projects = {}
-    for path in sorted(SOURCE.glob("*/*.csproj")):
+    for path in sorted(SOURCE.glob("*/*.csproj"), key=lambda entry: entry.name):
         try:
             root = ElementTree.parse(path).getroot()
         except ElementTree.ParseError as error:
@@ -206,7 +202,8 @@ def read_projects() -> dict[str, Project]:
         component = root.findtext("PropertyGroup/Route66Component", "").strip()
         if len(root.findall("PropertyGroup/Route66Component")) != 1 or not re.fullmatch("[a-z0-9-]+", component):
             raise ReleaseError(f"{path.name} needs one valid Route66Component.")
-        if not path.stem.startswith(PREFIX) or root.findtext("PropertyGroup/PackageId", path.stem) != path.stem:
+        # Names and relative paths become space-separated workflow outputs.
+        if not PACKAGE_ID.fullmatch(path.stem) or root.findtext("PropertyGroup/PackageId", path.stem) != path.stem:
             raise ReleaseError(f"{path.name} must name its Route66 package.")
         if path.parent.name != path.stem:
             raise ReleaseError(f"Expected {path.name} inside a directory called {path.stem}.")
@@ -232,16 +229,22 @@ def read_projects() -> dict[str, Project]:
                         raise ReleaseError(f"Duplicate reference to {name} in {path.name}.")
                     references.append(name)
                 if item.tag == "Compile" and include:
-                    # Keep the glob itself. Expanding it against today's files misses deletions.
+                    # Preserve the literal glob for the shared source isolation checks.
                     relative = posixpath.normpath(f"{path.parent.name}/{include}")
-                    if relative.startswith("../") or include.startswith("/") or any(c in include for c in "$@%;:[]"):
+                    if (relative == ".." or relative.startswith("../") or include.startswith("/")
+                            or any(c in include for c in "$@%;:[]")):
                         raise ReleaseError(f"Unsupported Compile input '{include}' in {path.name}.")
                     linked_inputs.append(f":(glob)src/{relative}")
 
-        projects[path.stem] = Project(path.stem, path, component, tuple(references), tuple(linked_inputs))
+        framework = root.findtext("PropertyGroup/TargetFramework", default_framework).strip()
+        if not framework or root.find("PropertyGroup/TargetFrameworks") is not None:
+            raise ReleaseError(f"{path.name} must have one target framework.")
+        projects[path.stem] = Project(path.stem, path, component, tuple(references), tuple(linked_inputs), framework)
 
     if not projects:
         raise ReleaseError("No packable Route66 projects found.")
+    if len({name.lower() for name in projects}) != len(projects):
+        raise ReleaseError("Package IDs must be unique ignoring case.")
     components = {project.component: set() for project in projects.values()}
     for project in projects.values():
         for reference in project.references:
@@ -252,11 +255,12 @@ def read_projects() -> dict[str, Project]:
                 components[project.component].add(dependency)
 
     try:
-        TopologicalSorter({name: p.references for name, p in projects.items()}).prepare()
+        order = TopologicalSorter({name: p.references for name, p in projects.items()}).static_order()
+        ordered = {name: projects[name] for name in order}
         TopologicalSorter(components).prepare()
     except CycleError as error:
         raise ReleaseError(f"Release dependency cycle: {' -> '.join(error.args[1])}.") from error
-    return projects
+    return ordered
 
 
 # The other components a component's projects reference, directly or through other components.
@@ -278,102 +282,6 @@ def dependencies_of(component: str, projects: dict[str, Project]) -> set[str]:
             pending.append(referenced)
 
     return found
-
-
-def latest_release(component: str) -> tuple[str, str]:
-    tags = git("tag", "--list", f"{component}/v*", "--merged", "HEAD").split()
-    releases = [(tag, match["version"]) for tag in tags if (match := TAG.match(tag)) is not None]
-    if not releases:
-        raise ReleaseError(f"The {component} component has never been released (there's no {component}/v* tag behind this commit). Release it first.")
-
-    latest = releases[0]
-    for release in releases[1:]:
-        if compare_versions(release[1], latest[1]) > 0:
-            latest = release
-
-    return latest
-
-
-# The paths of the component's projects that differ from the release, ignoring their READMEs.
-def changed_since(tag: str, projects: list[Project]) -> list[str]:
-    pathspecs = ["LICENSE", "src/Directory.Build.props", "src/Directory.Build.targets"]
-    for project in projects:
-        directory = project.path.parent.relative_to(REPOSITORY).as_posix()
-        pathspecs += [directory, f":(exclude){directory}/README.md"]
-        pathspecs.extend(project.linked_inputs)
-
-    return git("diff", "--name-only", tag, "HEAD", "--", *pathspecs).splitlines()
-
-
-def read_nuspec(package: Path) -> tuple[str, str, list[tuple[str, str]], bool]:
-    with zipfile.ZipFile(package) as archive:
-        nuspec_name = next(name for name in archive.namelist() if name.endswith(".nuspec") and "/" not in name)
-        root = ElementTree.fromstring(archive.read(nuspec_name))
-
-    namespace = {"n": root.tag[1:].split("}")[0]} if root.tag.startswith("{") else {"n": ""}
-    metadata = root.find("n:metadata", namespace)
-    dependencies = [
-        (dependency.get("id", ""), dependency.get("version", ""))
-        for dependency in metadata.iterfind(".//n:dependency", namespace)
-    ]
-
-    return (
-        metadata.findtext("n:id", namespaces=namespace),
-        metadata.findtext("n:version", namespaces=namespace),
-        dependencies,
-        metadata.find("n:license", namespace) is not None,
-    )
-
-
-def is_on_nuget_org(package_id: str, version: str) -> bool:
-    url = f"https://api.nuget.org/v3-flatcontainer/{package_id.lower()}/index.json"
-    try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            published = json.load(response).get("versions", [])
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return False
-        raise
-
-    return version.lower() in published
-
-
-def is_prerelease(version: str) -> bool:
-    return VERSION.match(version)[4] is not None
-
-
-# Semantic version precedence: numbers first; then a prerelease comes before its release, and prerelease identifiers
-# compare numerically when they're numbers and alphabetically otherwise. Build metadata doesn't count.
-def compare_versions(left: str, right: str) -> int:
-    left_match, right_match = VERSION.match(left), VERSION.match(right)
-    left_numbers = tuple(int(left_match[index]) for index in (1, 2, 3))
-    right_numbers = tuple(int(right_match[index]) for index in (1, 2, 3))
-    if left_numbers != right_numbers:
-        return -1 if left_numbers < right_numbers else 1
-
-    left_prerelease, right_prerelease = left_match[4], right_match[4]
-    if left_prerelease == right_prerelease:
-        return 0
-    if left_prerelease is None:
-        return 1
-    if right_prerelease is None:
-        return -1
-
-    for left_identifier, right_identifier in zip(left_prerelease.split("."), right_prerelease.split(".")):
-        if left_identifier == right_identifier:
-            continue
-        if left_identifier.isdigit() and right_identifier.isdigit():
-            return -1 if int(left_identifier) < int(right_identifier) else 1
-        if left_identifier.isdigit() != right_identifier.isdigit():
-            return -1 if left_identifier.isdigit() else 1
-        return -1 if left_identifier < right_identifier else 1
-
-    left_count, right_count = len(left_prerelease.split(".")), len(right_prerelease.split("."))
-    return 0 if left_count == right_count else (-1 if left_count < right_count else 1)
-
-
-def git(*arguments: str) -> str:
-    return subprocess.run(["git", *arguments], cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout
 
 
 if __name__ == "__main__":

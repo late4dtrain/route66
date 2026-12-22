@@ -17,9 +17,13 @@ if [[ ! "$ARM_SUBSCRIPTION_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
   exit 1
 fi
 key="route66/${ARM_SUBSCRIPTION_ID,,}/${DEPLOYMENT_ID}.tfstate"
-echo "Terraform target: $DEPLOYMENT_ID; state key: $key"
+# Only the deployment ID is needed to identify this run during recovery.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  echo "::add-mask::${ARM_SUBSCRIPTION_ID,,}"
+fi
+echo "Terraform target: $DEPLOYMENT_ID"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  printf 'Terraform target: `%s`; state key: `%s`\n' "$DEPLOYMENT_ID" "$key" >> "$GITHUB_STEP_SUMMARY"
+  printf 'Terraform target: `%s`\n' "$DEPLOYMENT_ID" >> "$GITHUB_STEP_SUMMARY"
 fi
 terraform init -input=false -lockfile=readonly \
   -backend-config="resource_group_name=$TERRAFORM_STATE_RESOURCE_GROUP_NAME" \

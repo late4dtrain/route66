@@ -22,7 +22,7 @@ python -B build/certify_local.py --accept-sql-server-eula
 python -B build/certify_local.py --accept-sql-server-eula --dedicated-host
 ```
 
-The [performance stage](certify.py) runs after integration and incident testing. Keep the source checkout and toolchain fixed. It rebuilds one copy of the current driver against isolated Git archives of Phase 5 (`81195e6`), Phase 6 (`28dc50c`) and the candidate. Only the Phase 5 build uses the compatibility switch. The source tree, driver files, compiled driver and resolved dependency graph are fingerprinted. Each child receives only its required local service settings.
+The [performance stage](certify.py) runs after integration and incident testing. Keep the source checkout and toolchain fixed. It rebuilds one copy of the current driver against isolated Git archives of Phase 5 (`931bbdd`), Phase 6 (`b9d36db`) and the candidate. Only the Phase 5 build uses the compatibility switch. The source tree, driver files, compiled driver and resolved dependency graph are fingerprinted. Each child receives only its required local service settings.
 
 | Evidence | Short validation | Dedicated host |
 |---|---|---|

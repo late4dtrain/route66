@@ -70,7 +70,7 @@ class PackageBoundaries(unittest.TestCase):
                 self.assertEqual(component, project.component)
                 self.assertEqual({release.PREFIX + dep for dep in dependencies}, set(project.references))
 
-    def test_feature_and_provider_releases_are_independent_of_sibling_features(self):
+    def test_feature_and_provider_dependencies_exclude_sibling_features(self):
         for feature in ("inbox", "outbox", "sagas", "recovery"):
             self.assertEqual({"core"}, release.dependencies_of(feature, self.projects))
             providers = ["postgresql", "sqlserver", "mongodb"]
