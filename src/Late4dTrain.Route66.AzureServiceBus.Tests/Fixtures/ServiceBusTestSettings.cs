@@ -74,6 +74,14 @@ internal sealed class ServiceBusTestSettings
         : IsSetup ? new ServiceBusAdministrationClient(_namespace, _credential)
         : throw new InvalidOperationException("No entity management credential in delivery.");
 
+    public async Task<ServiceBusAdministrationClient> ReadySetupClientAsync()
+    {
+        if (!IsSetup) throw new InvalidOperationException("Expected the live entity setup identity.");
+        var admin = Administration();
+        await _credential!.WaitForReadAccessAsync(admin.GetQueuesAsync);
+        return admin;
+    }
+
     public async Task VerifyAdministrationDeniedAsync(Guid id)
     {
         if (IsLocal || IsSetup) throw new InvalidOperationException("Expected a delivery-only managed identity.");

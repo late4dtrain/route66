@@ -16,6 +16,8 @@ MERGE = "c" * 40
 COMMIT = "d" * 40
 TREE = "e" * 40
 TAG = "f" * 40
+TAG_NAME = "v1.0.0-pre.1"
+TAG_REF = f"git/ref/tags/{TAG_NAME}"
 REPOSITORY = "example/route66"
 TITLE = f"PR 17 merge {MERGE}"
 REQUIRED = ["test", "Containers (full)", "Containers (azure-sql)", "PR and main checks"]
@@ -32,7 +34,8 @@ def history(workflow, commit):
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
-            "GITHUB_SHA": TAG, "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REPOSITORY_ID": "8"
+            "GITHUB_SHA": TAG, "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REPOSITORY_ID": "8",
+            "GITHUB_REF_NAME": TAG_NAME, "GITHUB_REF": f"refs/tags/{TAG_NAME}"
         }))
         self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
         self.command = self.enterContext(patch("subprocess.run", side_effect=self.github))
@@ -46,6 +49,8 @@ class ReleaseGateTests(unittest.TestCase):
         self.tested = {"sha": MERGE, "parents": [{"sha": BASE}, {"sha": HEAD}], "tree": {"sha": TREE}}
         self.merged = {"sha": COMMIT, "parents": [{"sha": BASE}], "tree": {"sha": TREE}}
         self.responses = {
+            TAG_REF: {"ref": f"refs/tags/{TAG_NAME}", "object": {"type": "tag", "sha": TAG}},
+            f"git/tags/{TAG}": {"sha": TAG, "tag": TAG_NAME, "object": {"type": "commit", "sha": COMMIT}},
             "pulls/17": self.pr, f"commits/{COMMIT}/pulls?per_page=100": [self.pr],
             f"git/commits/{MERGE}": self.tested, f"git/commits/{COMMIT}": self.merged,
             "git/ref/heads/main": {"object": {"sha": BASE}}
@@ -94,7 +99,7 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertEqual(["git", "rev-parse", "HEAD"], command[:3])
             result = self.checkout
             if len(command) > 3:
-                self.assertEqual(TAG + "^{commit}", command[3])
+                self.assertEqual(os.environ["GITHUB_SHA"] + "^{commit}", command[3])
                 result += "\n" + self.tagged
         else:
             self.assertEqual(["gh", "api", "--method", "GET"], command[:4])
@@ -126,6 +131,56 @@ class ReleaseGateTests(unittest.TestCase):
         # GitHub removes workflow PR links when the PR is merged.
         self.terraform["pull_requests"] = self.components["pull_requests"] = []
         self.assertEqual(0, release_gate.main())
+
+    def test_lightweight_and_annotated_refs_must_resolve_to_the_event_and_checkout(self):
+        with patch.dict(os.environ, GITHUB_SHA=COMMIT):
+            # The event may already carry the peeled commit of an annotated tag.
+            self.assertEqual(0, release_gate.main())
+            self.responses[TAG_REF]["object"] = {"type": "commit", "sha": COMMIT}
+            self.assertEqual(0, release_gate.main())
+            self.responses[TAG_REF]["object"]["sha"] = BASE
+            self.assertEqual(1, release_gate.main())
+        # A replacement lightweight tag at the same commit must fail if the
+        # original event identified an annotated object.
+        self.responses[TAG_REF]["object"]["sha"] = COMMIT
+        self.assertEqual(1, release_gate.main())
+
+    def test_stable_tag_uses_the_same_live_ref_check(self):
+        name = "v1.0.0"
+        ref = f"refs/tags/{name}"
+        self.responses[f"git/ref/tags/{name}"] = {"ref": ref, "object": {"type": "commit", "sha": COMMIT}}
+        with patch.dict(os.environ, GITHUB_SHA=COMMIT, GITHUB_REF=ref, GITHUB_REF_NAME=name):
+            self.assertEqual(0, release_gate.main())
+            self.responses[f"git/ref/tags/{name}"]["ref"] = f"refs/tags/{TAG_NAME}"
+            self.assertEqual(1, release_gate.main())
+
+    def test_wrong_event_or_replaced_annotated_target_blocks_release(self):
+        for change in ({"GITHUB_REF": "refs/heads/main"}, {"GITHUB_REF_NAME": "v*"},
+                       {"GITHUB_REF_NAME": "v1.0.0"}, {"GITHUB_SHA": TREE}):
+            with self.subTest(change=change), patch.dict(os.environ, change):
+                self.assertEqual(1, release_gate.main())
+        for change in ({"sha": BASE}, {"tag": "v1.0.0"}, {"object": {"type": "commit", "sha": BASE}},
+                       {"object": {"type": "tree", "sha": COMMIT}}):
+            with self.subTest(change=change), patch.dict(self.responses[f"git/tags/{TAG}"], change):
+                self.assertEqual(1, release_gate.main())
+
+    def test_ref_deletion_or_replacement_during_the_gate_blocks_release(self):
+        read = release_gate.api
+        replacement = {"ref": f"refs/tags/{TAG_NAME}", "object": {"type": "commit", "sha": COMMIT}}
+        for last in (subprocess.CalledProcessError(1, "gh"), replacement):
+            with self.subTest(last=last), patch.dict(os.environ, GITHUB_SHA=COMMIT):
+                responses = iter([self.responses[TAG_REF], last])
+
+                def fetch(path):
+                    if path != TAG_REF:
+                        return read(path)
+                    value = next(responses)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+
+                with patch.object(release_gate, "api", side_effect=fetch):
+                    self.assertEqual(1, release_gate.main())
 
     def test_one_matching_pr_and_one_latest_main_run_are_required(self):
         with patch.dict(self.responses, {f"commits/{COMMIT}/pulls?per_page=100": [self.pr, self.pr]}):
@@ -165,6 +220,30 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(0, release_gate.main(["--pr", "17"]))
         self.terraform["head_repository"] = self.repo
         self.assertEqual(1, release_gate.main(["--pr", "17"]))
+
+    def test_later_runs_for_another_pr_with_the_same_head_do_not_supersede_this_pr(self):
+        for workflow in ("component-tests.yml", "terraform-azure-plan.yml"):
+            history_data = self.responses[history(workflow, HEAD)]
+            run, = history_data["workflow_runs"]
+            other = run | dict(run_number=13, conclusion="failure", display_title=f"PR 170 merge {TREE}",
+                               pull_requests=[self.link | {"number": 170}])
+            unlinked_fork = other | dict(run_number=14, pull_requests=[], head_repository={"id": 99})
+            history_data.update(total_count=3, workflow_runs=[run, other, unlinked_fork])
+        self.assertEqual(0, release_gate.main())
+        self.open_pr()
+        self.assertEqual(0, release_gate.main(["--pr", "17"]))
+
+    def test_newer_failed_or_ambiguous_fork_attempt_cannot_be_ignored(self):
+        fork = {"id": 31}
+        self.pr["head"]["repo"] = self.link["head"]["repo"] = fork
+        self.pr_jobs[0]["name"] = "fork-components"
+        for run in (self.components, self.terraform):
+            run.update(head_repository=fork, pull_requests=[])
+        for title in (TITLE, f"PR 17 merge {TREE}", "missing merge SHA"):
+            later = self.components | dict(run_number=13, conclusion="failure", display_title=title)
+            with self.subTest(title=title), patch.dict(self.responses[history("component-tests.yml", HEAD)],
+                                                     total_count=2, workflow_runs=[self.components, later]):
+                self.assertEqual(1, release_gate.main())
 
     def test_bot_pr_author_or_event_actor_requires_the_isolated_job(self):
         for actor in (self.pr["user"], self.components["actor"]):

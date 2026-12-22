@@ -72,6 +72,13 @@ public class AzureTableCredentialTests
     }
 
     [Fact]
+    public async Task LocalTablePreparationDoesNotConstructAClientOrProbeTheService()
+    {
+        var options = AzureTableTestSettings.Options("Test", key => key == DurableStores.AzureTablesVariable ? "local" : null);
+        (await AzureTableTestSettings.PrepareAsync(options)).ShouldBeSameAs(options);
+    }
+
+    [Fact]
     public async Task LiveFixturesRequireAnIsolatedTargetAndStorageAudience()
     {
         var values = new Dictionary<string, string>

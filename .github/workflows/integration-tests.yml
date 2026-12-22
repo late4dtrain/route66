@@ -21,6 +21,9 @@ on:
         required: true
       candidate_sha:
         type: string
+      planned_attempt:
+        type: string
+        required: true
     secrets:
       AZURE_CLIENT_ID:
         required: false
@@ -63,12 +66,15 @@ jobs:
           RECOVERY: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
           CI_SQL: ${{ vars.ROUTE66_CI_SQL_SERVER }}
           CANDIDATE: ${{ inputs.candidate_sha }}
+          PLANNED_ATTEMPT: ${{ inputs.planned_attempt }}
           RELEASE_SQL: ${{ vars.ROUTE66_RELEASE_SQL_SERVER }}
         shell: bash
         run: |
           case "$GITHUB_EVENT_NAME/$GITHUB_REF" in
             workflow_dispatch/refs/heads/main) [[ -z "$CANDIDATE" ]] ;;
-            push/refs/tags/v*) [[ "$LIVE" == true && "$RELEASE_SQL" == true && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] ;;
+            push/refs/tags/v*)
+              [[ "$PLANNED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+              [[ "$LIVE" == true && "$RELEASE_SQL" == true && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] ;;
             *) exit 1 ;;
           esac
           if [[ "$LIVE" == true ]]; then

@@ -118,5 +118,5 @@ public class AzureTableSagaStoreSchemaFixture : SagaStoreSchemaFixture
     protected override string? Unavailable => AzureTableTestSettings.Unavailable;
 
     protected override ISagaStateStore CreateStoreWhereNothingExistsYet() =>
-        new AzureTableSagaStateStore(AzureTableTestSettings.Options(DurableStores.FreshName("Sagas")));
+        new AzureTableSagaStateStore(AzureTableTestSettings.ForIntegration(DurableStores.FreshName("Sagas")));
 }

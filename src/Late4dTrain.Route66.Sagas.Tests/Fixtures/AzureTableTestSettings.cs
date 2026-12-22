@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Azure.Data.Tables;
 using Late4dTrain.Route66.Sagas.AzureTableStorage;
 using Late4dTrain.Route66.Testing;
 
@@ -7,6 +8,33 @@ namespace Late4dTrain.Route66.Sagas.Tests.Fixtures;
 internal static class AzureTableTestSettings
 {
     private const string Prefix = "ROUTE66_LIVE_TABLES";
+
+    // One deployment per test process. Concurrent fixtures share both success and failure.
+    private static readonly Lazy<Task<AzureTableSagaStoreOptions>> Ready = new(() => PrepareAsync(Options("Route66SagasTests")));
+
+    public static AzureTableSagaStoreOptions ForIntegration(string name)
+    {
+        var settings = Ready.Value.GetAwaiter().GetResult();
+        return new AzureTableSagaStoreOptions
+        {
+            TableName = name,
+            ConnectionString = settings.ConnectionString,
+            Endpoint = settings.Endpoint,
+            Credential = settings.Credential
+        };
+    }
+
+    internal static async Task<AzureTableSagaStoreOptions> PrepareAsync(AzureTableSagaStoreOptions settings)
+    {
+        if (settings.Endpoint is not null)
+        {
+            var credential = (LiveAzureCredential)settings.Credential!;
+            var service = new TableServiceClient(settings.Endpoint, credential);
+            await credential.WaitForReadAccessAsync(ct => service.QueryAsync(maxPerPage: 1, cancellationToken: ct))
+                .ConfigureAwait(false);
+        }
+        return settings;
+    }
 
     public static string? Unavailable => IsLive(Environment.GetEnvironmentVariable)
         ? null

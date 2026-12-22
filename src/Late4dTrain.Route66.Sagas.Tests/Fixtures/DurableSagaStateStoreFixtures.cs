@@ -63,7 +63,7 @@ public class MongoDbSagaStateStoreFixture : SagaStateStoreContractFixture
 public class AzureTableSagaStateStoreFixture : SagaStateStoreContractFixture
 {
     private static readonly Lazy<AzureTableSagaStateStore> Store = new(() =>
-        DurableStores.Created(new AzureTableSagaStateStore(AzureTableTestSettings.Options("Route66SagasTests"))));
+        DurableStores.Created(new AzureTableSagaStateStore(AzureTableTestSettings.ForIntegration("Route66SagasTests"))));
 
     protected override string? Unavailable => AzureTableTestSettings.Unavailable;
 

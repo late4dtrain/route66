@@ -94,6 +94,7 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/integration-tests.yml", test)
         self.assertIn("azure: true", test)
         self.assertIn("candidate_sha: ${{ needs.plan.outputs.commit }}", test)
+        self.assertIn("planned_attempt: ${{ needs.plan.outputs.attempt }}", test)
         self.assertIn("secrets.AZURE_RELEASE_CLIENT_ID", test)
         self.assertIn("needs: [plan, test]", job("release", "verify-live"))
         self.assertIn('test "$RESULT/$VERIFIED" = success/true', job("release", "verify-live"))
@@ -118,9 +119,9 @@ class AzureWorkflowTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix", "Execute the Linux Actions shell on a POSIX runner")
 class LiveShellTests(unittest.TestCase):
-    def gate(self, name, **env):
-        body = job("integration-tests", name)
-        script = textwrap.dedent(body.split("        run: |\n", 1)[1])
+    def gate(self, name, workflow="integration-tests", **env):
+        body = job(workflow, name)
+        script = textwrap.dedent(body.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         with tempfile.TemporaryDirectory() as root:
             output = Path(root) / "output"
             result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root,
@@ -129,13 +130,30 @@ class LiveShellTests(unittest.TestCase):
                                     capture_output=True, timeout=5)
             return result.returncode == 0, output.read_text().strip() if output.exists() else ""
 
+    def test_partial_rerun_cannot_publish_an_earlier_live_pass(self):
+        plan = job("release", "plan")
+        self.assertIn('echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"', plan)
+        self.assertIn("attempt: ${{ steps.commit.outputs.attempt }}", plan)
+        for name in ("verify-live", "publish"):
+            body = job("release", name)
+            self.assertIn("PLANNED_ATTEMPT: ${{ needs.plan.outputs.attempt }}", body)
+            for attempt in ("", "1", "2"):
+                with self.subTest(job=name, planned=attempt):
+                    result, _ = self.gate(name, workflow="release", GITHUB_RUN_ATTEMPT="2",
+                                          PLANNED_ATTEMPT=attempt, RESULT="success", VERIFIED="true",
+                                          ARTIFACT_ID="123")
+                    self.assertEqual(attempt == "2", result)
+        publish = job("release", "publish")
+        self.assertLess(publish.index("PLANNED_ATTEMPT"), publish.index("uses: actions/download-artifact"))
+
     def test_live_admission_for_both_tag_types_and_manual_main_only(self):
         env = dict(GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="101", GITHUB_RUN_ATTEMPT="1",
                    ENABLED="true", RECOVERY="true", LIVE="true", SQL="true", CI_SQL="true",
-                   RELEASE_SQL="true", CANDIDATE="a" * 40)
+                   RELEASE_SQL="true", CANDIDATE="a" * 40, PLANNED_ATTEMPT="1")
         for version in ("v1.0.0-pre.1", "v1.0.0"):
             tag = dict(env, GITHUB_REF="refs/tags/" + version)
             self.assertEqual((True, "deployment=ci-101-1"), self.gate("validate", **tag))
+            self.assertEqual((False, ""), self.gate("validate", **dict(tag, GITHUB_RUN_ATTEMPT="2")))
             for key in ("ENABLED", "RECOVERY", "LIVE", "SQL", "CI_SQL", "RELEASE_SQL", "CANDIDATE"):
                 with self.subTest(version=version, key=key):
                     self.assertEqual((False, ""), self.gate("validate", **dict(tag, **{key: "false"})))

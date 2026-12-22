@@ -150,6 +150,8 @@ Both `v1.0.0-pre.1` and `v1.0.0` are examples of tags that can incur charges and
 
 The [release workflow](../../../.github/workflows/release.yml) verifies the PR and main evidence and runs a fresh live suite and cleanup using the release identity. A manual trial or an earlier tag on the same commit cannot substitute for this run. The workflow requires positive verification of the live result before packaging, verifies every package at the shared version, then rechecks the evidence before [NuGet publication](../../../README.md#release-workflow). Confirm revocation and retire the tag's separate provisioning access after cleanup.
 
+Use **Re-run all jobs** for an authorised release retry. A partial retry can recover an interrupted deployment or remove a leftover artifact, but it cannot publish using live results from a previous attempt. Check the exact remote tag again. Stop and reconcile any packages already published before retrying.
+
 ## Migration and interrupted runs
 
 1. Disable `ROUTE66_AZURE_ENABLED` to stop new deployments and suspend release tagging. Retain recovery access and `ROUTE66_AZURE_RECOVERY_ENABLED`. Treat unverified cleanup as billable. Preserve the original checkout, settings, backend, records and notifications.

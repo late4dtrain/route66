@@ -22,7 +22,7 @@ public sealed class AzurePendingPagesFixture : IAsyncDisposable
     private async Task<TableClient> CreateTableAsync()
     {
         var name = DurableStores.FreshName("Pending");
-        var options = AzureTableTestSettings.Options(name);
+        var options = AzureTableTestSettings.ForIntegration(name);
         var table = options.Endpoint is null
             ? new TableClient(options.ConnectionString, name)
             : new TableClient(options.Endpoint, name, options.Credential);

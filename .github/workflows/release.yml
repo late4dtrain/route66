@@ -26,6 +26,7 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
+      attempt: ${{ steps.commit.outputs.attempt }}
       version: ${{ steps.plan.outputs.version }}
       projects: ${{ steps.plan.outputs.projects }}
       package_ids: ${{ steps.plan.outputs.package_ids }}
@@ -44,6 +45,7 @@ jobs:
           fi
 
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Plan all packages at the tag version
         id: plan
@@ -64,6 +66,7 @@ jobs:
     with:
       azure: true
       candidate_sha: ${{ needs.plan.outputs.commit }}
+      planned_attempt: ${{ needs.plan.outputs.attempt }}
       sql_server: ${{ vars.ROUTE66_RELEASE_SQL_SERVER == 'true' }}
     secrets:
       AZURE_CLIENT_ID: ${{ secrets.AZURE_RELEASE_CLIENT_ID }}
@@ -84,7 +87,10 @@ jobs:
         env:
           RESULT: ${{ needs.test.result }}
           VERIFIED: ${{ needs.test.outputs.verified }}
-        run: test "$RESULT/$VERIFIED" = success/true
+          PLANNED_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+        run: |
+          test "$PLANNED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          test "$RESULT/$VERIFIED" = success/true
 
   pack:
     needs: [plan, verify-live]
@@ -153,10 +159,16 @@ jobs:
       PACKAGE_IDS: ${{ needs.plan.outputs.package_ids }}
     steps:
       # The publishing job runs no code from the checkout. Use the verified artifact from this run.
-      - name: Require a specific package artifact
+      - name: Require a fresh release attempt and its package artifact
         env:
+          PLANNED_ATTEMPT: ${{ needs.plan.outputs.attempt }}
           ARTIFACT_ID: ${{ needs.pack.outputs.artifact_id }}
         run: |
+          # A partial rerun can carry previous jobs' outputs, including a past live pass.
+          if [[ "$PLANNED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Re-run all jobs to repeat the full live suite and verify cleanup before publishing."
+            exit 1
+          fi
           if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::Missing or invalid verified package artifact ID."
             exit 1

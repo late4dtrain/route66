@@ -1,4 +1,5 @@
 using AutoFixture.Xunit2;
+using Azure;
 using Azure.Core;
 using Azure.Messaging.ServiceBus.Administration;
 using Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
@@ -36,7 +37,7 @@ public class ServiceBusIdentityTests(ITestOutputHelper output)
         }
         else if (settings.IsSetup)
         {
-            var admin = settings.Administration();
+            var admin = await settings.ReadySetupClientAsync();
             await admin.CreateQueueAsync(settings.Entity("batch"));
             await admin.CreateQueueAsync(new CreateQueueOptions(settings.Entity("short-lock"))
             {
@@ -126,6 +127,72 @@ public class ServiceBusIdentityTests(ITestOutputHelper output)
         Assert.Throws<OperationCanceledException>(() => credential.GetToken(request, new CancellationToken(true)));
         now = token.ExpiresOn.AddSeconds(-60);
         Assert.Throws<InvalidOperationException>(() => credential.GetToken(request, default));
+    }
+
+    [Fact]
+    public async Task ReadinessEnumeratesOnlyTheFirstPageAndRetriesOnlyAuthorizationPropagation()
+    {
+        var calls = 0;
+        IEnumerable<Page<string>> Pages()
+        {
+            switch (++calls)
+            {
+                case 1: throw new UnauthorizedAccessException();
+                case 2: throw new RequestFailedException(401, "pending");
+                case 3: throw new RequestFailedException(403, "pending");
+            }
+            yield return Page<string>.FromValues([], null, null!);
+            throw new InvalidOperationException("Unexpected second page.");
+        }
+
+        await SetupCredential().WaitForReadAccessAsync(ct =>
+        {
+            ct.CanBeCanceled.ShouldBeTrue();
+            return AsyncPageable<string>.FromPages(Pages());
+        }, retryDelay: TimeSpan.Zero);
+        calls.ShouldBe(4);
+    }
+
+    [Theory]
+    [InlineData(403, 30)]
+    [InlineData(404, 1)]
+    [InlineData(500, 1)]
+    public async Task TerminalReadinessFailuresBlockSetup(int status, int attempts)
+    {
+        var calls = 0;
+        var error = await Assert.ThrowsAsync<RequestFailedException>(() =>
+            SetupCredential().WaitForReadAccessAsync<string>(_ =>
+            {
+                calls++;
+                throw new RequestFailedException(status, "unavailable");
+            }, retryDelay: TimeSpan.Zero));
+        error.Status.ShouldBe(status);
+        calls.ShouldBe(attempts);
+    }
+
+    [Fact]
+    public async Task ReadinessRequiresAServiceResponseBeforeSetup()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SetupCredential().WaitForReadAccessAsync(_ => AsyncPageable<string>.FromPages([])));
+    }
+
+    [Fact]
+    public async Task CancelledOrExpiringSetupNeverStartsARead()
+    {
+        static AsyncPageable<string> Unexpected(CancellationToken _) => throw new IOException();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            SetupCredential().WaitForReadAccessAsync(Unexpected, new CancellationToken(true)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SetupCredential(seconds: 75).WaitForReadAccessAsync(Unexpected));
+    }
+
+    private static LiveAzureCredential SetupCredential(int seconds = 600)
+    {
+        var values = Identity(true);
+        values["ROUTE66_LIVE_BUS_ADMIN_EXPIRES"] = DateTimeOffset.UtcNow.AddSeconds(seconds).ToUnixTimeSeconds().ToString();
+        return new LiveAzureCredential(LiveAccessToken.Read("ROUTE66_LIVE_BUS_ADMIN", k => values.GetValueOrDefault(k)),
+            "https://servicebus.azure.net/.default");
     }
 
     private static Dictionary<string, string> Identity(bool setup)

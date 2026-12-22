@@ -9,6 +9,8 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
+from release import TAG
+
 
 COMPONENTS = "component-tests.yml"
 TERRAFORM = "terraform-azure-plan.yml"
@@ -112,17 +114,32 @@ def latest(runs, workflow):
     return matches[0]
 
 
-def pr_runs(workflow, commit):
+def pr_runs(workflow, commit, pr_number):
     result = api(f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={commit}&per_page=100")
     runs = result["workflow_runs"]
     require(len(runs) == result["total_count"] and all(
         run["event"] == "pull_request" and run["head_sha"] == commit for run in runs),
         f"Incomplete {workflow} history.")
-    return runs
+    # A commit can appear in several PRs. Discard only runs identifiable as
+    # another PR, before selecting the latest attempt. An ambiguous or broken
+    # run for this PR must still supersede an older success.
+    relevant = []
+    for run in runs:
+        links = run["pull_requests"]
+        if links:
+            if any(number(link["number"]) == pr_number for link in links):
+                relevant.append(run)
+        else:
+            # A fork or already-merged PR can have no link in the Actions API.
+            title = re.fullmatch(r"PR ([1-9][0-9]{0,19}) merge [a-f0-9]{40}", run["display_title"])
+            if not title or number(title[1]) == pr_number:
+                relevant.append(run)
+    return relevant
 
 
 def current_run(workflow, candidate):
-    return latest(pr_runs(workflow, candidate.head_sha) + pr_runs(workflow, candidate.candidate_sha), workflow)
+    return latest(pr_runs(workflow, candidate.head_sha, candidate.pr_number)
+                  + pr_runs(workflow, candidate.candidate_sha, candidate.pr_number), workflow)
 
 
 def check_evidence(pr, candidate, merged=None):
@@ -193,10 +210,28 @@ def check_main(commit):
     require(main_run(commit) == run, "Main evidence changed during verification.")
 
 
+def current_tag(name, event_sha, commit):
+    # A rerun retains the original event even if the ref has moved or disappeared.
+    ref = api(f"git/ref/tags/{name}")
+    require(ref["ref"] == f"refs/tags/{name}", "Unexpected release tag ref.")
+    target = ref["object"]
+    original = sha(target["sha"])
+    if target["type"] == "tag":
+        annotated = api(f"git/tags/{original}")
+        require(annotated["sha"] == original and annotated["tag"] == name, "Unexpected annotated tag.")
+        target = annotated["object"]
+    require(target["type"] == "commit" and target["sha"] == commit and event_sha in (original, commit),
+            "The current release tag differs from the event or checkout.")
+    return original
+
+
 def check_release():
-    # An annotated tag can point at a tag object instead of the commit itself.
-    commit, tagged = git("HEAD", sha(os.environ["GITHUB_SHA"]) + "^{commit}")
+    name = os.environ["GITHUB_REF_NAME"]
+    require(TAG.fullmatch(name) and os.environ["GITHUB_REF"] == f"refs/tags/{name}", "Expected a release tag.")
+    event_sha = sha(os.environ["GITHUB_SHA"])
+    commit, tagged = git("HEAD", event_sha + "^{commit}")
     require(sha(commit) == tagged, "The checkout differs from the tagged commit.")
+    tag_object = current_tag(name, event_sha, commit)
     pulls = api(f"commits/{commit}/pulls?per_page=100")
     merged = [pr for pr in pulls if pr["merged_at"] and pr["base"]["ref"] == "main"
               and pr["merge_commit_sha"] == commit]
@@ -208,12 +243,14 @@ def check_release():
     # After merge, merge_commit_sha points to the real merge or squash commit.
     # Recover the previous synthetic SHA from the workflow, never the PR title.
     head = sha(pr["head"]["sha"])
-    run = latest(pr_runs(COMPONENTS, head), COMPONENTS)
+    run = latest(pr_runs(COMPONENTS, head, pr["number"]), COMPONENTS)
+    require(completed(run), "The latest PR component checks did not pass.")
     title = re.fullmatch(rf"PR {number(pr['number'])} merge ([a-f0-9]{{40}})", run["display_title"])
     require(title, "Missing the tested PR merge SHA.")
     candidate = Candidate(pr["number"], head, sha(pr["base"]["sha"]), title[1], number(pr["head"]["repo"]["id"]))
     check_evidence(pr, candidate, api(f"git/commits/{commit}"))
     check_main(commit)
+    require(current_tag(name, event_sha, commit) == tag_object, "The release tag changed during verification.")
     return candidate
 
 

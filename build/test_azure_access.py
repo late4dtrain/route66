@@ -177,3 +177,51 @@ class AccessTests(unittest.TestCase):
         with patch.object(access, "control") as read:
             access.verify_clean(dict(self.record, operation="plan", phase="clean"))
             read.assert_not_called()
+
+    def test_cleanup_retry_after_pointer_advances_requires_the_original_absence_record(self):
+        successor = dict(deployment="ci-124-1", candidate="c" * 40, phase="reserved")
+        closed = self.clean | successor | dict(phase="clean")
+        for pointer, history in ((successor, None), (closed, closed)):
+            with self.subTest(phase=pointer["phase"]), patch.object(
+                    access, "control", side_effect=[pointer, history, self.clean, pointer]) as read:
+                access.revoke(self.record)
+                self.assertEqual(["active.json", "records/ci-124-1.json", "records/ci-123-1.json", "active.json"],
+                                 [call.args[1] if len(call.args) > 1 else "active.json" for call in read.call_args_list])
+        for original in (None, closed, self.active, dict(self.clean, candidate="d" * 40),
+                         dict(self.clean, verified_absent=False)):
+            with patch.object(access, "control", side_effect=[successor, None, original]), self.assertRaises(ValueError):
+                access.revoke(self.record)
+
+    def test_recovery_checks_disjoint_prepared_identities_even_from_a_different_event(self):
+        deployment = "ci-124-1"
+        suffix = targets(self.scope.subscription, deployment)["servicebus_namespace"].split(".")[0][-20:]
+        identities = {role: dict(name=f"r66-{suffix}-{role.replace('_', '-')}",
+                                 client=identifier(n + 100), principal=identifier(n + 200))
+                      for n, role in enumerate(AUDIENCES)}
+        prepared = dict(self.prepared, deployment=deployment, candidate="c" * 40, identities=identities,
+                        subject="repo:late4dtrain@11/route66@12:ref:refs/tags/v1.0.0-pre.1")
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(
+                access, "control", side_effect=[prepared, None, self.clean, prepared]):
+            access.revoke(self.record)
+        for change in (dict(grants=self.active["grants"]), dict(identities=self.identities),
+                       dict(subject="unapproved"), dict(tenant=identifier(42)), dict(phase="active")):
+            with self.subTest(change=list(change)), patch.object(
+                    access, "control", side_effect=[prepared | change]), self.assertRaises(ValueError):
+                access.revoke(self.record)
+
+    def test_conflicting_successor_or_moving_pointer_never_authorizes_recovery(self):
+        reserved = dict(deployment="ci-124-1", candidate="c" * 40, phase="reserved")
+        for responses in ([{}], [reserved | dict(grants={})], [reserved | dict(deployment="unsafe/path")],
+                          [reserved, self.clean], [dict(self.clean, deployment="ci-124-1"), self.clean],
+                          [reserved, None, self.clean, self.active]):
+            with patch.object(access, "control", side_effect=responses), self.assertRaises(ValueError):
+                access.revoke(self.record)
+        with patch.object(access, "control", return_value=self.active), patch.object(
+                access.time, "monotonic", side_effect=[0, 1, 301]), self.assertRaises(TimeoutError):
+            access.revoke(self.record)
+
+    def test_malformed_successor_history_cannot_be_interpreted_as_blob_absence(self):
+        reserved = dict(deployment="ci-124-1", candidate="c" * 40, phase="reserved")
+        self.scope.request.side_effect = [(json.dumps(reserved).encode(), "1"), (b"null", "2")]
+        with self.assertRaises(ValueError):
+            access.revoke(self.record)
