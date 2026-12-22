@@ -48,8 +48,7 @@ def run(operation):
     context = handoff.binding()
     require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
             and os.environ["GITHUB_REF"] == "refs/heads/main"
-            and context["PR_NUMBER"] == "0"
-            and context["GITHUB_SHA"] == context["BASE_SHA"] == context["HEAD_SHA"] == context["CANDIDATE_SHA"],
+            and context["GITHUB_SHA"] == context["CANDIDATE_SHA"],
             "Preflight requires a manual run on main")
     if operation == "send":
         exercise()

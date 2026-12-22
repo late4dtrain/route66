@@ -38,16 +38,6 @@ variable "deployment_id" {
   }
 }
 
-variable "pr_number" {
-  description = "Pull request number, or 0 for non-PR runs."
-  type        = string
-
-  validation {
-    condition     = can(regex("^(0|[1-9][0-9]{0,19})$", var.pr_number))
-    error_message = "Use a decimal PR number or 0."
-  }
-}
-
 variable "revision" {
   description = "Exact source commit under test."
   type        = string

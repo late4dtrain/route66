@@ -24,7 +24,6 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-      statuses: read
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
@@ -61,8 +60,6 @@ jobs:
     permissions:
       contents: read
       actions: write
-      pull-requests: read
-      statuses: read
       id-token: write
     with:
       azure: true
@@ -132,7 +129,6 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-      statuses: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

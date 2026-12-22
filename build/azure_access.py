@@ -26,7 +26,7 @@ def subject():
     repo = setting("GITHUB_REPOSITORY_ID", NUMBER)
     ref = setting("GITHUB_REF", r"refs/heads/main|refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
     require(os.environ["GITHUB_REPOSITORY"] == REPOSITORY and
-            ((ref == "refs/heads/main" and os.environ["GITHUB_EVENT_NAME"] in ("workflow_run", "workflow_dispatch"))
+            ((ref == "refs/heads/main" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
              or (ref.startswith("refs/tags/") and os.environ["GITHUB_EVENT_NAME"] == "push")),
             "Unapproved trust boundary")
     return f"repo:late4dtrain@{owner}/route66@{repo}:ref:{ref}"
@@ -180,8 +180,6 @@ def authorize(record, endpoints):
             all(endpoints[k].lower() == v.lower() for k, v in ids.items()), "Unexpected Terraform output")
     item = await_phase(scope, deployment, "active")
     identities = validate(scope, record, item, "active")
-    if record["pr"] != "0":
-        capture(sys.executable, "-B", "build/azure_pr.py", "recheck", timeout=150)
     deadline = time.monotonic() + 240
     while True:
         try:

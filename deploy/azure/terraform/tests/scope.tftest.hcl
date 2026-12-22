@@ -20,7 +20,6 @@ variables {
   resource_group  = "rg-tests"
   location        = "westeurope"
   deployment_id   = "ci-123-1"
-  pr_number       = "17"
   revision        = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   created_at      = "2026-12-01T10:00:00Z"
   expires_at      = "2026-12-01T12:00:00Z"
@@ -51,7 +50,6 @@ run "targets_match_the_run_record" {
         project    = "route66"
         purpose    = "route66-integration-tests"
         run        = var.deployment_id
-        pr         = var.pr_number
         revision   = var.revision
         created_at = var.created_at
         expires_at = var.expires_at

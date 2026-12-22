@@ -10,12 +10,6 @@ on:
         type: string
       confirmation:
         type: string
-      pr_number:
-        type: string
-      head_sha:
-        type: string
-      base_sha:
-        type: string
       candidate_sha:
         type: string
     secrets:
@@ -43,13 +37,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
     env:
-      PR_NUMBER: ${{ inputs.pr_number || '0' }}
-      HEAD_SHA: ${{ inputs.head_sha || github.sha }}
-      BASE_SHA: ${{ inputs.base_sha || github.sha }}
       CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
       AZURE_CORE_OUTPUT: none
       AZURE_ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
@@ -60,7 +49,6 @@ jobs:
       AZURE_SQL_ADMIN_LOGIN: ${{ vars.ROUTE66_PLAN_SQL_ADMIN_LOGIN }}
       AZURE_BOOTSTRAP_ACCOUNT: ${{ vars.ROUTE66_BOOTSTRAP_ACCOUNT }}
       AZURE_BOOTSTRAP_CONTAINER: ${{ vars.ROUTE66_BOOTSTRAP_CONTAINER }}
-      ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
     steps:
       - name: Reserve time for graceful Terraform shutdown
         run: echo "TERRAFORM_DEADLINE=$(($(date +%s) + 26 * 60))" >> "$GITHUB_ENV"
@@ -75,8 +63,8 @@ jobs:
           CONFIRMATION: ${{ inputs.confirmation }}
           RECOVERY: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
         run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           case "$OPERATION/$GITHUB_EVENT_NAME/$GITHUB_REF" in
-            provision/workflow_run/refs/heads/main|cleanup/workflow_run/refs/heads/main) ;;
             provision/push/refs/tags/v*|cleanup/push/refs/tags/v*) git merge-base --is-ancestor HEAD origin/main ;;
             sweep/schedule/refs/heads/main) ;;
             */workflow_dispatch/refs/heads/main) ;;

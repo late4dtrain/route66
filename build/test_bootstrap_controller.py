@@ -180,7 +180,7 @@ class ControllerTests(unittest.TestCase):
         operator.inventory = Mock(return_value=set(operator.policy["resources"]))
         operator.verify_services = Mock()
         operator.management = Mock(return_value=dict(tags=dict(
-            pr="0", created_at="2026-01-01T00:00:00Z", expires_at="2026-01-01T02:00:00Z")))
+            created_at="2026-01-01T00:00:00Z", expires_at="2026-01-01T02:00:00Z")))
         principal = self.operator.roles["sql_setup"]["principal"]
         with patch.dict(os.environ, AZURE_SQL_SETUP_IPV4="8.8.8.8", AZURE_SQL_TEST_IPV4="1.1.1.1"), \
                 patch.object(controller, "utc", return_value=1767225700) as clock:

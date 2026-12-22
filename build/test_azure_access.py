@@ -25,7 +25,7 @@ class AccessTests(unittest.TestCase):
     def setUp(self):
         self.env = dict(GITHUB_REPOSITORY=access.REPOSITORY, GITHUB_REPOSITORY_OWNER_ID="11",
                         GITHUB_REPOSITORY_ID="12", GITHUB_SHA="a" * 40, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
-                        GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_run", CANDIDATE_SHA="b" * 40,
+                        GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch", CANDIDATE_SHA="b" * 40,
                         AZURE_BOOTSTRAP_ACCOUNT="examplecontrol", AZURE_BOOTSTRAP_CONTAINER="proof",
                         AZURE_SQL_SETUP_IPV4="8.8.8.8",
                         ACTIONS_ID_TOKEN_REQUEST_URL="https://example.actions.githubusercontent.com/oidc?api-version=2.0",
@@ -42,7 +42,7 @@ class AccessTests(unittest.TestCase):
                                       client=identifier(n + 10), principal=identifier(n + 20))
                            for n, role in enumerate(AUDIENCES)}
         self.record = dict(deployment=self.deployment, candidate=self.env["CANDIDATE_SHA"],
-                           operation="provision", pr="10", resources=self.resources, expires=access.utc() + 7200,
+                           operation="provision", resources=self.resources, expires=access.utc() + 7200,
                            sql_admin_id=self.identities["sql_setup"]["principal"],
                            sql_admin_login=self.identities["sql_setup"]["name"])
         self.clean = dict(deployment=self.deployment, candidate=self.record["candidate"], phase="clean",
@@ -110,7 +110,7 @@ class AccessTests(unittest.TestCase):
     def test_issuer_is_bound_to_this_immutable_workflow_attempt(self):
         claim = dict(iss=access.ISSUER, aud=access.EXCHANGE, sub=self.prepared["subject"],
                      repository=access.REPOSITORY, repository_id="12", repository_owner_id="11",
-                     ref="refs/heads/main", sha="a" * 40, event_name="workflow_run", run_id="123",
+                     ref="refs/heads/main", sha="a" * 40, event_name="workflow_dispatch", run_id="123",
                      run_attempt="1", exp=access.utc() + 300)
         self.fetch.return_value = json.dumps(dict(value=unsigned(**claim)))
         self.assertEqual(unsigned(**claim), access.assertion())
@@ -124,8 +124,9 @@ class AccessTests(unittest.TestCase):
         self.fetch.assert_not_called()
         with patch.dict(os.environ, GITHUB_REF="refs/tags/v1.0.0-pre.1", GITHUB_EVENT_NAME="push"):
             self.assertTrue(access.subject().endswith(":ref:refs/tags/v1.0.0-pre.1"))
-        with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"), self.assertRaises(ValueError):
-            access.subject()
+        for event in ("pull_request", "pull_request_target", "workflow_run", "push"):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event), self.assertRaises(ValueError):
+                access.subject()
 
     def grant(self, role, tenant, identity):
         now = access.utc()
@@ -146,8 +147,7 @@ class AccessTests(unittest.TestCase):
         with patch.object(access, "control", return_value=self.active), patch.object(
                 access, "exchange", side_effect=self.grant), patch("azure_handoff.encrypt") as encrypt:
             access.authorize(self.record, self.outputs)
-        recheck, *probes = self.capture.call_args_list
-        self.assertEqual("recheck", recheck.args[-1])
+        probes = self.capture.call_args_list
         self.assertEqual(["setup", "runtime", "schema"], [p.args[-1] for p in probes])
         for probe in probes:
             env = probe.kwargs["env"]

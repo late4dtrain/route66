@@ -19,12 +19,6 @@ on:
       sql_server:
         type: boolean
         required: true
-      pr_number:
-        type: string
-      head_sha:
-        type: string
-      base_sha:
-        type: string
       candidate_sha:
         type: string
     secrets:
@@ -56,23 +50,10 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-      statuses: read
+    permissions: {}
     outputs:
       deployment: ${{ steps.target.outputs.deployment }}
-    env:
-      PR_NUMBER: ${{ inputs.pr_number || '0' }}
-      HEAD_SHA: ${{ inputs.head_sha || github.sha }}
-      BASE_SHA: ${{ inputs.base_sha || github.sha }}
-      CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
       - name: Require an approved execution path and full-suite opt-in
         id: target
         env:
@@ -80,17 +61,14 @@ jobs:
           SQL: ${{ inputs.sql_server }}
           ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
           RECOVERY: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
-          PR_ENABLED: ${{ vars.ROUTE66_AZURE_PR_ENABLED }}
           CI_SQL: ${{ vars.ROUTE66_CI_SQL_SERVER }}
-          ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
-          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          RELEASE_SQL: ${{ vars.ROUTE66_RELEASE_SQL_SERVER }}
+        shell: bash
         run: |
           case "$GITHUB_EVENT_NAME/$GITHUB_REF" in
-            workflow_dispatch/refs/heads/main) [[ "$PR_NUMBER" == 0 ]] ;;
-            push/refs/tags/v*) [[ "$LIVE" == true && "$PR_NUMBER" == 0 ]] ;;
-            workflow_run/refs/heads/main)
-              [[ "$PR_ENABLED" == true && "$LIVE" == true && "$PR_NUMBER" != 0 ]]
-              python3 -B build/azure_pr.py recheck ;;
+            workflow_dispatch/refs/heads/main) [[ -z "$CANDIDATE" ]] ;;
+            push/refs/tags/v*) [[ "$LIVE" == true && "$RELEASE_SQL" == true && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] ;;
             *) exit 1 ;;
           esac
           if [[ "$LIVE" == true ]]; then
@@ -122,15 +100,10 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
     with:
       operation: provision
       original: ${{ needs.validate.outputs.deployment }}
-      pr_number: ${{ inputs.pr_number }}
-      head_sha: ${{ inputs.head_sha }}
-      base_sha: ${{ inputs.base_sha }}
       candidate_sha: ${{ inputs.candidate_sha }}
     secrets:
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -149,11 +122,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     env:
-      PR_NUMBER: ${{ inputs.pr_number || '0' }}
-      HEAD_SHA: ${{ inputs.head_sha || github.sha }}
-      BASE_SHA: ${{ inputs.base_sha || github.sha }}
       CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -183,10 +152,9 @@ jobs:
           incoming: envelope
       - name: Run the full Release suite in isolation
         env:
-          GH_TOKEN: ${{ github.token }}
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
           SQL_ACCEPTED: ${{ inputs.sql_server }}
-        run: python3 -B build/azure_handoff.py monitor
+        run: python3 -B build/azure_handoff.py execute
       - name: Remove the recipient key even if provisioning or handoff failed
         if: always()
         run: python3 -c 'import os, pathlib; (pathlib.Path(os.environ["RUNNER_TEMP"]) / "identity").unlink(missing_ok=True)'
@@ -198,15 +166,10 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
     with:
       operation: cleanup
       original: ${{ needs.validate.outputs.deployment }}
-      pr_number: ${{ inputs.pr_number }}
-      head_sha: ${{ inputs.head_sha }}
-      base_sha: ${{ inputs.base_sha }}
       candidate_sha: ${{ inputs.candidate_sha }}
     secrets:
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -224,15 +187,10 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
     with:
       operation: cleanup
       original: ${{ needs.validate.outputs.deployment }}
-      pr_number: ${{ inputs.pr_number }}
-      head_sha: ${{ inputs.head_sha }}
-      base_sha: ${{ inputs.base_sha }}
       candidate_sha: ${{ inputs.candidate_sha }}
     secrets:
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -278,7 +236,7 @@ jobs:
           OFFLINE: ${{ needs.offline.result }}
           PROVISION: ${{ needs.provision.result }}
           TEST: ${{ needs.live.result }}
-          CLEANUP: ${{ needs.cleanup.result == 'skipped' && needs.cleanup-partial.result || needs.cleanup.result }}
+          CLEANUP: ${{ needs.cleanup.result }}
           PURGE: ${{ needs.purge.result }}
         run: |
           [[ "$VALID" == success ]]

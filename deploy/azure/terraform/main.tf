@@ -11,7 +11,6 @@ locals {
     project    = "route66"
     purpose    = "route66-integration-tests"
     run        = var.deployment_id
-    pr         = var.pr_number
     revision   = var.revision
     created_at = var.created_at
     expires_at = var.expires_at

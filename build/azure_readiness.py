@@ -10,7 +10,6 @@ import subprocess
 import sys
 
 from azure_access import check_egress
-from azure_pr import CONTEXT
 from azure_scope import GUID, REPOSITORY
 from local_services import Services, clean_env
 
@@ -19,8 +18,10 @@ SECRETS = (
     "AZURE_TEST_RESOURCE_GROUP", "TERRAFORM_STATE_RESOURCE_GROUP_NAME",
     "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "TERRAFORM_STATE_CONTAINER_NAME",
 )
-SWITCHES = ("AZURE_RECOVERY_ENABLED", "CI_SQL_SERVER", "AZURE_ENABLED", "AZURE_PR_ENABLED", "RELEASE_SQL_SERVER")
-CHECKS = {"test", "Containers (full)", "Containers (azure-sql)", "validate", "Azure prerequisites", CONTEXT}
+SWITCHES = ("AZURE_RECOVERY_ENABLED", "CI_SQL_SERVER", "AZURE_ENABLED", "RELEASE_SQL_SERVER")
+# Only the aggregate runs unconditionally across the internal and isolated
+# component paths. Terraform validation runs on PRs, independently of Azure.
+CHECKS = {"PR and main checks", "validate"}
 ERRORS = (OSError, http.client.HTTPException, subprocess.SubprocessError, ValueError, LookupError, TypeError,
           AttributeError, RuntimeError)
 
@@ -61,15 +62,9 @@ def runner(value):
             and value.lower() not in ("self-hosted", "linux", "x64", "arm64"))
 
 
-def maintainers(value):
-    names = {name.strip().lower() for name in value.split(",")}
-    return len(names) >= 2 and all(re.fullmatch("[a-z0-9][a-z0-9-]{0,38}", name) for name in names)
-
-
 def settings():
     values = inventory("variables")
     validators = {
-        "AZURE_MAINTAINERS": maintainers,
         "BOOTSTRAP_ACCOUNT": lambda v: re.fullmatch("[a-z0-9]{3,24}", v),
         "BOOTSTRAP_CONTAINER": lambda v: "--" not in v and re.fullmatch("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", v),
         "PLAN_SQL_ADMIN_ID": lambda v: re.fullmatch(GUID, v) and v.strip("0-"),
@@ -91,10 +86,16 @@ def settings():
         name = "ROUTE66_" + suffix
         if values.get(name) != "true":
             problems.append("Activation pending or noncanonical " + name)
-    if any(values.get("ROUTE66_" + key, "").lower() == "true" for key in ("AZURE_ENABLED", "AZURE_PR_ENABLED")):
-        if values.get("ROUTE66_AZURE_RECOVERY_ENABLED", "").lower() != "true":
-            problems.append("Deployment switch enabled without recovery")
+    if (values.get("ROUTE66_AZURE_ENABLED", "").lower() == "true"
+            and values.get("ROUTE66_AZURE_RECOVERY_ENABLED", "").lower() != "true"):
+        problems.append("Deployment switch enabled without recovery")
     return problems
+
+
+def current_review(policy, stale_key):
+    count = policy.get("required_approving_review_count")
+    return (type(count) is int and count >= 1
+            and (policy.get(stale_key) is True or policy.get("require_last_push_approval") is True))
 
 
 def protection():
@@ -104,7 +105,7 @@ def protection():
         classic = get("/branches/main/protection")
         status = classic["required_status_checks"]
         if (status["strict"] is True and CHECKS.issubset(status["contexts"])
-                and classic["required_pull_request_reviews"]["required_approving_review_count"] >= 1
+                and current_review(classic["required_pull_request_reviews"], "dismiss_stale_reviews")
                 and classic["enforce_admins"]["enabled"] is True
                 and classic["allow_force_pushes"]["enabled"] is False
                 and classic["allow_deletions"]["enabled"] is False):
@@ -113,14 +114,15 @@ def protection():
         pass
     rules = get("/rules/branches/main")
     types = {rule["type"] for rule in rules}
-    review = any(rule["type"] == "pull_request" and rule["parameters"]["required_approving_review_count"] >= 1
+    review = any(rule["type"] == "pull_request" and current_review(rule["parameters"], "dismiss_stale_reviews_on_push")
                  for rule in rules)
     strict = any(rule["type"] == "required_status_checks" and
                  rule["parameters"]["strict_required_status_checks_policy"] is True and
                  CHECKS.issubset(item["context"] for item in rule["parameters"]["required_status_checks"])
                  for rule in rules)
     if not (review and strict and {"non_fast_forward", "deletion"} <= types):
-        return ["Verify main reviews, strict required checks, force-push and deletion protections"]
+        return ["Require current approvals, strict checks ('PR and main checks' and 'validate'), "
+                "and protection against force pushes and deletions"]
     return []
 
 

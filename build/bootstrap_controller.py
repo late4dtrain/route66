@@ -97,7 +97,7 @@ class Operator(Scope):
         inputs = self.policy["inputs"]
         tags = self.management(resources["namespace"], API_VERSIONS["namespace"])["tags"]
         record = dict(resources=resources, deployment=inputs["deployment"], candidate=inputs["candidate"],
-                      pr=tags["pr"], sql_admin_id=principal,
+                      sql_admin_id=principal,
                       created=int(datetime.fromisoformat(tags["created_at"]).timestamp()),
                       expires=int(datetime.fromisoformat(tags["expires_at"]).timestamp()),
                       sql_setup_ipv4=setting("AZURE_SQL_SETUP_IPV4", r"[0-9.]+"),

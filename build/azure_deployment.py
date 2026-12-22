@@ -40,8 +40,7 @@ def new_record(scope, operation="apply"):
     created = utc()
     record = dict(
         deployment=deployment, repository=REPOSITORY, repository_id=scope.repo_id,
-        pr=setting("PR_NUMBER", "0|" + NUMBER), head=setting("HEAD_SHA", SHA),
-        base=setting("BASE_SHA", SHA), candidate=setting("CANDIDATE_SHA", SHA), trusted=trusted,
+        candidate=setting("CANDIDATE_SHA", SHA), trusted=trusted,
         location=scope.region, resources=scope.targets(deployment), fingerprint=scope.fingerprint,
         operation=operation, tenant_id=scope.tenant, sql_admin_id=os.environ["AZURE_SQL_ADMIN_ID"].lower(),
         sql_admin_login=os.environ["AZURE_SQL_ADMIN_LOGIN"],
@@ -61,8 +60,7 @@ def validate_record(scope, record, deployment):
             record["repository"] == REPOSITORY and record["repository_id"] == scope.repo_id and
             record["resources"] == scope.targets(deployment) and record["location"] == scope.region and
             record["fingerprint"] == scope.fingerprint and record["expires"] == record["created"] + TTL and
-            re.fullmatch("0|" + NUMBER, record["pr"]) and
-            all(re.fullmatch(SHA, record[key]) for key in ("trusted", "head", "base", "candidate")) and
+            re.fullmatch(SHA, record["trusted"]) and record["candidate"] == record["trusted"] and
             record["phase"] in ("reserved", "applying", "ready", "destroying", "clean"),
             "Run record does not match the approved scope")
 
@@ -95,7 +93,7 @@ def check_state(record, state):
 
 def variables(scope, record):
     return dict(subscription_id=scope.subscription, resource_group=scope.group, location=scope.region,
-                deployment_id=record["deployment"], pr_number=record["pr"], revision=record["candidate"],
+                deployment_id=record["deployment"], revision=record["candidate"],
                 created_at=timestamp(record["created"]), expires_at=timestamp(record["expires"]),
                 **{key: record[key] for key in SQL_SETTINGS})
 
@@ -199,8 +197,6 @@ class Deployment:
         if mode == "plan":
             self.finish()
             return
-        if record["pr"] != "0":
-            capture(sys.executable, "-B", "build/azure_pr.py", "recheck", timeout=150)
         azure_access.before_apply(record)
         require(utc() < record["created"] + 1800, "Stale provisioning request")
         self.save("applying")
@@ -317,8 +313,7 @@ def main(mode):
     manual = event == "workflow_dispatch" and ref == "refs/heads/main"
     live = mode in ("provision", "cleanup")
     require(manual or (mode == "sweep" and event == "schedule" and ref == "refs/heads/main") or
-            (live and ((event == "workflow_run" and ref == "refs/heads/main") or
-                       (event == "push" and ref.startswith("refs/tags/v")))), "Unexpected Azure event")
+            (live and event == "push" and ref.startswith("refs/tags/v")), "Unexpected Azure event")
     if mode in ("apply", "destroy"):
         require(os.environ["CONFIRMATION"] == mode.upper(), "Confirmation mismatch")
     scope = Scope()
@@ -329,7 +324,6 @@ def main(mode):
             require(setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT) == deployment_id(),
                     "Restart the full workflow to request a new deployment")
             require(os.environ["AZURE_ENABLED"] == "true", "New deployments are disabled")
-            require((event == "workflow_run") == (os.environ["PR_NUMBER"] != "0"), "Unexpected PR mode")
             deployment.create(mode, directory)
         else:
             deployment.recover(mode, directory)

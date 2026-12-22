@@ -17,8 +17,8 @@ COMMIT = "d" * 40
 TREE = "e" * 40
 TAG = "f" * 40
 REPOSITORY = "example/route66"
-REPORT = f"report PR 17 head {HEAD} merge {MERGE} tests 1001.2"
-URL = f"https://github.com/{REPOSITORY}/actions/runs/1003"
+TITLE = f"PR 17 merge {MERGE}"
+REQUIRED = ["test", "Containers (full)", "Containers (azure-sql)", "PR and main checks"]
 
 
 def at(minute):
@@ -40,67 +40,51 @@ class ReleaseGateTests(unittest.TestCase):
         self.link = {"number": 17, "base": {"sha": BASE, "ref": "main", "repo": self.repo},
                      "head": {"sha": HEAD, "repo": self.repo}}
         self.pr = copy.deepcopy(self.link) | {
-            "state": "closed", "draft": False, "merged": True, "merged_at": at(30),
+            "user": {"type": "User"}, "state": "closed", "draft": False, "merged": True, "merged_at": at(30),
             "mergeable": False, "merge_commit_sha": COMMIT
         }
         self.tested = {"sha": MERGE, "parents": [{"sha": BASE}, {"sha": HEAD}], "tree": {"sha": TREE}}
         self.merged = {"sha": COMMIT, "parents": [{"sha": BASE}], "tree": {"sha": TREE}}
-        self.statuses = [
-            {"state": state, "context": "Route66 / Azure integration", "target_url": URL,
-             "creator": {"login": "github-actions[bot]", "type": "Bot"},
-             "description": f"PR 17 base {BASE} merge {MERGE}", "created_at": at(minute)}
-            for state, minute in (("success", 26), ("pending", 14))
-        ]
         self.responses = {
             "pulls/17": self.pr, f"commits/{COMMIT}/pulls?per_page=100": [self.pr],
-            f"commits/{HEAD}/statuses?per_page=100": self.statuses,
             f"git/commits/{MERGE}": self.tested, f"git/commits/{COMMIT}": self.merged,
             "git/ref/heads/main": {"object": {"sha": BASE}}
         }
-        self.components = self.workflow(1, "component-tests.yml", ["test", "Containers (full)", "Containers (azure-sql)"])
-        self.terraform = self.workflow(2, "terraform-azure-plan.yml", ["validate", "Azure prerequisites"])
-        self.coordinator = self.workflow(3, "azure-pr-tests.yml", [
-            "select", "pending", "test / validate", "test / provision / terraform", "test / live",
-            "test / cleanup / terraform", "test / purge", "test / result", REPORT
-        ])
+        self.components = self.workflow(1, "component-tests.yml", REQUIRED)
+        self.terraform = self.workflow(2, "terraform-azure-plan.yml", ["validate"])
         self.push = self.components | dict(id=1004, event="push", head_sha=COMMIT, head_branch="main",
-                                           pull_requests=[], updated_at=at(33))
+                                           pull_requests=[], display_title="Component tests", updated_at=at(33))
         self.main_runs = dict(total_count=1, workflow_runs=[self.push])
         self.responses[f"actions/workflows/component-tests.yml/runs?event=push&branch=main&head_sha={COMMIT}&per_page=100"] = self.main_runs
-        job = self.responses["actions/runs/1001/attempts/2/jobs?per_page=100"]["jobs"][0]
-        self.responses["actions/runs/1004/attempts/2/jobs?per_page=100"] = dict(
-            total_count=1, jobs=[job | dict(run_id=1004, head_sha=COMMIT)])
+        self.add_jobs(self.push, REQUIRED)
         self.checkout = COMMIT
         self.tagged = COMMIT
 
     def workflow(self, ident, filename, names):
-        live = ident == 3
         workflow = {"id": ident, "state": "active", "path": ".github/workflows/" + filename}
         run = {
             "workflow_id": ident, "id": 1000 + ident, "run_number": 12, "run_attempt": 2 if ident == 1 else 1,
-            "event": "workflow_run" if live else "pull_request", "head_sha": BASE if live else HEAD,
-            "head_branch": "main" if live else "feature/test", "path": workflow["path"],
-            "status": "completed", "conclusion": "success", "updated_at": at(28 if live else 10),
-            "repository": self.repo, "head_repository": self.repo, "pull_requests": [] if live else [self.link],
+            "event": "pull_request", "head_sha": HEAD, "display_title": TITLE, "actor": {"type": "User"},
+            "head_branch": "feature/test", "path": workflow["path"],
+            "status": "completed", "conclusion": "success", "updated_at": at(10),
+            "repository": self.repo, "head_repository": self.repo, "pull_requests": [self.link],
         }
         self.responses["actions/workflows/" + filename] = workflow
-        self.responses[f"actions/runs/{run['id']}"] = run
-        if not live:
-            self.responses[history(filename, HEAD)] = {"total_count": 1, "workflow_runs": [run]}
-            self.responses[history(filename, MERGE)] = {"total_count": 0, "workflow_runs": []}
-        jobs = [{
-            "run_id": run["id"], "run_attempt": run["run_attempt"], "head_sha": run["head_sha"],
-            "name": name, "status": "completed", "conclusion": "success",
-            "started_at": at(25 if name == REPORT else 13), "completed_at": at(27 if name == REPORT else 15)
-        } for name in names]
+        self.responses[history(filename, HEAD)] = {"total_count": 1, "workflow_runs": [run]}
+        self.responses[history(filename, MERGE)] = {"total_count": 0, "workflow_runs": []}
+        self.add_jobs(run, names)
+        return run
+
+    def add_jobs(self, run, names):
+        jobs = [dict(run_id=run["id"], run_attempt=run["run_attempt"], head_sha=run["head_sha"], name=name,
+                     status="completed", conclusion="success") for name in names]
         self.responses[f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"] = {
             "total_count": len(jobs), "jobs": jobs
         }
-        return run
 
     @property
-    def azure_jobs(self):
-        return self.responses["actions/runs/1003/attempts/1/jobs?per_page=100"]["jobs"]
+    def pr_jobs(self):
+        return self.responses["actions/runs/1001/attempts/2/jobs?per_page=100"]["jobs"]
 
     def github(self, command, **kwargs):
         self.assertTrue(kwargs["check"])
@@ -135,7 +119,7 @@ class ReleaseGateTests(unittest.TestCase):
         with patch.dict(self.main_runs, total_count=2, workflow_runs=[self.push, failed]):
             self.assertEqual(1, release_gate.main())
 
-    def test_exact_tagged_squash_or_merge_after_verified_live_tests(self):
+    def test_exact_tagged_squash_or_merge_after_both_pr_workflows(self):
         self.assertEqual(0, release_gate.main())
         self.merged["parents"].append({"sha": HEAD})
         self.assertEqual(0, release_gate.main())
@@ -143,16 +127,66 @@ class ReleaseGateTests(unittest.TestCase):
         self.terraform["pull_requests"] = self.components["pull_requests"] = []
         self.assertEqual(0, release_gate.main())
 
-    def test_no_live_spend_or_status_when_terraform_is_pending_or_skipped(self):
+    def test_one_matching_pr_and_one_latest_main_run_are_required(self):
+        with patch.dict(self.responses, {f"commits/{COMMIT}/pulls?per_page=100": [self.pr, self.pr]}):
+            self.assertEqual(1, release_gate.main())
+        same_number = self.push | dict(id=1005)
+        with patch.dict(self.main_runs, workflow_runs=[self.push, same_number], total_count=2):
+            self.assertEqual(1, release_gate.main())
+        with patch.dict(self.push, head_repository={"id": 9}):
+            self.assertEqual(1, release_gate.main())
+
+    def test_rerunning_main_during_the_gate_blocks_release(self):
+        read = release_gate.api
+        changed = dict(total_count=1, workflow_runs=[self.push | dict(run_attempt=3)])
+        events = iter([self.main_runs, changed])
+        with patch.object(release_gate, "api",
+                          side_effect=lambda path: next(events) if "?event=push" in path else read(path)):
+            self.assertEqual(1, release_gate.main())
+
+    def test_inactive_component_path_can_only_be_skipped(self):
+        for run_id in (1001, 1004):
+            jobs = self.responses[f"actions/runs/{run_id}/attempts/2/jobs?per_page=100"]
+            other = jobs["jobs"][0] | dict(name="fork-components", conclusion="skipped")
+            with patch.dict(jobs, jobs=[*jobs["jobs"], other], total_count=jobs["total_count"] + 1):
+                self.assertEqual(0, release_gate.main())
+                other["conclusion"] = "success"
+                self.assertEqual(1, release_gate.main())
+
+    def test_forks_require_the_isolated_job_even_when_github_drops_the_pr_link(self):
+        fork = {"id": 31}
+        self.pr["head"]["repo"] = self.link["head"]["repo"] = fork
+        for run in (self.components, self.terraform):
+            run.update(head_repository=fork, pull_requests=[])
+        self.assertEqual(1, release_gate.main())
+        self.pr_jobs[0]["name"] = "fork-components"
+        self.assertEqual(0, release_gate.main())
         self.open_pr()
-        with patch.dict(os.environ, PR_NUMBER="17", GITHUB_SHA=BASE, BASE_SHA=BASE,
-                        HEAD_SHA=HEAD, CANDIDATE_SHA=MERGE):
-            self.assertEqual(0, release_gate.main(["--before-live"]))
-            with patch.dict(self.terraform, status="in_progress", conclusion=None):
-                self.assertEqual(1, release_gate.main(["--before-live"]))
-            attempt = self.terraform["run_attempt"]
-            self.responses[f"actions/runs/1002/attempts/{attempt}/jobs?per_page=100"]["jobs"][0]["conclusion"] = "skipped"
-            self.assertEqual(1, release_gate.main(["--before-live"]))
+        self.assertEqual(0, release_gate.main(["--pr", "17"]))
+        self.terraform["head_repository"] = self.repo
+        self.assertEqual(1, release_gate.main(["--pr", "17"]))
+
+    def test_bot_pr_author_or_event_actor_requires_the_isolated_job(self):
+        for actor in (self.pr["user"], self.components["actor"]):
+            with patch.dict(actor, type="Bot"):
+                self.assertEqual(1, release_gate.main())
+                with patch.dict(self.pr_jobs[0], name="fork-components"):
+                    self.assertEqual(0, release_gate.main())
+        with patch.dict(self.pr_jobs[0], name="fork-components"):
+            self.assertEqual(1, release_gate.main())
+
+    def test_run_titles_must_bind_both_workflows_to_the_same_pr_and_synthetic_merge(self):
+        for workflow in (self.components, self.terraform):
+            for title in ("ordinary title", f"PR 17 merge {MERGE} other", f"PR 18 merge {MERGE}",
+                          f"PR 17 merge {HEAD[:-1]}"):
+                with self.subTest(title=title), patch.dict(workflow, display_title=title):
+                    self.assertEqual(1, release_gate.main())
+        with patch.dict(self.terraform, display_title=f"PR 17 merge {TREE}"):
+            self.assertEqual(1, release_gate.main())
+        self.open_pr()
+        for workflow in (self.components, self.terraform):
+            with patch.dict(workflow, display_title=f"PR 17 merge {TREE}"):
+                self.assertEqual(1, release_gate.main(["--pr", "17"]))
 
     def test_merge_requires_a_trusted_base_checkout_and_current_candidate(self):
         self.open_pr()
@@ -197,7 +231,7 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual(1, release_gate.main())
 
     def test_workflow_identity_revision_and_completion_must_match(self):
-        for run in (self.components, self.terraform, self.coordinator):
+        for run in (self.components, self.terraform):
             for change in ({"event": "push"}, {"head_sha": COMMIT}, {"path": ".github/workflows/other.yml"},
                            {"repository": {"id": 9}}, {"head_repository": {"id": 9}}, {"workflow_id": 9},
                            {"updated_at": at(31)}, {"status": "in_progress"}, {"conclusion": "failure"}):
@@ -221,33 +255,23 @@ class ReleaseGateTests(unittest.TestCase):
                 with patch.dict(history_data, {"workflow_runs": [], "total_count": count}):
                     self.assertEqual(1, release_gate.main())
 
-    def test_a_success_status_is_not_evidence_without_the_exact_live_run_and_timing(self):
-        for change in (
-            {"creator": {"login": "maintainer", "type": "User"}},
-            {"context": "other"}, {"state": "pending"}, {"description": f"PR 17 base {HEAD} merge {MERGE}"},
-            {"target_url": URL + "/other"}, {"target_url": "https://example.org/actions/runs/1003"},
-            {"created_at": at(24)}, {"created_at": at(29)},
-        ):
-            paired = {key: value for key, value in change.items() if key in ("description", "target_url")}
-            with (self.subTest(change=change), patch.dict(self.statuses[0], change),
-                  patch.dict(self.statuses[1], paired)):
-                self.assertEqual(1, release_gate.main())
-        for change in ({"run_attempt": 2}, {"head_branch": "other"}, {"id": 1002}):
-            with self.subTest(change=change), patch.dict(self.coordinator, change):
-                self.assertEqual(1, release_gate.main())
-        for invalid in (REPORT.replace("PR 17", "PR 18"), REPORT.replace("1001.2", "1001.1"), REPORT.replace(HEAD, TREE)):
-            with self.subTest(invalid=invalid), patch.dict(self.azure_jobs[-1], {"name": invalid}):
-                self.assertEqual(1, release_gate.main())
-        self.statuses.pop()
-        self.assertEqual(1, release_gate.main())
-
-    def test_status_change_while_checking_evidence_blocks_the_gate(self):
+    def test_new_attempt_while_checking_evidence_blocks_the_gate(self):
         self.open_pr()
         read = release_gate.api
-        events = iter([self.statuses, [self.statuses[0] | {"state": "failure"}, *self.statuses]])
-        with patch.object(release_gate, "api",
-                          side_effect=lambda path: next(events) if "/statuses?" in path else read(path)):
+        path = history("component-tests.yml", HEAD)
+        first = self.responses[path]
+        changed = dict(total_count=1, workflow_runs=[self.components | dict(run_attempt=3)])
+        events = iter([first, changed])
+        with patch.object(release_gate, "api", side_effect=lambda key: next(events) if key == path else read(key)):
             self.assertEqual(1, release_gate.main(["--pr", "17"]))
+
+    def test_azure_pr_status_is_unnecessary_but_both_run_name_bindings_are_required(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        for name in ("component-tests.yml", "terraform-azure-plan.yml"):
+            workflow = (workflows / name).read_text(encoding="utf-8")
+            self.assertIn("format('PR {0} merge {1}', github.event.number, github.sha)", workflow)
+        self.assertEqual(0, release_gate.main())
+        self.assertNotIn("Azure", self.output.getvalue())
 
     def test_api_failure_is_redacted_and_blocks_the_gate(self):
         self.command.side_effect = subprocess.CalledProcessError(1, "gh", stderr="private error details")
@@ -257,8 +281,7 @@ class ReleaseGateTests(unittest.TestCase):
     def test_prerelease_and_stable_tags_have_the_same_gate_before_live_tests_and_publication(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
         self.assertIn('tags: ["v*"]', workflow)
-        self.assertIn("statuses: read", workflow.split("\n  test:", 1)[0])
-        self.assertIn("python3 -B build/release_gate.py", workflow)
+        self.assertNotIn("statuses:", workflow)
         self.assertIn("needs: plan", workflow)
         self.assertIn("azure: true", workflow)
         self.assertIn("needs: [plan, verify-live]", workflow)

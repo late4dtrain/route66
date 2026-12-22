@@ -11,7 +11,7 @@ VARIABLES = {
     "sql_admin_id": "33333333-3333-3333-3333-333333333333", "sql_admin_login": "test-administrator",
     "sql_setup_ipv4": "8.8.8.8", "sql_test_ipv4": "9.9.9.9",
     "resource_group": "rg-tests", "location": "westeurope", "deployment_id": "ci-123-1",
-    "pr_number": "17", "revision": "a" * 40,
+    "revision": "a" * 40,
     "created_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-01T12:00:00Z",
 }
 GROUP = f"/subscriptions/{VARIABLES['subscription_id']}/resourceGroups/rg-tests"
@@ -35,7 +35,7 @@ OUTPUTS = {
 PROVIDER = "registry.terraform.io/hashicorp/azurerm"
 AZAPI = "registry.terraform.io/azure/azapi"
 TAGS = {
-    "project": "route66", "purpose": "route66-integration-tests", "run": "ci-123-1", "pr": "17",
+    "project": "route66", "purpose": "route66-integration-tests", "run": "ci-123-1",
     "revision": "a" * 40, "created_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-01T12:00:00Z",
 }
 COMMON = {"location": "westeurope", "parent_id": GROUP, "response_export_values": ["id"], "tags": TAGS}
@@ -151,7 +151,7 @@ class AzurePlanTests(unittest.TestCase):
             ("subscription_id", "private-value"), ("location", "other region"),
             ("tenant_id", "invalid"), ("sql_admin_id", "00000000-0000-0000-0000-000000000000"),
             ("sql_admin_login", "private-value/"), ("sql_setup_ipv4", "0.0.0.0"), ("sql_test_ipv4", "9.9.9.0/24"),
-            ("sql_setup_ipv4", "127.0.0.1"), ("sql_test_ipv4", "224.0.0.1"), ("pr_number", "-1"), ("revision", "main"), ("created_at", "unknown"),
+            ("sql_setup_ipv4", "127.0.0.1"), ("sql_test_ipv4", "224.0.0.1"), ("revision", "main"), ("created_at", "unknown"),
             ("expires_at", "2026-12-01T12:00:01Z"), ("expires_at", VARIABLES["created_at"]),
         ):
             with self.subTest(key=key):

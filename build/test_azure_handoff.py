@@ -23,8 +23,8 @@ class HandoffTests(unittest.TestCase):
         self.incoming.mkdir()
         self.enterContext(patch.dict(os.environ, GITHUB_RUN_ID="91", GITHUB_RUN_ATTEMPT="1",
                                      GITHUB_REPOSITORY_ID="123", GITHUB_REPOSITORY="late4dtrain/route66",
-                                     RUNNER_TEMP=temp.name, ORIGINAL_DEPLOYMENT="ci-91-1", PR_NUMBER="7", CANDIDATE_SHA="a" * 40,
-                                     GITHUB_SHA="b" * 40, HEAD_SHA="c" * 40, BASE_SHA="b" * 40))
+                                     RUNNER_TEMP=temp.name, ORIGINAL_DEPLOYMENT="ci-91-1", CANDIDATE_SHA="a" * 40,
+                                     GITHUB_SHA="b" * 40))
 
     def deliver(self, kind, data):
         path = self.incoming / handoff.name(kind)
@@ -103,7 +103,7 @@ class HandoffTests(unittest.TestCase):
         packet = dict(context=context, manifest=synthetic(now), expires=now + 300,
                       recipient=hashlib.sha256(b"synthetic").hexdigest())
         self.deliver("envelope", b"synthetic")
-        for bad in (dict(expires=now), dict(expires=now + 900), dict(context=context | dict(HEAD_SHA="d" * 40)),
+        for bad in (dict(expires=now), dict(expires=now + 900), dict(context=context | dict(CANDIDATE_SHA="d" * 40)),
                     dict(context=context | dict(GITHUB_RUN_ATTEMPT="2")), dict(recipient="other"), dict(credentials={})):
             with patch.object(handoff, "capture", side_effect=[b"synthetic", json.dumps(packet | bad)]):
                 with self.assertRaises(ValueError):
@@ -131,17 +131,6 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             handoff.decrypt()
         self.assertFalse((self.root / "identity").exists())
-
-    def test_close_or_change_stops_the_live_test(self):
-        with patch.object(handoff, "current", side_effect=[True, False]), patch.object(subprocess, "Popen") as popen:
-            child = popen.return_value.__enter__.return_value
-            child.poll.return_value = None
-            child.wait.side_effect = [subprocess.TimeoutExpired("suite", 45), 0]
-            with patch.dict(os.environ, GH_TOKEN="synthetic"):
-                with self.assertRaises(ValueError):
-                    handoff.monitor()
-            self.assertNotIn("GH_TOKEN", popen.call_args.kwargs["env"])
-            child.terminate.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ class ReadinessTests(unittest.TestCase):
         self.repo = dict(full_name=audit.REPOSITORY, private=True, visibility="private", default_branch="main",
                          archived=False, fork=False)
         self.variables = {
-            "AZURE_MAINTAINERS": "author,reviewer", "BOOTSTRAP_ACCOUNT": "bootstrap", "BOOTSTRAP_CONTAINER": "public",
+            "BOOTSTRAP_ACCOUNT": "bootstrap", "BOOTSTRAP_CONTAINER": "public",
             "PLAN_SQL_ADMIN_ID": "11111111-1111-1111-1111-111111111111", "PLAN_SQL_ADMIN_LOGIN": PRIVATE,
             "AZURE_SETUP_RUNNER": "setup-group", "AZURE_TEST_RUNNER": "test-group",
             "SQL_SETUP_IPV4": "1.1.1.1", "SQL_TEST_IPV4": "8.8.8.8", **dict.fromkeys(audit.SWITCHES, "true"),
@@ -28,7 +28,8 @@ class ReadinessTests(unittest.TestCase):
         self.template = {"use_immutable_subject": True, "use_default": True}
         self.branch = dict(protected=True)
         self.classic = dict(required_status_checks=dict(strict=True, contexts=list(audit.CHECKS)),
-                            required_pull_request_reviews=dict(required_approving_review_count=1),
+                            required_pull_request_reviews=dict(required_approving_review_count=1,
+                                                               dismiss_stale_reviews=True),
                             enforce_admins=dict(enabled=True), allow_force_pushes=dict(enabled=False),
                             allow_deletions=dict(enabled=False))
         self.rules = []
@@ -75,6 +76,8 @@ class ReadinessTests(unittest.TestCase):
                          set(self.variables) | {"AZURE_LOCATION"})
 
     def test_activation_switches_remain_separate_prerequisites(self):
+        self.assertEqual(set(audit.SWITCHES),
+                         {"AZURE_RECOVERY_ENABLED", "CI_SQL_SERVER", "AZURE_ENABLED", "RELEASE_SQL_SERVER"})
         for switch in audit.SWITCHES:
             with self.subTest(switch=switch):
                 self.variables[switch] = "false"
@@ -85,9 +88,9 @@ class ReadinessTests(unittest.TestCase):
         self.names.remove("AZURE_CLIENT_ID")
         self.variables.pop("AZURE_RECOVERY_ENABLED")
         self.variables.update(SQL_TEST_IPV4="10.0.0.2", AZURE_SETUP_RUNNER="ubuntu-24.04",
-                              AZURE_MAINTAINERS="author,AUTHOR", PLAN_SQL_ADMIN_ID="invalid")
+                              PLAN_SQL_ADMIN_ID="invalid")
         text = self.run_audit()
-        for name in ("AZURE_CLIENT_ID", "AZURE_SETUP_RUNNER", "SQL_TEST_IPV4", "AZURE_MAINTAINERS",
+        for name in ("AZURE_CLIENT_ID", "AZURE_SETUP_RUNNER", "SQL_TEST_IPV4",
                      "AZURE_RECOVERY_ENABLED", "PLAN_SQL_ADMIN_ID", "without recovery"):
             self.assertIn(name, text)
 
@@ -98,7 +101,8 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn("template", self.run_audit())
 
     def test_missing_required_context_or_unprotected_main_blocks(self):
-        for context in (audit.CONTEXT, "Azure prerequisites"):
+        self.assertEqual(audit.CHECKS, {"PR and main checks", "validate"})
+        for context in audit.CHECKS:
             with self.subTest(context=context):
                 self.classic["required_status_checks"]["contexts"] = list(audit.CHECKS - {context})
                 self.assertIn("strict", self.run_audit())
@@ -108,6 +112,26 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn("Protect main", text)
         self.assertIn("private Route66", text)
 
+    def test_individual_job_names_cannot_replace_the_component_aggregate(self):
+        self.classic["required_status_checks"]["contexts"] = [
+            "validate", "test", "fork-components", "Containers (full)", "Containers (azure-sql)"]
+        self.assertIn("PR and main checks", self.run_audit())
+
+    def test_classic_requires_current_review_and_strict_checks_for_admins(self):
+        reviews = self.classic["required_pull_request_reviews"]
+        reviews["dismiss_stale_reviews"] = False
+        self.assertIn("current approvals", self.run_audit())
+        reviews["require_last_push_approval"] = True
+        self.run_audit(expected=0)
+        reviews["required_approving_review_count"] = 0
+        self.assertIn("current approvals", self.run_audit())
+        reviews["required_approving_review_count"] = 1
+        self.classic["required_status_checks"]["strict"] = False
+        self.assertIn("strict", self.run_audit())
+        self.classic["required_status_checks"]["strict"] = True
+        self.classic["enforce_admins"]["enabled"] = False
+        self.assertIn("strict", self.run_audit())
+
     def test_setup_and_test_labels_cannot_point_to_the_same_runner_pool(self):
         self.variables["AZURE_TEST_RUNNER"] = self.variables["AZURE_SETUP_RUNNER"].upper()
         self.assertIn("separate setup and test runner labels", self.run_audit())
@@ -115,10 +139,17 @@ class ReadinessTests(unittest.TestCase):
     def test_ruleset_can_supply_protection_when_classic_unavailable(self):
         self.classic.clear()
         self.rules = [dict(type="non_fast_forward"), dict(type="deletion"),
-                      dict(type="pull_request", parameters=dict(required_approving_review_count=1)),
+                      dict(type="pull_request", parameters=dict(required_approving_review_count=1,
+                                                                dismiss_stale_reviews_on_push=True)),
                       dict(type="required_status_checks", parameters=dict(strict_required_status_checks_policy=True,
                            required_status_checks=[dict(context=context) for context in audit.CHECKS]))]
         self.run_audit(expected=0)
+        self.rules[2]["parameters"]["dismiss_stale_reviews_on_push"] = False
+        self.assertIn("current approvals", self.run_audit())
+        self.rules[2]["parameters"]["require_last_push_approval"] = True
+        self.run_audit(expected=0)
+        self.rules[3]["parameters"]["required_status_checks"].pop()
+        self.assertIn("strict", self.run_audit())
 
     def test_cli_errors_and_partial_responses_never_leak(self):
         self.command.side_effect = subprocess.CalledProcessError(1, PRIVATE, stderr=PRIVATE)

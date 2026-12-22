@@ -24,7 +24,7 @@ _GUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SQL_SETTINGS = ("tenant_id", "sql_admin_id", "sql_admin_login", "sql_setup_ipv4", "sql_test_ipv4")
 _INPUTS = {
     "subscription_id", "resource_group", "location", "deployment_id",
-    "pr_number", "revision", "created_at", "expires_at",
+    "revision", "created_at", "expires_at",
     *SQL_SETTINGS,
 }
 
@@ -78,8 +78,7 @@ def validate_sql(settings):
         _require(ip.is_global and not ip.is_multicast and str(ip) == settings[key])
 
 
-def tags(deployment_id, pr_number, revision, created_at, expires_at):
-    _require(re.fullmatch(r"0|[1-9][0-9]{0,19}", str(pr_number)))
+def tags(deployment_id, revision, created_at, expires_at):
     _require(re.fullmatch(r"[0-9a-f]{40}", revision))
     for timestamp in (created_at, expires_at):
         _require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", timestamp))
@@ -87,7 +86,7 @@ def tags(deployment_id, pr_number, revision, created_at, expires_at):
     _require(timedelta() < lifetime <= timedelta(hours=2))
     return {
         "project": "route66", "purpose": "route66-integration-tests", "run": deployment_id,
-        "pr": str(pr_number), "revision": revision, "created_at": created_at, "expires_at": expires_at,
+        "revision": revision, "created_at": created_at, "expires_at": expires_at,
     }
 
 
@@ -127,7 +126,7 @@ def _configuration(config, outputs):
 
 
 def _settings(ids, variables):
-    ownership = tags(*(variables[k] for k in ("deployment_id", "pr_number", "revision", "created_at", "expires_at")))
+    ownership = tags(*(variables[k] for k in ("deployment_id", "revision", "created_at", "expires_at")))
     common = {"location": variables["location"], "tags": ownership}
     arm = common | {"parent_id": ids["namespace"].split("/providers/")[0], "response_export_values": ["id"]}
     return {

@@ -25,7 +25,7 @@ SETTINGS = dict(ARM_CLIENT_ID=GUID, ARM_TENANT_ID=GUID, ARM_SUBSCRIPTION_ID=GUID
                 TERRAFORM_STATE_CONTAINER_NAME="backend", GITHUB_REPOSITORY_ID="123",
                 GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_SHA=SHA, GITHUB_EVENT_NAME="workflow_dispatch",
                 GITHUB_REF="refs/heads/main", GITHUB_RUN_ID="55", GITHUB_RUN_ATTEMPT="1",
-                HEAD_SHA=SHA, BASE_SHA=SHA, CANDIDATE_SHA=SHA, PR_NUMBER="0", ORIGINAL_DEPLOYMENT=TARGET,
+                CANDIDATE_SHA=SHA, ORIGINAL_DEPLOYMENT=TARGET,
                 AZURE_ENABLED="true", CONFIRMATION="APPLY")
 
 
@@ -91,6 +91,22 @@ class DeploymentTests(unittest.TestCase):
         self.enterContext(patch.object(deploy.time, "sleep"))
         self.tf.plan.return_value = set(ADDRESSES)
         self.tf.apply.side_effect = lambda: self.scope.persist(*ADDRESSES)
+
+    def test_forbidden_events_cannot_open_the_backend_or_provision(self):
+        for event in ("workflow_run", "pull_request", "pull_request_target", "push"):
+            with self.subTest(event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event), \
+                    patch.object(deploy, "Scope") as scope:
+                for operation in ("provision", "apply", "plan", "cleanup"):
+                    with self.assertRaises(ValueError):
+                        deploy.main(operation)
+                scope.assert_not_called()
+
+    def test_deployment_must_match_the_trusted_commit(self):
+        with patch.dict(os.environ, CANDIDATE_SHA="a" * 40), self.assertRaises(ValueError):
+            deploy.new_record(self.scope)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_SHA="a" * 40), \
+                patch.object(deploy, "capture", return_value=SHA.encode()):
+            self.assertEqual(SHA, deploy.new_record(self.scope)["candidate"])
 
     def test_approved_target_and_occupied_state(self):
         self.assertEqual(self.scope.prefix, f"/backend/route66/{GUID}/")
@@ -311,7 +327,7 @@ class DeploymentTests(unittest.TestCase):
     def test_arm_checks_tags_and_cross_checks_list_after_delete(self):
         scope = azure_scope.Scope()
         record = deploy.new_record(scope)
-        expected = tags(TARGET, "0", SHA, deploy.timestamp(record["created"]), deploy.timestamp(record["expires"]))
+        expected = tags(TARGET, SHA, deploy.timestamp(record["created"]), deploy.timestamp(record["expires"]))
         namespace = dict(id=record["resources"]["namespace"], tags=expected, location="West Europe")
         listed = dict(value=[namespace])
         namespace["tags"] = expected | {"owner": "policy"}

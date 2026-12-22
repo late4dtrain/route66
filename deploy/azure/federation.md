@@ -1,6 +1,14 @@
 # Provisioning app federation
 
-Use one dedicated single-tenant application for routine CI and a different one for releases. The [application helper](../../build/entra_federation.py) prepares a review file or makes read-only checks. It cannot create an app, change trust or grant access. A trust lets every token-enabled job matching its subject seek an Entra token, so review all code and write paths on that ref. Do not activate while those paths are unprotected.
+Use one dedicated single-tenant application for approved manual infrastructure and integration jobs on `main` and scheduled recovery. Use a separate application for release tags. PRs and ordinary pushes to `main` need no Azure access. The [application helper](../../build/entra_federation.py) prepares a review file or makes read-only checks. It cannot create an app, change trust or grant access. A trust lets every token-enabled job matching its subject seek an Entra token, so review all code and write paths on that ref. Do not activate while those paths are unprotected.
+
+| Approved ref | Allowed use |
+|---|---|
+| `refs/heads/main` | Reviewed manual trials, infrastructure operations and recovery. Manual integration never publishes packages. |
+| `refs/tags/v1.0.0-pre.1` (example) | One prerelease with its own live tests, verified cleanup and approval for publication. |
+| `refs/tags/v1.0.0` (example) | One stable release with a separate approval and fresh live tests and cleanup, even when the commit is identical. |
+
+Approve a single exact tag at a time. Finish recovery and revoke the prior tag's access before preparing the next trust. Protect tag creation, prevent moves and deletion, and verify the exact main merge commit and [passing checks](terraform/README.md#pr-execution-and-the-merge-check) before creating a release tag. A tag can trigger a paid deployment and publish to NuGet.
 
 ## Prepare the exact trust offline
 
@@ -13,7 +21,7 @@ python3 -B build/entra_federation.py prepare "$PRIVATE/access.tfvars.json" \
   --output "$PRIVATE/federation.json"
 ```
 
-Review the issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange` and [immutable GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims). Compare both numeric IDs with the repository and the exact ref with a successful claim check. A synthetic payload alone cannot establish the actual subject. Do not create a tag to test sign-in. Never add a wildcard, pull request, development branch or name-only trust.
+Review the issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange` and [immutable GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims). Compare both numeric IDs with the repository and the [main preflight](../../.github/workflows/azure-preflight.yml). The preflight proves only the main ref. Compare the proposed release subject with the separately approved full tag ref and verify the actual claims during the authorised release. A synthetic payload alone cannot establish the actual subject. Do not create a tag to test sign-in. Never add a wildcard, pull request, development branch or name-only trust.
 
 ## Check a new provisioning identity
 
@@ -40,7 +48,7 @@ Allow propagation, then check the trust without changing any access.
 python3 -B build/entra_federation.py audit-trust "$PRIVATE/access.tfvars.json"
 ```
 
-Require one exact credential with the approved name, issuer, subject and audience. The trust audit does not certify Azure RBAC. Review [provisioning access](access/README.md) and [state access](state-access.md) separately. Test subject restrictions, allowed scope, denied neighbouring scope, revocation and cancellation before enabling automatic live runs.
+Require one exact credential with the approved name, issuer, subject and audience. The trust audit does not certify Azure RBAC. Review [provisioning access](access/README.md) and [state access](state-access.md) separately. Test subject restrictions, allowed scope, denied neighbouring scope, revocation and cancellation during the approved manual trial before enabling releases.
 
 ## Revoke
 

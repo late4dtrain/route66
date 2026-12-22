@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,8 +19,7 @@ def binding():
     require(os.environ["GITHUB_REPOSITORY"] == REPOSITORY, "Unexpected repository")
     return {key: setting(key, pattern) for key, pattern in (
         ("GITHUB_RUN_ID", NUMBER), ("GITHUB_RUN_ATTEMPT", NUMBER), ("GITHUB_REPOSITORY_ID", NUMBER),
-        ("GITHUB_SHA", SHA), ("CANDIDATE_SHA", SHA), ("HEAD_SHA", SHA), ("BASE_SHA", SHA),
-        ("PR_NUMBER", "0|" + NUMBER))}
+        ("GITHUB_SHA", SHA), ("CANDIDATE_SHA", SHA))}
 
 
 def folder():
@@ -148,45 +146,13 @@ def execute():
         print(os.environ["CANDIDATE_SHA"], result, file=output)
 
 
-def current():
-    context = binding()
-    if context["PR_NUMBER"] == "0":
-        return True
-    pr = github("pulls/" + context["PR_NUMBER"])
-    return (pr["state"] == "open" and not pr["draft"] and pr["head"]["sha"] == context["HEAD_SHA"]
-            and pr["base"]["sha"] == context["BASE_SHA"] and pr["merge_commit_sha"] == context["CANDIDATE_SHA"])
-
-
-def monitor():
-    require(current(), "Candidate no longer current")
-    # Never pass the polling token to the launcher. Candidate code runs only inside the disposable container.
-    env = {k: v for k, v in os.environ.items() if k in
-           set(binding()) | {"PATH", "HOME", "RUNNER_TEMP", "GITHUB_STEP_SUMMARY", "GITHUB_REPOSITORY",
-                             "SQL_ACCEPTED", "ARTIFACT_DIGEST"}}
-    with subprocess.Popen([sys.executable, "-B", __file__, "execute"], env=env) as process:
-        try:
-            while process.poll() is None:
-                try:
-                    process.wait(45)
-                except subprocess.TimeoutExpired:
-                    require(current(), "PR closed or superseded")
-            require(process.returncode == 0, "Full live suite failed")
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(60)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-
-
 if __name__ == "__main__":
     try:
         operation = sys.argv[1]
         if operation == "wait":
             wait_for(sys.argv[2])
         else:
-            {"prepare": prepare, "recipient": validate_recipient, "monitor": monitor, "execute": execute,
+            {"prepare": prepare, "recipient": validate_recipient, "execute": execute,
              "purge": purge}[operation]()
     except Exception:
         sys.exit("::error::Live tests or confidential handoff failed. No private diagnostics were uploaded.")

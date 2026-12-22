@@ -20,12 +20,12 @@ class PreflightTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_REPOSITORY_ID="123",
                                      GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
                                      GITHUB_RUN_ID="91", GITHUB_RUN_ATTEMPT="1", ORIGINAL_DEPLOYMENT="ci-91-1",
-                                     PR_NUMBER="0", GITHUB_SHA=sha, BASE_SHA=sha, HEAD_SHA=sha, CANDIDATE_SHA=sha))
+                                     GITHUB_SHA=sha, CANDIDATE_SHA=sha))
 
     def test_rejects_wrong_context_before_exchange(self):
         for key, value in (("GITHUB_REPOSITORY", "fork/route66"), ("GITHUB_EVENT_NAME", "pull_request"),
-                           ("GITHUB_REF", "refs/heads/other"), ("PR_NUMBER", "7"), ("GITHUB_SHA", "b" * 40),
-                           ("BASE_SHA", "b" * 40), ("HEAD_SHA", "b" * 40), ("CANDIDATE_SHA", "b" * 40)):
+                           ("GITHUB_REF", "refs/heads/other"), ("GITHUB_SHA", "b" * 40),
+                           ("CANDIDATE_SHA", "b" * 40)):
             with self.subTest(key=key), patch.dict(os.environ, {key: value}), \
                     patch.object(handoff, "encrypt") as encrypt, patch.object(handoff, "decrypt") as decrypt:
                 for operation in ("send", "receive"):

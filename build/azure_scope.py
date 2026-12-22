@@ -172,7 +172,7 @@ class Scope:
                 all(item["id"].lower() in allowed for item in all_resources["value"]),
                 "Unexpected resources in the dedicated group")
         found = set()
-        expected_tags = tags(record["deployment"], record["pr"], record["candidate"],
+        expected_tags = tags(record["deployment"], record["candidate"],
                              timestamp(record["created"]), timestamp(record["expires"]))
 
         def owned(key, resource):

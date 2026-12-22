@@ -1,7 +1,11 @@
 """Check privilege and artifact boundaries of the shared workflow steps."""
 
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 
@@ -50,20 +54,105 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("run: python3 -B build/azure_handoff.py recipient", HANDOFF)
         self.assertIn('run: python3 -B build/azure_handoff.py wait "$INCOMING"', HANDOFF)
 
-    def test_disabled_live_checks_are_visible_before_any_azure_access(self):
-        body = job("terraform-azure-plan", "readiness")
-        self.assertIn("name: Azure prerequisites", body)
-        self.assertIn("permissions: {}", body)
-        self.assertNotRegex(body, r"uses:|secrets\.|continue-on-error")
-        for key in ("CI_SQL_SERVER", "AZURE_RECOVERY_ENABLED", "AZURE_ENABLED", "AZURE_PR_ENABLED"):
-            self.assertIn("vars.ROUTE66_" + key, body)
-            self.assertIn("ROUTE66_" + key, body.split("for flag in ")[1].split("; do")[0])
-        self.assertIn('exit "$failed"', body)
-        coordinator = (WORKFLOWS / "azure-pr-tests.yml").read_text(encoding="utf-8")
-        self.assertIn("branches-ignore: [main]", coordinator)
-        self.assertIn("github.event.workflow_run.event == 'pull_request'", coordinator)
-        self.assertIn("python3 -B build/azure_pr.py blocked", coordinator)
-        self.assertIn("needs.select.result == 'failure'", coordinator)
-        self.assertEqual(2, coordinator.count("python3 -B build/release_gate.py --before-live"))
-        self.assertNotIn("id-token:", job("azure-pr-tests", "blocked"))
-        self.assertNotIn("id-token:", job("azure-pr-tests", "report"))
+    def test_no_pr_path_to_live_deployment_or_azure_permissions(self):
+        self.assertFalse((WORKFLOWS / "azure-pr-tests.yml").exists())
+        for path in WORKFLOWS.glob("*.yml"):
+            body = path.read_text(encoding="utf-8")
+            with self.subTest(file=path.name):
+                self.assertNotRegex(body, r"\bworkflow_run:|\bpull_request_target:|AZURE_PR_ENABLED|AZURE_MAINTAINERS")
+                if "  pull_request:" in body:
+                    self.assertNotRegex(body, r"id-token:|secrets\.|: write|azure/login|azure-terraform\.yml|integration-tests\.yml")
+        plan = (WORKFLOWS / "terraform-azure-plan.yml").read_text(encoding="utf-8")
+        self.assertIn("  pull_request:", plan)
+        self.assertNotIn("workflow_dispatch", plan)
+        self.assertIn("validate-terraform", job("terraform-azure-plan", "validate"))
+        manual = job("terraform-azure-live-plan", "target")
+        self.assertIn("github.ref == 'refs/heads/main'", manual)
+        self.assertIn("github.event_name == 'workflow_dispatch'", manual)
+        self.assertIn("validate-terraform", manual)
+        self.assertIn("needs: target", job("terraform-azure-live-plan", "plan"))
+
+    def test_manual_and_release_paths_stay_separate(self):
+        workflow = (WORKFLOWS / "integration-tests.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_dispatch:", workflow)
+        self.assertNotRegex(workflow, r"nuget/login|nuget push|NUGET_USER|environment: nuget|statuses:|pull-requests:")
+        self.assertIn("if: inputs.azure == false", job("integration-tests", "offline"))
+        for name in ("live", "provision"):
+            body = job("integration-tests", name)
+            self.assertIn("needs: validate", body)
+            self.assertIn("if: inputs.azure", body)
+        lifecycle = job("azure-terraform", "terraform").split("uses: azure/login@")[0]
+        self.assertIn('test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"', lifecycle)
+        self.assertIn("provision/push/refs/tags/v*", lifecycle)
+        self.assertIn("*/workflow_dispatch/refs/heads/main", lifecycle)
+        self.assertNotIn("workflow_run", lifecycle)
+        release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        self.assertIn('tags: ["v*"]', release)
+        self.assertEqual(2, release.count("python3 -B build/release_gate.py"))
+        test = job("release", "test")
+        self.assertIn("needs: plan", test)
+        self.assertIn("uses: ./.github/workflows/integration-tests.yml", test)
+        self.assertIn("azure: true", test)
+        self.assertIn("candidate_sha: ${{ needs.plan.outputs.commit }}", test)
+        self.assertIn("secrets.AZURE_RELEASE_CLIENT_ID", test)
+        self.assertIn("needs: [plan, test]", job("release", "verify-live"))
+        self.assertIn('test "$RESULT/$VERIFIED" = success/true', job("release", "verify-live"))
+        self.assertIn("needs: [plan, verify-live]", job("release", "pack"))
+        self.assertIn("needs: [plan, pack, recheck]", job("release", "publish"))
+
+    def test_cleanup_and_purge_are_independent_of_test_success(self):
+        for name in ("cleanup", "cleanup-partial", "purge"):
+            body = job("integration-tests", name)
+            self.assertIn("if: always() && inputs.azure && needs.validate.result == 'success'", body)
+            self.assertNotIn("needs.live.result", body)
+            self.assertIn("needs.validate.outputs.deployment", body)
+        self.assertIn("needs.provision.result == 'success'", job("integration-tests", "cleanup"))
+        partial = job("integration-tests", "cleanup-partial")
+        for result in ("failure", "cancelled"):
+            self.assertIn(f"needs.provision.result == '{result}'", partial)
+        final = job("integration-tests", "result")
+        self.assertIn("if: always()", final)
+        for name in ("validate", "provision", "live", "cleanup", "purge"):
+            self.assertIn(f"needs.{name}.result", final)
+
+
+@unittest.skipUnless(os.name == "posix", "Execute the Linux Actions shell on a POSIX runner")
+class LiveShellTests(unittest.TestCase):
+    def gate(self, name, **env):
+        body = job("integration-tests", name)
+        script = textwrap.dedent(body.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root) / "output"
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root,
+                                    env=dict(env, PATH=os.defpath, GITHUB_OUTPUT=str(output),
+                                             GITHUB_STEP_SUMMARY=str(Path(root) / "summary")),
+                                    capture_output=True, timeout=5)
+            return result.returncode == 0, output.read_text().strip() if output.exists() else ""
+
+    def test_live_admission_for_both_tag_types_and_manual_main_only(self):
+        env = dict(GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="101", GITHUB_RUN_ATTEMPT="1",
+                   ENABLED="true", RECOVERY="true", LIVE="true", SQL="true", CI_SQL="true",
+                   RELEASE_SQL="true", CANDIDATE="a" * 40)
+        for version in ("v1.0.0-pre.1", "v1.0.0"):
+            tag = dict(env, GITHUB_REF="refs/tags/" + version)
+            self.assertEqual((True, "deployment=ci-101-1"), self.gate("validate", **tag))
+            for key in ("ENABLED", "RECOVERY", "LIVE", "SQL", "CI_SQL", "RELEASE_SQL", "CANDIDATE"):
+                with self.subTest(version=version, key=key):
+                    self.assertEqual((False, ""), self.gate("validate", **dict(tag, **{key: "false"})))
+        manual = dict(env, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
+                      RELEASE_SQL="", CANDIDATE="")
+        self.assertEqual((True, "deployment=ci-101-1"), self.gate("validate", **manual))
+        self.assertEqual((True, ""), self.gate("validate", **dict(manual, LIVE="false", ENABLED="false")))
+        for event in ("push", "pull_request", "pull_request_target", "workflow_run"):
+            self.assertEqual((False, ""), self.gate("validate", **dict(manual, GITHUB_EVENT_NAME=event)))
+        self.assertEqual((False, ""), self.gate("validate", **dict(manual, GITHUB_REF="refs/heads/other")))
+
+    def test_only_successful_live_run_with_teardown_can_issue_verified(self):
+        good = dict(LIVE="true", VALID="success", PROVISION="success", TEST="success",
+                    CLEANUP="success", PURGE="success", OFFLINE="skipped")
+        self.assertEqual((True, "verified=true"), self.gate("result", **good))
+        for job_name in ("VALID", "PROVISION", "TEST", "CLEANUP", "PURGE"):
+            for state in ("failure", "cancelled", "skipped", ""):
+                with self.subTest(job_name=job_name, state=state):
+                    self.assertEqual((False, ""), self.gate("result", **dict(good, **{job_name: state})))
+        self.assertEqual((True, ""), self.gate("result", **dict(good, LIVE="false", OFFLINE="success")))

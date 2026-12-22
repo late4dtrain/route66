@@ -1,4 +1,5 @@
 name: Component tests
+run-name: ${{ github.event_name == 'pull_request' && format('PR {0} merge {1}', github.event.number, github.sha) || github.workflow }}
 
 on:
   pull_request:
@@ -11,8 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: component-tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Supersede stale PR revisions without cancelling a main commit awaiting release.
+  group: component-tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -90,13 +92,20 @@ jobs:
 
   containers:
     name: Containers (${{ matrix.suite }})
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      CONTROL_SHA: ${{ (github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User') && github.sha || github.event.pull_request.base.sha }}
+      CONTROL_SHA: >-
+        ${{ (github.event_name == 'push' ||
+        (github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User'))
+        && github.sha || github.event.pull_request.base.sha }}
     permissions:
       contents: read
+    outputs:
+      full: ${{ steps.verified.outputs.full }}
+      azure-sql: ${{ steps.verified.outputs.azure-sql }}
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +128,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Run isolated integration tests and verify cleanup
+        id: verified
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
@@ -131,3 +141,35 @@ jobs:
           df -h / && free -h
           python3 -B control/build/container_tests.py "$SUITE" "$LICENCE_OPTION" --candidate candidate | tee -a "$GITHUB_STEP_SUMMARY"
           df -h / && free -h
+          # Distinct output names keep both results regardless of matrix completion order.
+          echo "$SUITE=success" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: PR and main checks
+    if: always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    needs: [test, fork-components, containers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require the expected component path and both verified container suites
+        shell: bash
+        env:
+          TRUSTED: >-
+            ${{ github.event_name == 'push' ||
+            (github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id &&
+            github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User') }}
+          COMPONENT: ${{ needs.test.result }}
+          ISOLATED: ${{ needs.fork-components.result }}
+          CONTAINERS: ${{ needs.containers.result }}
+          FULL: ${{ needs.containers.outputs.full }}
+          AZURE_SQL: ${{ needs.containers.outputs.azure-sql }}
+        run: |
+          case "$TRUSTED/$COMPONENT/$ISOLATED" in
+            true/success/skipped|false/skipped/success) ;;
+            *) echo "::error::Unexpected component test results"; exit 1 ;;
+          esac
+          if [[ "$CONTAINERS/$FULL/$AZURE_SQL" != success/success/success ]]; then
+            echo "::error::Both verified container suites must pass"
+            exit 1
+          fi

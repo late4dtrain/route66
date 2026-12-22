@@ -16,7 +16,7 @@ class AzureScopeTests(unittest.TestCase):
         self.record = azure_deployment.new_record(self.scope)
         self.ids = self.record["resources"]
         self.server = self.ids["sql_server"]
-        self.tags = tags(TARGET, "0", SHA, azure_scope.timestamp(self.record["created"]),
+        self.tags = tags(TARGET, SHA, azure_scope.timestamp(self.record["created"]),
                          azure_scope.timestamp(self.record["expires"]))
         self.resources = {
             name: dict(id=rid, tags=self.tags.copy(), location="West Europe", properties={})
@@ -66,7 +66,7 @@ class AzureScopeTests(unittest.TestCase):
             (self.databases, dict(nextLink="another-page")),
             (self.rules, dict(value=self.rules["value"] * 2)),
             (self.rules, dict(value=[dict(id=self.server + "/firewallRules/other")])),
-            (self.resources["sql_database"], dict(tags=self.tags | dict(pr="999"))),
+            (self.resources["sql_database"], dict(tags=self.tags | dict(revision="f" * 40))),
             (self.resources["sql_database"], dict(id=self.server + "-other/databases/route66_tests")),
             (self.resources["setup_firewall"]["properties"], dict(endIpAddress="9.9.9.9")),
             (self.resources["test_firewall"]["properties"], dict(startIpAddress="0.0.0.0", endIpAddress="0.0.0.0")),

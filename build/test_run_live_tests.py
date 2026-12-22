@@ -16,8 +16,8 @@ from container_tests import Cancelled
 class LiveTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, GITHUB_RUN_ID="72", GITHUB_RUN_ATTEMPT="1",
-            GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_REPOSITORY_ID="34", PR_NUMBER="0",
-            CANDIDATE_SHA="b" * 40, HEAD_SHA="b" * 40, BASE_SHA="b" * 40, GITHUB_SHA="b" * 40))
+            GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_REPOSITORY_ID="34",
+            CANDIDATE_SHA="b" * 40, GITHUB_SHA="b" * 40))
         self.manifest = azure_preflight.synthetic(live.utc())
 
     def test_legacy_credentials_wrong_targets_and_swapped_or_expired_tokens_abort_before_docker(self):

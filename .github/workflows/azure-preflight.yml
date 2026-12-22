@@ -72,9 +72,6 @@ jobs:
       contents: read
       actions: read
     env:
-      PR_NUMBER: '0'
-      HEAD_SHA: ${{ github.sha }}
-      BASE_SHA: ${{ github.sha }}
       CANDIDATE_SHA: ${{ github.sha }}
       ORIGINAL_DEPLOYMENT: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
