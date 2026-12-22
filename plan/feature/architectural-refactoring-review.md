@@ -2,7 +2,7 @@
 
 **17 December 2026** · [Approved design](architectural-refactoring.md) · [First-time setup](../../README.md#before-the-first-delivery)
 
-The branch `feature/architectural-refactoring` starts at `2aa691f`, the pulled revision shared by local `main` and `origin/main`. The 12 commits form one proposed PR. The last commit contains this record. Use `git log --reverse --oneline main..HEAD` to locate each revision.
+GitHub squash-merged [PR #44](https://github.com/late4dtrain/route66/pull/44) into `main` as [6c53b58](https://github.com/late4dtrain/route66/commit/6c53b58497ddb4ab0ac6b1e625eebdab834185cd). Use `git diff 2aa691f 6c53b58` to inspect the complete change. The individual revision IDs below record the original review sequence on the feature branch. They may be unavailable in a fresh clone after the branch is deleted.
 
 ## Scope and decisions
 
