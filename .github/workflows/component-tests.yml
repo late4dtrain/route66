@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -61,3 +62,72 @@ jobs:
       - name: Summarise test results without raw logs or attachments
         if: always() && steps.tests.outcome != 'skipped'
         run: python3 -B build/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
+
+  fork-components:
+    if: github.event_name == 'pull_request' && !(github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CONTROL_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: control
+          ref: ${{ env.CONTROL_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run fork and bot component checks without host access
+        shell: bash
+        run: |
+          [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C control rev-parse HEAD)" = "$CONTROL_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C candidate archive "$GITHUB_SHA" | bash control/build/fork_components.sh
+
+  containers:
+    name: Containers (${{ matrix.suite }})
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CONTROL_SHA: ${{ (github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User') && github.sha || github.event.pull_request.base.sha }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Acceptance applies to these two disposable test images in Route66 CI only.
+        include:
+          - suite: full
+            option: --accept-sql-server-eula
+          - suite: azure-sql
+            option: --accept-azure-sql-eula
+    steps:
+      # Forks and bots can supply code to compile, never the host launcher or verifier.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: control
+          ref: ${{ env.CONTROL_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run isolated integration tests and verify cleanup
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          LICENCE_OPTION: ${{ matrix.option }}
+        run: |
+          [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C control rev-parse HEAD)" = "$CONTROL_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Testing $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          df -h / && free -h
+          python3 -B control/build/container_tests.py "$SUITE" "$LICENCE_OPTION" --candidate candidate | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h / && free -h

@@ -1819,7 +1819,11 @@ dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integra
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
 ```
 
-The [component test workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. It checks the package graph, runs Python tests and runs all eleven test projects without external services or Azure credentials. After the component tests, it runs the [package smoke test](#verifying-packages-locally) using the restored dependencies. Both test workflows [summarise the counts](build/summarize_tests.py) in GitHub Actions. Raw TRX files and attachments stay on the runner because they can include test data, machine paths or service details. To run the release tooling checks from the repository root, use Python 3.11 or later.
+The [Component tests workflow](.github/workflows/component-tests.yml) runs on pull requests, pushes to `main` and manual dispatches. Its fast job checks the package graph, Python tooling and all eleven test projects without services. It then runs the [package smoke test](#verifying-packages-locally) using the restored dependencies.
+
+Every PR also gets [two isolated container jobs](build/local-certification.md#container-checks-on-pull-requests). One runs the full Release solution with SQL Server, PostgreSQL, MongoDB, RabbitMQ, Azurite and a Service Bus simulator. The other runs SQL provider cases against the Azure SQL Database container. Each job verifies individual SQL test cases, theory variants and fixtures against its own results. Both run without Azure access or published host ports. Each job explicitly accepts the terms for its own SQL image. To [reproduce a job](build/local-certification.md#reproduce-a-job) on Linux, use a non-root account with Docker access. Raw test reports and service settings stay private. The live Azure workflow has separate admission and cleanup checks.
+
+To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
 python -B build/release.py check
@@ -1925,7 +1929,7 @@ NuGet publishes packages individually. If a push fails, stop and compare the fee
 
 ### Verifying packages locally
 
-For [online vulnerability checks](build/dependency-audit.md), run `python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json`. Component CI requires a complete audit of the solution and clean packed consumers and rejects unresolved high or critical findings. The separate JSON artifact records the tested SDK, runtime, package coverage and findings.
+For [online vulnerability checks](build/dependency-audit.md), run `python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json`. Component CI requires a complete audit of the solution and clean packed consumers and rejects unresolved high or critical findings. The standard job uploads a JSON report with the tested SDK, runtime, package coverage and findings. On PRs the standard job requires a non-empty head repository ID matching the base repository and human accounts for both the PR author and the event sender. [All other PRs](build/local-certification.md#fork-and-bot-isolation) run the same audit inside a disposable container and upload no artifact.
 
 After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses a shared synthetic prerelease version, the local NuGet cache for third-party packages and a temporary feed. Every Route66 package is the only Route66 package reference in at least one consumer. Additional consumers combine features and providers. The checks inspect the restored packages, versions, drivers, broker clients and hosting dependencies as well as the packaged assemblies, symbols and READMEs.
 
@@ -2176,7 +2180,8 @@ build/release.py                          Checks the graph, plans a release and 
 build/release_gate.py                     Checks merged PR and Component tests evidence before release
 build/smoke_packages.py                   Builds a local prerelease and isolated consumers
 build/verify_azure_test_results.py        Verifies enabled integration suites in TRX files
-.github/workflows/component-tests.yml     Package graph, Python tooling and infrastructure-free tests
+build/container_tests.py                  Disposable full-suite and Azure SQL container runs
+.github/workflows/component-tests.yml     Component, package and PR container checks
 .github/workflows/azure-pr-tests.yml      Trusted admission and final PR status for the optional Azure lane
 .github/workflows/integration-tests.yml   Manual integrations and isolated full live tests for PRs and releases
 .github/workflows/azure-terraform.yml     Trusted temporary infrastructure lifecycle

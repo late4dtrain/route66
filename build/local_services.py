@@ -65,13 +65,14 @@ class Services:
         self.created = {}
         self.context = None
 
-    def docker(self, *args, variables=None, timeout=60):
+    def docker(self, *args, variables=None, timeout=60, capture=True):
         prefix = ["docker", "--context", self.context] if self.context else ["docker"]
         result = subprocess.run([*prefix, *args], env={**self.env, **(variables or {})},
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+                                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=timeout)
         if result.returncode:
             raise RuntimeError("Docker operation failed: " + args[0])
-        return result.stdout.decode("utf-8").strip()
+        return result.stdout.decode("utf-8").strip() if capture else ""
 
     def check_engine(self):
         self.context = self.docker("context", "show")

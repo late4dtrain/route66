@@ -19,7 +19,11 @@ After restore, the smoke test uses the global package cache as a local feed for 
 python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json
 ```
 
-The [component workflow](../.github/workflows/component-tests.yml) runs this command and retains a separate JSON artifact. Offline runs leave it untouched. Each online attempt starts with an incomplete result to prevent a stale success from masking a build failure. A complete run records UTC time, SDK, source, project names, targets, resolved package counts, runtime information and findings with the dependency path, severity and advisory. Keep that report with the tested commit. The output excludes credentials, local paths and raw responses.
+The [component workflow](../.github/workflows/component-tests.yml) runs this command in both fast-check paths. The standard job uploads the `dependency-audit` JSON artifact when available on pushes to `main` and manual runs. On PRs this job requires a non-empty head repository ID matching the base repository and human accounts for both the PR author and the event sender.
+
+For [all other PRs](local-certification.md#fork-and-bot-isolation), the isolated job enforces the audit exit code and discards the report with the container. It uploads no artifact. To obtain a report after review, run the command above on the reviewed revision in a trusted checkout.
+
+Offline runs leave any existing report untouched. Each online attempt starts with an incomplete result to prevent a stale success from masking a build failure. A complete run records UTC time, SDK, source, project names, targets, resolved package counts, runtime information and findings with the dependency path, severity and advisory. Keep any retained report with the tested commit. The output excludes credentials, local paths and raw responses.
 
 The [audit](dependency_audit.py) uses a fresh HTTP cache and the [NuGet advisory feed](https://api.nuget.org/v3/index.json). It checks every project in both solutions against restored assets and reads direct and transitive vulnerability results from the CLI. A clean project can lack a frameworks collection in the vulnerability report. Its installed targets are still recorded from the assets file.
 
