@@ -1,201 +1,92 @@
-# Azure resources for the integration tests
+# Temporary Azure test infrastructure
 
-This optional Terraform configuration creates a Service Bus namespace for the [broker integration tests](../../../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md) and a storage account for the [Azure Tables saga store tests](../../../src/Late4dTrain.Route66.Sagas.Tests/README.md). Both projects also have local tests that run without Azure.
+The [Phase 9B plan](../../../plan/phase-9b-temporary-azure-pr-tests.md) covers a full Release run against **Azure Service Bus Standard** and **Azure Tables in a Standard LRS StorageV2 account**. These resources incur charges until deletion. The authorization rule supports the entity management exercised by the transport tests. Both services contain synthetic data only.
 
-The [Integration tests workflow](../../../.github/workflows/integration-tests.yml) provisions the resources when its `azure` input is enabled and requests cleanup afterwards. The [Release workflow](../../../.github/workflows/release.yml) calls the integration workflow before publishing.
-
-Use a dedicated test subscription where possible. Azure resources can incur charges. The configuration creates a disposable resource group and allows Terraform to remove the entire group, including additional resources you place in it. Keep the [state backend](#state-and-prerequisites) separate.
-
-## What it creates
-
-| Resource | Name | Settings |
-|---|---|---|
-| Resource group | `route66-tests-<suffix>` | Holds everything else. Destroying it removes anything the tests left behind. |
-| Service Bus namespace | `route66-tests-<suffix>` | Standard tier (topics need it), TLS 1.2 minimum, SAS authentication on |
-| Namespace authorization rule | `route66-tests` | Manage, Send and Listen, because the tests create their own queues and topics with `EnsureCreated()` |
-| Storage account | `route66tests<suffix>` | StorageV2, Standard LRS, TLS 1.2 minimum, HTTPS only, no public blob access, shared key on |
-
-`<suffix>` consists of six random lowercase letters and digits. The resource group, namespace and storage account carry the tags `purpose = route66-integration-tests` and `run`. The latter identifies the creating run, for example `github-<run id>-<attempt>` or `local`.
-
-| Variable | Default | What it does |
-|---|---|---|
-| `location` | `westeurope` | Azure region |
-| `name_prefix` | `route66-tests` | Prefix for the group and namespace. Use lowercase letters, digits and hyphens, starting with a letter and ending with a letter or digit. The storage account drops hyphens and allows up to 18 letters and digits in the prefix. |
-| `run_id` | `local` | The `run` tag |
-| `tags` | `{}` | Extra tags |
-
-| Output | Use |
-|---|---|
-| `servicebus_connection_string` (sensitive) | `ROUTE66_SERVICEBUS_CONNECTION_STRING` |
-| `storage_connection_string` (sensitive) | `ROUTE66_AZURE_TABLES_CONNECTION_STRING` |
-| `resource_group_name`, `servicebus_namespace_name`, `storage_account_name` | Finding the resources |
-
-The [version constraints](versions.tf) require Terraform 1.9 or later. The [provider configuration](providers.tf) requests registration of `Microsoft.ServiceBus` and `Microsoft.Storage`. The workflow uses Terraform 1.16.6. The [lock file](.terraform.lock.hcl) records azurerm 5.10.0 and random 3.9.1.
+**New deployments default to off.** No role, identity, state blob or Azure resource is created by merging the workflows. A successful live run requires provisioning, the complete suite, removal of handoff artifacts and confirmed teardown. Keep the [component lane](../../../.github/workflows/component-tests.yml) available to all PRs.
 
 ## State and prerequisites
 
-The [Azure Blob backend](backend.tf) uses Microsoft Entra authentication and an independently managed container outside the disposable test resource group. State and saved plans contain connection strings, even though the outputs are marked sensitive. Restrict access, keep state and plans out of source control and build artifacts, and never print their contents in logs.
+1. Finish any previous group-owning deployments with their original root, state and lock before switching. Never point this root at legacy state.
+2. Have an administrator pre-register `Microsoft.ServiceBus` and `Microsoft.Storage`. Reserve one empty, dedicated group in the approved subscription and region. This root only reads the group. Separate it from the existing state group, account and private container. Check provider quotas, network access and applicable policies. CI requires public Azure endpoints reachable from fresh GitHub-hosted Ubuntu runners.
+3. Define an owner, weekly budget alert and escalation route. Enable workflow failure notifications for the owner and monitor the age of the active record independently. Verify the alert reaches someone able to recover the deployment. Azure billing, retained state versions and GitHub runner charges can continue after a failed run.
+4. Use a separate single-tenant CI identity with GitHub [OIDC federation](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect). Leave the sign-in proof app without roles. Confirm the actual issuer, audience, repository IDs and exact trusted main subject from a controlled sign-in before granting permissions. Keep tokens private. Never trust a generic PR subject. Use a separate release identity and verify its exact trusted tag subject before any future release. Protect main, tag creation and workflow changes, including every workflow that can mint a token on a trusted ref.
+5. Limit the management role to the **test group**. Allow group and resource-list reads, Service Bus namespace and authorization-rule read, write, delete and list-keys operations, and test storage account read, write, delete, list-keys and required service property reads. Validate the exact provider calls in an authorised trial. Deny group changes, provider registration, role assignments and access to other groups and backend keys. Do not grant subscription Contributor or Owner. Stop if the provider needs a broader role than approved.
+6. Give the identity Entra Blob data-plane access only at the existing container, with [Azure role conditions](https://learn.microsoft.com/azure/storage/blobs/storage-auth-abac-examples) restricting both blob paths and list prefixes to the approved Route66 path. Review inherited access. Verify read, create, write, metadata, lease and permitted deletion using disposable fixtures. Test denied reads, writes, listings and leases outside the prefix with operator-owned dummy blobs. Verify Terraform 1.16.6 [AzureRM backend](https://developer.hashicorp.com/terraform/language/backend/azurerm) behaviour with these conditions. If it needs a broader list or other permissions, keep provisioning disabled and agree a dedicated container first.
 
-An administrator must provide a storage account and private container accessible from developer machines and GitHub runners. Give each identity **Storage Blob Data Contributor** on the container. The deployment identity also needs permission to create and delete the test resource group and register the Service Bus and Storage resource providers. Subscription Contributor is one option for an isolated test subscription. Contributor alone does not grant Blob data-plane access. Role assignments can take time to propagate.
+Only the operator's private setup record contains the actual backend coordinates. The backend uses OIDC and Entra data-plane authentication. Key and metadata paths inside the existing container are
 
-For a new backend, an administrator can create a separate resource group, storage account and container. The following Bash example creates Azure resources and assigns a data role to the principal that creates the container. Replace the placeholders and review names, subscription, cost and access before running it.
+| Path under `route66/<lowercase-subscription-id>/` | Purpose |
+|---|---|
+| `ci-<run-id>-<original-attempt>.tfstate` | One new Terraform state blob per deployment. Terraform creates it. No empty upload or state migration. |
+| `records/active.json` | Single active deployment. Conditional writes prevent races. Holds original run and PR evidence, target fingerprint, deterministic IDs, phase, lineage and two-hour expiry. |
+| `records/ci-<run-id>-<original-attempt>.json` | Completed record created only after Terraform and Azure agree that resources are absent. |
 
-```sh
-az account set --subscription '<subscription-id>'
-az group create --name '<state-resource-group>' --location westeurope
-az storage account create --resource-group '<state-resource-group>' --name '<globally-unique-state-account>' --location westeurope --sku Standard_LRS --min-tls-version TLS1_2 --allow-blob-public-access false
-az role assignment create --assignee-object-id '<principal-object-id>' --assignee-principal-type '<User-or-ServicePrincipal>' --role 'Storage Blob Data Contributor' --scope '/subscriptions/<subscription-id>/resourceGroups/<state-resource-group>/providers/Microsoft.Storage/storageAccounts/<globally-unique-state-account>'
-az storage container create --account-name '<globally-unique-state-account>' --name tfstate --auth-mode login
-```
-
-After container creation, scope the data role to that container for each developer and CI principal. Ensure network rules permit access from the local machine and GitHub-hosted runners. Configure an appropriate retention, recovery and access policy for sensitive state.
-
-State keys follow `route66/<lowercase-subscription-id>/<deployment-id>.tfstate`. CI uses `ci-<run-id>-<attempt>`. Locally choose a unique stable ID of 1–63 lowercase letters or digits with optional interior hyphens. Reuse the exact key to manage or recover the same resources. Region is independent of the key. Use separate checkouts or `TF_DATA_DIR` when working with multiple targets concurrently. Keep the working directory on the same backend throughout an operation.
-
-## Local usage
-
-Install Terraform, Azure CLI and the .NET 10 SDK. Other integration tests require their own [services and containers](../../../README.md#running-the-tests). Select the intended subscription with `az account set`. Clear conflicting `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_OIDC_TOKEN`, `ARM_ACCESS_KEY` and other service-principal or certificate overrides before using interactive CLI credentials. Do not echo connection strings or enable shell tracing.
-
-Before running either example, copy [backend.hcl.example](backend.hcl.example) to `backend.hcl` in the same directory if you do not already have one. Check the state account, container, resource group and key against the deployment you intend to manage. Use a dedicated test target. Both examples offer to destroy everything in that state after the tests or a partial apply. Run the whole block from the repository root so a failed initialization or plan stops the operation.
-
-For the [Service Bus demo](../../../demo/servicebus/README.md#test-namespace-from-terraform) or [mixed demo](../../../demo/mixed/README.md#what-you-need), use the Bash example and replace the `dotnet test` line with `read -r -p 'Press Enter after stopping the demo hosts' done_with_demo`. Leave that terminal open at the prompt while you run the demos. When you press Enter, the cleanup function will offer a destroy plan.
-
-### Bash
-
-```bash
-(
-  set +x
-  set -euo pipefail
-  cd deploy/azure/terraform
-  az login
-  az account set --subscription '<subscription-id>'
-  az account show --query '{name:name, id:id}' -o table
-  unset ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_OIDC_TOKEN ARM_ACCESS_KEY
-  export ARM_USE_CLI=true ARM_USE_OIDC=false
-  ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv | tr '[:upper:]' '[:lower:]')"
-  ARM_TENANT_ID="$(az account show --query tenantId -o tsv)"
-  export ARM_SUBSCRIPTION_ID ARM_TENANT_ID
-  terraform init -input=false -backend-config=backend.hcl -lockfile=readonly
-  terraform validate
-  terraform plan -lock-timeout=5m -out=apply.tfplan
-  read -r -p 'Review the plan and type APPLY to continue: ' confirmation
-  [[ "$confirmation" == APPLY ]] || exit 1
-
-  cleanup() {
-    unset ROUTE66_SERVICEBUS_CONNECTION_STRING ROUTE66_AZURE_TABLES_CONNECTION_STRING
-    terraform plan -destroy -lock-timeout=5m -out=destroy.tfplan
-    read -r -p 'Review the plan and type DESTROY to remove these resources: ' confirmation
-    [[ "$confirmation" == DESTROY ]] || exit 1
-    terraform apply -lock-timeout=5m destroy.tfplan
-  }
-  trap cleanup EXIT
-  terraform apply -lock-timeout=5m apply.tfplan
-  ROUTE66_SERVICEBUS_CONNECTION_STRING="$(terraform output -raw servicebus_connection_string)"
-  ROUTE66_AZURE_TABLES_CONNECTION_STRING="$(terraform output -raw storage_connection_string)"
-  [[ -n "$ROUTE66_SERVICEBUS_CONNECTION_STRING" && -n "$ROUTE66_AZURE_TABLES_CONNECTION_STRING" ]] || exit 1
-  export ROUTE66_SERVICEBUS_CONNECTION_STRING ROUTE66_AZURE_TABLES_CONNECTION_STRING
-  dotnet test ../../../src/Route66.slnx --configuration Release
-)
-```
-
-### PowerShell 7.4 or later
-
-```powershell
-& {
-    if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'Use PowerShell 7.4 or later for native command error handling.' }
-    $ErrorActionPreference = 'Stop'
-    $PSNativeCommandUseErrorActionPreference = $true
-    Set-Location deploy/azure/terraform
-    az login
-    az account set --subscription '<subscription-id>'
-    az account show --query '{name:name, id:id}' -o table
-    Remove-Item Env:ARM_CLIENT_ID, Env:ARM_CLIENT_SECRET, Env:ARM_OIDC_TOKEN, Env:ARM_ACCESS_KEY -ErrorAction SilentlyContinue
-    $env:ARM_USE_CLI = 'true'
-    $env:ARM_USE_OIDC = 'false'
-    $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).ToLowerInvariant()
-    $env:ARM_TENANT_ID = az account show --query tenantId -o tsv
-    terraform init -input=false -backend-config=backend.hcl -lockfile=readonly
-    terraform validate
-    terraform plan -lock-timeout=5m -out=apply.tfplan
-    if ((Read-Host 'Review the plan and type APPLY to continue') -cne 'APPLY') { throw 'Apply cancelled.' }
-    try {
-        terraform apply -lock-timeout=5m apply.tfplan
-        $env:ROUTE66_SERVICEBUS_CONNECTION_STRING = terraform output -raw servicebus_connection_string
-        $env:ROUTE66_AZURE_TABLES_CONNECTION_STRING = terraform output -raw storage_connection_string
-        if (!$env:ROUTE66_SERVICEBUS_CONNECTION_STRING -or !$env:ROUTE66_AZURE_TABLES_CONNECTION_STRING) {
-            throw 'Missing Azure test settings.'
-        }
-        dotnet test ../../../src/Route66.slnx --configuration Release
-    } finally {
-        Remove-Item Env:ROUTE66_SERVICEBUS_CONNECTION_STRING, Env:ROUTE66_AZURE_TABLES_CONNECTION_STRING -ErrorAction SilentlyContinue
-        terraform plan -destroy -lock-timeout=5m -out=destroy.tfplan
-        if ((Read-Host 'Review the plan and type DESTROY to remove these resources') -cne 'DESTROY') { throw 'Destroy cancelled.' }
-        terraform apply -lock-timeout=5m destroy.tfplan
-    }
-}
-```
-
-Check test results to confirm the Azure tests ran. If you decline destruction or cleanup fails, [recover the same target](#migration-and-interrupted-runs). Service Bus Standard can incur charges while provisioned.
+Use only the default workspace. State and saved plans can contain credentials. Never publish their contents, debug logs or raw test reports. Retain failed state for recovery. Review versioning, soft-deleted data and the retention of empty state and completed records with the backend owner. Do not change retention for other projects.
 
 ## GitHub Actions setup
 
-### App registration
+Configure the following **Actions secrets** privately. Replace the old backend variables in a coordinated change. These workflows use no deployment environment for Azure. A private repository may lack environment protections. Restrict write access to trusted maintainers, including everyone who can edit same-repository workflows or push commits to eligible branches. Repository secrets are visible to workflows that reference them. If these controls are inadequate, keep automatic testing disabled and use a separately controlled dispatcher.
 
-The workflows sign in to Azure with OpenID Connect using the `integration-tests` environment. Restrict environment deployment branches and consider required reviewers. Other workflows trusted by that environment can use its identity. If you need a new Entra app registration, replace `<owner>/<repository>` with the repository slug before running this Bash example.
+| Secret | Value |
+|---|---|
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Dedicated main identity and approved target |
+| `AZURE_TEST_RESOURCE_GROUP` | Existing empty group reserved for the test lane |
+| `TERRAFORM_STATE_RESOURCE_GROUP_NAME`, `TERRAFORM_STATE_STORAGE_ACCOUNT_NAME`, `TERRAFORM_STATE_CONTAINER_NAME` | Existing, independently managed state backend |
+| `AZURE_RELEASE_CLIENT_ID` | Separately trusted identity for an eventual release, scoped to the same target |
 
-```bash
-app_id="$(az ad app create --display-name route66-integration-tests --query appId -o tsv)"
-az ad sp create --id "$app_id"
-az ad app federated-credential create --id "$app_id" --parameters '{
-  "name": "github-integration-tests",
-  "issuer": "https://token.actions.githubusercontent.com",
-  "subject": "repo:<owner>/<repository>:environment:integration-tests",
-  "audiences": ["api://AzureADTokenExchange"]
-}'
+Set these **repository variables** only after the corresponding controls are in place.
+
+| Variable | Meaning |
+|---|---|
+| `ROUTE66_AZURE_LOCATION` | Approved group location, default `westeurope` |
+| `ROUTE66_AZURE_MAINTAINERS` | Comma-separated GitHub logins. Limit push permissions separately. An event actor alone cannot establish who wrote every commit. |
+| `ROUTE66_AZURE_RECOVERY_ENABLED` | Set to `true` first, after verifying recovery access. Enables manual destruction and scheduled reconciliation. Keep on during rollback. |
+| `ROUTE66_AZURE_ENABLED` | Set to `true` for authorised manual deployments and live tests. Also required for any future release. |
+| `ROUTE66_CI_SQL_SERVER` | Set to `true` only after approval of the [SQL Server container terms](https://go.microsoft.com/fwlink/?linkid=857698) for CI. A live run always requires SQL Server. |
+| `ROUTE66_AZURE_PR_ENABLED` | Set to `true` last, after the isolation and recovery trials. |
+| `ROUTE66_RELEASE_SQL_SERVER` | Additional SQL Server opt-in required only by the protected tag workflow. |
+
+### PR execution and the merge check
+
+[Component tests](../../../.github/workflows/component-tests.yml) runs on open, reopen, synchronization and ready-for-review. The [default-branch coordinator](../../../.github/workflows/azure-pr-tests.yml) serializes completed events. It verifies the workflow, run, attempt, repository, open PR, maintainer identities and current base, head and merge parents through GitHub. No fork, bot, draft, stale or duplicate success qualifies. For sensitive changes, obtain independent maintainer approval on this exact head and rerun **Component tests** if approval comes later. The sensitive set includes workflows, build scripts, infrastructure, dependency inputs, unknown paths and both sides of renames. A single maintainer cannot self-approve. Promote reviewed external changes through a trusted branch.
+
+The coordinator posts `Route66 / Azure integration` to the PR head and checks the evidence again before applying and reporting success. Require this status where supported. During merge review, confirm the successful run URL, current approval, PR number and **both** full SHAs in `PR <number> base <sha> merge <sha>` against the current main and PR merge commit. GitHub statuses follow the head even when the base changes. A missing, skipped, pending, failed or stale result is insufficient. Refresh the branch and rerun Component tests if the base changed. A new coordinator run is required for a new test. Never rerun a stale coordinator to obtain a pass.
+
+The [integration workflow](../../../.github/workflows/integration-tests.yml) uses separate hosted runners. Only [trusted infrastructure jobs](../../../.github/workflows/azure-terraform.yml) can request Azure tokens. They materialize the original committed Terraform root in a private directory, verify group and identity, check state and ownership and apply only an inspected saved plan. [The plan guard](../../../build/azure_plan.py) limits changes to the derived namespace, rule and account. No PR code runs on those runners.
+
+Two runners must be available simultaneously. The test runner sends an ephemeral age recipient. The infrastructure runner sends only encrypted temporary service credentials and identifying metadata. The [handoff](../../../build/azure_handoff.py) checks same-run artifact IDs, digests, size, context and expiry. The private key stays on the test runner. Dedicated cleanup removes both artifacts, with one-day retention as fallback. The [launcher](../../../build/run_live_tests.py) copies the candidate without Git metadata into a non-root Docker workload with no runner control files, Docker socket, backend credentials, publishing access or Azure management token. **The candidate can read the temporary service credentials and has outbound network access.** This is a trusted-code test.
+
+The full solution runs in Release with RabbitMQ, PostgreSQL, a MongoDB replica set and SQL Server in containers. The launcher checks the expected Azure endpoints and TLS before execution. The trusted [TRX verifier](../../../build/verify_azure_test_results.py) requires fresh results from every expected assembly, all Service Bus and Azure Tables scenarios (including parameter variants), and zero skips. Only aggregate counts and run evidence go to GitHub. The test job times out after 60 minutes. Closing or changing the PR requests early termination during testing. Cleanup has its own 30-minute timeout. Each infrastructure job reserves its final four minutes for shutdown. A Terraform timeout sends one interrupt and allows up to two minutes to persist state and release the lease. If a lease remains, escalate to the backend owner to verify that every writer has stopped.
+
+## Local usage
+
+Validate the root in a clean checkout without Azure access.
+
+```sh
+cd deploy/azure/terraform
+terraform fmt -check -recursive
+terraform init -backend=false -input=false -lockfile=readonly
+terraform validate -no-color
+terraform test -no-color
 ```
 
-Assign the service principal the management and Blob data roles described in [state and prerequisites](#state-and-prerequisites). Configure these secrets in the `integration-tests` environment and the backend variables at environment or repository level.
+From the repository root, run `python -B -m unittest discover -s build -p "test_*.py"`. Install age 1.4.0 for the encryption round trip. For local library testing use the [simulator and containers](../../../README.md#running-the-tests).
 
-| Setting | Type | Value |
-|---|---|---|
-| `AZURE_CLIENT_ID` | Secret | App registration's application ID, `$app_id` in the example |
-| `AZURE_TENANT_ID` | Secret | Directory ID from `az account show --query tenantId -o tsv` |
-| `AZURE_SUBSCRIPTION_ID` | Secret | Subscription used for deployments |
-| `TERRAFORM_STATE_RESOURCE_GROUP_NAME` | Variable | Resource group containing the persistent backend |
-| `TERRAFORM_STATE_STORAGE_ACCOUNT_NAME` | Variable | Backend storage account |
-| `TERRAFORM_STATE_CONTAINER_NAME` | Variable | Private state container, such as `tfstate` |
+For an authorised local demo use a **separate** disposable group and private backend outside the CI scope. Never share the active record or CI state. From a clean Terraform directory use a private copy of [backend.hcl.example](backend.hcl.example) named `backend.hcl`. Set the group, account, container and a new unique demo key. Select the approved Azure CLI subscription and set `ARM_USE_CLI=true` and `ARM_USE_OIDC=false` without other credential overrides. In an ignored `demo.auto.tfvars` provide `subscription_id`, `resource_group`, `location`, a unique `deployment_id` starting with `demo-`, `pr_number = "0"`, `revision` from `git rev-parse HEAD`, and `created_at` and `expires_at` in UTC seconds such as `2026-01-01T12:00:00Z`. Use the current time and at most a two-hour interval. The expiry tag does not trigger CI cleanup for demos.
 
-### Workflow inputs
+In a private terminal run `terraform init -backend-config=backend.hcl -lockfile=readonly` and `terraform plan -lock-timeout=90s -out=tfplan`. Inspect the group, names, tags and three creates, then apply only that plan with `terraform apply -lock-timeout=90s tfplan`. Use the [Service Bus demo](../../../demo/servicebus/README.md#test-namespace-from-terraform) while the deployment is active. When finished, run `terraform plan -destroy -lock-timeout=90s -out=tfplan`, verify only those exact resources will be removed, then apply that plan. Confirm actual absence. Keep all state, plan files and terminal output private.
 
-Select [Integration tests](../../../.github/workflows/integration-tests.yml) in the repository's Actions tab and choose `main` for a manual run. Restrict the `integration-tests` environment to the `main` branch and trusted `v*` release tags. Restrict who can create and update those tags before granting Azure access.
+## First authorised trial
 
-| Input | Default | Effect |
-|---|---|---|
-| `azure` | On | Provisions Azure resources. Turn off to use Azurite for Azure Tables and skip Service Bus namespace tests. |
-| `sql_server` | Off | Starts SQL Server for the saga, inbox and outbox provider tests, which involves accepting [its licence terms](https://go.microsoft.com/fwlink/?linkid=857698). |
-| `location` | `westeurope` | Selects the Azure region. |
-
-With Azure enabled, the test job records a new target before provisioning. [init-ci.sh](init-ci.sh) initializes the backend and writes only the deployment ID to the workflow summary. Use the original subscription and deployment ID to reconstruct the state key privately. The job runs `dotnet test src/Route66.slnx --configuration Release`, then [checks the TRX results](../../../build/verify_azure_test_results.py) for enabled suites.
-
-The workflow also starts RabbitMQ, PostgreSQL and a MongoDB replica set in containers. It sets separate MongoDB variables for Sagas, Inbox and Outbox. The SQL Server opt-in covers all three features. These databases are outside Terraform. For local runs, see the [test settings](../../../README.md#running-the-tests).
-
-Result checks require Azure Tables in both modes. With `azure` enabled, the workflow also requires the Service Bus namespace tests. With `azure` disabled, Azurite provides Tables and Service Bus coverage is skipped. Tables persists a single saga entity. Transactional Inbox and Outbox tests require a supported relational database or MongoDB replica set.
-
-The independent cleanup job reuses the original target even when only cleanup is retried. If the target is missing or the subscription or backend settings have changed, cleanup stops before Terraform runs. Use the provisioning summary to recover the original target. The Release workflow invokes the Azure-enabled integration workflow and waits for cleanup before publishing.
-
-### Standalone deployments
-
-The manual [plan](../../../.github/workflows/terraform-azure-plan.yml), [apply](../../../.github/workflows/terraform-azure-apply.yml) and [destroy](../../../.github/workflows/terraform-azure-destroy.yml) workflows run their Azure jobs on `main` and take a deployment ID and location. Apply requires `APPLY` and creates its own fresh plan. The deployment persists until you run destroy with the original ID and region and confirm with `DESTROY`. Pull-request validation runs without Azure credentials.
+1. Verify the admission policy, OIDC claims and negative permission tests above. Test two-runner scheduling and artifact transfer with synthetic inputs first. Enable recovery and the general Azure switch, leaving automatic PR runs off.
+2. Use [Terraform Azure plan](../../../.github/workflows/terraform-azure-plan.yml) on main. A manual plan gets its own ID and creates no test resources. [Terraform Azure apply](../../../.github/workflows/terraform-azure-apply.yml) requires `APPLY`, makes its own checked plan and leaves a short-lived deployment for deliberate recovery testing. Use **Terraform Azure destroy** immediately with its original ID and `DESTROY`.
+3. Dispatch **Integration tests** on main with Azure and SQL Server selected. Verify one new state key, both live endpoints, every suite, the confirmed teardown and unchanged neighbouring state. Default manual execution uses Azurite without Service Bus. A partial run is never live evidence.
+4. Exercise a failed apply, test failure, lock contention, cancellation, interrupted runner and cleanup-only retry. Verify the alert, recovery and billing evidence. Test fork, duplicate and rapid PR changes in a controlled rollout with trusted maintainers. Enable automatic admission only after verifying these controls. Do not use a release tag for a trial.
 
 ## Migration and interrupted runs
 
-If you have existing local state, preserve a secure backup and select an unused backend key first. In the previously initialized working directory, configure the new backend and run `terraform init -migrate-state -backend-config=backend.hcl`. Verify resource IDs and inspect the next plan before applying. Avoid `-reconfigure` during migration because it skips copying state. State and backups contain secrets.
-
-For interrupted CI, use deployment ID `ci-<run-id>-<attempt>` from the original workflow summary, the same backend coordinates, subscription and region. Run the manual destroy workflow on `main`, or initialize the same key locally and review a destroy plan. For an interrupted local run, reuse your original `backend.hcl` and review a destroy plan.
-
-Cancellation or runner failure may prevent cleanup, and resources created before state was persisted can be missing from it. As a fallback, list the test groups, compare the `run` tag with the failed run and verify ownership and contents before removing any leftover group. Never delete the separate state backend during test cleanup.
-
-```sh
-az group list --tag purpose=route66-integration-tests --query '[].{name:name, run:tags.run}' -o table
-az resource list --resource-group "<verified test group>" -o table
-```
+1. Disable `ROUTE66_AZURE_PR_ENABLED` and `ROUTE66_AZURE_ENABLED` to stop new spending. Keep recovery enabled and preserve the original settings, identity and backend. A failed or cancelled action may still be billable.
+2. Find the original `ci-<run-id>-<attempt>` in the provisioning summary or active record. Verify repository and run IDs, trusted revision, fingerprint, timestamps, group, IDs, tags, state lineage and any leases. Do not release a lock automatically or reuse a deployment ID. A cleanup-only retry uses the original attempt for both Azure state and handoff artifacts. Start a fresh complete workflow for a new deployment.
+3. [Terraform Azure destroy](../../../.github/workflows/terraform-azure-destroy.yml) accepts the original ID with `DESTROY` on main after the owner run completes. The independent schedule runs at minutes 17 and 47 UTC and attempts recovery only after two hours. Schedules can be delayed. Check GitHub failure notifications and monitor open records separately. A failed apply has an immediate cleanup path even if the test runner is waiting.
+4. Recovery rechecks the original trusted Terraform revision and conditional run record. It verifies all ownership tags and permits additional Azure Policy tags. It imports a missing state entry only for an exact owned target after partial creation. It inspects a fresh destroy plan, retries transient failures and checks both Terraform state and Azure resource IDs. A remaining resource, lock, ambiguous tag, missing proof or changed target blocks further work. Escalate to the owner to reconcile manually before retrying. Never delete a group, erase state or sweep by name prefix.
+5. Verify the group is empty, the backend is intact, the active record is clean and historical state is protected. A late resource or state entry invalidates a clean record. Escalate the discrepancy before resuming submissions. For older deployments or local demos use their original checkout and backend, review each planned deletion and confirm absence manually. Restore new submissions only after the owner confirms recovery.

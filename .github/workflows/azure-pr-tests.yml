@@ -1,0 +1,129 @@
+name: Azure PR tests
+
+on:
+  workflow_run:
+    workflows: [Component tests]
+    types: [completed]
+
+permissions: {}
+
+# Serialize selection as well as status changes. Integration tests has a separate,
+# repository-wide queue shared with manual infrastructure and release tests.
+concurrency:
+  group: route66-azure-pr-coordinator
+  queue: max
+
+jobs:
+  select:
+    if: >-
+      vars.ROUTE66_AZURE_PR_ENABLED == 'true' &&
+      vars.ROUTE66_AZURE_ENABLED == 'true' &&
+      vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true' &&
+      vars.ROUTE66_CI_SQL_SERVER == 'true' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      statuses: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      pr_number: ${{ steps.select.outputs.pr_number }}
+      head_sha: ${{ steps.select.outputs.head_sha }}
+      base_sha: ${{ steps.select.outputs.base_sha }}
+      candidate_sha: ${{ steps.select.outputs.candidate_sha }}
+      eligible: ${{ steps.select.outputs.eligible }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
+        run: python3 -B build/azure_pr.py select
+
+  pending:
+    needs: select
+    if: needs.select.outputs.eligible == 'true'
+    permissions:
+      contents: read
+      statuses: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PR_NUMBER: ${{ needs.select.outputs.pr_number }}
+      HEAD_SHA: ${{ needs.select.outputs.head_sha }}
+      BASE_SHA: ${{ needs.select.outputs.base_sha }}
+      CANDIDATE_SHA: ${{ needs.select.outputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B build/azure_pr.py status pending
+
+  test:
+    needs: [select, pending]
+    uses: ./.github/workflows/integration-tests.yml
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+      statuses: read
+      id-token: write
+    with:
+      azure: true
+      sql_server: ${{ vars.ROUTE66_CI_SQL_SERVER == 'true' }}
+      pr_number: ${{ needs.select.outputs.pr_number }}
+      head_sha: ${{ needs.select.outputs.head_sha }}
+      base_sha: ${{ needs.select.outputs.base_sha }}
+      candidate_sha: ${{ needs.select.outputs.candidate_sha }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+
+  report:
+    needs: [select, pending, test]
+    if: always() && needs.pending.result == 'success'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PR_NUMBER: ${{ needs.select.outputs.pr_number }}
+      HEAD_SHA: ${{ needs.select.outputs.head_sha }}
+      BASE_SHA: ${{ needs.select.outputs.base_sha }}
+      CANDIDATE_SHA: ${{ needs.select.outputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recheck the exact PR before reporting a live pass
+        id: verified
+        if: needs.test.result == 'success' && needs.test.outputs.verified == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
+        run: python3 -B build/azure_pr.py status success
+      - name: Fail the pending check on missing evidence, supersession or cleanup failure
+        if: always() && steps.verified.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B build/azure_pr.py status failure
+          exit 1

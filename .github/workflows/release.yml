@@ -25,6 +25,7 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
+      commit: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       projects: ${{ steps.plan.outputs.projects }}
       package_ids: ${{ steps.plan.outputs.package_ids }}
@@ -35,11 +36,14 @@ jobs:
           persist-credentials: false
 
       - name: Require a commit on main
+        id: commit
         run: |
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error::Release tags must point to a commit on main."
             exit 1
           fi
+
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Plan all packages at the tag version
         id: plan
@@ -55,18 +59,37 @@ jobs:
     uses: ./.github/workflows/integration-tests.yml
     permissions:
       contents: read
-      id-token: write # Terraform signs in to Azure for the integration tests.
+      actions: write
+      pull-requests: read
+      statuses: read
+      id-token: write
     with:
       azure: true
-      # Enabling SQL Server means accepting the container licence.
+      candidate_sha: ${{ needs.plan.outputs.commit }}
       sql_server: ${{ vars.ROUTE66_RELEASE_SQL_SERVER == 'true' }}
     secrets:
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_RELEASE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+
+  verify-live:
+    needs: [plan, test]
+    if: always() && needs.plan.result == 'success'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require full live coverage and confirmed cleanup
+        env:
+          RESULT: ${{ needs.test.result }}
+          VERIFIED: ${{ needs.test.outputs.verified }}
+        run: test "$RESULT/$VERIFIED" = success/true
 
   pack:
-    needs: [plan, test]
+    needs: [plan, verify-live]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:

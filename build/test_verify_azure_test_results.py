@@ -299,6 +299,28 @@ class LocalInventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read("one.tests.dll")
 
+    def test_live_inventory_rejects_untrusted_files_documents_and_cross_assembly_results(self):
+        def read():
+            return local_results.validate(self.folder, local_results.utc(self.since), {"one.tests.dll"}, live=True)
+
+        good = self.trx.replace('className="Example"', 'className="One.Tests.Theory"')
+        for invalid in (self.trx, "<!DOCTYPE TestRun>" + good, good.replace("Passed", "NotExecuted", 1),
+                        good.replace("10:01", "09:59"), good.replace("One.Tests.dll", "Other.Tests.dll")):
+            self.file.write_text(invalid)
+            with self.assertRaises(ValueError):
+                read()
+        self.file.write_text(good)
+        self.assertEqual(2, read()["one.tests.dll"]["passed"])
+        self.file.unlink()
+        self.file.mkdir()
+        with self.assertRaises(ValueError):
+            read()
+        self.file.rmdir()
+        with self.file.open("wb") as output:
+            output.truncate(8 * 1024 * 1024 + 1)
+        with self.assertRaises(ValueError):
+            read()
+
     def test_rejects_old_skipped_failed_or_unaccounted_results_even_with_green_counters(self):
         for old, new in (("10:01", "09:59"), ("10:02", "09:59"), ("Completed", "Aborted"),
                          ("Passed", "NotExecuted"), ("Passed", "Failed"), ("e2", "e1"),
@@ -329,15 +351,31 @@ class LocalInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "omitted"):
             local_results.integration_count(self.folder, components, inventory("full"))
 
-    def missing_checks(self, suite, method, marker=""):
+    def missing_checks(self, suite, method, marker="", *, live=False):
         fixture = self.trx.replace('className="Example"', f'className="Late4dTrain.Route66.{suite}"')
         fixture = fixture.replace('name="Theory"', f'name="{method}"')
+        assembly = ("Late4dTrain.Route66." + suite.rsplit(".", 1)[0] + ".dll") if live else "One.Tests.dll"
+        fixture = fixture.replace("One.Tests.dll", assembly)
         self.file.write_text(fixture.replace('testId="a"', f'testId="a" testName="{marker}"'))
-        argv = [str(SCRIPT), str(self.folder), "--local-since", self.since, "--integration", "--sql-server"]
-        with (patch.object(sys, "argv", argv), patch.object(local_results, "assemblies", return_value={"one.tests.dll"}),
+        argv = [str(SCRIPT), str(self.folder), "--live-since" if live else "--local-since", self.since,
+                "--integration", "--sql-server"]
+        with (patch.object(sys, "argv", argv), patch.object(local_results, "assemblies", return_value={assembly.lower()}),
               contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit)):
             runpy.run_path(str(SCRIPT), run_name="__main__")
         return errors.getvalue()
+
+    def test_live_mode_requires_every_namespace_query_variant_and_forbids_reduced_runs(self):
+        method = "Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue"
+        errors = self.missing_checks("AzureServiceBus.Tests.ServiceBusNamespaceTests", method,
+                                     "restricted: False", live=True)
+        self.assertNotIn(method + "/restricted-False", errors)
+        self.assertIn(method + "/restricted-True", errors)
+        for args in ([], ["--integration"], ["--integration", "--sql-server", "--azurite"],
+                     ["--integration", "--sql-server", "--local-since", self.since],
+                     ["--integration", "--sql-server", "--evidence", str(self.folder / "unsafe.json")]):
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), self.folder, "--live-since",
+                                     self.since, *args], capture_output=True)
+            self.assertEqual(2, result.returncode)
 
     def test_local_mode_requires_namespace_provisioning_and_session_query_outcomes(self):
         suite = "AzureServiceBus.Tests.ServiceBusNamespaceTests"
@@ -347,6 +385,43 @@ class LocalInventoryTests(unittest.TestCase):
             errors = self.missing_checks(suite, present)
             self.assertNotIn("ServiceBusNamespaceTests/" + present, errors)
             self.assertIn("ServiceBusNamespaceTests/" + missing, errors)
+
+    def test_live_mode_requires_both_table_schema_paths_and_each_contract_method(self):
+        for suite, first, second in (
+            ("AzureTableSagaStoreSchemaTests",
+             "EnsureCreatedAsync_WhereNothingExistsYet_CreatesEverythingTheStoreNeeds",
+             "EnsureCreatedAsync_WhenEverythingExists_LeavesItAndItsDataAlone"),
+            ("AzureTableSagaStateStoreTests",
+             "FindPendingKeysAsync_SkipsAnUnpairedSurrogateAndKeepsMatchingReceipts",
+             "FindPendingKeysAsync_RequiresMatchingTerminalReceiptsAcrossPages"),
+        ):
+            for present, missing in ((first, second), (second, first)):
+                with self.subTest(suite=suite, missing=missing):
+                    errors = self.missing_checks("Sagas.Tests." + suite, present, live=True)
+                    self.assertNotIn(suite + "/" + present, errors)
+                    self.assertIn(suite + "/" + missing, errors)
+
+    def test_duplicate_table_rows_cannot_replace_other_identity_and_version_variants(self):
+        for method, variants in (
+            ("ExactIdentityDistinguishesSimilarNamesAndKeys", {
+                "case": "first: &quot;A&quot;, second: &quot;a&quot;",
+                "trailing-space": "first: &quot;a&quot;, second: &quot;a &quot;",
+                "normalization": "first: &quot;&#xe9;&quot;, second: &quot;e&#x301;&quot;",
+                "escaping": "first: &quot;/#?%&quot;, second: &quot;%2F#?%&quot;",
+            }),
+            ("InvalidVersionsNeverBypassConcurrency", {
+                "update/wildcard": "delete: False, version: &quot;*&quot;",
+                "update/empty": "delete: False, version: &quot;&quot;",
+                "delete/wildcard": "delete: True, version: &quot;*&quot;",
+                "delete/empty": "delete: True, version: &quot;&quot;",
+            }),
+        ):
+            for present, marker in variants.items():
+                with self.subTest(method=method, present=present):
+                    errors = self.missing_checks("Sagas.Tests.AzureTableSagaStateStoreTests", method, marker, live=True)
+                    self.assertNotIn(method + "/" + present, errors)
+                    for missing in variants.keys() - {present}:
+                        self.assertIn(method + "/" + missing, errors)
 
     def test_duplicate_rows_cannot_substitute_for_missing_variations(self):
         for suite, method, marker, seen, missing in (

@@ -160,30 +160,23 @@ class Services:
         if left:
             raise RuntimeError("Container cleanup incomplete for this run")
 
-    def provision(self, profile):
+    @staticmethod
+    def service_host(service):
+        return "127.0.0.1"
+
+    def provision_data_services(self):
+        """Start the same broker and transactional stores for local and live runs."""
         password = secrets.token_hex(20) + "aZ9"
         user = "route66"
-        account_key = base64.b64encode(secrets.token_bytes(64)).decode()
         sql = self.start("sql", 1433, {"ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": password})
         rabbit = self.start("rabbit", 5672, {"RABBITMQ_DEFAULT_USER": user, "RABBITMQ_DEFAULT_PASS": password})
         postgres = self.start("postgres", 5432, {"POSTGRES_USER": user, "POSTGRES_PASSWORD": password,
                                                "POSTGRES_DB": user})
         mongo = self.start("mongo", 27017, command=("--replSet", "route66", "--bind_ip_all"))
-        tables = self.start("tables", 10002, {"AZURITE_ACCOUNTS": user + ":" + account_key},
-                            ("azurite-table", "--tableHost", "0.0.0.0", "--loose"))
 
         def sql_query(statement):
             return self.execute("sql", "/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "localhost", "-U", "sa",
                                 "-l", "3", "-b", "-Q", statement, variables={"SQLCMDPASSWORD": password})
-
-        def table_up():
-            client = http.client.HTTPConnection("127.0.0.1", tables, timeout=3)
-            try:
-                client.request("GET", "/" + user + "/Tables")
-                response = client.getresponse()
-                return response.status in (400, 403) and "Azurite" in response.getheader("Server", "")
-            finally:
-                client.close()
 
         self.wait("MongoDB", lambda: self.execute("mongo", "mongosh", "--quiet", "--eval", "db.adminCommand({ping:1})"))
         self.execute("mongo", "mongosh", "--quiet", "--eval",
@@ -194,18 +187,34 @@ class Services:
         self.wait("SQL Server", lambda: sql_query("SELECT 1"))
         sql_query("CREATE DATABASE route66_tests")
         self.wait("RabbitMQ", lambda: self.rabbit_ready(rabbit))
-        self.wait("Azurite Tables", table_up)
-        mongo_uri = f"mongodb://127.0.0.1:{mongo}/?directConnection=true&replicaSet=route66"
-        # Build the entire matrix internally. Credentials live for this process tree only.
-        targets = {
-            "RABBITMQ": f"amqp://{user}:{password}@127.0.0.1:{rabbit}/",
-            "POSTGRESQL": f"Host=127.0.0.1;Port={postgres};Username={user};Password={password};Database={user}",
-            "SQLSERVER": f"Server=127.0.0.1,{sql};User ID=sa;Password={password};Database=route66_tests;Encrypt=false",
+        mongo_uri = f"mongodb://{self.service_host('mongo')}:{mongo}/?directConnection=true&replicaSet=route66"
+        return {
+            "RABBITMQ": f"amqp://{user}:{password}@{self.service_host('rabbit')}:{rabbit}/",
+            "POSTGRESQL": f"Host={self.service_host('postgres')};Port={postgres};Username={user};Password={password};Database={user}",
+            "SQLSERVER": f"Server={self.service_host('sql')},{sql};User ID=sa;Password={password};Database=route66_tests;Encrypt=false",
             "MONGODB": mongo_uri, "INBOX_MONGODB": mongo_uri, "OUTBOX_MONGODB": mongo_uri,
-            "AZURE_TABLES": (f"DefaultEndpointsProtocol=http;AccountName={user};AccountKey={account_key};"
-                             f"TableEndpoint=http://127.0.0.1:{tables}/{user}"),
-            "SERVICEBUS": profile,
         }
+
+    def provision(self, profile):
+        targets = self.provision_data_services()
+        user = "route66"
+        account_key = base64.b64encode(secrets.token_bytes(64)).decode()
+        tables = self.start("tables", 10002, {"AZURITE_ACCOUNTS": user + ":" + account_key},
+                            ("azurite-table", "--tableHost", "0.0.0.0", "--loose"))
+
+        def table_up():
+            client = http.client.HTTPConnection("127.0.0.1", tables, timeout=3)
+            try:
+                client.request("GET", "/" + user + "/Tables")
+                response = client.getresponse()
+                return response.status in (400, 403) and "Azurite" in response.getheader("Server", "")
+            finally:
+                client.close()
+
+        self.wait("Azurite Tables", table_up)
+        targets["AZURE_TABLES"] = (f"DefaultEndpointsProtocol=http;AccountName={user};AccountKey={account_key};"
+                                   f"TableEndpoint=http://127.0.0.1:{tables}/{user}")
+        targets["SERVICEBUS"] = profile
         return {**self.env, **{"ROUTE66_" + k + "_CONNECTION_STRING": v for k, v in targets.items()}}
 
     @contextmanager

@@ -1863,10 +1863,10 @@ A single-node MongoDB replica set in Docker supports the inbox and outbox transa
 
 For a fully local run, use [the Service Bus simulator](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator) and Azurite. Append `--logger trx --results-directory <fresh-directory>` to the Release test command. With all providers enabled, run `python -B build/verify_azure_test_results.py <fresh-directory> --integration --sql-server`. Omit `--azurite` here because it would exclude the Service Bus checks.
 
-The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from `main` in Actions or through the release workflow on a release tag. For failure diagnostics, reproduce the run locally. The integration job keeps detailed test output off the public log.
+The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from `main` in Actions, through the [trusted PR coordinator](.github/workflows/azure-pr-tests.yml) after Component tests, or through the release workflow on a release tag. Live testing is disabled by default. See [Azure setup and recovery](deploy/azure/terraform/README.md) before activation. For failure diagnostics, reproduce the run locally. The integration job keeps detailed test output off the public log.
 
 - RabbitMQ, PostgreSQL, MongoDB and optionally SQL Server run in containers.
-- With Azure enabled, [Terraform](deploy/azure/terraform/README.md) uses remote state for the run. A separate job handles cleanup, including after a test failure.
+- The full Azure lane requires SQL Server and both live Azure endpoints. Terraform creates only temporary services in a dedicated group, using one new remote state key per run. An isolated runner executes the candidate. Separate jobs confirm teardown and remove the encrypted handoff.
 - With Azure disabled, the workflow uses Azurite for Azure Tables and skips the Service Bus namespace tests.
 - [Result verification](build/verify_azure_test_results.py) checks required TRX suites for the chosen services. It covers RabbitMQ, PostgreSQL, the three MongoDB suites and Azure Tables. It also checks Service Bus when Azure is enabled and SQL Server when selected.
 
@@ -1914,10 +1914,10 @@ The 25 components below document package boundaries. The dependency column inclu
 
 ### Release workflow
 
-Review the PR, wait for **Component tests** to pass on its final revision, and merge into `main`. Complete the [one-time setup](#one-time-setup) and confirm the intended public version and exact merge commit. Pushing a new release tag can incur Azure costs and publish publicly. For a rehearsal use the [local instructions](#verifying-packages-locally).
+Review the PR and wait for **Component tests** to pass on its final revision. When automatic Azure tests are enabled, also [verify the live status](deploy/azure/terraform/README.md#pr-execution-and-the-merge-check) for the current base, head and merge candidate before merging into `main`. Complete the [one-time setup](#one-time-setup) and confirm the intended public version and exact merge commit. Pushing a new release tag can incur Azure costs and publish publicly. For a rehearsal use the [local instructions](#verifying-packages-locally).
 
 1. **Plan.** The [release workflow](.github/workflows/release.yml) validates the tag and its ancestry. The [PR check](build/release_gate.py) matches the tagged commit to a merged PR into `main` and requires its latest linked Component tests run on the final PR head to have succeeded before merge. Missing or incomplete GitHub evidence stops the release. Review approval and who may create tags are separate repository controls.
-2. **Test.** The [integration workflow](.github/workflows/integration-tests.yml) includes live Azure resources. SQL Server requires the release opt-in. A green PR alone does not publish packages.
+2. **Test.** The [integration workflow](.github/workflows/integration-tests.yml) requires live Azure resources, SQL Server and confirmed cleanup before the release can proceed. A green PR alone does not publish packages.
 3. **Pack.** A job without publishing access packs each project using the shared SDK version. Verification checks each manifest, direct Route66 dependency, version and payload. It rejects extra files in the upload folder or inside any package or symbol archive. The job uploads one verified artifact.
 4. **Publish.** The publishing job downloads that artifact, checks its digest and uses [Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) to exchange the job's OIDC token for a short-lived NuGet key. Packages are pushed with their symbols in dependency order. No previous Route66 release is required.
 
@@ -1958,7 +1958,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
 
    The wildcard covers all 35 current packages and future IDs under the same prefix. The release workflow pushes only the verified packages in its plan. Review new or renamed IDs in the PR and check policy activity and package ownership before every release.
 3. Azure integration tests require the identity settings and remote state configuration in [GitHub Actions setup](deploy/azure/terraform/README.md#github-actions-setup).
-4. To include SQL Server tests, set the repository variable `ROUTE66_RELEASE_SQL_SERVER` to `true`. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
+4. After CI licence approval, set `ROUTE66_CI_SQL_SERVER` and `ROUTE66_RELEASE_SQL_SERVER` to `true` for release tests. Running them means accepting [the SQL Server container's licence terms](https://go.microsoft.com/fwlink/?linkid=857698).
 
 ## Licence
 
@@ -2177,7 +2177,9 @@ build/release_gate.py                     Checks merged PR and Component tests e
 build/smoke_packages.py                   Builds a local prerelease and isolated consumers
 build/verify_azure_test_results.py        Verifies enabled integration suites in TRX files
 .github/workflows/component-tests.yml     Package graph, Python tooling and infrastructure-free tests
-.github/workflows/integration-tests.yml   Every test against real services, by hand or before a release
+.github/workflows/azure-pr-tests.yml      Trusted admission and final PR status for the optional Azure lane
+.github/workflows/integration-tests.yml   Manual integrations and isolated full live tests for PRs and releases
+.github/workflows/azure-terraform.yml     Trusted temporary infrastructure lifecycle
 .github/workflows/release.yml             Publishes all packages at one version from a v<version> tag
 deploy/azure/terraform/                   The Azure resources the integration tests use
 demo/                                     Runnable demos, one for each transport and one mixing them; see demo/README.md

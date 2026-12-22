@@ -3,56 +3,69 @@ name: Terraform Azure apply
 on:
   workflow_dispatch:
     inputs:
-      deployment_id:
-        description: Stable deployment ID
-        required: true
-        type: string
-      location:
-        description: Azure region
-        default: westeurope
-        type: string
       confirmation:
-        description: Type APPLY to provision resources
+        description: Type APPLY to create temporary resources until manual destroy or expiry
         required: true
         type: string
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
+
+concurrency:
+  group: route66-azure-live
+  queue: max
 
 jobs:
-  apply:
-    if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'APPLY' }}
+  target:
+    if: >-
+      github.ref == 'refs/heads/main' && vars.ROUTE66_AZURE_ENABLED == 'true' && vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.confirmation == 'APPLY'
     runs-on: ubuntu-24.04
-    environment: integration-tests
-    concurrency:
-      group: terraform-azure-${{ inputs.deployment_id }}
-      cancel-in-progress: false
-    env:
-      ARM_USE_OIDC: "true"
-      ARM_USE_CLI: "false"
-      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ vars.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
-      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ vars.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
-      TERRAFORM_STATE_CONTAINER_NAME: ${{ vars.TERRAFORM_STATE_CONTAINER_NAME }}
-      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
-      TF_VAR_location: ${{ inputs.location }}
-      TF_VAR_run_id: ${{ inputs.deployment_id }}
-      TF_IN_AUTOMATION: "true"
-      TF_INPUT: "false"
+    outputs:
+      original: ${{ steps.target.outputs.original }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: 1.16.6
-          terraform_wrapper: false
-      - name: Plan and apply
-        working-directory: deploy/azure/terraform
-        run: |
-          bash ./init-ci.sh
-          terraform fmt -check -recursive
-          terraform validate -no-color
-          terraform plan -input=false -lock-timeout=5m -out=tfplan
-          terraform apply -input=false -lock-timeout=5m tfplan
+      - id: target
+        run: echo "original=ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  apply:
+    needs: target
+    uses: ./.github/workflows/azure-terraform.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+      id-token: write
+    with:
+      operation: apply
+      original: ${{ needs.target.outputs.original }}
+      confirmation: ${{ inputs.confirmation }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+
+  cleanup-failed-apply:
+    needs: [target, apply]
+    if: always() && (needs.apply.result == 'failure' || needs.apply.result == 'cancelled')
+    uses: ./.github/workflows/azure-terraform.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+      id-token: write
+    with:
+      operation: cleanup
+      original: ${{ needs.target.outputs.original }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}

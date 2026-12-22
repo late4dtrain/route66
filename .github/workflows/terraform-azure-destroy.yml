@@ -1,57 +1,66 @@
 name: Terraform Azure destroy
 
 on:
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       deployment_id:
-        description: Exact deployment ID to destroy
+        description: Original ci-<run>-<attempt> shown by the provisioning job
         required: true
         type: string
-      location:
-        description: Original Azure region
-        default: westeurope
-        type: string
       confirmation:
-        description: Type DESTROY to remove this target
+        description: Type DESTROY to remove the exact recorded resources
         required: true
         type: string
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
+
+concurrency:
+  group: route66-azure-live
+  queue: max
 
 jobs:
   destroy:
-    if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'DESTROY' }}
-    runs-on: ubuntu-24.04
-    environment: integration-tests
-    concurrency:
-      group: terraform-azure-${{ inputs.deployment_id }}
-      cancel-in-progress: false
-    env:
-      ARM_USE_OIDC: "true"
-      ARM_USE_CLI: "false"
-      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ vars.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
-      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ vars.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
-      TERRAFORM_STATE_CONTAINER_NAME: ${{ vars.TERRAFORM_STATE_CONTAINER_NAME }}
-      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
-      TF_VAR_location: ${{ inputs.location }}
-      TF_VAR_run_id: ${{ inputs.deployment_id }}
-      TF_IN_AUTOMATION: "true"
-      TF_INPUT: "false"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: 1.16.6
-          terraform_wrapper: false
-      - name: Plan and destroy
-        working-directory: deploy/azure/terraform
-        run: |
-          bash ./init-ci.sh
-          terraform validate -no-color
-          terraform plan -destroy -input=false -lock-timeout=5m -out=tfplan
-          terraform apply -input=false -lock-timeout=5m tfplan
+    if: >-
+      github.ref == 'refs/heads/main' && vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.confirmation == 'DESTROY'
+    uses: ./.github/workflows/azure-terraform.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+      id-token: write
+    with:
+      operation: destroy
+      confirmation: ${{ inputs.confirmation }}
+      original: ${{ inputs.deployment_id }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+
+  reconcile:
+    if: github.event_name == 'schedule' && vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true'
+    uses: ./.github/workflows/azure-terraform.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+      id-token: write
+    with:
+      operation: sweep
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}

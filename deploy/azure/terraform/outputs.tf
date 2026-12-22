@@ -1,6 +1,6 @@
 output "resource_group_name" {
-  description = "The resource group holding everything; deleting it removes the lot."
-  value       = azurerm_resource_group.tests.name
+  description = "The existing test group retained after teardown."
+  value       = data.azurerm_resource_group.tests.name
 }
 
 output "servicebus_namespace_name" {
