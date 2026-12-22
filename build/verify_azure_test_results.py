@@ -11,19 +11,23 @@ parser.add_argument("directory", type=Path)
 parser.add_argument("--integration", action="store_true", help="also check database and RabbitMQ tests")
 parser.add_argument("--azurite", action="store_true", help="check Tables without requiring Service Bus")
 parser.add_argument("--sql-server", action="store_true", help="require SQL Server tests")
-parser.add_argument("--local-since", help="require a complete local certification run begun after this UTC timestamp")
+runs = parser.add_mutually_exclusive_group()
+runs.add_argument("--local-since", help="require a complete local certification run begun after this UTC timestamp")
+runs.add_argument("--live-since", help="require a complete isolated run after the launcher's live endpoint checks")
 parser.add_argument("--evidence", type=Path, help="write sanitised local coverage and hashes to a new file")
 options = parser.parse_args()
 if options.evidence and not options.local_since:
     parser.error("--evidence requires --local-since")
-if options.local_since is not None:
+strict = options.local_since is not None or options.live_since is not None
+if strict:
     if not options.integration or not options.sql_server or options.azurite:
-        parser.error("local certification requires every service, including the Service Bus simulator")
+        parser.error("full certification requires --integration --sql-server without --azurite")
     import local_results
     try:
-        inventory = local_results.validate(options.directory, local_results.utc(options.local_since))
-    except (ValueError, OSError, ET.ParseError) as error:
-        sys.exit(f"Invalid local certification results ({type(error).__name__})")
+        since = options.live_since if options.live_since is not None else options.local_since
+        inventory = local_results.validate(options.directory, local_results.utc(since), live=options.live_since is not None)
+    except (ValueError, OSError, LookupError, OverflowError, ET.ParseError) as error:
+        sys.exit(f"Invalid certification results ({type(error).__name__})")
 
 required = {
     "AzureTableSagaStateStoreTests": [],
@@ -170,13 +174,52 @@ variants = {suite: [("ROUTE66_" + engine, "/" + engine) for engine in engines] f
 variants["RecoveryStoreTests"] = [("ROUTE66_" + engine, "/" + engine)
                                   for engine in engines + (["MONGODB"] if options.integration else [])]
 variants["IncidentTests"] = variants["RecoveryStoreTests"]
-if options.local_since is not None:
-    # These methods run in the full local suite. Keep the provider-only and CI filters unchanged.
-    local_cases = {
+if strict:
+    # Require all variants in both complete runs. Keep provider-only filters unchanged.
+    full_cases = {
         "AzureServiceBus.Tests.ServiceBusNamespaceTests": (
             "EnsureCreated_CreatesEntitiesThatCarryTheApplicationsMessages_AndFiltersTheSubscriptionByType",
             "Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue",
             "Query_WhoseHandlerThrows_FailsWithQueryFailedException",
+        ),
+        # Require every Tables contract beyond the smaller set used by partial integration runs.
+        "Sagas.Tests.AzureTableSagaStoreSchemaTests": (
+            "EnsureCreatedAsync_WhereNothingExistsYet_CreatesEverythingTheStoreNeeds",
+            "EnsureCreatedAsync_WhenEverythingExists_LeavesItAndItsDataAlone",
+        ),
+        "Sagas.Tests.AzureTableSagaStateStoreTests": (
+            "ExactIdentityDistinguishesSimilarNamesAndKeys",
+            "InvalidVersionsNeverBypassConcurrency",
+            "FindAsync_WhenNothingIsStored_ReturnsNull",
+            "InsertAsync_ThenFindAsync_ReturnsTheStateWithAVersion",
+            "InsertAsync_WhenTheSagaAlreadyExists_ThrowsAConflictAndKeepsTheFirstState",
+            "UpdateAsync_WithTheVersionThatWasLoaded_StoresTheNewStateWithANewVersion",
+            "UpdateAsync_WithAStaleVersion_ThrowsAConflictAndKeepsTheNewerState",
+            "UpdateAsync_WhenTheSagaWasDeleted_ThrowsAConflict",
+            "UpdateAsync_WhenTheSagaWasReplacedUnderTheSameKey_ThrowsAConflictAndKeepsTheReplacement",
+            "UpdateAsync_WhenBothTheOriginalAndReplacementWereUpdatedOnce_RejectsTheOriginalVersion",
+            "DeleteAsync_WithTheVersionThatWasLoaded_RemovesTheSaga",
+            "DeleteAsync_WithAStaleVersion_ThrowsAConflictAndKeepsTheSaga",
+            "DeleteAsync_WhenTheSagaWasAlreadyDeleted_ThrowsAConflict",
+            "DeleteAsync_WhenTheSagaWasReplacedUnderTheSameKey_ThrowsAConflictAndKeepsTheReplacement",
+            "InsertAsync_WithTheLongestNameAndKeyEveryStoreHolds_StoresThemWhole",
+            "InsertAsync_ReturnsTheVersionFindAsyncThenReports",
+            "UpdateAsync_ReturnsTheNewVersion_WhichTheNextUpdateCanUse",
+            "UpdateAsync_WithStateUnsentMessagesAndHandledMessageIds_ReadsAllThreeBack",
+            "InsertAsync_ForAFinishedSagaWithUnsentMessages_StoresThemWithoutState",
+            "FindWithUnsentMessagesAsync_FindsSagasWithUnsentMessagesChangedBeforeTheCutOff",
+            "FindWithUnsentMessagesAsync_LeavesOutSagasChangedSinceTheCutOff",
+            "FindWithUnsentMessagesAsync_FiltersByRegisteredNameBeforeTakingThePage",
+            "FindWithUnsentMessagesAsync_LimitsTheNumberOfMatchingSagas",
+            "FindWithUnsentMessagesAsync_FindsRegisteredNamesBeyondProviderParameterLimits",
+            "FindWithUnsentMessagesAsync_WithNoRegisteredNames_ReturnsNothing",
+            "FindPendingKeysAsync_RequiresTheExactSagaNameAndReceipt",
+            "FindPendingKeysAsync_KeepsEquivalentJsonEncodings",
+            "FindPendingKeysAsync_WithACancelledToken_CancelsTheLookup",
+            "FindAsync_ForAnotherSagaNameWithTheSameKey_FindsNothing",
+            "FindPendingKeysAsync_IgnoresTheMessageBodyAndLaterDeliveries",
+            "FindPendingKeysAsync_SkipsAnUnpairedSurrogateAndKeepsMatchingReceipts",
+            "FindPendingKeysAsync_RequiresMatchingTerminalReceiptsAcrossPages",
         ),
         "Operations.Tests.Management.HttpTests": (
             "HostAndEndpointPoliciesProtectTheSingleItemCommand",
@@ -203,13 +246,23 @@ if options.local_since is not None:
         "Inbox.Tests.RelationalInboxTests": ("PurgeHonoursTheRetentionPeriodBatchSizeAndOwnerAndAllowsRedeliveryAfterExpiry",),
         "Outbox.Tests.RelationalOutboxTests": ("PurgeHonoursTheRetentionWindowBatchSizeAndApplicationOwner",),
     }
-    for case, methods in local_cases.items():
-        key = "Late4dTrain.Route66." + case
-        scenarios[key] = scenarios.get(key, ()) + methods
-    for method in local_cases["Operations.Tests.Management.IncidentTests"]:
+    for case, methods in full_cases.items():
+        test_class = "Late4dTrain.Route66." + case
+        scenarios[test_class] = scenarios.get(test_class, ()) + methods
+    for method in full_cases["Operations.Tests.Management.IncidentTests"]:
         variants["IncidentTests/" + method] = [("", "")]
     # Preserve the individual failure modes of parameterised scenarios. A
     # passing sibling row cannot establish that the other mode actually ran.
+    variants["AzureTableSagaStateStoreTests/ExactIdentityDistinguishesSimilarNamesAndKeys"] = [
+        (f'first: "{first}", second: "{second}"', "/" + label)
+        for first, second, label in (("A", "a", "case"), ("a", "a ", "trailing-space"),
+                                     ("\u00e9", "e\u0301", "normalization"), ("/#?%", "%2F#?%", "escaping"))
+    ]
+    variants["AzureTableSagaStateStoreTests/InvalidVersionsNeverBypassConcurrency"] = [
+        (f'delete: {delete}, version: "{version}"', f"/{operation}/{label}")
+        for delete, operation in ((False, "update"), (True, "delete"))
+        for version, label in (("*", "wildcard"), ("", "empty"))
+    ]
     for scenario, parameter in (
         ("ServiceBusNamespaceTests/Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue", "restricted"),
         ("IncidentTests/ConcurrentRepairsCanPersistOnlyOneDecision", "identical"),
@@ -293,4 +346,8 @@ if options.evidence:
         json.dump({"assemblies": inventory, "checks": {k: len(v) for k, v in sorted(required.items())}},
                   report, indent=2)
         report.write("\n")
-print(f"All {len(required)} required {'local' if options.local_since else 'integration'} checks passed.")
+if options.live_since:
+    print(f"{sum(row['passed'] for row in inventory.values())} passed across {len(inventory)} assemblies, "
+          f"{len(required)} required checks, 0 skipped.")
+else:
+    print(f"All {len(required)} required {'local' if options.local_since else 'integration'} checks passed.")

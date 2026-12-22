@@ -25,7 +25,7 @@ echo "Terraform target: $DEPLOYMENT_ID"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   printf 'Terraform target: `%s`\n' "$DEPLOYMENT_ID" >> "$GITHUB_STEP_SUMMARY"
 fi
-terraform init -input=false -lockfile=readonly \
+exec terraform init -input=false -lockfile=readonly -lock-timeout=90s \
   -backend-config="resource_group_name=$TERRAFORM_STATE_RESOURCE_GROUP_NAME" \
   -backend-config="storage_account_name=$TERRAFORM_STATE_STORAGE_ACCOUNT_NAME" \
   -backend-config="container_name=$TERRAFORM_STATE_CONTAINER_NAME" \

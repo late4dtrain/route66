@@ -58,7 +58,7 @@ export ConnectionStrings__ServiceBus
 
 ### Test namespace from Terraform
 
-Follow the [backend prerequisites](../../deploy/azure/terraform/README.md#state-and-prerequisites) and [local demo instructions](../../deploy/azure/terraform/README.md#local-usage) once. The Terraform example creates a namespace and storage account and can incur Azure charges. Keep the provisioning terminal open at the demo prompt while running the hosts.
+Follow the [backend prerequisites](../../deploy/azure/terraform/README.md#state-and-prerequisites) and [local demo instructions](../../deploy/azure/terraform/README.md#local-usage) once. The Terraform example creates a namespace and storage account and can incur Azure charges. Use a dedicated local demo group and state key outside the CI scope.
 
 In each host terminal use the same Azure CLI identity, subscription, checkout and initialized backend as the provisioning terminal. From the repository root, capture the sensitive output without printing it.
 
@@ -137,4 +137,4 @@ If startup fails, check that the chosen profile has its own key and that both te
 
 ## Afterwards
 
-Stop both hosts and unset the demo variables in each terminal. `EnsureCreated` leaves broker entities in place. Remove only demo resources you created. If you used Terraform, wait until any mixed demo sharing this namespace has stopped. Then press Enter in the provisioning terminal, review the destroy plan and confirm cleanup of the test resources. If that terminal was interrupted, [recover the same target](../../deploy/azure/terraform/README.md#migration-and-interrupted-runs).
+Stop both hosts and unset the demo variables in each terminal. `EnsureCreated` leaves broker entities in place. Remove only demo resources you created. If you used Terraform, wait until any mixed demo sharing this namespace has stopped. Then follow the [local teardown steps](../../deploy/azure/terraform/README.md#local-usage) to review the exact destroy plan, apply it and confirm cleanup of the demo resources. If that terminal was interrupted, [recover the same target](../../deploy/azure/terraform/README.md#migration-and-interrupted-runs).

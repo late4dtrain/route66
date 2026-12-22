@@ -1,0 +1,152 @@
+name: Trusted Azure lifecycle
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        type: string
+        required: true
+      original:
+        type: string
+      confirmation:
+        type: string
+      pr_number:
+        type: string
+      head_sha:
+        type: string
+      base_sha:
+        type: string
+      candidate_sha:
+        type: string
+    secrets:
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_SUBSCRIPTION_ID:
+        required: false
+      AZURE_TEST_RESOURCE_GROUP:
+        required: false
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME:
+        required: false
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME:
+        required: false
+      TERRAFORM_STATE_CONTAINER_NAME:
+        required: false
+
+permissions: {}
+
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+      id-token: write
+    env:
+      PR_NUMBER: ${{ inputs.pr_number || '0' }}
+      HEAD_SHA: ${{ inputs.head_sha || github.sha }}
+      BASE_SHA: ${{ inputs.base_sha || github.sha }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
+      AZURE_CORE_OUTPUT: none
+      AZURE_ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
+      AZURE_TEST_LOCATION: ${{ vars.ROUTE66_AZURE_LOCATION || 'westeurope' }}
+      ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
+    steps:
+      - name: Reserve time for graceful Terraform shutdown
+        run: echo "TERRAFORM_DEADLINE=$(($(date +%s) + 26 * 60))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check event and activation before sign-in
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          RECOVERY: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
+        run: |
+          case "$OPERATION/$GITHUB_EVENT_NAME/$GITHUB_REF" in
+            provision/workflow_run/refs/heads/main|cleanup/workflow_run/refs/heads/main) ;;
+            provision/push/refs/tags/v*|cleanup/push/refs/tags/v*) git merge-base --is-ancestor HEAD origin/main ;;
+            sweep/schedule/refs/heads/main) ;;
+            */workflow_dispatch/refs/heads/main) ;;
+            *) exit 1 ;;
+          esac
+          case "$OPERATION" in
+            apply|destroy) [[ "$CONFIRMATION" == "${OPERATION^^}" ]] ;;
+          esac
+          case "$OPERATION" in
+            provision|apply|plan) [[ "$AZURE_ENABLED" == true && "$RECOVERY" == true ]] ;;
+            sweep|destroy) [[ "$RECOVERY" == true ]] ;;
+            cleanup) ;;
+            *) exit 1 ;;
+          esac
+      - name: Install checksum-verified age 1.4.0
+        if: inputs.operation == 'provision'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+      - name: Await this attempt's recipient
+        if: inputs.operation == 'provision'
+        id: handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B build/azure_handoff.py wait recipient
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.operation == 'provision'
+        with:
+          artifact-ids: ${{ steps.handoff.outputs.id }}
+          digest-mismatch: error
+          skip-decompress: true
+          merge-multiple: true
+          path: ${{ runner.temp }}/incoming
+      - name: Validate recipient before spending
+        if: inputs.operation == 'provision'
+        env:
+          ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
+        run: python3 -B build/azure_handoff.py recipient
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Check ownership and apply only the inspected plan
+        env:
+          OPERATION: ${{ inputs.operation }}
+          ORIGINAL_DEPLOYMENT: ${{ inputs.original }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          ARM_USE_OIDC: "true"
+          ARM_USE_CLI: "false"
+          ARM_USE_AZUREAD: "true"
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+          TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+          TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+          TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+        run: python3 -B build/azure_deployment.py "$OPERATION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.operation == 'provision'
+        with:
+          path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-envelope
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+      - name: Escalate unverified cleanup
+        if: failure() && (inputs.operation == 'cleanup' || inputs.operation == 'destroy' || inputs.operation == 'sweep')
+        run: echo "::error::Check the original run and recover outstanding Azure resources immediately. New deployments are blocked by any open record."

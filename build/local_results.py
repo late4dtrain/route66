@@ -1,6 +1,7 @@
 """Validate one fresh Release TRX set. Do not copy test arguments or failure text to reports."""
 
 import hashlib
+import stat
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,13 +26,24 @@ def assemblies(solution=SOLUTION):
             if p.attrib["Path"].endswith(".Tests.csproj")}
 
 
-def validate(directory, since, expected=None):
+def validate(directory, since, expected=None, *, live=False):
     expected = assemblies() if expected is None else expected
     require(expected, "Missing test assembly inventory")
     seen, executions = {}, set()
     now = datetime.now(timezone.utc)
-    for path in directory.glob("*.trx"):
+    budget = 32 * 1024 * 1024
+    for path in directory.iterdir() if live else directory.glob("*.trx"):
+        if live:
+            # The container has exited. A symlink or FIFO must never be opened
+            # by the host, even if the candidate gave it a valid TRX filename.
+            info = path.lstat()
+            budget -= info.st_size
+            require(path.suffix == ".trx" and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and 0 < info.st_size <= 8 * 1024 * 1024 and budget >= 0, "Invalid live result file")
         data = path.read_bytes()
+        if live:
+            require(b"\x00" not in data and b"<!DOCTYPE" not in data, "Invalid live result XML")
+            data.decode("utf-8")
         root = ET.fromstring(data)
         times = root.find("{*}Times")
         require(times is not None, "Missing TRX timestamps")
@@ -51,6 +63,9 @@ def validate(directory, since, expected=None):
             methods = unit.findall("{*}TestMethod")
             require(len(methods) == 1 and methods[0].get("className") and methods[0].get("name"),
                     "Missing or ambiguous test method")
+            if live:
+                require(methods[0].get("className").lower().startswith(name.removesuffix(".dll") + "."),
+                        "Test class outside its expected assembly")
         rows = root.findall(".//{*}UnitTestResult")
         require(rows and counters is not None and {row.get("testId") for row in rows} == ids,
                 "Missing test result or definition")
