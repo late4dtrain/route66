@@ -69,6 +69,8 @@ class Containers(Services):
                 self.docker("pull", image, timeout=360)
 
     def start_container(self, name, variables, options=(), command=()):
+        # Show only the launcher's service name. Docker arguments may contain test settings.
+        print("Starting", name, "container", flush=True)
         keys = [item for key in variables for item in ("--env", key)]
         if "--log-driver" not in options:
             options = (*options, "--log-driver", "local", "--log-opt", "max-size=1m", "--log-opt", "max-file=2")
@@ -84,6 +86,11 @@ class Containers(Services):
     def start(self, service, port, variables=None, command=()):
         self.start_container(service, variables or {}, command=command)
         return port
+
+    @staticmethod
+    def wait(service, probe):
+        print("Checking", service, flush=True)
+        Services.wait(service, probe)
 
     def rabbit_ready(self, port):
         return "Server startup complete" in self.docker("logs", "--tail", "200", self.created["rabbit"])

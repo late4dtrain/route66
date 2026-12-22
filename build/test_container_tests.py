@@ -171,6 +171,15 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 services.dotnet("test")
 
+    def test_simulator_failures_show_only_the_service_and_probe_stage(self):
+        services = jobs.Containers(False)
+        with (patch.object(services, "docker", side_effect=["a" * 64, ""]),
+              patch.object(jobs.Services, "wait", side_effect=RuntimeError("private-diagnostic")),
+              self.assertRaises(RuntimeError)):
+            services.full()
+        self.assertEqual(["Starting bus container", "Checking Service Bus simulator"],
+                         sys.stdout.getvalue().splitlines())
+
     def test_azure_sql_uses_only_the_sql_inventory_and_full_suite_requires_local_evidence(self):
         sql = Mock(FILTER="sql-only")
         sql.verify.return_value = 9
