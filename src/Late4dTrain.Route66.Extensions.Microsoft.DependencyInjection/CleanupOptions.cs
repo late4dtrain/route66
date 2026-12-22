@@ -15,7 +15,7 @@ public sealed class CleanupOptions
     public double JitterFraction { get; set; } = 0.1;
 
     public static CleanupOptions? Read(IConfiguration section) =>
-        CapacityConfigurationExtensions.ReadSettings<CleanupOptions>(section, "Cleanup",
+        section.ReadSettings<CleanupOptions>("Cleanup",
             "PageSize", "MaxPages", "TimeBudget", "FailureBackoff", "JitterFraction");
 
     public CleanupOptions Snapshot()

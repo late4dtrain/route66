@@ -137,6 +137,8 @@ public sealed class SagaPagingTests
 
     private sealed class Scenario : TimeProvider, IEventHandler<Notice>, IAsyncDisposable
     {
+        // Real time only bounds a stuck test. The fake clock controls the reader's deadline.
+        private static readonly TimeSpan TestGuard = TimeSpan.FromSeconds(15);
         private readonly RecordingStore _store;
         private readonly ServiceProvider _provider;
         private readonly SagaSettings _settings;
@@ -350,22 +352,31 @@ public sealed class SagaPagingTests
 
         public async Task WhenTheStoreStalls(bool cancel)
         {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _store.BeforePage = () => entered.TrySetResult();
             _store.Stall = new(TaskCreationOptions.RunContinuationsAsynchronously);
             using var stop = new CancellationTokenSource();
             var blocked = _inspection.ListAsync("orders", token: stop.Token);
-            var fire = await _timer.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            if (cancel)
+            try
             {
-                stop.Cancel();
-                await Assert.ThrowsAsync<OperationCanceledException>(() => blocked.WaitAsync(TimeSpan.FromSeconds(3)));
+                await entered.Task.WaitAsync(TestGuard);
+                var fire = await _timer.Task.WaitAsync(TestGuard);
+                blocked.IsCompleted.ShouldBeFalse();
+                if (cancel)
+                {
+                    stop.Cancel();
+                    await Assert.ThrowsAsync<OperationCanceledException>(() => blocked).WaitAsync(TestGuard);
+                }
+                else
+                {
+                    fire();
+                    await Assert.ThrowsAsync<TimeoutException>(() => blocked).WaitAsync(TestGuard);
+                }
             }
-            else
+            finally
             {
-                fire();
-                await Assert.ThrowsAsync<TimeoutException>(() => blocked.WaitAsync(TimeSpan.FromSeconds(3)));
+                _store.Stall.SetException(new IOException());
             }
-            blocked.IsCompleted.ShouldBeTrue();
-            _store.Stall.SetException(new IOException());
         }
 
         public async Task WhenTheStoreBlocksSynchronously()
@@ -376,23 +387,26 @@ public sealed class SagaPagingTests
             _store.BeforePage = () =>
             {
                 entered.TrySetResult();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TimeSpan.FromMinutes(1));
                 finished.TrySetResult();
             };
-            var listing = Task.Run(() => _inspection.ListAsync("orders"));
+            var start = GetTimestamp();
+            var listing = _inspection.ListAsync("orders");
             try
             {
-                await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-                var fire = await _timer.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await entered.Task.WaitAsync(TestGuard);
+                var fire = await _timer.Task.WaitAsync(TestGuard);
+                listing.IsCompleted.ShouldBeFalse();
                 fire();
-                await Assert.ThrowsAsync<TimeoutException>(() => listing.WaitAsync(TimeSpan.FromSeconds(3)));
-                listing.IsCompleted.ShouldBeTrue();
+                await Assert.ThrowsAsync<TimeoutException>(() => listing).WaitAsync(TestGuard);
+                GetElapsedTime(start).ShouldBe(_settings.ReadLimits.Timeout);
+                finished.Task.IsCompleted.ShouldBeFalse();
             }
             finally
             {
                 release.Set();
-                await finished.Task.WaitAsync(TimeSpan.FromSeconds(3));
-                await Record.ExceptionAsync(() => listing);
+                await finished.Task.WaitAsync(TestGuard);
+                await Record.ExceptionAsync(() => listing).WaitAsync(TestGuard);
             }
         }
 

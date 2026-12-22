@@ -11,7 +11,8 @@ namespace Late4dTrain.Route66.Inbox.Tests;
 
 public abstract class RelationalRegistrationTests
 {
-    protected abstract void Register(Route66Builder routes, bool useOutbox, Func<IServiceProvider, DbConnection>? factory);
+    protected abstract void Register(Route66Builder routes, bool useOutbox, Func<IServiceProvider, DbConnection>? factory,
+        string? explicitConnection);
 
     [Theory]
     [InlineAutoData(false)]
@@ -73,7 +74,33 @@ public abstract class RelationalRegistrationTests
             .BDDfy();
     }
 
-    private sealed class Scenario(bool useOutbox, Action<Route66Builder, bool, Func<IServiceProvider, DbConnection>?> register)
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void AFactoryIgnoresTheConfiguredConnection(bool useOutbox, Guid invalidConnection)
+    {
+        using var scenario = new Scenario(useOutbox, Register);
+        this.Given(_ => scenario.GivenASetting("ConnectionString", invalidConnection.ToString()))
+            .And(_ => scenario.GivenAFactoryForTheConfiguredStore())
+            .When(_ => scenario.WhenInitializingTheStore())
+            .Then(_ => scenario.ThenTheConnectionIsDisposedWithoutOpeningIt())
+            .BDDfy();
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public void AFactoryConflictsWithAnExplicitConnectionDuringRegistration(bool useOutbox, string name)
+    {
+        using var scenario = new Scenario(useOutbox, Register);
+        this.Given(_ => scenario.GivenProviderSettings(name))
+            .When(_ => scenario.WhenRegisteringAFactoryWithAnExplicitConnection())
+            .Then(_ => scenario.ThenOnlyTheSettingPathIsReported(name))
+            .And(_ => scenario.ThenTheFactoryHasNotRun())
+            .BDDfy();
+    }
+
+    private sealed class Scenario(bool useOutbox, Action<Route66Builder, bool, Func<IServiceProvider, DbConnection>?, string?> register)
         : IDisposable
     {
         private readonly ServiceCollection _services = new();
@@ -94,15 +121,26 @@ public abstract class RelationalRegistrationTests
         public void ThenTheStoreSupportsReadOnlyLookup()
         {
             _error.ShouldBeNull();
+            ResolveStore();
+        }
+
+        private void ResolveStore()
+        {
             _provider = _services.BuildServiceProvider(validateScopes: true);
             if (useOutbox)
             {
-                _provider.GetRequiredService<IOutboxStore>().ShouldBeAssignableTo<IOutboxReceiptLookup>();
+                var store = _provider.GetRequiredService<IOutboxStore>();
+                store.ShouldBeAssignableTo<IOutboxReceiptLookup>();
+                _initialize = () => store.InitializeAsync(default);
             }
             else
             {
-                _provider.GetRequiredService<IInboxStore>().ShouldBeAssignableTo<IInboxReceiptLookup>();
+                var store = _provider.GetRequiredService<IInboxStore>();
+                store.ShouldBeAssignableTo<IInboxReceiptLookup>();
+                _initialize = () => store.InitializeAsync(default);
             }
+
+            _created.ShouldBe(0);
         }
 
         public void GivenASetting(string name, string value)
@@ -116,7 +154,13 @@ public abstract class RelationalRegistrationTests
 
         public void WhenRegisteringTheConfiguredStore() =>
             _error = Record.Exception(() => _services.AddRoute66(_configuration.GetSection("Route66"),
-                routes => register(routes, useOutbox, null)));
+                routes => register(routes, useOutbox, null, null)));
+
+        public void WhenRegisteringAFactoryWithAnExplicitConnection() =>
+            _error = Record.Exception(() => _services.AddRoute66(_configuration.GetSection("Route66"),
+                routes => register(routes, useOutbox, CreateConnection, _configuration[_path])));
+
+        public void ThenTheFactoryHasNotRun() => _created.ShouldBe(0);
 
         public void ThenOnlyTheSettingPathIsReported(string value)
         {
@@ -130,27 +174,24 @@ public abstract class RelationalRegistrationTests
         public void ThenTheTableNameIsRejected() =>
             _error.ShouldBeOfType<ArgumentException>().Message.ShouldContain("TableName");
 
+        private DbConnection CreateConnection(IServiceProvider provider)
+        {
+            provider.ShouldNotBeNull();
+            _created++;
+            return new UnexpectedConnection(() => _disposed++);
+        }
+
         public void GivenAFactoryWithAnIncompatibleDriver()
         {
-            _services.AddRoute66(routes => register(routes, useOutbox, provider =>
-            {
-                provider.ShouldNotBeNull();
-                _created++;
-                return new UnexpectedConnection(() => _disposed++);
-            }));
-            _provider = _services.BuildServiceProvider(validateScopes: true);
-            if (useOutbox)
-            {
-                var store = _provider.GetRequiredService<IOutboxStore>();
-                _initialize = () => store.InitializeAsync(default);
-            }
-            else
-            {
-                var store = _provider.GetRequiredService<IInboxStore>();
-                _initialize = () => store.InitializeAsync(default);
-            }
+            _services.AddRoute66(routes => register(routes, useOutbox, CreateConnection, null));
+            ResolveStore();
+        }
 
-            _created.ShouldBe(0);
+        public void GivenAFactoryForTheConfiguredStore()
+        {
+            _services.AddRoute66(_configuration.GetSection("Route66"),
+                routes => register(routes, useOutbox, CreateConnection, null));
+            ResolveStore();
         }
 
         public async Task WhenInitializingTheStore() => _error = await Record.ExceptionAsync(_initialize!);

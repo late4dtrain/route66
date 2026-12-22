@@ -10,11 +10,7 @@ public static class SqlServerOutboxStoreExtensions
     public static HandlerStoreBuilder UseSqlServerStore(this Route66OutboxOptions options,
         Action<SqlServerOutboxStoreOptions>? configure = null)
     {
-        var section = options.StoreConfiguration
-            ?? throw new InvalidOperationException("Outbox:Store requires configuration or an explicit connection.");
-        section.EnsureOnlyKnownSettings("ConnectionString", "Schema", "TableName", "EnsureCreated", "ReservationDomain");
-        var settings = new SqlServerOutboxStoreOptions();
-        section.Bind(settings);
+        var settings = ReceiptRegistration.Bind<SqlServerOutboxStoreOptions>(options.StoreConfiguration, "Outbox:Store");
         return Register(options, settings, configure);
     }
 
@@ -43,22 +39,8 @@ public static class SqlServerOutboxStoreExtensions
         configure?.Invoke(settings);
         var path = (options.StoreConfiguration as IConfigurationSection)?.Path ?? "Outbox:Store";
         var names = settings.GetNames(path);
-        HandlerStoreBuilder builder;
-        if (factory is null)
-        {
-            var open = ReceiptDialect.CreateFactory(settings.ConnectionString, path);
-            builder = options.UseStore(_ => new SqlServerOutboxStore(open, names));
-        }
-        else
-        {
-            if (settings.ConnectionString is not null)
-            {
-                throw new InvalidOperationException($"A connection factory conflicts with {path}:ConnectionString.");
-            }
-
-            builder = options.UseStore(provider => new SqlServerOutboxStore(() => factory(provider), names));
-        }
-
+        var selectFactory = ReceiptRegistration.SelectFactory(settings.ConnectionString, path, factory);
+        var builder = options.UseStore(provider => new SqlServerOutboxStore(selectFactory(provider), names));
         return settings.EnsureCreated ? builder.EnsureCreated() : builder;
     }
 }

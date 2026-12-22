@@ -37,65 +37,92 @@ class PackageBoundaries(unittest.TestCase):
                         self.assertIn(name, self.projects)
                         self.assertEqual(project.component, self.projects[name].component)
 
-    def test_direct_only_needs_core_the_transport_and_registration(self):
-        optional = set(smoke_packages.DRIVERS.values()) | smoke_packages.BROKERS_AND_HOSTING
-        for name in smoke_packages.DIRECT_PACKAGES:
-            with self.subTest(project=name):
-                project = self.projects[name]
-                self.assertFalse(set(project.references) - smoke_packages.DIRECT_PACKAGES)
-                xml = ElementTree.parse(project.path)
-                packages = {p.attrib["Include"] for p in xml.findall(".//PackageReference")}
-                self.assertFalse(packages & optional)
+    def test_each_package_matches_the_documented_dependency_direction(self):
+        # Define these edges independently of the projects used to pack and restore.
+        # A mistaken dependency can otherwise appear in both the expected and actual graph.
+        di = "Extensions.Microsoft.DependencyInjection"
+        serializer = "Serialization.SystemTextJson"
+        expected = {
+            "Core": ("core", set()),
+            di: ("core", {"Core"}),
+            serializer: ("core", {"Core"}),
+            "Outbox.EntityFrameworkCore": ("outbox-efcore", {"Outbox"}),
+            "Operations": ("operations", {"Core"}),
+            "Operations." + di: ("operations", {"Operations"}),
+            "Operations.AspNetCore": ("operations-aspnetcore", {"Operations"}),
+            "Operations.Recovery": ("operations-recovery", {"Operations", "Recovery"}),
+        }
+        for transport, component in (("Direct", "direct"), ("RabbitMq", "rabbitmq"), ("AzureServiceBus", "servicebus")):
+            expected[transport] = (component, {"Core"} if transport == "Direct" else {"Core", serializer})
+            expected[transport + "." + di] = (component, {transport, "Core", di})
+        for feature in ("Inbox", "Outbox", "Sagas", "Recovery"):
+            registration = feature + "." + di
+            expected[feature] = (feature.lower(), {"Core"})
+            expected[registration] = (feature.lower(), {feature, di})
+            for provider in ("PostgreSql", "SqlServer", "MongoDb"):
+                expected[feature + "." + provider] = (feature.lower() + "-" + provider.lower(), {feature, registration})
+        expected["Sagas.AzureTableStorage"] = ("sagas-azuretables", {"Sagas", "Sagas." + di})
 
-    def test_feature_runtimes_only_reference_core(self):
-        drivers = set(smoke_packages.DRIVERS.values())
-        for feature in ("Inbox", "Outbox", "Sagas", "Recovery", "Operations"):
-            with self.subTest(feature=feature):
-                project = self.projects[release.PREFIX + feature]
-                self.assertEqual((release.PREFIX + "Core",), project.references)
-                xml = ElementTree.parse(project.path)
-                packages = {p.attrib["Include"] for p in xml.findall(".//PackageReference")}
-                self.assertFalse(packages & (drivers | smoke_packages.BROKERS_AND_HOSTING))
+        self.assertEqual({release.PREFIX + name for name in expected}, set(self.projects))
+        for name, (component, dependencies) in expected.items():
+            with self.subTest(package=name):
+                project = self.projects[release.PREFIX + name]
+                self.assertEqual(component, project.component)
+                self.assertEqual({release.PREFIX + dep for dep in dependencies}, set(project.references))
 
-    def test_recovery_owns_its_providers_and_only_relational_providers_share_sql(self):
-        runtime = release.PREFIX + "Recovery"
-        di = runtime + ".Extensions.Microsoft.DependencyInjection"
-        self.assertEqual("recovery", self.projects[runtime].component)
-        self.assertEqual("recovery", self.projects[di].component)
-        self.assertEqual({runtime, release.PREFIX + "Extensions.Microsoft.DependencyInjection"},
-                         set(self.projects[di].references))
-        self.assertEqual({"core"}, release.dependencies_of("recovery", self.projects))
-        providers = {"SqlServer", "PostgreSql", "MongoDb"}
-        for provider in providers:
-            with self.subTest(provider=provider):
-                project = self.projects[runtime + "." + provider]
-                self.assertEqual("recovery-" + provider.lower(), project.component)
-                self.assertEqual({runtime, di}, set(project.references))
-                self.assertEqual({"core", "recovery"}, release.dependencies_of(project.component, self.projects))
-                xml = ElementTree.parse(project.path)
-                packages = {p.attrib["Include"] for p in xml.findall(".//PackageReference")}
-                self.assertEqual({smoke_packages.DRIVERS[provider]}, packages & set(smoke_packages.DRIVERS.values()))
-                expected = () if provider == "MongoDb" else (":(glob)src/Shared/Relational/Recovery/*.cs",)
-                self.assertEqual(expected, project.linked_inputs)
-        recovery_packages = {runtime, di} | {runtime + "." + provider for provider in providers}
-        for name, project in self.projects.items():
-            if name not in recovery_packages and name != release.PREFIX + "Operations.Recovery":
-                with self.subTest(package=name):
-                    self.assertFalse(recovery_packages & set(project.references))
-                    self.assertFalse(any("/Relational/Recovery/" in path for path in project.linked_inputs))
+    def test_feature_and_provider_releases_are_independent_of_sibling_features(self):
+        for feature in ("inbox", "outbox", "sagas", "recovery"):
+            self.assertEqual({"core"}, release.dependencies_of(feature, self.projects))
+            providers = ["postgresql", "sqlserver", "mongodb"]
+            if feature == "sagas":
+                providers.append("azuretables")
+            for provider in providers:
+                component = feature + "-" + provider
+                with self.subTest(component=component):
+                    self.assertEqual({"core", feature}, release.dependencies_of(component, self.projects))
+
+    def test_only_owning_packages_reference_their_driver_broker_or_host(self):
+        brokers = {"RabbitMq": "RabbitMQ.Client", "AzureServiceBus": "Azure.Messaging.ServiceBus"}
+        hosted = {feature + ".Extensions.Microsoft.DependencyInjection"
+                  for feature in ("Inbox", "Outbox", "Sagas", "Recovery", "Operations", *brokers)}
+        restricted = set(smoke_packages.DRIVERS.values()) | set(brokers.values()) | smoke_packages.HOSTING
+        for project in self.projects.values():
+            name = project.name.removeprefix(release.PREFIX)
+            expected = set()
+            if name in brokers:
+                expected.add(brokers[name])
+            if name in hosted:
+                expected.add("Microsoft.Extensions.Hosting.Abstractions")
+            provider = name.split(".")[-1]
+            if provider in smoke_packages.DRIVERS:
+                expected.add(smoke_packages.DRIVERS[provider])
+            with self.subTest(package=name):
+                packages = {p.attrib["Include"] for p in ElementTree.parse(project.path).iter("PackageReference")}
+                self.assertEqual(expected, packages & restricted)
+
+    def test_only_the_intended_providers_compile_shared_relational_sources(self):
+        linked = {}
+        for provider in ("SqlServer", "PostgreSql"):
+            receipt = {"*.cs", provider + "/*.cs"}
+            linked["Inbox." + provider] = receipt
+            linked["Outbox." + provider] = receipt | {"Outbox/*.cs"}
+            linked["Sagas." + provider] = {"ConnectionFactory.cs"}
+            linked["Recovery." + provider] = {"Recovery/*.cs"}
+        for project in self.projects.values():
+            name = project.name.removeprefix(release.PREFIX)
+            with self.subTest(package=name):
+                self.assertCountEqual([":(glob)src/Shared/Relational/" + path for path in linked.get(name, ())],
+                                      project.linked_inputs)
+
+    def test_every_package_has_a_consumer_with_no_other_route66_reference(self):
+        standalone = {refs[0] for _, refs, _ in smoke_packages.consumers(self.projects) if len(refs) == 1}
+        self.assertEqual(set(self.projects), standalone)
 
     def test_operations_is_opt_in_and_the_web_adapter_alone_requires_aspnet(self):
         runtime = release.PREFIX + "Operations"
         di = runtime + ".Extensions.Microsoft.DependencyInjection"
         web = runtime + ".AspNetCore"
         bridge = runtime + ".Recovery"
-        self.assertEqual("operations", self.projects[runtime].component)
-        self.assertEqual("operations", self.projects[di].component)
-        self.assertEqual("operations-aspnetcore", self.projects[web].component)
-        self.assertEqual("operations-recovery", self.projects[bridge].component)
-        self.assertEqual((runtime,), self.projects[web].references)
-        self.assertEqual((runtime,), self.projects[di].references)
-        self.assertEqual({runtime, release.PREFIX + "Recovery"}, set(self.projects[bridge].references))
         for name, project in self.projects.items():
             with self.subTest(package=name):
                 xml = ElementTree.parse(project.path)

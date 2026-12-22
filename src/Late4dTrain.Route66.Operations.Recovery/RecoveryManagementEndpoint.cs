@@ -45,7 +45,6 @@ public sealed class RecoveryManagementEndpoint : IManagedWorkEndpoint
 
     public async Task<ManagedWork?> PreviewAsync(string recordId, CancellationToken token)
     {
-        if (!IsKey(recordId)) return null;
         var item = await _dispatcher.PreviewEndpointAsync(Endpoint, recordId, token);
         return item?.EndpointId == Endpoint ? Project(item) : null;
     }
@@ -53,7 +52,6 @@ public sealed class RecoveryManagementEndpoint : IManagedWorkEndpoint
     public async Task<AcceptedResume> ResumeAsync(string recordId, string revision, string operationId,
         string reason, string operatorId, CancellationToken token)
     {
-        if (!IsKey(recordId)) throw new ManagementException(ManagementFailure.NotFound);
         var item = await _dispatcher.PreviewEndpointAsync(Endpoint, recordId, token);
         if (item?.EndpointId != Endpoint) throw new ManagementException(ManagementFailure.NotFound);
         if (Prior(item) is { } prior) return prior;
@@ -89,9 +87,6 @@ public sealed class RecoveryManagementEndpoint : IManagedWorkEndpoint
 
     public Task<int> ImportAsync(int maximum, CancellationToken token) =>
         (_importer ?? throw new ManagementException(ManagementFailure.NotFound)).ImportAsync(maximum, token);
-
-    private static bool IsKey(string key) =>
-        key is { Length: 64 } && key.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F');
 
     private static ManagedWork Project(RecoverySummary item)
     {

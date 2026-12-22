@@ -10,11 +10,7 @@ public static class SqlServerInboxStoreExtensions
     public static HandlerStoreBuilder UseSqlServerStore(this Route66InboxOptions options,
         Action<SqlServerInboxStoreOptions>? configure = null)
     {
-        var section = options.StoreConfiguration
-            ?? throw new InvalidOperationException("Inbox:Store requires configuration or an explicit connection.");
-        section.EnsureOnlyKnownSettings("ConnectionString", "Schema", "TableName", "EnsureCreated", "ReservationDomain");
-        var settings = new SqlServerInboxStoreOptions();
-        section.Bind(settings);
+        var settings = ReceiptRegistration.Bind<SqlServerInboxStoreOptions>(options.StoreConfiguration, "Inbox:Store");
         return Register(options, settings, configure);
     }
 
@@ -43,22 +39,8 @@ public static class SqlServerInboxStoreExtensions
         configure?.Invoke(settings);
         var path = (options.StoreConfiguration as IConfigurationSection)?.Path ?? "Inbox:Store";
         var names = settings.GetNames(path);
-        HandlerStoreBuilder builder;
-        if (factory is null)
-        {
-            var open = ReceiptDialect.CreateFactory(settings.ConnectionString, path);
-            builder = options.UseStore(_ => new SqlServerInboxStore(open, names));
-        }
-        else
-        {
-            if (settings.ConnectionString is not null)
-            {
-                throw new InvalidOperationException($"A connection factory conflicts with {path}:ConnectionString.");
-            }
-
-            builder = options.UseStore(provider => new SqlServerInboxStore(() => factory(provider), names));
-        }
-
+        var selectFactory = ReceiptRegistration.SelectFactory(settings.ConnectionString, path, factory);
+        var builder = options.UseStore(provider => new SqlServerInboxStore(selectFactory(provider), names));
         return settings.EnsureCreated ? builder.EnsureCreated() : builder;
     }
 }

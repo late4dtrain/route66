@@ -10,11 +10,7 @@ public static class PostgreSqlInboxStoreExtensions
     public static HandlerStoreBuilder UsePostgreSqlStore(this Route66InboxOptions options,
         Action<PostgreSqlInboxStoreOptions>? configure = null)
     {
-        var section = options.StoreConfiguration
-            ?? throw new InvalidOperationException("Inbox:Store requires configuration or an explicit connection.");
-        section.EnsureOnlyKnownSettings("ConnectionString", "Schema", "TableName", "EnsureCreated", "ReservationDomain");
-        var settings = new PostgreSqlInboxStoreOptions();
-        section.Bind(settings);
+        var settings = ReceiptRegistration.Bind<PostgreSqlInboxStoreOptions>(options.StoreConfiguration, "Inbox:Store");
         return Register(options, settings, configure);
     }
 
@@ -43,22 +39,8 @@ public static class PostgreSqlInboxStoreExtensions
         configure?.Invoke(settings);
         var path = (options.StoreConfiguration as IConfigurationSection)?.Path ?? "Inbox:Store";
         var names = settings.GetNames(path);
-        HandlerStoreBuilder builder;
-        if (factory is null)
-        {
-            var open = ReceiptDialect.CreateFactory(settings.ConnectionString, path);
-            builder = options.UseStore(_ => new PostgreSqlInboxStore(open, names));
-        }
-        else
-        {
-            if (settings.ConnectionString is not null)
-            {
-                throw new InvalidOperationException($"A connection factory conflicts with {path}:ConnectionString.");
-            }
-
-            builder = options.UseStore(provider => new PostgreSqlInboxStore(() => factory(provider), names));
-        }
-
+        var selectFactory = ReceiptRegistration.SelectFactory(settings.ConnectionString, path, factory);
+        var builder = options.UseStore(provider => new PostgreSqlInboxStore(selectFactory(provider), names));
         return settings.EnsureCreated ? builder.EnsureCreated() : builder;
     }
 }
