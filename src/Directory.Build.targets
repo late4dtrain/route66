@@ -1,21 +1,5 @@
 <Project>
 
-    <!--
-      Versions when packing a release. Route66Versions gives a version for each component being built, such as
-      "core=1.2.0 rabbitmq=1.4.0" (spaces, because -p: splits values at ; and ,), and each library takes its component's (its Route66Component). A library referencing
-      another component's packages so depends on that component's released version. build/release.py works the list out
-      from the release tags; see Releasing in the README.
-    -->
-    <PropertyGroup Condition="'$(Route66Component)' != '' And '$(Route66Versions)' != ''">
-        <Route66HasVersion>$([System.String]::Copy(' $(Route66Versions) ').Contains(' $(Route66Component)='))</Route66HasVersion>
-        <Version Condition="'$(Route66HasVersion)' == 'true'">$([System.Text.RegularExpressions.Regex]::Replace(' $(Route66Versions) ', '^.* $(Route66Component)=([^ ]+) .*$', '$1'))</Version>
-    </PropertyGroup>
-
-    <Target Name="Route66EnsureVersion" BeforeTargets="CoreCompile;GenerateNuspec"
-            Condition="'$(Route66Component)' != '' And '$(Route66Versions)' != '' And '$(Route66HasVersion)' != 'true'">
-        <Error Text="$(MSBuildProjectName) belongs to the $(Route66Component) component, but Route66Versions ($(Route66Versions)) gives no version for it." />
-    </Target>
-
     <ItemGroup Condition="'$(Route66Component)' != ''">
         <None Include="$(MSBuildThisFileDirectory)../LICENSE" Pack="true" PackagePath="\" Visible="false" />
     </ItemGroup>

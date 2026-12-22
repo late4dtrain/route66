@@ -1,6 +1,6 @@
 # Phase 6 of 6 — Performance and capacity
 
-**Opt-in implementation · Latency and consumer heap targets remain open · 17 December 2026 · Refreshed baseline `main` at `81195e6`**
+**Opt-in implementation · Latency and consumer heap targets remain open · 17 December 2026 · Refreshed baseline `main` at `931bbdd`**
 
 [Previous · Operations](production-readiness-05-operations.md)
 

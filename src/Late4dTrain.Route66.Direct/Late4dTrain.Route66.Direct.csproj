@@ -1,6 +1,5 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Released with the other Direct packages, by a tag direct/v<version>; see Releasing in the README. -->
     <PropertyGroup>
         <Route66Component>direct</Route66Component>
         <Description>Route66's Direct transport: commands, events and queries dispatched to handlers in the same process, with scheduling.</Description>

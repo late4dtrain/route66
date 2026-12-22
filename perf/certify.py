@@ -19,7 +19,7 @@ from compare import compare
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "perf/Route66.Perf"
-REFERENCES = {"phase5": "81195e6", "phase6": "28dc50c", "candidate": "HEAD"}
+REFERENCES = {"phase5": "931bbdd", "phase6": "b9d36db", "candidate": "HEAD"}
 RABBIT = ["--external", "--transport", "rabbitmq", "--broker-version", "4.4"]
 POOL = ["--pool", "4"]
 TUNED = [*POOL, "--inflight", "8", "--queue-limit", "8", "--prefetch", "4"]

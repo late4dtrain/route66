@@ -208,7 +208,7 @@ def execute(profile, accepted, extended):
             with stage(state, "packages") as evidence:
                 audit = output / "dependency-audit.json"
                 log = invoke(env, *PYTHON, "build/smoke_packages.py", "--pack-root", pack, "--audit-report", audit)
-                counts = re.search(r"Checked (\d+) packages, (\d+) component versions and (\d+) consumers", log)
+                counts = re.search(r"Checked (\d+) packages, (\d+) components and (\d+) consumers", log)
                 packages = package_manifest(pack, output / "packages")
                 report = json.loads(audit.read_text(encoding="utf-8"))
                 if not counts or int(counts[1]) != len(packages) or report["status"] != "passed":

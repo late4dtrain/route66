@@ -1,6 +1,6 @@
 # Phase 1 of 6 — Correctness and delivery safeguards
 
-**Implementation reviewed and verified locally · 17 December 2026 · Based on `main` at `7c22a10` after [PR #46](https://github.com/late4dtrain/route66/pull/46)**
+**Implementation reviewed and verified locally · 17 December 2026 · Based on `main` at `7fb1275` after [PR #46](https://github.com/late4dtrain/route66/pull/46)**
 
 [Next · Reliable publishing](production-readiness-02-reliable-publishing.md)
 
@@ -108,7 +108,7 @@ Mark external tests with `[Trait("Category", "Integration")]`. Run the [integrat
 
 ## Verification record
 
-The table records the original Phase 1 run against `main` at `7c22a10`. The [Phase 2 verification record](production-readiness-02-reliable-publishing.md#local-verification-record) covers the combined first-release schema. [Precise temporal keys](../src/Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) and [exact SQL Server identity](../src/Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) are defaults. [Required handlers](../README.md#require-an-event-handler-on-a-broker-receiver) and [mandatory event routes](../src/Late4dTrain.Route66.RabbitMq/README.md#requiring-a-route) remain opt-in.
+The table records the original Phase 1 run against `main` at `7fb1275`. The [Phase 2 verification record](production-readiness-02-reliable-publishing.md#local-verification-record) covers the combined first-release schema. [Precise temporal keys](../src/Late4dTrain.Route66.Sagas/README.md#choosing-a-key-format) and [exact SQL Server identity](../src/Late4dTrain.Route66.Sagas.SqlServer/README.md#exact-keys) are defaults. [Required handlers](../README.md#require-an-event-handler-on-a-broker-receiver) and [mandatory event routes](../src/Late4dTrain.Route66.RabbitMq/README.md#requiring-a-route) remain opt-in.
 
 | Check | Observed result on 17 December 2026 |
 | --- | --- |
@@ -121,7 +121,7 @@ The table records the original Phase 1 run against `main` at `7c22a10`. The [Pha
 
 **Deployment checks.** Run the integration workflow against the intended Azure services and check the actual deployment manifest with read-only management access. The local simulators do not establish cloud behaviour. Check PostgreSQL key comparison and the documented name and key limits before receiving traffic.
 
-**PostgreSQL follow-up.** Earlier relational outbox runs intermittently lost a pooled connection during initialisation on Windows. The same failure reproduced on an unmodified export of `main` at `7c22a10`. Subsequent full runs passed with default pooling. No production pooling settings changed.
+**PostgreSQL follow-up.** Earlier relational outbox runs intermittently lost a pooled connection during initialisation on Windows. The same failure reproduced on an unmodified export of `main` at `7fb1275`. Subsequent full runs passed with default pooling. No production pooling settings changed.
 
 ## Rollout, rollback and open risks
 

@@ -11,7 +11,7 @@ python -B -m unittest discover -s build -p "test_*.py"
 python -B build/smoke_packages.py
 ```
 
-After restore, the smoke test uses the global package cache as a local feed for external dependencies. It builds Route66 packages at temporary versions, checks their NuGet metadata and restores consumers into a new packages directory. It checks for unrequested sibling providers, broker clients and drivers. The Direct executable runs without a broker. The Tables consumers compile their registration code without connecting to a storage account.
+After restore, the smoke test uses the global package cache as a local feed for external dependencies. It builds all Route66 packages at the same temporary prerelease version, checks their NuGet metadata and restores consumers into a new packages directory. It verifies that every direct and transitive Route66 package resolves to that version and checks for unrequested sibling providers, broker clients and drivers. The Direct executable runs without a broker. The Tables consumers compile their registration code without connecting to a storage account.
 
 ## Online release-readiness check
 

@@ -1,6 +1,6 @@
 # Phase 3 of 6 — Recoverability
 
-**Implemented and verified locally · 17 December 2026 · Based on `main` at `d3a2db4` after [PR #48](https://github.com/late4dtrain/route66/pull/48)**
+**Implemented and verified locally · 17 December 2026 · Based on `main` at `9461045` after [PR #48](https://github.com/late4dtrain/route66/pull/48)**
 
 [Previous · Reliable publishing](production-readiness-02-reliable-publishing.md) · [Next · Event architecture](production-readiness-04-event-architecture.md)
 

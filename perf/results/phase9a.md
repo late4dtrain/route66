@@ -6,7 +6,7 @@
 
 ## Candidate and scope
 
-All end-to-end validation runs used [the Phase 8 merge](https://github.com/late4dtrain/route66/commit/0b7ff8dd6390c56028acf4e86ec047b008e41ac7). The validation branch changes the harness, driver and example monitoring schedule. The product sources, release metadata and deployed infrastructure are unchanged. Each invocation used a fresh feed, service instances, test results and evidence directory. Use the most recent complete run’s package inventory for follow-up checks.
+All end-to-end validation runs used [the Phase 8 merge](https://github.com/late4dtrain/route66/commit/d6df5012095b9d7cc1395ef29ef5d5a4944f5932). The validation branch changes the harness, driver and example monitoring schedule. The product sources, release metadata and deployed infrastructure are unchanged. Each invocation used a fresh feed, service instances, test results and evidence directory. Use the most recent complete run’s package inventory for follow-up checks.
 
 The local machine ran Windows AMD64 with 32 logical processors, .NET SDK 10.0.405 and Python 3.14.4. Docker Engine 29.6.2 reported four CPUs and 3.83 GiB. This was a shared development host. The standalone monitoring diagnostics overlapped other local checks. The validation runner completed integration tests and monitoring before starting the performance trials. None of these timings establish a supported production rate.
 
@@ -81,7 +81,7 @@ The repeat used the same image IDs, package versions and rule hashes. Prometheus
 
 ## Load and working limits
 
-The [short profile](../README.md#local-certification-profiles) rebuilt one driver against Phase 5 `81195e6`, Phase 6 `28dc50c` and the candidate. Each validation used 14 trials with 530 measured inputs, 740 confirmed effects and zero duplicate attempts. Receipt profiles have two effect slots. The p99 figures measure scheduled arrival to effect. The seven packed application cases are separate.
+The [short profile](../README.md#local-certification-profiles) rebuilt one driver against Phase 5 `931bbdd`, Phase 6 `b9d36db` and the candidate. Each validation used 14 trials with 530 measured inputs, 740 confirmed effects and zero duplicate attempts. Receipt profiles have two effect slots. The p99 figures measure scheduled arrival to effect. The seven packed application cases are separate.
 
 | Trial | First p99 (ms) | Second p99 (ms) | Review p99 (ms) | Final p99 (ms) | Final drain (s) |
 |---|---:|---:|---:|---:|---:|

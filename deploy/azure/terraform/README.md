@@ -167,7 +167,7 @@ Assign the service principal the management and Blob data roles described in [st
 
 ### Workflow inputs
 
-Select [Integration tests](../../../.github/workflows/integration-tests.yml) in the repository's Actions tab.
+Select [Integration tests](../../../.github/workflows/integration-tests.yml) in the repository's Actions tab and choose `main` for a manual run. Restrict the `integration-tests` environment to the `main` branch and trusted `v*` release tags. Restrict who can create and update those tags before granting Azure access.
 
 | Input | Default | Effect |
 |---|---|---|
@@ -175,7 +175,7 @@ Select [Integration tests](../../../.github/workflows/integration-tests.yml) in 
 | `sql_server` | Off | Starts SQL Server for the saga, inbox and outbox provider tests, which involves accepting [its licence terms](https://go.microsoft.com/fwlink/?linkid=857698). |
 | `location` | `westeurope` | Selects the Azure region. |
 
-With Azure enabled, the test job records a new target before provisioning. [init-ci.sh](init-ci.sh) initializes the backend and writes the state key to the workflow summary. The job runs `dotnet test src/Route66.slnx --configuration Release`, then [checks the TRX results](../../../build/verify_azure_test_results.py) for enabled suites.
+With Azure enabled, the test job records a new target before provisioning. [init-ci.sh](init-ci.sh) initializes the backend and writes only the deployment ID to the workflow summary. Use the original subscription and deployment ID to reconstruct the state key privately. The job runs `dotnet test src/Route66.slnx --configuration Release`, then [checks the TRX results](../../../build/verify_azure_test_results.py) for enabled suites.
 
 The workflow also starts RabbitMQ, PostgreSQL and a MongoDB replica set in containers. It sets separate MongoDB variables for Sagas, Inbox and Outbox. The SQL Server opt-in covers all three features. These databases are outside Terraform. For local runs, see the [test settings](../../../README.md#running-the-tests).
 

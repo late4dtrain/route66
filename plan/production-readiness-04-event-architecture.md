@@ -1,6 +1,6 @@
 # Phase 4 of 6 — Event architecture
 
-**Implemented and verified locally · 17 December 2026 · Based on `main` at `598246f` after [PR #49](https://github.com/late4dtrain/route66/pull/49)**
+**Implemented and verified locally · 17 December 2026 · Based on `main` at `6188c59` after [PR #49](https://github.com/late4dtrain/route66/pull/49)**
 
 [Previous · Recoverability](production-readiness-03-recoverability.md) · [Next · Operations](production-readiness-05-operations.md)
 

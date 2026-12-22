@@ -8,7 +8,9 @@ The [Phase 6 review](review.md) follows up on these misses with a breakdown of t
 
 ## Method
 
-The baseline is [Phase 5 at `81195e6`](https://github.com/late4dtrain/route66/commit/81195e6f9acc60e21ff3b60ab5cff2a6e27c24bd). The candidate is the uncommitted Phase 6 tree on that base. The project revision printed by the SDK for a working tree is its parent commit. Use the variant column to distinguish the builds. Each paired comparison used identical driver sources compiled against the respective libraries. The driver gained same-process warm-up, per-publish timing and an adjustable arrival queue during development. Earlier pilot data remains in the export.
+The commit links in these reports use the equivalent revisions after repository history cleanup. The measured sources and recorded results are unchanged.
+
+The baseline is [Phase 5 at `931bbdd`](https://github.com/late4dtrain/route66/commit/931bbdd181127617d808c099f80ceae3fb0a1c04). The candidate is the uncommitted Phase 6 tree on that base. The project revision printed by the SDK for a working tree is its parent commit. Use the variant column to distinguish the builds. Each paired comparison used identical driver sources compiled against the respective libraries. The driver gained same-process warm-up, per-publish timing and an adjustable arrival queue during development. Earlier pilot data remains in the export.
 
 - The Windows host reported an i9-13980HX, 32 logical processors, 68,375,617,536 bytes available to .NET and .NET 10.0.16. Docker Desktop had four CPUs and 4,106,866,688 bytes of memory. This host was shared with development, testing and the low-rate soak.
 - Workers ran in separate local processes for the brokers. Timestamps used a shared 10 MHz monotonic clock. Direct was the in-process control. Route66 tracing sampled all spans with no export. The driver used seed 66, a write-through file for the test ledger, isolated destinations and generated store names. The ledger serialises writes across replicas and can itself limit throughput.
