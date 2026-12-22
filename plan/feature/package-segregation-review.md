@@ -62,6 +62,14 @@ The table uses the packed NuGet manifests and the restored consumer assets. Name
 | Sagas.SqlServer | sagas-sqlserver | Sagas, Sagas.DI | 4 | Microsoft.Data.SqlClient |
 | Serialization.SystemTextJson | core | Core | 1 | System.Text.Json |
 
+## Follow-up review on 22 December 2026
+
+- The original factory precedence test also passed if registration ignored the factory. The revised test supplies an invalid configuration value and proves that the explicit factory is called once on first use and its connection is disposed. This covers both features and both SQL providers.
+- A consumer can supply a missing hosting assembly. The smoke test now checks the packed manifest directly. Only the seven hosted registration packages declare `Microsoft.Extensions.Hosting.Abstractions`. No package declares a full host.
+- The first Linux CI run timed out while waiting for a simulated saga store to start. The [paging tests](../../src/Late4dTrain.Route66.Sagas.Tests/SagaPagingTests.cs) now wait for the store to enter the read before triggering cancellation or advancing the clock. The reader must time out while the store is still blocked. A test watchdog can no longer satisfy the timeout assertion.
+
+These follow-up changes affect tests and verification tooling only. Production deadlines and package dependencies are unchanged.
+
 ## Verification
 
 | Check | Result |
@@ -70,7 +78,7 @@ The table uses the packed NuGet manifests and the restored consumer assets. Name
 | Characterisation | All 1,874 original component test IDs and their execution counts were retained. Eight registration and three management cases brought the total to 1,885. |
 | Full local Release suite | 2,243 passed, including 358 integration cases across local services. All 11 assemblies and 188 required checks passed with no skips. |
 | Local services | RabbitMQ, SQL Server, PostgreSQL, MongoDB, Azurite and the loopback Service Bus simulator. Five disposable service containers were removed. |
-| Release and architecture tooling | 119 Python tests passed. |
+| Release and architecture tooling | 120 Python tests passed. |
 | Consumer builds | 45 passed, up from 34. Direct dispatch and Table Storage JSON runtime checks also passed. |
 | Package compatibility | The .NET SDK’s strict ApiCompat comparison passed for all 35 baseline and candidate package pairs. NuGet dependency groups, versions and target frameworks matched. |
 | Dependency audit | 103 targets covered, zero findings. |

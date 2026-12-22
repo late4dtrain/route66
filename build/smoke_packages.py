@@ -58,7 +58,8 @@ BROKER_CLIENTS = {
     release.PREFIX + "RabbitMq": "RabbitMQ.Client",
     release.PREFIX + "AzureServiceBus": "Azure.Messaging.ServiceBus",
 }
-HOSTING = {"Microsoft.Extensions.Hosting", "Microsoft.Extensions.Hosting.Abstractions"}
+HOSTING_ABSTRACTIONS = "Microsoft.Extensions.Hosting.Abstractions"
+HOSTING = {"Microsoft.Extensions.Hosting", HOSTING_ABSTRACTIONS}
 HOSTED_REGISTRATIONS = {RECOVERY_BROKER, SESSION_BROKER, OPERATIONS_DI, *FEATURE_DI.values()}
 DIRECT_PROGRAM = """using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
@@ -123,6 +124,15 @@ public sealed class Handlers(List<int> amounts) : ICommandHandler<Add>, IEventHa
 """
 
 
+def check_declared_hosting(package, dependencies):
+    # A consumer's framework or another package can supply a missing assembly.
+    # Check ownership in the packed manifest before examining the restored graph.
+    expected = {HOSTING_ABSTRACTIONS} if package in HOSTED_REGISTRATIONS else set()
+    declared = dependencies & HOSTING
+    if declared != expected:
+        raise release.ReleaseError(f"{package} must declare hosting dependencies {sorted(expected)}, found {sorted(declared)}.")
+
+
 def check_contents(feed, project, version):
     stem = project.name + "." + version
     framework = "net10.0" if project.name in (EF_ADAPTER, WEB) else "netstandard2.1"
@@ -130,6 +140,7 @@ def check_contents(feed, project, version):
         if not package.read("README.md").strip() or f"lib/{framework}/{project.name}.dll" not in package.namelist():
             raise release.ReleaseError(f"Missing README or {framework} assembly in {stem}.")
         metadata = ET.fromstring(package.read(project.name + ".nuspec")).find("{*}metadata")
+        check_declared_hosting(project.name, {dep.get("id") for dep in metadata.findall(".//{*}dependency")})
         if project.name == TABLES:
             deps = metadata.findall(".//{*}dependency[@id='System.Text.Json']")
             if len(deps) != 1 or deps[0].get("version") != JSON_MINIMUM:
@@ -690,7 +701,7 @@ def check_consumer(name, references, drivers, libraries, projects, versions):
         raise release.ReleaseError(f"{name} expected broker clients {sorted(expected_brokers)}, found {sorted(brokers)}.")
     # Registration packages may bring hosting abstractions. No Route66 package
     # chooses a host for its consumer, including when a provider pulls in DI.
-    allowed = {"Microsoft.Extensions.Hosting.Abstractions"} if actual & HOSTED_REGISTRATIONS else set()
+    allowed = {HOSTING_ABSTRACTIONS} if actual & HOSTED_REGISTRATIONS else set()
     unexpected = (actual & HOSTING) - allowed
     if unexpected:
         raise release.ReleaseError(f"{name} unexpectedly requires hosting: {sorted(unexpected)}.")

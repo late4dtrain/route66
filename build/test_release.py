@@ -169,6 +169,18 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             release.verify(plan, self.root, False)
 
+    def test_only_hosted_registrations_must_declare_hosting_abstractions_in_the_package(self):
+        registration = PREFIX + "Inbox.Extensions.Microsoft.DependencyInjection"
+        provider = PREFIX + "Inbox.SqlServer"
+        abstractions = "Microsoft.Extensions.Hosting.Abstractions"
+        smoke_packages.check_declared_hosting(registration, {PREFIX + "Inbox", abstractions})
+        smoke_packages.check_declared_hosting(provider, {registration})
+        for package, dependencies in ((registration, {PREFIX + "Inbox"}),
+                                      (registration, {abstractions, "Microsoft.Extensions.Hosting"}),
+                                      (provider, {registration, abstractions})):
+            with self.subTest(package=package, dependencies=dependencies), self.assertRaises(release.ReleaseError):
+                smoke_packages.check_declared_hosting(package, dependencies)
+
     def test_broker_runtime_requires_its_own_client_and_no_host_irrespective_of_consumer_name(self):
         self.project("Core", "core")
         self.project("RabbitMq", "rabbitmq", "Core")

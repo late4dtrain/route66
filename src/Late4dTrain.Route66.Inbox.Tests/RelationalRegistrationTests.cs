@@ -77,13 +77,13 @@ public abstract class RelationalRegistrationTests
     [Theory]
     [InlineAutoData(false)]
     [InlineAutoData(true)]
-    public void AFactoryIgnoresTheConfiguredConnection(bool useOutbox, string name)
+    public void AFactoryIgnoresTheConfiguredConnection(bool useOutbox, Guid invalidConnection)
     {
         using var scenario = new Scenario(useOutbox, Register);
-        this.Given(_ => scenario.GivenProviderSettings(name))
-            .When(_ => scenario.WhenRegisteringAFactory(false))
-            .Then(_ => scenario.ThenTheStoreSupportsReadOnlyLookup())
-            .And(_ => scenario.ThenTheFactoryHasNotRun())
+        this.Given(_ => scenario.GivenASetting("ConnectionString", invalidConnection.ToString()))
+            .And(_ => scenario.GivenAFactoryForTheConfiguredStore())
+            .When(_ => scenario.WhenInitializingTheStore())
+            .Then(_ => scenario.ThenTheConnectionIsDisposedWithoutOpeningIt())
             .BDDfy();
     }
 
@@ -94,7 +94,7 @@ public abstract class RelationalRegistrationTests
     {
         using var scenario = new Scenario(useOutbox, Register);
         this.Given(_ => scenario.GivenProviderSettings(name))
-            .When(_ => scenario.WhenRegisteringAFactory(true))
+            .When(_ => scenario.WhenRegisteringAFactoryWithAnExplicitConnection())
             .Then(_ => scenario.ThenOnlyTheSettingPathIsReported(name))
             .And(_ => scenario.ThenTheFactoryHasNotRun())
             .BDDfy();
@@ -121,15 +121,26 @@ public abstract class RelationalRegistrationTests
         public void ThenTheStoreSupportsReadOnlyLookup()
         {
             _error.ShouldBeNull();
+            ResolveStore();
+        }
+
+        private void ResolveStore()
+        {
             _provider = _services.BuildServiceProvider(validateScopes: true);
             if (useOutbox)
             {
-                _provider.GetRequiredService<IOutboxStore>().ShouldBeAssignableTo<IOutboxReceiptLookup>();
+                var store = _provider.GetRequiredService<IOutboxStore>();
+                store.ShouldBeAssignableTo<IOutboxReceiptLookup>();
+                _initialize = () => store.InitializeAsync(default);
             }
             else
             {
-                _provider.GetRequiredService<IInboxStore>().ShouldBeAssignableTo<IInboxReceiptLookup>();
+                var store = _provider.GetRequiredService<IInboxStore>();
+                store.ShouldBeAssignableTo<IInboxReceiptLookup>();
+                _initialize = () => store.InitializeAsync(default);
             }
+
+            _created.ShouldBe(0);
         }
 
         public void GivenASetting(string name, string value)
@@ -145,9 +156,9 @@ public abstract class RelationalRegistrationTests
             _error = Record.Exception(() => _services.AddRoute66(_configuration.GetSection("Route66"),
                 routes => register(routes, useOutbox, null, null)));
 
-        public void WhenRegisteringAFactory(bool setExplicitConnection) =>
+        public void WhenRegisteringAFactoryWithAnExplicitConnection() =>
             _error = Record.Exception(() => _services.AddRoute66(_configuration.GetSection("Route66"),
-                routes => register(routes, useOutbox, CreateConnection, setExplicitConnection ? _configuration[_path] : null)));
+                routes => register(routes, useOutbox, CreateConnection, _configuration[_path])));
 
         public void ThenTheFactoryHasNotRun() => _created.ShouldBe(0);
 
@@ -173,19 +184,14 @@ public abstract class RelationalRegistrationTests
         public void GivenAFactoryWithAnIncompatibleDriver()
         {
             _services.AddRoute66(routes => register(routes, useOutbox, CreateConnection, null));
-            _provider = _services.BuildServiceProvider(validateScopes: true);
-            if (useOutbox)
-            {
-                var store = _provider.GetRequiredService<IOutboxStore>();
-                _initialize = () => store.InitializeAsync(default);
-            }
-            else
-            {
-                var store = _provider.GetRequiredService<IInboxStore>();
-                _initialize = () => store.InitializeAsync(default);
-            }
+            ResolveStore();
+        }
 
-            _created.ShouldBe(0);
+        public void GivenAFactoryForTheConfiguredStore()
+        {
+            _services.AddRoute66(_configuration.GetSection("Route66"),
+                routes => register(routes, useOutbox, CreateConnection, null));
+            ResolveStore();
         }
 
         public async Task WhenInitializingTheStore() => _error = await Record.ExceptionAsync(_initialize!);
