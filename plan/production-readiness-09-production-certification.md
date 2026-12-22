@@ -1,6 +1,6 @@
 # Phase 9 — Production certification
 
-**9A implemented with local sign-off open · 9B pending · 18 December 2026 · Two separate PRs · Real Azure work comes last**
+**9A implemented with local sign-off open · 9B planned in two PRs · Real Azure work comes last**
 
 [Previous · Security and operations](production-readiness-08-security-and-operations.md) · [Reliability hardening](production-readiness-07-reliability-hardening.md) · [Original capacity criteria](production-readiness-06-performance.md#acceptance-criteria)
 
@@ -13,9 +13,10 @@ Establish which combinations of Route66 packages, broker settings and durable st
 | Order | Change set | Entry condition | Exit evidence |
 |---|---|---|---|
 | 1 | **PR 9A · Local certification** | Phases 7 and 8 merged into `main` | Reproducible local suite, package and resilience checks, operating limits, open exceptions and signed-off scope for cloud testing |
-| 2 | **PR 9B · Real Azure certification** | 9A merged, local blockers resolved for the proposed Azure scope, new branch based on updated `main` | Reviewed infrastructure and live-test changes, followed by live evidence and verified teardown |
+| 2 | **9B PR 1 · Container integration** | 9A merged | Every PR runs the container matrix without cloud access. Each required service has fresh results and verified cleanup. |
+| 3 | **9B PR 2 · Real Azure certification** | Container PR merged, local blockers resolved for the proposed Azure scope, new branch based on updated `main` | Reviewed managed identity, infrastructure and live-test changes, followed by authorised trial evidence and verified teardown |
 
-**9B is the last implementation PR.** Keep the two changes independently reviewable. A planning reference here does not authorise provisioning. During Phases 7, 8 and 9A use no Azure subscriptions, hosted test resources, cloud tokens, ARM calls, Terraform operations, remote state or cloud workflow edits. Do not dispatch [integration tests](../.github/workflows/integration-tests.yml) with default inputs. Both entry points default to Azure. The [release workflow](../.github/workflows/release.yml) explicitly enables it and can publish packages. Do not create release tags or publish packages as a certification step.
+Follow the [Phase 9B implementation plan](phase-9b-temporary-azure-pr-tests.md) for the two remaining PRs. Keep all live changes in the last PR. Ordinary PR checks use local containers without Azure credentials. The manual [integration workflow](../.github/workflows/integration-tests.yml) defaults to Azure disabled. The [release workflow](../.github/workflows/release.yml) explicitly enables live tests and can publish packages. This plan authorises no provisioning, release tags or publication.
 
 ## Dependencies and technical decisions
 
@@ -111,13 +112,13 @@ The [performance runner](../perf/certify.py) implements the original controls, c
 
 ## PR 9B Real Azure certification
 
-**Final separate PR · Suggested branch** · `feature/production-readiness-09-azure-certification`
+**Two implementation PRs** · [Delivery order, matrix and acceptance criteria](phase-9b-temporary-azure-pr-tests.md)
 
-Create this branch only after pulling the merged 9A work onto `main`. Put all Azure-specific infrastructure, identity configuration, live jobs, cloud test fixtures and teardown changes here. Keep local tests independent. A missing subscription, access grant or cost decision blocks only this cloud stage.
+First add the unprivileged container checks on every PR, including the Service Bus simulator, Azurite, SQL Server, Azure SQL Database container, PostgreSQL, RabbitMQ and MongoDB. Keep cloud access out of that change. After it merges, branch from updated `main` for the live work below. A missing subscription, access grant or cost decision blocks only the cloud stage.
 
 ### B1. Review infrastructure and access before use
 
-- [ ] Confirm the authorised test subscription, region, service tier, resource lifetime, run budget, owner and cleanup contact. Use a disposable resource group, synthetic data and the dedicated [Terraform backend](../deploy/azure/terraform/README.md#state-and-prerequisites). Keep state and unrelated resources outside the disposable group.
+- [ ] Confirm the authorised subscription, region, service tiers, resource lifetime, run budget, owner and cleanup contact. Use synthetic data, a dedicated existing empty test group and the separate [Terraform backend](../deploy/azure/terraform/README.md#state-and-prerequisites). Keep identity bootstrap, state and unrelated resources outside the test group.
 - [ ] Review [existing infrastructure](../deploy/azure/terraform/main.tf), [integration workflow](../.github/workflows/integration-tests.yml) and [release workflow](../.github/workflows/release.yml). Preserve manual execution on trusted revisions, environment protection, scoped OIDC permissions, state locking, target checks and cleanup on failure. Require explicit Azure selection for manual certification. Test the local workflow path separately. Release automation must not silently lose its live checks.
 - [ ] Keep PR validation credential-free. Use the existing [Terraform validation job](../.github/workflows/terraform-azure-plan.yml). Confirm the cloud job cannot run from untrusted PR code. Inspect the reviewed plan for unintended changes before provisioning. Use a separate non-publishing certification run from the protected branch once the required workflow is available there.
 
@@ -132,14 +133,14 @@ terraform validate -no-color
 
 ### B2. Prove the application identity and service settings
 
-- [ ] Reuse the existing Standard Service Bus namespace and Table Storage test configuration where they match the target. Provision real queues, topics, answer sessions, subscriptions, filters, dead-letter paths and tables explicitly. Keep management access with the provisioner. Use the Phase 8 verifier against actual resources with read-only permissions.
-- [ ] Test the [Service Bus credential integration](../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) from an authorised Azure-hosted test process with a managed identity. Scope sending and receiving independently. Exercise token acquisition, renewal or reauthentication and loss/restoration of a required permission. Confirm ordinary delivery works without provisioning rights. Observe expected denial with an insufficient grant.
-- [ ] Report CI OIDC, namespace SAS, storage shared keys and application managed identity separately. The existing namespace test uses management rights and [Tables options](../src/Late4dTrain.Route66.Sagas.AzureTableStorage/AzureTableSagaStoreOptions.cs) currently accept a connection string. If managed identity for Tables is a release requirement, add and locally test a provider-owned credential path in 9B before the live drill. Otherwise certify only the tested authentication mode and list this exclusion.
+- [ ] Provision temporary Service Bus Standard, Table Storage and a real Azure SQL logical server and database. Set up queues, topics, answer sessions, subscriptions, filters, dead-letter paths, tables and SQL schemas explicitly. Isolate setup privileges from runtime identities. Use the Phase 8 verifier against actual resources with read-only permissions.
+- [ ] Test the [Service Bus credential integration](../src/Late4dTrain.Route66.AzureServiceBus.Extensions.Microsoft.DependencyInjection/README.md) with a managed identity. Scope sending and receiving independently. Exercise token acquisition, renewal and loss or restoration of a required permission. Confirm ordinary delivery works without provisioning rights and insufficient access fails. Record any separate Azure-hosted managed identity drill independently of GitHub federation.
+- [ ] Require managed identity authentication for all three live services. Add the provider-owned credential path for [Tables](../src/Late4dTrain.Route66.Sagas.AzureTableStorage/AzureTableSagaStoreOptions.cs) and use renewable SQL access tokens with a contained database principal. Verify runtime permissions independently of Terraform OIDC. Reject connection-string fallback and shared keys in live tests.
 - [ ] Keep secrets in the protected execution environment. Mask sensitive outputs before any logging. Verify failure output, traces, test attachments and operator responses omit credentials, payloads and raw exception details.
 
 ### B3. Run the live matrix and canary
 
-- [ ] Run the full isolated integration matrix with live Service Bus and Table Storage plus the other supported provider services. Require the full TRX verification used in 9A, including SQL Server when in scope. Check the actual endpoints and service identities separately from TRX names. A simulator or Azurite fallback invalidates cloud evidence.
+- [ ] Run the full isolated integration matrix with live Service Bus and Table Storage, the existing container providers including SQL Server, and a separate real Azure SQL run. Require complete TRX verification and independent evidence of endpoints, engines and identities. An emulator, local SQL container or Azurite cannot satisfy a cloud check.
 - [ ] Prove command delivery, two independent subscribers, session ordering, query replies, batching, schedules, lock expiry after commit, dead-letter import, worker restart and audited resume. In Table Storage test exact saga keys, competing conditional updates, deadline fencing, maintenance scans and checkpoint replay.
 - [ ] Start one canary, verify each required route with a synthetic effect, then add a second replica. Observe identity and endpoint isolation, shared backlog counts, listener recovery, stale probes, alert routing and dashboard clearance in the target monitoring system. Repeat the compatible reader deployment and rollback drill.
 - [ ] Measure representative production traffic within the agreed cost and time bounds. Capture end-to-end latency, redelivery, lock loss, throttling and outstanding work against the target service objectives. Do not infer Azure capacity from local RabbitMQ or simulator timings.
@@ -147,7 +148,7 @@ terraform validate -no-color
 ### B4. Teardown and cloud acceptance criteria
 
 - [ ] Before creation, retain the original deployment ID `ci-<run-id>-<attempt>`, target hash, region, run tags and protected backend reference. Preserve the original values on retries. Always request cleanup after pass, failure or cancellation. If the target differs, stop automatic destruction and reconcile the original target.
-- [ ] Exercise interrupted-run recovery using [the existing procedure](../deploy/azure/terraform/README.md#migration-and-interrupted-runs). Verify ownership and contents before removing leftovers. Check that the run's resource group, temporary identity grants, hosted worker and billable resources are gone. Preserve the separate state backend. Escalate any orphaned resource to the named owner.
+- [ ] Exercise interrupted-run recovery using [the existing procedure](../deploy/azure/terraform/README.md#migration-and-interrupted-runs). Verify ownership before removing leftovers. Confirm run-specific identities, grants, temporary workers, SQL server, database, network rules and other billable test resources are gone. Preserve the empty group, identity bootstrap and state backend. Escalate any orphan to the named owner.
 - [ ] Require passing live coverage, least-privilege operation, successful incident and rollback drills, an explicit capacity decision and verified cleanup. A failed test, skipped required mode, incomplete audit, missing evidence or cleanup failure leaves cloud sign-off open.
 
 ## Evidence and final decision
