@@ -148,8 +148,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Delete only this attempt's two handoff artifacts
+      - name: Remove handoff artifacts from every attempt of this preflight
+        shell: bash
         env:
-          ORIGINAL_DEPLOYMENT: ci-${{ github.run_id }}-${{ github.run_attempt }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B build/azure_handoff.py purge
+        run: |
+          # Retrying only this job increments the attempt without recreating either artifact.
+          for ((attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++)); do
+            ORIGINAL_DEPLOYMENT="ci-$GITHUB_RUN_ID-$attempt" python3 -B build/azure_handoff.py purge
+          done
