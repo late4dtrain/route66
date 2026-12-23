@@ -47,7 +47,7 @@ python3 -B build/bootstrap_controller.py audit "$INPUT" --output "$PRIVATE/ident
 
 ## Reuse and recovery
 
-The [reuse guard](../../../plan/phase-9b-standard-github-runners.md#2-make-identity-reuse-safe-before-spending) must block a new deployment while a prior token could still be valid. Never clear or reset the guard to retry. Normal cleanup destroys temporary workloads and verifies absence independently. Standing roles, identities and federations survive.
+The [reuse guard](../../../plan/phase-9b-standard-github-runners.md#2-make-identity-reuse-safe-before-spending) must block releases while a prior token could still be valid. Only a [verified fresh manual dispatch](../terraform/README.md#live-execution-and-evidence) may overlap earlier manual grants. Never clear or reset the guard to retry. Normal cleanup destroys temporary workloads and verifies absence independently. Standing roles, identities and federations survive.
 
 For exceptional recovery, stop new work, preserve the original records, keep trusted main recovery enabled and resolve every ambiguous resource. After cleanup and expiry, review a plan with no approved subjects to withdraw grants and trust. Verify the exact role assignments and federations are gone before considering deletion of the identities. Keep administrator state private. An interrupted change requires reconciliation from the original state before retry.
 

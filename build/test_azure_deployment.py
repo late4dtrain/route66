@@ -189,6 +189,63 @@ class DeploymentTests(unittest.TestCase):
             deploy.Deployment(self.scope).reserve()
         self.assertEqual("ci-55-2", self.scope.data[deploy.ACTIVE]["deployment"])
 
+    def manual_retry_fixture(self):
+        self.deployment.create(".")
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        self.deployment.recover("cleanup", ".")
+        self.enterContext(patch.dict(os.environ, GITHUB_RUN_ID="56", ORIGINAL_DEPLOYMENT="ci-56-1",
+            GITHUB_REF_PROTECTED="true",
+            GITHUB_WORKFLOW_REF=f"{deploy.REPOSITORY}/{deploy.MANUAL_WORKFLOW}@refs/heads/main"))
+        run = dict(id=55, repository=dict(id=889549186), status="completed", head_sha=SHA,
+                   event="workflow_dispatch", head_branch="main", path=deploy.MANUAL_WORKFLOW, run_attempt=1)
+        purge = dict(name="purge", run_id=55, run_attempt=1, status="completed", conclusion="success")
+        return run, dict(total_count=1, jobs=[purge]), dict(total_count=0, artifacts=[])
+
+    def test_fresh_manual_run_can_start_immediately_after_verified_purge(self):
+        responses = self.manual_retry_fixture()
+        previous = self.deployment.record
+        key, guard = self.deployment.guard(previous)
+        with patch.object(deploy, "github", side_effect=responses):
+            deploy.Deployment(self.scope).reserve()
+        self.assertEqual(guard, self.scope.data[key])
+        current = self.scope.data[deploy.ACTIVE]
+        self.assertEqual("ci-56-1", current["deployment"])
+        self.assertNotEqual(previous["resources"]["namespace"], current["resources"]["namespace"])
+        self.assertLess(current["created"], previous["reuse_after"])
+
+    def test_immediate_retry_rejects_unverified_runs_purge_and_remaining_artifacts(self):
+        run, jobs, artifacts = self.manual_retry_fixture()
+        for bad in (run | dict(head_sha="a" * 40), run | dict(status="in_progress"), run | dict(event="push"),
+                    run | dict(run_attempt=2), run | dict(path="other"), run | dict(head_branch="feature")):
+            with patch.object(deploy, "github", return_value=bad), self.assertRaises(ValueError):
+                deploy.Deployment(self.scope).reserve()
+        for changed, remaining in ((dict(total_count=0, jobs=[]), artifacts),
+                (jobs | dict(jobs=[jobs["jobs"][0] | dict(conclusion="failure")]), artifacts),
+                (jobs, dict(total_count=1, artifacts=[{}]))):
+            with patch.object(deploy, "github", side_effect=[run, changed, remaining]), self.assertRaises(ValueError):
+                deploy.Deployment(self.scope).reserve()
+        self.assertEqual(TARGET, self.scope.data[deploy.ACTIVE]["deployment"])
+
+    def test_manual_dispatch_does_not_override_release_history_or_missing_cleanup(self):
+        self.manual_retry_fixture()
+        with patch.object(deploy, "github") as api:
+            with patch.dict(self.deployment.record, release="v1.0.0"):
+                self.assertFalse(self.deployment.manual_retry([(self.deployment.record["reuse_after"], TARGET)]))
+            self.scope.found.add("namespace")
+            with self.assertRaises(ValueError):
+                deploy.Deployment(self.scope).reserve()
+            api.assert_not_called()
+
+    def test_manual_exception_never_applies_to_a_tag_unprotected_main_or_rerun(self):
+        self.manual_retry_fixture()
+        for changes in (dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v1.2.3"),
+                        dict(GITHUB_REF_PROTECTED="false"), dict(GITHUB_RUN_ATTEMPT="2"),
+                        dict(GITHUB_WORKFLOW_REF="other")):
+            with patch.dict(os.environ, changes), patch.object(deploy, "github") as api, \
+                    self.assertRaises(deploy.PriorGrantActive):
+                deploy.Deployment(self.scope).reserve()
+            api.assert_not_called()
+
     def test_changing_region_preserves_the_original_history_and_reuse_deadline(self):
         self.deployment.create(".")
         self.tf.apply.side_effect = lambda: self.scope.persist()
@@ -513,7 +570,7 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(self.scope, "write") as write, patch("builtins.print") as log, \
                 patch.object(self.scope, "reuse_guards", return_value=[(deadline, TARGET), (1, TARGET)]):
             self.deployment.check_recovery()
-            log.assert_called_once_with("Identity reuse allowed after " + deploy.timestamp(deadline), flush=True)
+            log.assert_called_once_with("Release guard expires after " + deploy.timestamp(deadline), flush=True)
             write.assert_not_called()
             self.access.authorize.assert_not_called()
 
