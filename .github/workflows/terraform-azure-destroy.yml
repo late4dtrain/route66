@@ -5,13 +5,21 @@ on:
     - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
-      deployment_id:
-        description: Original ci-<run>-<attempt> shown by the provisioning job
+      operation:
+        description: Check recovery without changes or destroy one recorded deployment
+        type: choice
         required: true
+        default: Check recovery
+        options:
+          - Check recovery
+          - Destroy deployment
+      deployment_id:
+        description: For destruction only, enter the original ci-<run>-<attempt>
+        required: false
         type: string
       confirmation:
-        description: Type DESTROY to remove the exact recorded resources
-        required: true
+        description: For destruction only, type DESTROY
+        required: false
         type: string
 
 permissions: {}
@@ -21,10 +29,33 @@ concurrency:
   queue: max
 
 jobs:
+  check:
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected && vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'Check recovery' &&
+      inputs.deployment_id == '' && inputs.confirmation == ''
+    uses: ./.github/workflows/azure-terraform.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      operation: check
+    secrets:
+      ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+      TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+      TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+      TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+
   destroy:
     if: >-
       github.ref == 'refs/heads/main' && vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true' &&
-      github.event_name == 'workflow_dispatch' && inputs.confirmation == 'DESTROY'
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'Destroy deployment' &&
+      inputs.deployment_id != '' && inputs.confirmation == 'DESTROY'
     uses: ./.github/workflows/azure-terraform.yml
     permissions:
       contents: read
@@ -43,6 +74,23 @@ jobs:
       TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
       TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
       TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+
+  manual-result:
+    needs: [check, destroy]
+    if: always() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Reject skipped or conflicting manual operations
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CHECK: ${{ needs.check.result }}
+          DESTROY: ${{ needs.destroy.result }}
+        run: |
+          case "$OPERATION/$CHECK/$DESTROY" in
+            'Check recovery/success/skipped'|'Destroy deployment/skipped/success') ;;
+            *) echo "::error::Check recovery settings, the selected operation and its inputs."; exit 1 ;;
+          esac
 
   reconcile:
     if: github.event_name == 'schedule' && vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true'

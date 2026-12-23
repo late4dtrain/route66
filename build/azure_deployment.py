@@ -279,15 +279,23 @@ class Deployment:
         require(not check_state(record, state) and not self.scope.inventory(record),
                 "Completed deployment has outstanding resources")
 
+    def check_recovery(self):
+        """Check the empty baseline without entering any recovery or state-writing path."""
+        if self.record is not None:
+            require(self.record["phase"] == "clean", "Deployment still open")
+            self.verify_clean(self.record)
+            return
+        # A missing or moved backend must not hide a billable orphan.
+        resources = self.scope.management(self.scope.group_id + "/resources", "2021-04-01")
+        require(not resources["value"] and not resources.get("nextLink"), "Unrecorded workload in test group")
+        require(not any(self.scope.reuse_guards()), "Missing deployment history")
+        azure_access.verify_clean(None)
+
     def recover(self, mode, directory):
         record = self.record
         if mode == "sweep":
             if not record:
-                # A missing or moved backend must not hide a billable orphan.
-                resources = self.scope.management(self.scope.group_id + "/resources", "2021-04-01")
-                require(not resources["value"] and not resources.get("nextLink"), "Unrecorded workload in test group")
-                require(not any(self.scope.reuse_guards()), "Missing deployment history")
-                azure_access.verify_clean(None)
+                self.check_recovery()
                 return
             if record["phase"] != "clean" and utc() < record["expires"]:
                 return
@@ -355,20 +363,25 @@ class Deployment:
 
 
 def main(mode):
-    require(mode in ("provision", "cleanup", "destroy", "sweep"), "Unknown operation")
+    require(mode in ("provision", "cleanup", "destroy", "sweep", "check"), "Unknown operation")
     event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
     manual = event == "workflow_dispatch" and ref == "refs/heads/main"
     live = mode in ("provision", "cleanup")
     require(manual or (mode == "sweep" and event == "schedule" and ref == "refs/heads/main") or
             (live and event == "push" and ref.startswith("refs/tags/v")), "Unexpected Azure event")
     release_label()
+    if mode == "check":
+        require(manual and not os.environ.get("ORIGINAL_DEPLOYMENT") and not os.environ.get("CONFIRMATION"),
+                "Check recovery accepts no destroy inputs")
     if mode == "destroy":
         require(os.environ["CONFIRMATION"] == mode.upper(), "Confirmation mismatch")
     scope = Scope()
     scope.verify()
     with TemporaryDirectory() as directory:
         deployment = Deployment(scope)
-        if mode == "provision":
+        if mode == "check":
+            deployment.check_recovery()
+        elif mode == "provision":
             require(setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT) == deployment_id(),
                     "Restart the full workflow to request a new deployment")
             require(os.environ["AZURE_ENABLED"] == "true", "New deployments are disabled")

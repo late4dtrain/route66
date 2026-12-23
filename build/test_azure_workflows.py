@@ -131,8 +131,55 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("DOCKER-USER", tests)
         for name in ("provision", "cleanup", "cleanup-partial"):
             self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", job("integration-tests", name))
-        for name in ("destroy", "reconcile"):
-            self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", job("terraform-azure-destroy", name))
+
+    def test_manual_recovery_defaults_to_check_and_keeps_destroy_explicit(self):
+        workflow = (WORKFLOWS / "terraform-azure-destroy.yml").read_text(encoding="utf-8")
+        inputs = workflow.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
+        operation, fields = inputs.split("      deployment_id:\n")
+        self.assertIn("      operation:\n", operation)
+        self.assertIn("type: choice", operation)
+        self.assertIn("required: true", operation)
+        self.assertIn("default: Check recovery", operation)
+        self.assertEqual(["Check recovery", "Destroy deployment"], re.findall(r"^ +- (.+)$", operation, re.M))
+        self.assertIn("      confirmation:\n", fields)
+        for field in fields.split("      confirmation:\n"):
+            self.assertIn("required: false", field)
+            self.assertIn("type: string", field)
+
+        enabled = "vars.ROUTE66_AZURE_RECOVERY_ENABLED == 'true'"
+        manual = [enabled, "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'"]
+        for name, expected in (
+            ("check", [*manual, "github.ref_protected", "inputs.operation == 'Check recovery'",
+                       "inputs.deployment_id == ''", "inputs.confirmation == ''"]),
+            ("destroy", [*manual, "inputs.operation == 'Destroy deployment'", "inputs.deployment_id != ''",
+                         "inputs.confirmation == 'DESTROY'"]),
+            ("reconcile", [enabled, "github.event_name == 'schedule'"]),
+        ):
+            with self.subTest(job=name):
+                body = job("terraform-azure-destroy", name)
+                guard = body.split("if:", 1)[1].split("uses:", 1)[0].strip().removeprefix(">-")
+                self.assertCountEqual(expected, " ".join(guard.split()).split(" && "))
+                self.assertIn("uses: ./.github/workflows/azure-terraform.yml", body)
+                self.assertEqual(["sweep" if name == "reconcile" else name], re.findall(r"^ +operation: (.+)$", body, re.M))
+                if name == "destroy":
+                    self.assertIn("confirmation: ${{ inputs.confirmation }}", body)
+                    self.assertIn("original: ${{ inputs.deployment_id }}", body)
+                else:
+                    self.assertNotRegex(body, r"confirmation:|original:")
+
+    def test_recovery_forwards_only_the_main_lifecycle_secrets(self):
+        keys = ["ROUTE66_AZURE_IDENTITIES", "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+                "AZURE_TEST_RESOURCE_GROUP", "TERRAFORM_STATE_RESOURCE_GROUP_NAME",
+                "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "TERRAFORM_STATE_CONTAINER_NAME"]
+        for name in ("check", "destroy", "reconcile"):
+            with self.subTest(job=name):
+                body = job("terraform-azure-destroy", name)
+                supplied = body.split("    secrets:\n", 1)[1].strip().splitlines()
+                self.assertCountEqual([key + ": ${{ secrets." + key + " }}" for key in keys],
+                                      [line.strip() for line in supplied])
+        lifecycle = job("azure-terraform", "main")
+        installer = lifecycle.split("uses: hashicorp/setup-terraform@", 1)[1].split("with:", 1)[0]
+        self.assertIn("if: inputs.operation != 'check'", installer)
 
     def test_cleanup_and_purge_are_independent_of_test_success(self):
         for name in ("cleanup", "cleanup-partial", "purge"):
@@ -163,6 +210,8 @@ class LiveShellTests(unittest.TestCase):
     def gate(self, name, workflow="integration-tests", **env):
         body = job(workflow, name)
         script = textwrap.dedent(body.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+        if (workflow, name) == ("azure-terraform", "main"):
+            script = 'git() { test "$*" = "rev-parse HEAD" && echo "$GITHUB_SHA"; }\n' + script
         with tempfile.TemporaryDirectory() as root:
             output = Path(root) / "output"
             result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root,
@@ -170,6 +219,39 @@ class LiveShellTests(unittest.TestCase):
                                              GITHUB_STEP_SUMMARY=str(Path(root) / "summary")),
                                     capture_output=True, timeout=5)
             return result.returncode == 0, output.read_text().strip() if output.exists() else ""
+
+    def test_recovery_check_requires_manual_main_without_destroy_arguments(self):
+        env = dict(OPERATION="check", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                   GITHUB_REF_PROTECTED="true", GITHUB_SHA="a" * 40, CANDIDATE_SHA="a" * 40, RECOVERY="true",
+                   AZURE_ENABLED="false", ORIGINAL_DEPLOYMENT="", CONFIRMATION="")
+        for change in ({}, dict(RECOVERY="false"), dict(RECOVERY=""), dict(GITHUB_EVENT_NAME="schedule"),
+                       dict(GITHUB_EVENT_NAME="pull_request"), dict(GITHUB_REF="refs/heads/other"),
+                       dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v1.0.0"),
+                       dict(CANDIDATE_SHA="b" * 40), dict(ORIGINAL_DEPLOYMENT="ci-123-1"),
+                       dict(CONFIRMATION="DESTROY"), dict(OPERATION="destroy")):
+            with self.subTest(change=change):
+                accepted, _ = self.gate("main", workflow="azure-terraform", **(env | change))
+                self.assertEqual(not change, accepted)
+        for operation in (dict(OPERATION="cleanup"), dict(OPERATION="sweep", GITHUB_EVENT_NAME="schedule"),
+                          dict(OPERATION="destroy", CONFIRMATION="DESTROY", ORIGINAL_DEPLOYMENT="ci-123-1")):
+            with self.subTest(operation=operation):
+                accepted, _ = self.gate("main", workflow="azure-terraform", **(env | operation))
+                self.assertTrue(accepted)
+
+    def test_manual_recovery_requires_only_the_selected_operation_to_succeed(self):
+        body = job("terraform-azure-destroy", "manual-result")
+        self.assertIn("needs: [check, destroy]", body)
+        self.assertIn("if: always() && github.event_name == 'workflow_dispatch'", body)
+        self.assertIn("CHECK: ${{ needs.check.result }}", body)
+        self.assertIn("DESTROY: ${{ needs.destroy.result }}", body)
+        expected = {"Check recovery": ("success", "skipped"), "Destroy deployment": ("skipped", "success")}
+        for operation in (*expected, ""):
+            for check in ("success", "failure", "skipped"):
+                for destroy in ("success", "failure", "skipped"):
+                    with self.subTest(operation=operation, check=check, destroy=destroy):
+                        ok, _ = self.gate("manual-result", workflow="terraform-azure-destroy",
+                                          OPERATION=operation, CHECK=check, DESTROY=destroy)
+                        self.assertEqual(expected.get(operation) == (check, destroy), ok)
 
     def test_exactly_one_trusted_lifecycle_job_must_succeed(self):
         for event, ref, privileged in (("push", "refs/tags/v1.0.0-pre.1", "RELEASE"),
