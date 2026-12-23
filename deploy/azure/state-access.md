@@ -46,7 +46,7 @@ The [generator](../../build/state_access.py) makes no Azure calls, reads no cred
 
 After separate approval of the conditional grant, storage requests and retained fixture, run [Azure state permission check](../../.github/workflows/azure-state-check.yml) once on the current protected main. Leave `ROUTE66_AZURE_ENABLED` unset or `false`. Set the main client, tenant, subscription and three state backend secrets in the [setup guide](terraform/README.md#github-actions-setup). Verify the client maps to the approved enterprise application.
 
-Run `sha256sum "$PRIVATE/state-review.json"` on the independently reviewed, unmodified file generated above. Enter only its 64 lowercase hex digits in `review_sha256`, select the confirmation box and start a fresh run. Never paste the file contents or its path into GitHub. Before contacting Blob Storage, the job reconstructs the proposed grant from the token's service principal and configured backend and compares the digest. This catches the wrong principal or target. Verify the assigned role and condition in Azure separately.
+Run `sha256sum "$PRIVATE/state-review.json"` on the independently reviewed, unmodified file generated above. Enter only its 64 lowercase hex digits in `review_sha256`, leave `drill_sha256` empty for the small test, select the confirmation box and start a fresh run. Never paste the file contents or its path into GitHub. Before contacting Blob Storage, the job reconstructs the proposed grant from the token's service principal and configured backend and compares the digest. This catches the wrong principal or target. Verify the assigned role and condition in Azure separately.
 
 The [probe](../../build/state_probe.py) creates one small marker under `route66/<subscription-id>/probes/ci-<run-id>-1.txt` only if absent, reads it back and checks the exact listing. It requests at most one result per negative list. Broader lists and deletion of that exact marker must return a Blob permission denial. An unexpected success, network error or ambiguous response fails the check. Treat any unexpected access as a reason to stop and withdraw the trial grant.
 
@@ -55,6 +55,18 @@ The marker normally remains because CI must lack delete permission. The administ
 ## Prove the boundary before activation
 
 Run the drill separately for each approved principal using trusted code on the approved network with fresh OIDC credentials. If a principal has no independently authorized non-publishing test path, leave its grant disabled. Never create a release tag for a trial. The operator prepares uniquely named disposable fixtures under the approved CI prefix, under the administrator prefix, under a sibling prefix and in a neighbouring container where one already exists. Use synthetic contents and capture baseline ETags, metadata and lease status. Never target real neighbouring state.
+
+### Run the extended check on main
+
+Use the same **Azure state permission check** workflow with the live switch off. It shares the live workflow's concurrency group. Drain any existing deployments first.
+
+1. As the administrator, generate a fresh 16-byte random nonce encoded as lowercase hex. Use [fixtures](../../build/state_drill.py) to derive the exact synthetic paths for this subscription, nonce and optional neighbouring container. Use `null` only if no other suitable container exists. Create each fixture only if absent. Confirm each corresponding `.new` sibling is absent. Save the quoted ETags in the returned order. Record the metadata and lease state privately.
+2. Independently enumerate the CI guard prefix. Hash the UTF-8 bytes of the full blob names sorted and joined by LF without a trailing newline. Use the SHA-256 of empty bytes for an empty list. Do not create fake guards.
+3. Prepare a small UTF-8 JSON object containing only `nonce`, `other` (the container name or null), `guards` (the lowercase SHA-256 above) and `etags` (the ordered array). Hash the exact file bytes with SHA-256. Upload it as `probes/<digest>.json` under the approved CI prefix using create-only conditions. Enter only this digest in `drill_sha256` alongside the role digest. Use a fresh dispatch and never retry a used run ID.
+4. The [extended check](../../build/state_drill.py) repeats the small test, verifies the inventory digest, exercises a finite lease, checks denials and lists the unused state key before running the [provider-free Terraform test](../../build/state_backend.py). The latter deliberately declines a pending output change after confirming another process cannot lock the same key. It removes the synthetic output through an inspected plan. No provider resources are in the configuration.
+5. Independently verify the original neighbouring fixtures and their metadata and ETags are unchanged, leases are available, and no `.new` paths exist. Confirm that only the expected test markers, proof, create-only `probes/<digest>.used` claim and empty Terraform state remain. Keep the claim and empty state for reconciliation. Remove disposable files only with separately approved, narrowly scoped access and exact conditions. A successful workflow alone cannot verify the operator's checks or release identity.
+
+After interruption inspect the exact drill key for a remaining lease. Stop if the lock owner or state is uncertain. Never force-unlock, overwrite a key or reuse the same inventory after failure.
 
 | Test | Required observation |
 |---|---|

@@ -42,9 +42,14 @@ class StateProbeTests(unittest.TestCase):
                 state_probe.main()
         with patch.dict(identity, oid="11111111-2222-3333-4444-555555555555"), self.assertRaises(ValueError):
             state_probe.main()
+        with patch.dict(os.environ, DRILL_SHA256="../unsafe"), self.assertRaises(ValueError):
+            state_probe.main()
         probe.assert_not_called()
         state_probe.main()
         probe.assert_called_once()
+        with patch.dict(os.environ, DRILL_SHA256="d" * 64), patch("state_drill.run_drill") as drill:
+            state_probe.main()
+            self.assertEqual(drill.call_args.args[:4], (SUBSCRIPTION, RUN, "shared-state", "d" * 64))
 
     @unittest.skipUnless(os.name == "posix", "Exercise the hosted Bash admission step on Linux")
     def test_workflow_rejects_unsafe_dispatches_before_login(self):
@@ -55,14 +60,16 @@ class StateProbeTests(unittest.TestCase):
         env = dict(GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_REPOSITORY_ID="889549186",
                    GITHUB_REPOSITORY_OWNER_ID="52351969", GITHUB_REF="refs/heads/main",
                    GITHUB_REF_PROTECTED="true", GITHUB_SHA="a" * 40, GITHUB_RUN_ATTEMPT="1",
-                   REVIEW_SHA256="b" * 64, CONFIRM="true", LIVE="")
-        for change in ({}, dict(GITHUB_REF="refs/heads/pr"), dict(CONFIRM="false"), dict(LIVE="true"),
+                   REVIEW_SHA256="b" * 64, DRILL_SHA256="", CONFIRM="true", LIVE="")
+        valid_drill = dict(DRILL_SHA256="c" * 64)
+        for change in ({}, valid_drill, dict(GITHUB_REF="refs/heads/pr"), dict(CONFIRM="false"), dict(LIVE="true"),
+                       dict(DRILL_SHA256="../bad"), dict(DRILL_SHA256="A" * 64),
                        dict(GITHUB_SHA="c" * 40), dict(REVIEW_SHA256=""), dict(GITHUB_RUN_ATTEMPT="2"),
                        dict(GITHUB_REPOSITORY_ID="123"), dict(GITHUB_REF_PROTECTED="false")):
             with self.subTest(change=change):
                 result = subprocess.run(["bash", "-c", "gh() { echo " + "a" * 40 + "; }\n" + script],
                                         env=env | change, timeout=5, capture_output=True)
-                self.assertEqual(not change, result.returncode == 0)
+                self.assertEqual(not change or change == valid_drill, result.returncode == 0)
 
     def exercise(self, *, deletion=DENIED, outside=DENIED, listed=BLOB, marker="", content=None, version=ETAG):
         calls, prefixes, blob = set(), set(), None
