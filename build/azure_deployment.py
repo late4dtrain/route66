@@ -511,6 +511,8 @@ def main(mode):
         deployment = Deployment(scope)
         if mode == "check":
             deployment.check_recovery()
+            if os.environ.get("CHECK_EXCHANGES") == "true":
+                azure_access.check_exchanges(scope)
         elif mode == "aci":
             require(setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT) == deployment_id(), "Wrong ACI attempt")
             deployment.run_aci(checked_bundle())

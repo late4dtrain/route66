@@ -205,6 +205,20 @@ class AccessTests(unittest.TestCase):
                     access.exchange("bus", self.scope.tenant, self.identities["bus"])
         self.assertNotIn("private-marker", log.getvalue())
         self.assertIn("Rejected bus response", log.getvalue())
+        for category in ("bearer type", "non-integer", "two-hour reservation", "usable lifetime", "bearer value"):
+            self.assertIn(category, log.getvalue())
+
+    def test_diagnostic_checks_each_role_without_exporting_credentials(self):
+        log = io.StringIO()
+        with patch.object(access, "verified_identities", return_value=self.identities), \
+                patch.object(access, "exchange", return_value="private-marker") as issue, redirect_stdout(log):
+            self.assertIsNone(access.check_exchanges(self.scope))
+            self.assertEqual(sorted(CANDIDATE), [c.args[0] for c in issue.call_args_list])
+            issue.side_effect = ValueError("private-marker")
+            with self.assertRaises(ValueError):
+                access.check_exchanges(self.scope)
+            self.assertEqual(2 * len(CANDIDATE), issue.call_count)
+        self.assertNotIn("private-marker", log.getvalue())
 
     def test_rejects_swapped_service_bus_roles_and_relabelled_identity(self):
         with patch.object(access, "exchange", side_effect=self.grant):

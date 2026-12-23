@@ -10,6 +10,9 @@ on:
         type: string
       confirmation:
         type: string
+      check_exchanges:
+        type: boolean
+        default: false
       candidate_sha:
         type: string
     secrets:
@@ -112,6 +115,7 @@ jobs:
         id: deploy
         env:
           OPERATION: ${{ inputs.operation }}
+          CHECK_EXCHANGES: ${{ inputs.check_exchanges }}
           ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
           CONFIRMATION: ${{ inputs.confirmation }}
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
