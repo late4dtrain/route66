@@ -12,7 +12,7 @@ if [[ ! "$DEPLOYMENT_ID" =~ ^ci-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$ ]]; then
   echo '::error::Expected the original CI run ID and attempt.'
   exit 1
 fi
-if [[ ! "$ARM_SUBSCRIPTION_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}[0-9a-fA-F]{12}$ ]]; then
+if [[ ! "$ARM_SUBSCRIPTION_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]; then
   echo '::error::Invalid subscription ID.'
   exit 1
 fi

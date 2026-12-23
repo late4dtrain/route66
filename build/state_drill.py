@@ -133,6 +133,8 @@ def run_drill(subscription, run, container, digest, request):
     print("Verified explicit denials on the disposable neighbouring fixtures.", flush=True)
     key = prefix + run + ".tfstate"
     require(not _list(request, key), "State key or workspace already exists")
+    print("Verified an unused state key and workspace prefix.", flush=True)
     run_backend(subscription, run)
+    print("Verified empty state. Checking the final key inventory.", flush=True)
     require(_list(request, key) == [key], "Missing or unexpected backend state")
     print("Verified Terraform locking, contention, reopen and empty state.")
