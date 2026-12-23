@@ -55,6 +55,34 @@ def _communicate(process, *, timeout, answer=None):
         raise
 
 
+def _init(directory, env):
+    # Terraform may include a request URL, state path or identity in either stream.
+    # Only report a fixed category. Never log the command, raw exception or output.
+    remaining = int(env["TERRAFORM_DEADLINE"]) - utc()
+    require(remaining > 0, "Backend deadline expired")
+    with subprocess.Popen(["bash", "./init-ci.sh"], cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        out, err = _communicate(child, timeout=min(110, remaining))
+    if child.returncode:
+        message = (err + b"\n" + out).lower()
+        categories = (
+            (b"authorizationpermissionmismatch", "Blob authorization denied"),
+            (b"authenticationfailed", "Blob authentication failed"),
+            (b"authorizationfailure", "storage network or authorization failure"),
+            (b"aadsts", "Entra token exchange failed"),
+            (b"githubassertion", "GitHub token request failed"),
+            (b"error acquiring the state lock", "initial state lock failed"),
+            (b"failed to get existing workspaces", "workspace discovery failed"),
+            (b"invalid backend configuration", "invalid backend configuration"),
+            (b"invalid subscription id.", "invalid subscription format"),
+            (b"missing required setting", "missing backend input"),
+            (b"certificate", "TLS validation failed"),
+        )
+        category = next((label for token, label in categories if token in message), "unclassified")
+        print("Backend initialization failure category:", category, flush=True)
+        raise ValueError("Backend initialization failed")
+
+
 def _check_contention(directory, env, key):
     # An apply awaiting input holds the actual Terraform lease. Never approve
     # this process. The separate saved plan below verifies release of the lock.
@@ -107,6 +135,7 @@ def _state(tf, marker):
 
 def run_backend(subscription: str, run: str):
     env = _environment(subscription, run)
+    print("Verified the protected runner and backend authentication settings.", flush=True)
     for reopen in (False, True):
         with TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -117,16 +146,22 @@ def run_backend(subscription: str, run: str):
             def tf(*args):
                 return terraform_command("terraform", *args, cwd=directory, env=session, timeout=90)
 
+            print("Checking the pinned Terraform binary.", flush=True)
             require(json.loads(tf("version", "-json"))["terraform_version"] == VERSION, "Unexpected Terraform version")
-            terraform_command("bash", "./init-ci.sh", cwd=directory, env=session, timeout=110)
+            print("Reopening the backend." if reopen else "Initializing the backend.", flush=True)
+            _init(directory, session)
+            print("Backend initialized. Checking workspaces.", flush=True)
             require(tf("workspace", "list", "-no-color").strip() == b"* default", "Unexpected workspace")
             if not reopen:
+                print("Writing and reading the synthetic output.", flush=True)
                 (directory / "marker.tf").write_text(f'output "drill" {{ value = "{run}" }}\n', encoding="utf-8")
                 _apply_output(tf, None, run)
                 lineage, serial = _state(tf, run)
             else:
                 require(_state(tf, run) == (lineage, serial), "Reopened a different state")
+                print("Verified the reopened state. Testing lock contention.", flush=True)
                 _check_contention(directory, session, f"route66/{subscription}/{run}.tfstate")
+                print("Verified lock contention. Removing the synthetic output.", flush=True)
                 _apply_output(tf, run, None)
                 final, revision = _state(tf, None)
                 require(final == lineage and revision > serial, "Empty state was not persisted")

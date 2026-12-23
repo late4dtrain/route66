@@ -1,8 +1,11 @@
+import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -34,10 +37,73 @@ def state(marker=True, **changes):
                            version=4, lineage=SUB, resources=[], serial=1 if marker else 2) | changes)
 
 
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "Requires the Linux runner's Bash")
+class StartupScriptTests(unittest.TestCase):
+    def test_real_initializer_requires_a_guid_and_selects_the_canonical_run_key(self):
+        with TemporaryDirectory() as temp:
+            # No real Terraform, Azure login, fallback executables or runner files.
+            stub = Path(temp) / "terraform"
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            stub.chmod(0o700)
+            for subscription in (SUB, SUB.upper(), SUB[:-13] + SUB[-12:], SUB[:-1], SUB + "/other"):
+                with self.subTest(subscription=subscription):
+                    env = dict(ENV, PATH=temp, ARM_SUBSCRIPTION_ID=subscription, DEPLOYMENT_ID=RUN)
+                    result = subprocess.run([shutil.which("bash"), str(backend.ROOT / "init-ci.sh")], cwd=temp,
+                                            env=env, capture_output=True, text=True, timeout=10)
+                    if subscription.lower() == SUB:
+                        self.assertEqual(0, result.returncode)
+                        self.assertIn("init", result.stdout.splitlines())
+                        self.assertEqual([f"-backend-config=key={KEY}"],
+                                         [s for s in result.stdout.splitlines() if s.startswith("-backend-config=key=")])
+                    else:
+                        self.assertEqual(1, result.returncode)
+                        self.assertIn("Invalid subscription ID.", result.stdout)
+                        self.assertNotIn("-backend-config", result.stdout)
+
+
+class InitTests(unittest.TestCase):
+    def initialize(self, code, error=b"", output=b""):
+        env = dict(ENV, TERRAFORM_DEADLINE=str(backend.utc() + 300))
+        process = Mock(returncode=code)
+        process.communicate.return_value = (b"private-stdout " + output, b"private-stderr " + error)
+        with patch.object(subprocess, "Popen") as start:
+            start.return_value.__enter__.return_value = process
+            try:
+                backend._init(Path("fixture"), env)
+            finally:
+                start.assert_called_once_with(["bash", "./init-ci.sh"], cwd=Path("fixture"), env=env,
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                process.communicate.assert_called_once_with(None, timeout=110)
+
+    def test_success_keeps_backend_output_private(self):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.initialize(0)
+        self.assertEqual("", out.getvalue() + err.getvalue())
+
+    def test_failure_reports_only_a_static_category(self):
+        for error, output, category in (
+                (b"AuthorizationPermissionMismatch", b"", "Blob authorization denied"),
+                (b"", b"::error::Invalid subscription ID.", "invalid subscription format"),
+                (b"Failed to get existing workspaces", b"AuthorizationPermissionMismatch", "Blob authorization denied"),
+                (b"unexpected-diagnostic", b"", "unclassified")):
+            with self.subTest(category=category), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()) as err, self.assertRaises(ValueError) as caught:
+                self.initialize(1, error, output)
+            self.assertEqual(f"Backend initialization failure category: {category}\n", out.getvalue())
+            self.assertEqual("", err.getvalue())
+            self.assertEqual("Backend initialization failed", str(caught.exception))
+
+    def test_expired_deadline_prevents_initialization(self):
+        with patch.object(subprocess, "Popen") as start, self.assertRaises(ValueError):
+            backend._init(Path("fixture"), dict(ENV, TERRAFORM_DEADLINE="0"))
+        start.assert_not_called()
+
+
 class BackendTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ENV, clear=True))
         self.invoke = self.enterContext(patch.object(backend, "terraform_command"))
+        self.init = self.enterContext(patch.object(backend, "_init"))
 
     def test_rejects_wrong_run_scope_or_identity_before_initialization(self):
         for change in (dict(GITHUB_RUN_ATTEMPT="2"), dict(GITHUB_RUN_ID="568"), dict(GITHUB_REF_PROTECTED="false"),
@@ -46,11 +112,12 @@ class BackendTests(unittest.TestCase):
             with self.subTest(change=change), patch.dict(os.environ, change), self.assertRaises(ValueError):
                 backend.run_backend(SUB, RUN)
         self.invoke.assert_not_called()
+        self.init.assert_not_called()
 
     def test_rejects_incompatible_terraform_and_unexpected_workspaces(self):
         for version, workspaces in (("1.9.0", b"* default"), (backend.VERSION, b"* default\n  other")):
             with self.subTest(version=version), self.assertRaises(ValueError):
-                self.invoke.side_effect = [json.dumps(dict(terraform_version=version)), b"", workspaces]
+                self.invoke.side_effect = [json.dumps(dict(terraform_version=version)), workspaces]
                 backend.run_backend(SUB, RUN)
 
     def test_only_the_approved_output_may_be_applied(self):
@@ -66,20 +133,21 @@ class BackendTests(unittest.TestCase):
         with patch.object(backend, "_check_contention") as contend, patch.dict(
                 os.environ, TF_WORKSPACE="other", TF_CLI_ARGS_apply="-lock=false", BASH_ENV="untrusted",
                 ARM_ACCESS_KEY="forbidden", TF_LOG="trace", GH_TOKEN="unrelated"):
-            initialized = [json.dumps(dict(terraform_version=backend.VERSION)), b"", b"* default\n"]
+            initialized = [json.dumps(dict(terraform_version=backend.VERSION)), b"* default\n"]
             self.invoke.side_effect = [*initialized, b"", json.dumps(plan(True)), b"", state(),
                                        *initialized, reopened, b"", json.dumps(plan(False)), b"", final]
             backend.run_backend(SUB, RUN)
-        init = [c for c in self.invoke.call_args_list if c.args == ("bash", "./init-ci.sh")]
-        self.assertEqual(2, len(set(c.kwargs["cwd"] for c in init)))
+        init = self.init.call_args_list
+        self.assertEqual(2, len(init))
+        self.assertNotEqual(init[0].args[0], init[1].args[0])
         for call in init:
-            self.assertFalse(call.kwargs["cwd"].exists())
-            env = call.kwargs["env"]
+            directory, env = call.args
+            self.assertFalse(directory.exists())
             self.assertFalse(set(env) & {"TF_WORKSPACE", "TF_CLI_ARGS_apply", "BASH_ENV", "ARM_ACCESS_KEY",
                                          "TF_LOG", "GH_TOKEN"})
             self.assertEqual(RUN, env["DEPLOYMENT_ID"])
             self.assertEqual(("true", "true", "false"), (env["ARM_USE_OIDC"], env["ARM_USE_AZUREAD"], env["ARM_USE_CLI"]))
-        contend.assert_called_once_with(init[1].kwargs["cwd"], init[1].kwargs["env"], KEY)
+        contend.assert_called_once_with(*init[1].args, KEY)
 
     def test_reopens_same_remote_state_then_persists_only_empty_state(self):
         self.exercise(state(), state(False))
