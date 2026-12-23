@@ -93,8 +93,20 @@ def failure_category(results):
     try:
         check_reports(results)
         for path in results.glob("*.trx"):
-            for node in ET.parse(path).findall(".//{*}ErrorInfo/{*}Message"):
-                text = node.text or ""
+            for error in ET.parse(path).findall(".//{*}ErrorInfo"):
+                text = error.findtext("{*}Message") or ""
+                stack = error.findtext("{*}StackTrace") or ""
+                for method, operation in (
+                    ("GetNamespacePropertiesAsync", "namespace read"),
+                    ("CreateQueueAsync", "queue creation"),
+                    ("CreateTopicAsync", "topic creation"),
+                    ("CreateSubscriptionAsync", "subscription creation"),
+                    ("CreateRuleAsync", "rule creation"),
+                ):
+                    if "ServiceBusAdministrationClient." + method + "(" in stack:
+                        if "UnauthorizedAccessException" in text or "Status: 403" in text:
+                            return "service authorization during " + operation
+                        break
                 for marker, label in (
                     ("UnauthorizedAccessException", "service authorization"),
                     ("Status: 403", "service authorization"),

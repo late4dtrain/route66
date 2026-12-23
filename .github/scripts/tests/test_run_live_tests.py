@@ -69,6 +69,18 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(2, len({c.args[1] for c in verify.call_args_list}))
             self.assertTrue(all(not c.args[1].exists() for c in verify.call_args_list))
 
+    def test_management_denials_identify_only_known_sdk_operations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results = Path(tmp)
+            for method, suffix in (("GetNamespacePropertiesAsync", " during namespace read"),
+                                   ("CreateQueueAsync", " during queue creation"),
+                                   ("private-marker", "")):
+                (results / "test.trx").write_text(
+                    "<TestRun><ErrorInfo><Message>UnauthorizedAccessException private-marker</Message>"
+                    f"<StackTrace>at ServiceBusAdministrationClient.{method}(private-marker)</StackTrace>"
+                    "</ErrorInfo></TestRun>")
+                self.assertEqual("service authorization" + suffix, live.failure_category(results))
+
     def test_failed_management_reports_only_a_fixed_category_after_cleanup(self):
         with (patch.object(live, "LiveServices") as factory, patch.object(live, "tls_ready", return_value=True),
               patch("builtins.print") as log):

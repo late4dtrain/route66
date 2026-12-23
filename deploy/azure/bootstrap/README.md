@@ -4,6 +4,10 @@
 
 An Azure administrator manages three user-assigned identities directly in a group separate from the workload and state groups. GitHub Actions never creates identities or grants permissions. Use the exact names and permissions in [the read-only audit](../../../.github/scripts/bootstrap_controller.py). Delivery uses `bus`, topology management uses `bus_admin` and Table Storage uses `tables`. ACI has no identity.
 
+The setup role needs [Service Bus management actions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/integration#microsoftservicebus) in addition to its data permissions. Allow namespace read and read/write for queues, topics, subscriptions and subscription rules. The namespace is removed by the provisioning identity, so setup needs no delete, namespace write, authorisation rule or key permissions. Keep delivery limited to sending and receiving messages.
+
+For an existing setup role, inspect its assignment and definition first. Replace only its empty Actions list with the nine actions in `PERMISSIONS["bus_admin"]`. Verify the updated definition before enabling a run. The workflow rejects either missing or extra rights. A successful namespace read alone does not prove that queue creation is authorised.
+
 ## Prepare private inputs
 
 1. For each role use `identity_name(subscription, role)` and tags `project=route66`, `purpose=live-tests` and `role=<role>`. Set up only the approved federated credentials defined by `SUBJECTS`, using the [GitHub issuer and audience](../federation.md). Main and release require separate approval.
