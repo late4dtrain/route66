@@ -1,14 +1,12 @@
 """Exercise the real runner key exchange using only synthetic grants and no Azure access."""
 
-import base64
 import copy
-import json
 import os
 import sys
 
 import azure_handoff as handoff
 from azure_scope import require, utc
-from live_identity import AUDIENCES, CANDIDATE, targets, validate_manifest
+from live_identity import CANDIDATE, targets, token_response, validate_manifest
 
 
 def synthetic(issued):
@@ -18,12 +16,9 @@ def synthetic(issued):
     grants = {}
     for index, role in enumerate(sorted(CANDIDATE), 1):
         client, principal = [f"00000000-0000-0000-0000-{number:012d}" for number in (index + 10, index + 20)]
-        data = dict(iss=f"https://sts.windows.net/{tenant}/", tid=tenant, oid=principal, appid=client,
-                    aud=AUDIENCES[role], nbf=issued - 60, exp=issued + 3600)
-        payload = base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-        grants[role] = dict(principal=principal, client=client, expires=data["exp"],
-                            token=f"preflight-marker.{payload}.invalid")
-    return dict(version=2, deployment=deployment, subscription=tenant, tenant=tenant,
+        response = dict(token_type="Bearer", expires_in=3600, access_token=f"preflight-{role}-{issued}+/=")
+        grants[role] = token_response(role, tenant, dict(client=client, principal=principal), response, issued)
+    return dict(version=3, deployment=deployment, subscription=tenant, tenant=tenant,
                 targets=targets(tenant, deployment), grants=grants)
 
 
@@ -36,7 +31,9 @@ def exercise():
     require(first["grants"]["bus"]["token"] != renewed["grants"]["bus"]["token"], "No renewal")
     swapped = copy.deepcopy(first)
     swapped["grants"]["bus"] = first["grants"]["tables"]
-    for invalid in (synthetic(now - 3601), swapped, dict(first, version=1), dict(first, deployment="ci-0-0")):
+    expired = copy.deepcopy(first)
+    expired["grants"]["bus"]["expires"] = now - 1
+    for invalid in (expired, swapped, dict(first, version=1), dict(first, deployment="ci-0-0")):
         try:
             validate_manifest(invalid, handoff.deployment())
         except ValueError:

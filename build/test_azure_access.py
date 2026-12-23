@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 import azure_access as access
 from azure_plan import endpoints, resource_ids
 from bootstrap_controller import identity_name
-from live_identity import AUDIENCES, CANDIDATE, claims, validate_manifest
+from live_identity import AUDIENCES, CANDIDATE, token_response, validate_manifest
 
 
 def identifier(n):
@@ -174,27 +174,50 @@ class AccessTests(unittest.TestCase):
                 access.before_apply(release)
 
     def grant(self, role, tenant, identity):
-        token = unsigned(iss=f"https://sts.windows.net/{tenant}/", tid=tenant, oid=identity["principal"],
-                         appid=identity["client"], aud=AUDIENCES[role], nbf=self.now - 10, exp=self.now + 3600)
-        return dict(token=token, client=identity["client"], principal=identity["principal"], expires=self.now + 3600)
+        return token_response(role, tenant, identity, dict(token_type="Bearer", expires_in=3600,
+                              access_token="opaque-" + role), self.now)
 
-    def test_exchange_validates_role_identity_and_token_lifetime(self):
-        identity = self.identities["bus"]
-        fields = claims(self.grant("bus", self.scope.tenant, identity)["token"])
+    def test_exchange_uses_requested_identity_and_documented_lifetime_without_decoding_access_tokens(self):
+        response = dict(access_token="opaque+access/token==", token_type="Bearer", expires_in=3600)
         with patch.object(access, "assertion", return_value="synthetic"):
-            self.fetch.return_value = json.dumps(dict(access_token=unsigned(**fields), token_type="Bearer"))
-            result = access.exchange("bus", self.scope.tenant, identity)
-            self.assertEqual(self.now + 3600, result["expires"])
-            host, path, _, body = self.fetch.call_args.args
-            self.assertEqual("login.microsoftonline.com", host)
-            self.assertEqual(f"/{self.scope.tenant}/oauth2/v2.0/token", path)
-            self.assertEqual([AUDIENCES["bus"] + "/.default"], parse_qs(body.decode())["scope"])
-            for change in (dict(aud=AUDIENCES["tables"]), dict(oid=identifier(99)), dict(appid=identifier(99)),
-                           dict(tid=identifier(99)), dict(iss="other"), dict(scp="read"), dict(idtyp="user"),
-                           dict(exp=self.now + 900), dict(nbf=self.now + 10), dict(exp=self.now + 7201), dict(nbf=True)):
-                self.fetch.return_value = json.dumps(dict(access_token=unsigned(**(fields | change)), token_type="Bearer"))
-                with self.subTest(change=change), self.assertRaises(ValueError):
-                    access.exchange("bus", self.scope.tenant, identity)
+            for role, identity in self.identities.items():
+                self.fetch.return_value = json.dumps(response)
+                grant = access.exchange(role, self.scope.tenant, identity)
+                self.assertEqual(self.now + 3600, grant["expires"])
+                self.assertEqual(identity["principal"], grant["principal"])
+                host, path, _, body = self.fetch.call_args.args
+                self.assertEqual("login.microsoftonline.com", host)
+                self.assertEqual(f"/{self.scope.tenant}/oauth2/v2.0/token", path)
+                params = parse_qs(body.decode())
+                self.assertEqual([AUDIENCES[role] + "/.default"], params["scope"])
+                self.assertEqual([identity["client"]], params["client_id"])
+                self.assertEqual(["client_credentials"], params["grant_type"])
+
+    def test_rejects_invalid_exchange_without_logging_the_response(self):
+        response = dict(access_token="private-marker", token_type="Bearer", expires_in=3600)
+        log = io.StringIO()
+        with patch.object(access, "assertion", return_value="synthetic"), redirect_stdout(log):
+            for change in (dict(token_type="other"), dict(expires_in=900), dict(expires_in=True),
+                           dict(expires_in=7201), dict(expires_in="3600"), dict(access_token=""),
+                           dict(access_token="bad\nvalue"), dict(access_token="x" * 8193)):
+                self.fetch.return_value = json.dumps(response | change)
+                with self.assertRaises(ValueError):
+                    access.exchange("bus", self.scope.tenant, self.identities["bus"])
+        self.assertNotIn("private-marker", log.getvalue())
+        self.assertIn("Rejected bus response", log.getvalue())
+
+    def test_rejects_swapped_service_bus_roles_and_relabelled_identity(self):
+        with patch.object(access, "exchange", side_effect=self.grant):
+            access.authorize(self.record, self.outputs)
+        _, manifest = self.encrypt.call_args.args
+        grants = manifest["grants"]
+        grants["bus"], grants["bus_admin"] = grants["bus_admin"], grants["bus"]
+        with self.assertRaises(ValueError):
+            validate_manifest(manifest, self.deployment)
+        grants["bus"], grants["bus_admin"] = grants["bus_admin"], grants["bus"]
+        grants["bus"]["principal"] = identifier(999)
+        with self.assertRaises(ValueError):
+            validate_manifest(manifest, self.deployment)
 
     def test_only_native_grants_reach_the_candidate_and_never_the_log(self):
         log = io.StringIO()
@@ -260,10 +283,10 @@ class AccessTests(unittest.TestCase):
         def short(*args):
             grant = self.grant(*args)
             if args[0] == "tables":
-                lifetime = self.now + 901
-                token = unsigned(**(claims(grant["token"]) | dict(exp=lifetime)))
+                grant = token_response("tables", args[1], args[2], dict(token_type="Bearer",
+                                       expires_in=901, access_token="short"), self.now)
                 self.clock.return_value = self.now + 2
-                return grant | dict(token=token, expires=lifetime)
+                return grant
             return grant
 
         with patch.object(access, "exchange", side_effect=short), self.assertRaisesRegex(ValueError, "grant"):

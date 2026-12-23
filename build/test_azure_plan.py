@@ -145,9 +145,9 @@ class AzurePlanTests(unittest.TestCase):
     def test_release_binding_cannot_be_inferred_from_an_incoming_manifest(self):
         deployment, release = "ci-123-1", "v1.2.3-BETA.1"
         subscription = VARIABLES["subscription_id"]
-        manifest = dict(version=2, deployment=deployment, subscription=subscription, tenant=VARIABLES["tenant_id"],
+        manifest = dict(version=3, deployment=deployment, subscription=subscription, tenant=VARIABLES["tenant_id"],
                         targets=live_identity.targets(subscription, deployment, release),
-                        grants={k: dict(principal=k, client=k) for k in live_identity.CANDIDATE})
+                        grants={k: dict(principal=k, client=k, token=k) for k in live_identity.CANDIDATE})
         with patch.object(live_identity, "validate_grant"):
             live_identity.validate_manifest(manifest, deployment, release)
             for other in ("manual", "v1.2.3-beta.1", "v1.2.3"):
