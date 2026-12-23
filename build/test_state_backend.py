@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import unittest
 from pathlib import Path
@@ -90,19 +91,36 @@ class BackendTests(unittest.TestCase):
             with self.subTest(restored=restored, final=final), self.assertRaises(ValueError):
                 self.exercise(restored, final)
 
+    def contention(self, holder, rival):
+        with TemporaryDirectory() as temp, patch.object(subprocess, "Popen") as start, \
+                patch.object(Path, "read_bytes", side_effect=[b"Enter a value:", b"Apply cancelled."]):
+            start.return_value.__enter__.side_effect = [holder, rival]
+            holder.poll.return_value = None
+            holder.returncode = 1
+            backend._check_contention(Path(temp), ENV, KEY)
+
     def test_requires_a_matching_competing_lock_failure_and_always_declines_holder(self):
         error = f"Error acquiring the state lock\nPath: container/{KEY}\nOperation: OperationTypeApply\n"
-        for code, message in [(1, error), (0, error), (1, "Access denied"), (1, error.replace(KEY, "other"))]:
-            with self.subTest(message=message, code=code), TemporaryDirectory() as temp, \
-                    patch.object(subprocess, "Popen") as start, patch.object(subprocess, "run") as rival, \
-                    patch.object(Path, "read_bytes", side_effect=[b"Enter a value:", b"Apply cancelled."]):
-                holder = start.return_value.__enter__.return_value
-                holder.poll.return_value = None
-                holder.returncode = 1
-                rival.return_value = subprocess.CompletedProcess([], code, stderr=message.encode())
+        for code, message in [(1, error), (0, error), (1, "Access denied"), (1, error.replace(KEY, "other")),
+                              (1, error.replace("container/", "other/"))]:
+            with self.subTest(message=message, code=code):
+                holder, rival = Mock(), Mock(returncode=code)
+                rival.communicate.return_value = (None, message.encode())
                 if code == 1 and message == error:
-                    backend._check_contention(Path(temp), {}, KEY)
+                    self.contention(holder, rival)
                 else:
                     with self.assertRaises(ValueError):
-                        backend._check_contention(Path(temp), {}, KEY)
+                        self.contention(holder, rival)
                 holder.communicate.assert_called_once_with(b"no\n", timeout=30)
+
+    def test_competing_plan_timeout_allows_graceful_unlock_before_kill_and_declines_holder(self):
+        for hung in (False, True):
+            holder, rival = Mock(), Mock()
+            timeout = subprocess.TimeoutExpired("terraform", 40)
+            rival.communicate.side_effect = [timeout, timeout if hung else (None, b"")]
+            with self.subTest(hung=hung), self.assertRaises(subprocess.TimeoutExpired):
+                self.contention(holder, rival)
+            rival.send_signal.assert_called_once_with(signal.SIGINT)
+            self.assertEqual([40, 30], [c.kwargs["timeout"] for c in rival.communicate.call_args_list])
+            self.assertEqual(int(hung), rival.kill.call_count)
+            holder.communicate.assert_called_once_with(b"no\n", timeout=30)

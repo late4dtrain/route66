@@ -41,6 +41,20 @@ def _environment(subscription, run):
                 TERRAFORM_DEADLINE=str(utc() + 300))
 
 
+def _communicate(process, *, timeout, answer=None):
+    try:
+        return process.communicate(answer, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Either process could own a lease. Allow Terraform to release it,
+        # and drain diagnostic pipes without printing their contents.
+        process.send_signal(signal.SIGINT)
+        try:
+            process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        raise
+
+
 def _check_contention(directory, env, key):
     # An apply awaiting input holds the actual Terraform lease. Never approve
     # this process. The separate saved plan below verifies release of the lock.
@@ -53,24 +67,19 @@ def _check_contention(directory, env, key):
             while b"Enter a value:" not in log.read_bytes():
                 require(holder.poll() is None and time.monotonic() < deadline, "Unable to hold the backend lock")
                 time.sleep(0.2)
-            rival = subprocess.run(["terraform", "plan", "-no-color", "-input=false", "-lock-timeout=0s"],
-                                   cwd=directory, env=env, capture_output=True, timeout=40)
-            error = rival.stderr.decode("utf-8", "replace")
+            with subprocess.Popen(["terraform", "plan", "-no-color", "-input=false", "-lock-timeout=0s"],
+                                  cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE) as rival:
+                _, error = _communicate(rival, timeout=40)
+            error = error.decode("utf-8", "replace")
+            path = env["TERRAFORM_STATE_CONTAINER_NAME"] + "/" + key
             require(rival.returncode == 1 and "Error acquiring the state lock" in error
                     and re.search(r"Operation:\s+OperationTypeApply\b", error)
-                    and re.search(r"Path:\s+\S*" + re.escape(key) + r"\s", error),
+                    and re.search(r"(?m)^[ \t]*Path:[ \t]+" + re.escape(path) + r"[ \t\r]*$", error),
                     "Expected contention on the exact drill state")
         finally:
             if holder.poll() is None:
-                try:
-                    holder.communicate(b"no\n", timeout=30)
-                except subprocess.TimeoutExpired:
-                    holder.send_signal(signal.SIGINT)
-                    try:
-                        holder.wait(timeout=30)
-                    except subprocess.TimeoutExpired:
-                        holder.kill()
-                    raise
+                _communicate(holder, answer=b"no\n", timeout=30)
     require(holder.returncode == 1 and b"Apply cancelled." in log.read_bytes(), "Unexpected lock holder result")
 
 

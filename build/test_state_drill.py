@@ -26,7 +26,7 @@ class StateDrillTests(unittest.TestCase):
 
     def exercise(self, *, other="adjacent", tamper=False, changes=None, outside=DENIED, occupied=None,
                  conflict=(412, "LeaseIdMissing"), stale=(412, "ConditionNotMet"), release=200,
-                 after=KEY, readback=None):
+                 after=KEY, readback=None, claimed=False):
         targets = state_drill.fixtures(SUBSCRIPTION, NONCE, other)
         etags = [f'"0x{idx:016X}"' for idx in range(len(targets))]
         manifest = dict(nonce=NONCE, other=other, guards=hashlib.sha256(b"").hexdigest(), etags=etags)
@@ -63,6 +63,11 @@ class StateDrillTests(unittest.TestCase):
             target_url = urlsplit(path)
             name, query = target_url.path, parse_qs(target_url.query)
             headers = headers or {}
+            if path == PREFIX + f"probes/{digest}.used":
+                self.assertEqual(method, "PUT")
+                self.assertEqual(headers["If-None-Match"], "*")
+                self.assertEqual(body, RUN.encode())
+                return (412 if claimed else 201), None, None, b""
             if not name:
                 self.assertEqual(method, "GET")
                 self.assertEqual(["container"], query["restype"])
@@ -135,6 +140,12 @@ class StateDrillTests(unittest.TestCase):
         self.exercise(other=None)
         self.assertFalse(any(other for (other, _), _ in self.checked))
         self.backend.assert_called_once_with(SUBSCRIPTION, RUN)
+
+    def test_claimed_inventory_cannot_be_reused(self):
+        with self.assertRaises(ValueError):
+            self.exercise(claimed=True)
+        self.assertFalse(self.checked)
+        self.backend.assert_not_called()
 
     def test_rejects_unsafe_input_before_contacting_storage(self):
         request = Mock()

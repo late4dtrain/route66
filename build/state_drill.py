@@ -117,6 +117,10 @@ def run_drill(subscription, run, container, digest, request):
     guards = _list(request, prefix + "records/guards/")
     require(hashlib.sha256("\n".join(sorted(guards)).encode()).hexdigest() == data["guards"],
             "Guard history differs from the operator inventory")
+    # A fresh run ID must not authorize a second use of the same reviewed neighbours.
+    status, _, _, _ = request("PUT", prefix + f"probes/{digest}.used", body=run.encode(),
+                              headers=BLOCK | {"If-None-Match": "*"})
+    require(status == 201, "Inventory is already claimed or unavailable")
     _exercise_lease(request, prefix + f"probes/{run}-lease.txt")
     require(proof in _list(request, prefix), "Incomplete scoped listing")
     print("Verified conditional writes, lease enforcement, release and scoped listing.", flush=True)
