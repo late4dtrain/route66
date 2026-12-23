@@ -9,6 +9,9 @@ from azure_plan import resource_names
 from azure_scope import DEPLOYMENT, GUID, require, utc
 
 
+# Upper bound for the three federated test identities, independent of the
+# deployment TTL and the separately validated state principal.
+MAX_LIFETIME = 24 * 60 * 60
 AUDIENCES = {
     "bus": "https://servicebus.azure.net",
     "bus_admin": "https://servicebus.azure.net",
@@ -69,10 +72,8 @@ def token_response(role, tenant, identity, response, requested):
     lifetime = response.get("expires_in")
     if type(lifetime) is not int:
         raise GrantRejected("missing or non-integer expires_in")
-    if lifetime > 86400:
-        raise GrantRejected("expires_in exceeds one day and the two-hour reservation limit")
-    if lifetime > 7200:
-        raise GrantRejected("expires_in exceeds the two-hour reservation limit but is at most one day")
+    if lifetime > MAX_LIFETIME:
+        raise GrantRejected("expires_in exceeds the one-day reservation limit")
     if lifetime <= 900 or requested + lifetime <= utc() + 900:
         raise GrantRejected("less than the required usable lifetime remains")
     if not isinstance(response.get("access_token"), str) or not re.fullmatch(r"[!-~]{1,8192}", response["access_token"]):
@@ -89,7 +90,7 @@ def validate_grant(role, tenant, grant, *, minimum=120):
             and all(isinstance(v, str) and re.fullmatch(GUID, v) for v in (tenant, grant["principal"], grant["client"]))
             and len({tenant, grant["principal"], grant["client"]}) == 3, "Invalid identity")
     now = utc()
-    require(type(grant["expires"]) is int and now + minimum < grant["expires"] <= now + 7200
+    require(type(grant["expires"]) is int and now + minimum < grant["expires"] <= now + MAX_LIFETIME
             and isinstance(grant["token"], str) and re.fullmatch(r"[!-~]{1,8192}", grant["token"])
             and grant["binding"] == binding(role, tenant, grant), "Unusable data-plane grant")
 

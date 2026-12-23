@@ -56,7 +56,7 @@ class AccessTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, self.env))
         self.record = dict(deployment=self.deployment, candidate=self.env["CANDIDATE_SHA"], release="manual",
                            resources=self.scope.targets(self.deployment, "manual"), expires=self.now + 7200,
-                           phase="ready", reuse_after=self.now + 8100)
+                           phase="ready", reuse_after=self.now + 87300)
         self.outputs = endpoints(self.record["resources"])
         self.fetch = self.enterContext(patch.object(access, "fetch", return_value=b"8.8.8.8\n"))
         self.verify = self.enterContext(patch.object(access, "verify_assignments"))
@@ -193,19 +193,33 @@ class AccessTests(unittest.TestCase):
                 self.assertEqual([identity["client"]], params["client_id"])
                 self.assertEqual(["client_credentials"], params["grant_type"])
 
+    def test_full_day_tokens_survive_issuance_and_handoff_without_extending_deployment(self):
+        def exchange(role, tenant, identity):
+            return token_response(role, tenant, identity, dict(token_type="Bearer", expires_in=86400,
+                                                               access_token="synthetic-" + role), self.now)
+
+        with patch.object(access, "exchange", side_effect=exchange):
+            access.authorize(self.record, self.outputs)
+        record, manifest = self.encrypt.call_args.args
+        validate_manifest(manifest, self.deployment)
+        self.assertEqual(self.now + 7200, record["expires"])
+        for grant in manifest["grants"].values():
+            self.assertEqual(self.now + 86400, grant["expires"])
+            self.assertLess(grant["expires"] + access.CLOCK_MARGIN, record["reuse_after"])
+
     def test_rejects_invalid_exchange_without_logging_the_response(self):
         response = dict(access_token="private-marker", token_type="Bearer", expires_in=3600)
         log = io.StringIO()
         with patch.object(access, "assertion", return_value="synthetic"), redirect_stdout(log):
             for change in (dict(token_type="other"), dict(expires_in=900), dict(expires_in=True),
-                           dict(expires_in=7201), dict(expires_in="3600"), dict(access_token=""),
+                           dict(expires_in=86401), dict(expires_in="3600"), dict(access_token=""),
                            dict(access_token="bad\nvalue"), dict(access_token="x" * 8193)):
                 self.fetch.return_value = json.dumps(response | change)
                 with self.assertRaises(ValueError):
                     access.exchange("bus", self.scope.tenant, self.identities["bus"])
         self.assertNotIn("private-marker", log.getvalue())
         self.assertIn("Rejected bus response", log.getvalue())
-        for category in ("bearer type", "non-integer", "two-hour reservation", "usable lifetime", "bearer value"):
+        for category in ("bearer type", "non-integer", "one-day reservation", "usable lifetime", "bearer value"):
             self.assertIn(category, log.getvalue())
 
     def test_diagnostic_checks_each_role_without_exporting_credentials(self):
@@ -261,7 +275,7 @@ class AccessTests(unittest.TestCase):
 
     def test_reservation_and_job_deadline_are_checked_before_any_issuance(self):
         with patch.object(access, "exchange") as exchange:
-            for change in (dict(phase="applying"), dict(reuse_after=0), dict(reuse_after=self.now + 7530),
+            for change in (dict(phase="applying"), dict(reuse_after=0), dict(reuse_after=self.now + 86730),
                            dict(reuse_after=True), dict(expires=self.now + 1830)):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     access.authorize(self.record | change, self.outputs)
