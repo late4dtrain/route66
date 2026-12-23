@@ -1,5 +1,6 @@
 """A generic resource group list alone cannot prove SQL child ownership."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +47,29 @@ class AzureScopeTests(unittest.TestCase):
         })
         self.enterContext(patch.object(self.scope, "management",
                                        side_effect=lambda path, version, **kw: self.inventory[path]))
+
+    def test_group_identity_is_required_but_its_metadata_can_be_in_another_region(self):
+        with patch.dict(azure_scope.os.environ, AZURE_TEST_LOCATION="uksouth"):
+            scope = azure_scope.Scope()
+            account = dict(id=scope.subscription, tenantId=scope.tenant, user=dict(name=scope.client),
+                           environmentName="AzureCloud")
+            group = dict(id=scope.group_id, location="westeurope")
+            with patch.object(azure_scope, "capture", return_value=json.dumps(account).encode()), \
+                    patch.object(scope, "management", return_value=group):
+                scope.verify()
+                group.update(id=scope.group_id + "-other", location="uksouth")
+                with self.assertRaises(ValueError):
+                    scope.verify()
+
+    def test_every_regional_resource_must_match_the_record_even_after_the_setting_changes(self):
+        with patch.dict(azure_scope.os.environ, AZURE_TEST_LOCATION="uksouth"):
+            changed = azure_scope.Scope()
+            with patch.object(changed, "management", self.scope.management):
+                self.assertEqual(set(self.ids), changed.inventory(self.record))
+                for key in ("namespace", "storage", "sql_server", "sql_database"):
+                    with self.subTest(key=key), patch.dict(self.resources[key], location="UK South"), \
+                            self.assertRaises(ValueError):
+                        changed.inventory(self.record)
 
     def test_service_managed_master_is_not_a_target_and_parents_are_not_sufficient(self):
         self.assertEqual(set(self.ids), self.scope.inventory(self.record))

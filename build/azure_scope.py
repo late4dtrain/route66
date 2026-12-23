@@ -12,7 +12,7 @@ from email.utils import formatdate
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree as ET
 
-from azure_plan import API_VERSIONS, resource_ids, tags
+from azure_plan import API_VERSIONS, LOCATION, resource_ids, tags
 
 
 def require(condition, message):
@@ -92,23 +92,25 @@ class Scope:
         self.client = setting("ARM_CLIENT_ID", GUID).lower()
         self.tenant = setting("ARM_TENANT_ID", GUID).lower()
         self.repo_id = str(REPOSITORY_ID)
-        self.region = setting("AZURE_TEST_LOCATION", "[a-z][a-z0-9]{1,30}")
         self.group = setting("AZURE_TEST_RESOURCE_GROUP", r"[-a-zA-Z0-9_().]{1,90}")
-        backend_group = setting("TERRAFORM_STATE_RESOURCE_GROUP_NAME", r"[-a-zA-Z0-9_().]{1,90}")
+        self.backend_group = setting("TERRAFORM_STATE_RESOURCE_GROUP_NAME", r"[-a-zA-Z0-9_().]{1,90}")
         self.account = setting("TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "[a-z0-9]{3,24}")
         self.container = setting("TERRAFORM_STATE_CONTAINER_NAME", "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
         require("--" not in self.container, "Invalid state container")
-        require(self.group.lower() != backend_group.lower(), "Test and backend groups must differ")
+        require(self.group.lower() != self.backend_group.lower(), "Test and backend groups must differ")
         require(all(os.environ[key] == expected for key, expected in
                     [("ARM_USE_CLI", "false"), ("ARM_USE_OIDC", "true"), ("ARM_USE_AZUREAD", "true")]),
                 "Expected Entra and OIDC authentication")
         self.group_id = f"/subscriptions/{self.subscription}/resourceGroups/{self.group}"
         self.prefix = f"/{self.container}/route66/{self.subscription}/"
         self.host = self.account + ".blob.core.windows.net"
-        # Pin the original tenant and storage target across attempts, even when secrets change.
-        target = (self.tenant, self.group_id, self.region, backend_group, self.host, self.prefix)
-        self.fingerprint = hashlib.sha256("\0".join(target).encode()).hexdigest()
         self.tokens = {}
+
+    def fingerprint_for(self, location):
+        # Keep the original encoding so older reservations and expiry guards remain verifiable.
+        require(isinstance(location, str) and re.fullmatch(LOCATION, location), "Invalid deployment region")
+        target = (self.tenant, self.group_id, location, self.backend_group, self.host, self.prefix)
+        return hashlib.sha256("\0".join(target).encode()).hexdigest()
 
     def verify(self):
         account = json.loads(capture("az", "account", "show", "-o", "json"))
@@ -116,8 +118,7 @@ class Scope:
                 and account["user"]["name"].lower() == self.client and account["environmentName"] == "AzureCloud",
                 "Unexpected Azure sign-in")
         group = self.management(self.group_id, "2021-04-01")
-        require(group["id"].lower() == self.group_id.lower() and group["location"] == self.region,
-                "Unapproved group or region")
+        require(group["id"].lower() == self.group_id.lower(), "Unapproved resource group")
 
     def request(self, host, path, body=None, headers=None, missing=False):
         for attempt in range(3):
@@ -244,7 +245,7 @@ class Scope:
                         "Unexpected SQL network access")
             else:
                 # Policy may append cost or owner tags. Every recorded ownership tag must still match.
-                require(resource["location"].replace(" ", "").lower() == self.region
+                require(resource["location"].replace(" ", "").lower() == record["location"]
                         and expected_tags.items() <= resource["tags"].items(),
                         "Resource ownership or region mismatch")
             found.add(key)

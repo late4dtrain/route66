@@ -66,10 +66,10 @@ VALUES = {
 }
 
 
-def plan(mode="create", keys=tuple(IDS)):
+def plan(mode="create", keys=tuple(IDS), *, group_location="westeurope"):
     group = {
         "address": "data.azurerm_resource_group.tests", "mode": "data", "provider_name": PROVIDER,
-        "values": {"id": GROUP, "location": "westeurope"},
+        "values": {"id": GROUP, "location": group_location},
     }
     prior, changes = [group], []
     for key in keys:
@@ -182,6 +182,22 @@ class AzurePlanTests(unittest.TestCase):
             document["resource_changes"][0]["change"][target]["tags"]["release"] = "v1.0.0"
             self.reject(document, mode)
 
+    def test_group_metadata_can_be_elsewhere_but_workload_region_and_group_id_are_pinned(self):
+        for mode, side in (("create", "after"), ("destroy", "before")):
+            with self.subTest(mode=mode):
+                for location in ("uksouth", "UK South"):
+                    document = plan(mode, group_location=location)
+                    self.assertEqual(set(IDS), azure_plan.validate_plan(document, mode, VARIABLES))
+                self.reject(plan(mode, group_location=""), mode)
+                document = plan(mode, group_location="uksouth")
+                document["prior_state"]["values"]["root_module"]["resources"][0]["values"]["id"] = GROUP + "-other"
+                self.reject(document, mode)
+                for key in ("namespace", "storage", "sql_server"):
+                    with self.subTest(resource=key):
+                        document = plan(mode, group_location="uksouth")
+                        document["resource_changes"][list(IDS).index(key)]["change"][side]["location"] = "uksouth"
+                        self.reject(document, mode)
+
     def test_partial_teardown_only_includes_resources_in_refreshed_state(self):
         for keys in (tuple(IDS), ("sql_server", "sql_database"), ("sql_server", "test_firewall"), ("namespace",), ("storage",), ()):
             with self.subTest(keys=keys):
@@ -284,7 +300,8 @@ class AzurePlanTests(unittest.TestCase):
             self.reject(document)
 
     def test_destroy_requires_ownership_before_and_after_refresh(self):
-        for index, amendment in ((0, {"id": "private-value"}), (1, {"parent_id": "other"}), (2, {"tags": {}}),
+        for index, amendment in ((0, {"id": "private-value"}), (0, {"location": "uksouth"}),
+                                 (1, {"parent_id": "other"}), (2, {"tags": {}}),
                                  (3, {"server_id": "other"}), (4, {"end_ip_address": "0.0.0.0"})):
             document = plan("destroy")
             document["resource_changes"][index]["change"]["before"].update(amendment)
@@ -300,3 +317,15 @@ class AzurePlanTests(unittest.TestCase):
         self.assertEqual(set(IDS), azure_plan.validate_plan(document, "destroy", VARIABLES))
         drift["change"]["after"]["tags"].pop("run")
         self.reject(document, "destroy")
+
+    def test_destroy_rejects_a_move_to_the_group_region_before_or_after_refresh(self):
+        document = plan("destroy", group_location="uksouth")
+        drift = deepcopy(document["resource_changes"][0])
+        drift["change"]["actions"] = ["update"]
+        drift["change"]["after"] = deepcopy(drift["change"]["before"])
+        document["resource_drift"] = [drift]
+        for side in ("before", "after"):
+            with self.subTest(side=side):
+                moved = deepcopy(document)
+                moved["resource_drift"][0]["change"][side]["location"] = "uksouth"
+                self.reject(moved, "destroy")

@@ -39,6 +39,14 @@ class Storage(azure_scope.Scope):
         self.etags = {}
         self.found = set()
 
+    def reopen(self):
+        # A new runner reads its own settings and the previous run's persisted evidence.
+        changed = Storage()
+        changed.data = copy.deepcopy(self.data)
+        changed.etags = self.etags.copy()
+        changed.found = self.found.copy()
+        return changed
+
     def read(self, key):
         return copy.deepcopy(self.data.get(key)), self.etags.get(key)
 
@@ -163,6 +171,68 @@ class DeploymentTests(unittest.TestCase):
             now.return_value += 1
             deploy.Deployment(self.scope).reserve()
         self.assertEqual("ci-55-2", self.scope.data[deploy.ACTIVE]["deployment"])
+
+    def test_changing_region_preserves_the_original_history_and_reuse_deadline(self):
+        self.deployment.create(".")
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        self.deployment.recover("cleanup", ".")
+        original = self.deployment.record
+        # Pinned to the West Europe fixture before workload and group regions were separated.
+        self.assertEqual("ab72b705ea347ecb25885bd1bca64a6ba4ac7a68f58376d5d368a1095aea790b", original["fingerprint"])
+        key, guard = self.deployment.guard(original)
+        with patch.dict(os.environ, AZURE_TEST_LOCATION="uksouth", GITHUB_RUN_ID="56", ORIGINAL_DEPLOYMENT="ci-56-1"):
+            changed = self.scope.reopen()
+            self.assertEqual(self.scope.prefix, changed.prefix)
+            deploy.Deployment(changed).check_recovery()
+            with patch.object(deploy, "utc", return_value=original["reuse_after"] - 1), \
+                    self.assertRaises(deploy.PriorGrantActive):
+                deploy.Deployment(changed).reserve()
+            self.assertEqual(self.scope.data, changed.data)
+            with patch.object(deploy, "utc", return_value=original["reuse_after"]):
+                deploy.Deployment(changed).reserve()
+            current = changed.data[deploy.ACTIVE]
+            self.assertEqual("uksouth", current["location"])
+            self.assertEqual("uksouth", deploy.variables(changed, current)["location"])
+            self.assertNotEqual(original["fingerprint"], current["fingerprint"])
+            self.assertEqual(original, changed.data["records/" + TARGET + ".json"])
+            self.assertEqual(guard, changed.data[key])
+
+    def test_sweep_uses_the_recorded_region_even_after_a_bad_setting_change(self):
+        self.deployment.create(".")
+        run = dict(id=55, repository=dict(id=889549186), status="completed", head_sha=SHA)
+        for location in ("uksouth", "invalid region", "", None):
+            with self.subTest(location=location), patch.dict(os.environ), \
+                    patch.object(deploy, "github", return_value=run), \
+                    patch.object(deploy, "utc", return_value=self.deployment.record["expires"]):
+                if location is None:
+                    del os.environ["AZURE_TEST_LOCATION"]
+                else:
+                    os.environ["AZURE_TEST_LOCATION"] = location
+                changed = self.scope.reopen()
+                pending = deploy.Deployment(changed)
+                self.assertEqual("westeurope", deploy.variables(changed, pending.record)["location"])
+                with self.assertRaisesRegex(ValueError, "Recover the outstanding deployment"):
+                    pending.reserve()
+                self.tf.apply.side_effect = changed.persist
+                pending.recover("sweep", ".")
+                self.assertEqual("clean", changed.data[deploy.ACTIVE]["phase"])
+                self.assertEqual("westeurope", changed.data[deploy.ACTIVE]["location"])
+                deploy.Deployment(changed).check_recovery()
+
+    def test_edited_record_location_is_rejected_even_if_it_matches_the_new_setting(self):
+        self.deployment.reserve()
+        self.scope.data[deploy.ACTIVE]["location"] = "uksouth"
+        with patch.dict(os.environ, AZURE_TEST_LOCATION="uksouth"), self.assertRaises(ValueError):
+            deploy.Deployment(self.scope.reopen())
+        self.tf.apply.assert_not_called()
+
+    def test_bad_workload_region_cannot_open_a_reservation(self):
+        for location in ("UK South", "uksouth/other", ""):
+            with self.subTest(location=location), patch.dict(os.environ, AZURE_TEST_LOCATION=location):
+                changed = self.scope.reopen()
+                with self.assertRaises(ValueError):
+                    deploy.Deployment(changed).reserve()
+                self.assertFalse(changed.data)
 
     def test_validated_deadline_defers_only_the_new_attempt_without_reservation(self):
         self.deployment.create(".")
@@ -502,15 +572,13 @@ class DeploymentTests(unittest.TestCase):
                 deploy.Deployment(self.scope).recover("cleanup", ".")
         self.assertEqual(self.tf.apply.call_count, 1)
 
-    def test_recovery_rejects_a_copied_record_after_a_backend_change(self):
+    def test_recovery_rejects_a_copied_record_after_a_group_or_backend_change(self):
         self.deployment.reserve()
-        for name in ("TERRAFORM_STATE_CONTAINER_NAME", "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME",
+        for name in ("AZURE_TEST_RESOURCE_GROUP", "TERRAFORM_STATE_CONTAINER_NAME", "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME",
                      "TERRAFORM_STATE_RESOURCE_GROUP_NAME"):
             with self.subTest(setting=name), patch.dict(os.environ, {name: "different"}):
-                changed = Storage()
-                changed.data, changed.etags = self.scope.data, self.scope.etags
                 with self.assertRaisesRegex(ValueError, "approved scope"):
-                    deploy.Deployment(changed)
+                    deploy.Deployment(self.scope.reopen())
         self.tf.apply.assert_not_called()
 
     def test_unconfirmed_deletion_blocks_new_work(self):

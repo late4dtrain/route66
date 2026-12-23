@@ -21,6 +21,7 @@ class ReadinessTests(unittest.TestCase):
         self.repo = dict(full_name="late4dtrain/route66", private=False, visibility="public", default_branch="main",
                          archived=False, fork=False, id=889549186, owner=dict(id=52351969))
         self.variables = dict.fromkeys(audit.SWITCHES, "true")
+        self.variables["AZURE_LOCATION"] = "uksouth"
         self.environments = {
             name: dict(name=name, can_admins_bypass=False, protection_rules=[dict(type="branch_policy")],
                        deployment_branch_policy=dict(protected_branches=False, custom_branch_policies=True))
@@ -214,7 +215,13 @@ class ReadinessTests(unittest.TestCase):
                          if "azure" in path.name or path.name in ("integration-tests.yml", "release.yml"))
         self.assertEqual(set(re.findall(r"secrets\.([A-Z0-9_]+)", live)) - {"NUGET_USER"}, set(audit.SECRETS))
         self.assertEqual(set(re.findall(r"vars\.ROUTE66_([A-Z0-9_]+)", live)),
-                         set(self.variables) | {"AZURE_LOCATION"})
+                         set(self.variables))
+
+    def test_live_runs_require_an_explicit_region(self):
+        del self.variables["AZURE_LOCATION"]
+        for flags in ((), ("--manual-only",)):
+            with self.subTest(flags=flags):
+                self.assertIn("ROUTE66_AZURE_LOCATION", self.run_audit(*flags))
 
     def test_activation_switches_remain_separate_prerequisites(self):
         self.assertEqual(set(audit.SWITCHES),

@@ -19,11 +19,11 @@ variable "resource_group" {
 }
 
 variable "location" {
-  description = "Approved region shared by the test group and its temporary resources."
+  description = "Recorded region for temporary services. Resource group metadata may be stored elsewhere."
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9]{1,49}$", var.location))
+    condition     = can(regex("^[a-z][a-z0-9]{1,30}$", var.location))
     error_message = "Use the lowercase Azure region code."
   }
 }

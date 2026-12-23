@@ -24,8 +24,8 @@ data "azurerm_resource_group" "tests" {
 
   lifecycle {
     postcondition {
-      condition     = lower(self.id) == lower(local.group_id) && self.location == var.location
-      error_message = "Test resource group or region does not match the approved scope."
+      condition     = lower(self.id) == lower(local.group_id)
+      error_message = "Test resource group does not match the approved scope."
     }
   }
 }
@@ -36,7 +36,7 @@ resource "azapi_resource" "namespace" {
   type                   = "Microsoft.ServiceBus/namespaces@2024-01-01"
   name                   = local.namespace_name
   parent_id              = local.group_id
-  location               = data.azurerm_resource_group.tests.location
+  location               = var.location
   tags                   = local.tags
   response_export_values = ["id"]
   body = {
@@ -52,7 +52,7 @@ resource "azapi_resource" "storage" {
   type                   = "Microsoft.Storage/storageAccounts@2023-05-01"
   name                   = local.storage_name
   parent_id              = local.group_id
-  location               = data.azurerm_resource_group.tests.location
+  location               = var.location
   tags                   = local.tags
   response_export_values = ["id"]
   body = {
@@ -70,7 +70,7 @@ resource "azapi_resource" "storage" {
 resource "azurerm_mssql_server" "tests" {
   name                          = local.server_name
   resource_group_name           = data.azurerm_resource_group.tests.name
-  location                      = data.azurerm_resource_group.tests.location
+  location                      = var.location
   version                       = "12.0"
   minimum_tls_version           = "1.2"
   public_network_access_enabled = true

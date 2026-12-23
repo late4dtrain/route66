@@ -284,10 +284,11 @@ class LiveShellTests(unittest.TestCase):
     def test_live_admission_for_both_tag_types_and_manual_main_only(self):
         env = dict(GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="101", GITHUB_RUN_ATTEMPT="1",
                    ENABLED="true", RECOVERY="true", LIVE="true", SQL="true", CI_SQL="true",
-                   RELEASE_SQL="true", CANDIDATE="a" * 40, PLANNED_ATTEMPT="1")
+                   RELEASE_SQL="true", CANDIDATE="a" * 40, PLANNED_ATTEMPT="1", AZURE_TEST_LOCATION="uksouth")
         for version in ("v1.0.0-pre.1", "v1.0.0"):
             tag = dict(env, GITHUB_REF="refs/tags/" + version)
             self.assertEqual((True, "deployment=ci-101-1"), self.gate("validate", **tag))
+            self.assertEqual((False, ""), self.gate("validate", **dict(tag, AZURE_TEST_LOCATION="")))
             self.assertEqual((False, ""), self.gate("validate", **dict(tag, GITHUB_RUN_ATTEMPT="2")))
             for key in ("ENABLED", "RECOVERY", "LIVE", "SQL", "CI_SQL", "RELEASE_SQL", "CANDIDATE"):
                 with self.subTest(version=version, key=key):
@@ -295,7 +296,10 @@ class LiveShellTests(unittest.TestCase):
         manual = dict(env, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
                       RELEASE_SQL="", CANDIDATE="")
         self.assertEqual((True, "deployment=ci-101-1"), self.gate("validate", **manual))
-        self.assertEqual((True, ""), self.gate("validate", **dict(manual, LIVE="false", ENABLED="false")))
+        for region in ("", "UK South", "uk/south", "a" * 32):
+            self.assertEqual((False, ""), self.gate("validate", **dict(manual, AZURE_TEST_LOCATION=region)))
+        offline = dict(manual, LIVE="false", ENABLED="false", AZURE_TEST_LOCATION="")
+        self.assertEqual((True, ""), self.gate("validate", **offline))
         for event in ("push", "pull_request", "pull_request_target", "workflow_run"):
             self.assertEqual((False, ""), self.gate("validate", **dict(manual, GITHUB_EVENT_NAME=event)))
         self.assertEqual((False, ""), self.gate("validate", **dict(manual, GITHUB_REF="refs/heads/other")))

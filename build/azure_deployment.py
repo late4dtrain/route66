@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 import azure_access
 from azure_access import CLOCK_MARGIN, MAX_LIFETIME
-from azure_plan import ADDRESSES, API_VERSIONS, SQL_SETTINGS, endpoints, validate_plan, validate_sql
+from azure_plan import ADDRESSES, API_VERSIONS, LOCATION, SQL_SETTINGS, endpoints, validate_plan, validate_sql
 from azure_scope import (DEPLOYMENT, NUMBER, REPOSITORY, SHA, Scope, capture, github, require,
                          release_label, setting, timestamp, utc)
 
@@ -46,10 +46,12 @@ def new_record(scope):
     trusted = trusted_commit()
     created = utc()
     release = release_label()
+    # Only admission reads the requested region. Recovery must survive a changed or missing setting.
+    location = setting("AZURE_TEST_LOCATION", LOCATION)
     record = dict(
         deployment=deployment, repository=REPOSITORY, repository_id=scope.repo_id,
         candidate=setting("CANDIDATE_SHA", SHA), trusted=trusted,
-        location=scope.region, resources=scope.targets(deployment, release), fingerprint=scope.fingerprint,
+        location=location, resources=scope.targets(deployment, release), fingerprint=scope.fingerprint_for(location),
         release=release, naming=1, reuse_after=0, tenant_id=scope.tenant, sql_admin_id=os.environ["AZURE_SQL_ADMIN_ID"].lower(),
         sql_admin_login=os.environ["AZURE_SQL_ADMIN_LOGIN"],
         sql_setup_ipv4=os.environ["AZURE_SQL_SETUP_IPV4"], sql_test_ipv4=os.environ["AZURE_SQL_TEST_IPV4"],
@@ -71,8 +73,9 @@ def validate_record(scope, record, deployment):
             (not record["apply_started"] or record["phase"] != "reserved") and
             (record["apply_started"] or record["phase"] not in ("applying", "ready")) and
             record["repository"] == REPOSITORY and record["repository_id"] == scope.repo_id and
-            record["resources"] == scope.targets(deployment, record["release"]) and record["location"] == scope.region and
-            record["fingerprint"] == scope.fingerprint and record["expires"] == record["created"] + TTL and
+            record["resources"] == scope.targets(deployment, record["release"]) and
+            record["fingerprint"] == scope.fingerprint_for(record["location"]) and
+            record["expires"] == record["created"] + TTL and
             re.fullmatch(SHA, record["trusted"]) and record["candidate"] == record["trusted"] and
             record["phase"] in ("reserved", "applying", "ready", "destroying", "clean"),
             "Run record does not match the approved scope")
@@ -105,7 +108,7 @@ def check_state(record, state):
 
 
 def variables(scope, record):
-    return dict(subscription_id=scope.subscription, resource_group=scope.group, location=scope.region,
+    return dict(subscription_id=scope.subscription, resource_group=scope.group, location=record["location"],
                 deployment_id=record["deployment"], release=record["release"], revision=record["candidate"],
                 created_at=timestamp(record["created"]), expires_at=timestamp(record["expires"]),
                 **{key: record[key] for key in SQL_SETTINGS})
