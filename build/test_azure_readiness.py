@@ -5,13 +5,15 @@ import json
 import re
 import subprocess
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import azure_readiness as audit
 
 PRIVATE = "must-not-reach-output"
+SOLO = ("--manual-only", "--solo-until", "2027-01-22")
 
 
 class ReadinessTests(unittest.TestCase):
@@ -36,6 +38,8 @@ class ReadinessTests(unittest.TestCase):
                             enforce_admins=dict(enabled=True), allow_force_pushes=dict(enabled=False),
                             allow_deletions=dict(enabled=False))
         self.rules = []
+        self.ruleset = {}
+        self.shared = {"secrets": [], "variables": []}
         fake = patch.object(audit.subprocess, "run", side_effect=self.response)
         self.command = fake.start()
         self.addCleanup(fake.stop)
@@ -56,6 +60,10 @@ class ReadinessTests(unittest.TestCase):
                 data = dict(total_count=len(self.policies[name]), branch_policies=self.policies[name])
             else:
                 data = self.environments[name]
+        elif path.startswith("/actions/organization-"):
+            self.assertEqual(args[-2:], ["--paginate", "--slurp"])
+            kind = path.split("?")[0].removeprefix("/actions/organization-")
+            data = [{"total_count": len(self.shared[kind]), kind: self.shared[kind]}]
         elif path.startswith(("/actions/variables?", "/actions/secrets?")):
             self.assertEqual(args[-2:], ["--paginate", "--slurp"])
             kind = path.split("?")[0].split("/")[-1]
@@ -65,7 +73,7 @@ class ReadinessTests(unittest.TestCase):
         else:
             data = {"": self.repo, "/actions/oidc/customization/sub": self.template,
                     "/branches/main": self.branch, "/branches/main/protection": self.classic,
-                    "/rules/branches/main": self.rules}[path]
+                    "/rules/branches/main": self.rules, "/rulesets/42": self.ruleset}[path]
         return subprocess.CompletedProcess(args, 0, json.dumps(data).encode(), PRIVATE.encode())
 
     def run_audit(self, *args, expected=1):
@@ -79,6 +87,92 @@ class ReadinessTests(unittest.TestCase):
     def test_metadata_only_get_requests_and_paginated_inventory(self):
         self.run_audit(expected=0)
         self.assertEqual(self.command.call_count, 12)
+
+    def prepare_solo(self):
+        clock = self.enterContext(patch.object(audit, "datetime"))
+        clock.now.return_value = datetime(2026, 12, 23, tzinfo=timezone.utc)
+        self.names.remove("AZURE_RELEASE_CLIENT_ID")
+        del self.variables["RELEASE_SQL_SERVER"]
+        self.classic["required_pull_request_reviews"]["required_approving_review_count"] = 0
+        self.classic["required_conversation_resolution"] = {"enabled": True}
+        self.rules = [dict(type="update", ruleset_source_type="Repository", ruleset_source=audit.REPOSITORY,
+                           ruleset_id=42)]
+        self.ruleset = dict(id=42, source_type="Repository", source=audit.REPOSITORY, enforcement="active",
+                            target="branch", conditions=dict(ref_name=dict(include=["refs/heads/main"], exclude=[])),
+                            rules=[dict(type="update", parameters=dict(update_allows_fetch_and_merge=False))],
+                            bypass_actors=[dict(actor_type="RepositoryRole", actor_id=5, bypass_mode="pull_request")])
+        return clock
+
+    def test_solo_is_explicit_manual_only_and_expires_at_utc_midnight(self):
+        clock = self.prepare_solo()
+        for args in (SOLO[1:], ("--runner", "setup", *SOLO[1:]), ("--manual-only", "--solo", SOLO[-1]),
+                     *[(*SOLO[:2], end) for end in ("2026-12-22", "2027-01-23", "20270122", "2026-12-32")]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                audit.main(args)
+            self.assertEqual(error.exception.code, 2)
+        clock.now.return_value = datetime(2027, 1, 23, tzinfo=timezone.utc)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            audit.main(SOLO)
+        self.command.assert_not_called()
+        clock.now.return_value = datetime(2027, 1, 22, 23, 59, 59, tzinfo=timezone.utc)
+        self.assertIn("2027-01-22 UTC", self.run_audit(*SOLO, expected=0))
+        clock.now.assert_called_with(timezone.utc)
+        self.assertIn("current approvals", self.run_audit("--manual-only"))
+        self.assertIn("current approvals", self.run_audit())
+
+    def test_solo_requires_classic_pr_rules_even_for_admins(self):
+        self.prepare_solo()
+        review = self.classic["required_pull_request_reviews"]
+        review["bypass_pull_request_allowances"] = dict(users=[], teams=[], apps=[])
+        self.run_audit(*SOLO, expected=0)
+        for key, value in (("enforce_admins", False), ("allow_force_pushes", True),
+                           ("allow_deletions", True), ("required_conversation_resolution", False)):
+            with self.subTest(key=key), patch.dict(self.classic[key], enabled=value):
+                self.assertIn("classic", self.run_audit(*SOLO))
+        for change in (dict(strict=False), dict(contexts=["validate"]), dict(contexts=["PR and main checks"])):
+            with self.subTest(change=change), patch.dict(self.classic["required_status_checks"], change):
+                self.assertIn("classic", self.run_audit(*SOLO))
+        for invalid in (None, {}, [], dict(users=[], teams=[]),
+                        *[review["bypass_pull_request_allowances"] | {key: [PRIVATE]}
+                          for key in ("users", "teams", "apps")]):
+            with self.subTest(invalid=invalid), patch.dict(review, bypass_pull_request_allowances=invalid):
+                self.assertIn("[BLOCKED] Branch safeguards", self.run_audit(*SOLO))
+        with patch.dict(self.classic, required_pull_request_reviews=None):
+            self.assertIn("[BLOCKED] Branch safeguards", self.run_audit(*SOLO))
+
+    def test_solo_cannot_infer_admin_pr_only_bypass_from_public_rules(self):
+        self.prepare_solo()
+        for change in (dict(ruleset_source_type="Organization"), dict(ruleset_source="other/repo"),
+                       dict(type="deletion"), dict(ruleset_id="42")):
+            with self.subTest(change=change), patch.dict(self.rules[0], change):
+                self.assertIn("[BLOCKED] Branch safeguards", self.run_audit(*SOLO))
+        for change in (dict(id=43), dict(target="tag"), dict(source="other/repo"), dict(source_type="Organization"),
+                       dict(enforcement="evaluate"), dict(conditions=dict(ref_name=dict(include=["~ALL"], exclude=[]))),
+                       dict(rules=[dict(type="update", parameters=dict(update_allows_fetch_and_merge=True))]),
+                       dict(rules=[dict(type="update"), dict(type="pull_request")])):
+            with self.subTest(change=change), patch.dict(self.ruleset, change):
+                self.assertIn("[BLOCKED] Branch safeguards", self.run_audit(*SOLO))
+        actor, = self.ruleset.pop("bypass_actors")
+        self.assertIn("Unavailable", self.run_audit(*SOLO))
+        for actors in ([], [actor, actor], [dict(actor, actor_id=4)], [dict(actor, actor_id=5.0)],
+                       [dict(actor, bypass_mode="always")], [dict(actor, actor_type="Team")]):
+            with self.subTest(actors=actors), patch.dict(self.ruleset, bypass_actors=actors):
+                self.assertIn("[BLOCKED] Branch safeguards", self.run_audit(*SOLO))
+
+    def test_solo_checks_repository_and_inherited_release_settings(self):
+        self.prepare_solo()
+        self.variables["RELEASE_SQL_SERVER"] = "false"
+        self.run_audit(*SOLO, expected=0)
+        for name in ("AZURE_RELEASE_CLIENT_ID", "NUGET_USER"):
+            with patch.object(self, "names", [*self.names, name]):
+                self.assertIn("release credentials", self.run_audit(*SOLO))
+            with patch.dict(self.shared, secrets=[dict(name=name)]):
+                self.assertIn("release credentials", self.run_audit(*SOLO))
+        for value in ("true", "TRUE", PRIVATE):
+            with patch.dict(self.variables, RELEASE_SQL_SERVER=value):
+                self.assertIn("RELEASE_SQL_SERVER", self.run_audit(*SOLO))
+            with patch.dict(self.shared, variables=[dict(name="ROUTE66_RELEASE_SQL_SERVER", value=value)]):
+                self.assertIn("RELEASE_SQL_SERVER", self.run_audit(*SOLO))
 
     def test_manual_only_omits_only_release_requirements(self):
         self.names.remove("AZURE_RELEASE_CLIENT_ID")

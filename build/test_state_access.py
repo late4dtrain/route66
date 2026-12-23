@@ -98,6 +98,7 @@ class StateAccessTests(unittest.TestCase):
             state_access.main(self.args)
             self.assertNotIn(SUBSCRIPTION, log.getvalue())
         self.assertEqual(state_access.review(**SETTINGS), json.loads(self.output.read_text(encoding="utf-8")))
+        self.assertEqual(state_access.review_bytes(**SETTINGS), self.output.read_bytes())
         if os.name == "posix":
             self.assertEqual(0, self.output.stat().st_mode & 0o077)
         self.output.write_text("keep", encoding="utf-8")

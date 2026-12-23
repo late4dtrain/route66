@@ -61,6 +61,11 @@ def review(*, subscription_id, principal_id, resource_group, storage_account, co
                 roleAssignment=dict(id=assignment_id, body=dict(properties=grant)))
 
 
+def review_bytes(**settings):
+    # Keep the operator's review and the hosted comparison byte-identical across platforms.
+    return (json.dumps(review(**settings), indent=2) + "\n").encode("utf-8")
+
+
 def private_path(path):
     if not path.is_absolute() or path.drive.startswith("\\\\") or ":" in path.name or path.is_symlink():
         raise ValueError("Choose an absolute local file")
@@ -92,8 +97,8 @@ def main(argv=None):
         if not source.is_file() or source.stat().st_size > 4096:
             raise ValueError("Invalid settings file")
         settings = json.loads(source.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
-        body = json.dumps(review(**settings), indent=2) + "\n"
-        with open(destination, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+        body = review_bytes(**settings)
+        with open(destination, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
             file.write(body)
     except (OSError, ValueError, TypeError, RecursionError):
         sys.exit("No approval. Check the private inputs, operator context and unused output path.")

@@ -119,7 +119,7 @@ Allow seven minutes each for setup and recipient artifacts, up to 25 minutes for
 
 ### PR execution and the merge check
 
-Require the following two strict checks on the latest proposed merge into `main`. Review their workflow definitions and actual jobs independently, particularly when a PR changes the checks themselves. Obtain independent approval on the final head and resolve outstanding review findings before merging.
+Require the following two strict checks on the latest proposed merge into `main`. Review their workflow definitions and actual jobs independently, particularly when a PR changes the checks themselves. Resolve outstanding findings before merging. Require independent approval of the final head except for the [temporary solo rehearsal](../readiness.md#temporary-solo-rehearsal). A revision merged under that exception is for manual testing only. Never tag it for a prerelease or stable release, even after restoring the normal review rules.
 
 1. [Component tests](../../../.github/workflows/component-tests.yml) must report **PR and main checks**. Human-authored, human-triggered changes in the same repository run `test`. Forks, bots and uncertain origins run `fork-components` in isolation. Only the unselected component path should skip. Require both `Containers (full)` and `Containers (azure-sql)` with verified results and cleanup.
 2. [Terraform validation](../../../.github/workflows/terraform-azure-plan.yml) must report **validate**. It checks the disposable, bootstrap and access roots using mocked providers without backend access. This workflow is PR-only.

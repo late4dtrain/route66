@@ -14,6 +14,20 @@ python3 -B build/azure_readiness.py --manual-only
 
 It checks the [manual settings](terraform/README.md#github-actions-setup), repository identity, branch policy and immutable OIDC setting. It omits the release client, release SQL switch and both release environments. Keep release access off until the rehearsal succeeds. The manual audit cannot confirm that releases are disabled.
 
+### Temporary solo rehearsal
+
+Through 22 January 2027 UTC, a sole maintainer can opt in for a manual, nonpublishing rehearsal only. Use the earliest approved end date. Without an independent reviewer, a mistake or a compromised administrator can affect Azure. Review the exact workflow changes and the latest test evidence before proceeding.
+
+```sh
+python3 -B build/azure_readiness.py --manual-only --solo-until 2027-01-22
+```
+
+This alternative to the approval count requires a classic main PR rule with zero approvals, no bypass, resolved discussions, strict `PR and main checks` and `validate`, and no force pushes or deletion. A second, active main update ruleset must restrict merging to repository administrators via pull requests only. Inspect its bypass list with an existing authorised administrator session. GitHub [hides the list from callers without ruleset write access](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset). Missing evidence blocks the check.
+
+Keep the release client and NuGet user out of repository and shared organisation secrets. Leave the release SQL switch absent or false at both levels. Keep tag creation on hold. This local check cannot disable workflows, change GitHub settings or revoke Azure permissions when it expires. After the rehearsal, turn off new deployments and retain recovery until cleanup is verified. The ordinary audit and all release requirements, including independent review for prereleases, remain unchanged.
+
+### Release audit
+
 For prereleases and stable releases run the full audit.
 
 ```sh
@@ -24,7 +38,7 @@ The [audit](../../build/azure_readiness.py) makes GitHub REST GET requests only.
 
 Independently verify all of the following.
 
-- **Branch protection** requires strict `PR and main checks` and `validate` on every PR into `main`, independent approval of the latest changes, resolved discussions, and protection against force pushes, deletion and bypass. Inspect inherited [rulesets](https://docs.github.com/en/rest/repos/rules), exemptions, workflow authors, check sources and [actual run evidence](terraform/README.md#pr-execution-and-the-merge-check). Require approval of outside contributor workflows. Keep the default token read-only and disallow Actions creating or approving PRs.
+- **Branch protection** requires strict `PR and main checks` and `validate` on every PR into `main`, resolved discussions, and protection against force pushes, deletion and bypass. Require independent approval of the latest changes except for a [temporary solo rehearsal](#temporary-solo-rehearsal). Inspect inherited [rulesets](https://docs.github.com/en/rest/repos/rules), exemptions, workflow authors, check sources and [actual run evidence](terraform/README.md#pr-execution-and-the-merge-check). Require approval of outside contributor workflows. Keep the default token read-only and disallow Actions creating or approving PRs.
 - **Protected tags** allow only approved administrators to create `v*` tags. Deny moves and deletions. Review the exact merge commit and any path that can modify workflow code. A pushed release tag can spend money and publish publicly.
 - **OIDC** requires immutable subjects and the default context or the reviewed `repo,context` template. Compare the actual main and release claims separately against [the approved bindings](federation.md). An environment subject replaces the ref. Review every workflow that could request an ID token in `azure-release`. Keep the test runner and public PRs outside that trust.
 - **Release environments** `azure-release` and `nuget` each permit only one selected deployment rule of type tag with pattern `v*` and no branches. Disable administrator bypass. Remove reviewers, timers and custom approval gates for automated releases. Keep `azure-release` free of environment secrets and `nuget` limited to `NUGET_USER`. Review the actual [NuGet policy](../../README.md#one-time-setup), environment variables and potential overrides separately.
