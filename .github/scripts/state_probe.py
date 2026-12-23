@@ -10,7 +10,8 @@ from email.utils import formatdate
 from urllib.parse import urlencode
 from xml.etree import ElementTree
 
-from azure_scope import DEPLOYMENT, GUID, NUMBER, capture, require, require_route66_job, setting
+from azure_scope import DEPLOYMENT, GUID, NUMBER, capture, require, setting
+from state_backend import require_state_context
 from live_identity import claims, validate_state_grant as validate_grant
 from state_access import review_bytes
 
@@ -50,11 +51,7 @@ def probe(subscription, run, request):
 
 
 def main():
-    require_route66_job()
-    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-            and os.environ["GITHUB_REF"] == "refs/heads/main"
-            and os.environ["GITHUB_REF_PROTECTED"] == "true"
-            and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted", "Unexpected context")
+    require_state_context()
     run = "ci-" + setting("GITHUB_RUN_ID", NUMBER) + "-" + setting("GITHUB_RUN_ATTEMPT", "1")
     account = setting("TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "[a-z0-9]{3,24}")
     container = setting("TERRAFORM_STATE_CONTAINER_NAME", "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")

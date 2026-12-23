@@ -1,4 +1,4 @@
-"""Exercise only a fresh, provider-free AzureRM backend on protected main.
+"""Exercise a fresh, provider-free AzureRM backend on main or a protected proof tag.
 
 The caller must first verify the OIDC principal, reviewed storage scope and
 absence of both the run-specific state key and its workspace prefix. Never
@@ -23,11 +23,21 @@ ROOT = Path(__file__).resolve().parents[2] / "deploy/azure/terraform"
 VERSION = "1.16.6"
 
 
-def _environment(subscription, run):
+def require_state_context():
     require_route66_job()
-    require(os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["GITHUB_REF_PROTECTED"] == "true"
-            and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
-            and run == f"ci-{setting('GITHUB_RUN_ID', NUMBER)}-{setting('GITHUB_RUN_ATTEMPT', '1')}"
+    ref = os.environ["GITHUB_REF"]
+    client = os.environ.get("PROVISIONER", "AZURE_CLIENT_ID")
+    main = ref == "refs/heads/main" and client == "AZURE_CLIENT_ID"
+    proof = (client == "AZURE_RELEASE_CLIENT_ID" and re.fullmatch(r"refs/tags/v-oidc-proof-[1-9][0-9]*", ref)
+             and re.fullmatch("[a-f0-9]{64}", os.environ.get("DRILL_SHA256", "")))
+    require((main or proof) and os.environ["GITHUB_REF_PROTECTED"] == "true"
+            and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+            and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted", "Unexpected state drill context")
+
+
+def _environment(subscription, run):
+    require_state_context()
+    require(run == f"ci-{setting('GITHUB_RUN_ID', NUMBER)}-{setting('GITHUB_RUN_ATTEMPT', '1')}"
             and subscription == setting("ARM_SUBSCRIPTION_ID", GUID).lower(), "Unexpected state drill target")
     # Never inherit credential fallbacks, debug logging, a different workspace or injected CLI arguments.
     env = {name: os.environ[name] for name in (
