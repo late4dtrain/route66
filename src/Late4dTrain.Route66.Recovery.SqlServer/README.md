@@ -11,6 +11,8 @@ routes.UseRecovery(options =>
 });
 ```
 
+For token-based authentication, pass a `Func<Microsoft.Data.SqlClient.SqlConnection>` to `options.UseSqlServerStore(connectionFactory)` or `new SqlServerRecoveryStore(connectionFactory)`. Return a fresh, closed connection on every call. The store opens and disposes each connection. When using `AccessTokenCallback`, reuse the same callback for connections that share an identity and connection pool.
+
 Provision in `dbo` with table and index permissions and permission to take an application lock. The binary collation keeps key comparisons exact. Conditional inserts serialize on the primary key. The provider reads `@@ROWCOUNT` even when `NOCOUNT` is enabled.
 
 The default table is `route66_recovery`. Use the optional second argument to choose a different table name of up to 48 ASCII letters, digits or underscores. For least-privilege deployments, run `IRecoveryStore.InitializeAsync(token)` during provisioning and leave `EnsureCreated` off in the worker. Repeating setup preserves stored work.

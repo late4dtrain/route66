@@ -1,11 +1,11 @@
 """Validate a short-lived, run-specific data-plane grant. No ambient Azure credential chain."""
 
 import base64
-import hashlib
 import json
 import re
 
-from azure_scope import DEPLOYMENT, GUID, REPOSITORY, require, utc
+from azure_plan import resource_names
+from azure_scope import DEPLOYMENT, GUID, require, utc
 
 
 AUDIENCES = {
@@ -19,13 +19,13 @@ AUDIENCES = {
 CANDIDATE = frozenset({"bus_admin", "bus", "tables", "sql_schema"})
 
 
-def targets(subscription, deployment):
+def targets(subscription, deployment, release="manual"):
     require(re.fullmatch(GUID, subscription) and re.fullmatch(DEPLOYMENT, deployment), "Invalid target")
-    suffix = hashlib.sha256(f"{REPOSITORY}:{subscription.lower()}:{deployment}".encode()).hexdigest()[:20]
+    namespace, storage, server = resource_names(subscription.lower(), deployment, release)
     return {
-        "servicebus_namespace": f"route66-tests-{suffix}.servicebus.windows.net",
-        "tables_endpoint": f"https://r66t{suffix}.table.core.windows.net",
-        "sql_server": f"route66-sql-{suffix}.database.windows.net",
+        "servicebus_namespace": f"{namespace}.servicebus.windows.net",
+        "tables_endpoint": f"https://{storage}.table.core.windows.net",
+        "sql_server": f"{server}.database.windows.net",
         "sql_database": "route66_tests",
     }
 
@@ -56,10 +56,10 @@ def validate_grant(role, tenant, grant, *, minimum=120):
             "Unusable data-plane grant")
 
 
-def validate_manifest(manifest, deployment, *, minimum=120):
+def validate_manifest(manifest, deployment, release="manual", *, minimum=120):
     require(set(manifest) == {"version", "deployment", "subscription", "tenant", "targets", "grants"}
             and manifest["version"] == 2 and manifest["deployment"] == deployment
-            and manifest["targets"] == targets(manifest["subscription"], deployment)
+            and manifest["targets"] == targets(manifest["subscription"], deployment, release)
             and set(manifest["grants"]) == CANDIDATE, "Invalid live manifest")
     for role, grant in manifest["grants"].items():
         validate_grant(role, manifest["tenant"], grant, minimum=minimum)

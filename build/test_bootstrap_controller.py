@@ -1,299 +1,224 @@
-"""Synthetic operator storage, ARM and Terraform responses. No credentials or network calls."""
-
 import copy
+import io
+import json
 import os
+import tempfile
 import unittest
 import uuid
-from unittest.mock import Mock, patch
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import unquote
 
-import azure_access
 import bootstrap_controller as controller
 
 
-INPUTS = dict(subscription_id=str(uuid.UUID(int=1)), tenant_id=str(uuid.UUID(int=2)), test_group="test",
-              identity_group="identity", deployment="ci-34-1", candidate="a" * 40, location="westeurope",
-              owner_id="52351969", repository_id="889549186", trusted_ref="refs/heads/main")
-STATE = INPUTS["deployment"] + ".tfstate"
+def guid(n):
+    return str(uuid.UUID(int=n))
 
 
-class Operator:
-    subscription, tenant, client = INPUTS["subscription_id"], INPUTS["tenant_id"], str(uuid.UUID(int=3))
-
-    def __init__(self):
-        self.policy = controller.approval(INPUTS.copy())
-        self.data, self.shared, self.arm = {}, {}, {}
-        self.check_targets = Mock()
-        self.conflict = False
-        self.roles = {k: dict(principal=str(uuid.uuid4()), client=str(uuid.uuid4()), name=v.split("/")[-1])
-                      for k, v in self.policy["identities"].items()}
-
-    def blob(self, key, value=None, etag=None, *, public=False):
-        store = self.shared if public else self.data
-        actual = store.get(key)
-        version = str(actual) if actual is not None else None
-        if value is None:
-            return copy.deepcopy(actual), version
-        if version != etag or (self.conflict and key == "active.json"):
-            raise ValueError("Lost race")
-        store[key] = copy.deepcopy(value)
-
-    def management(self, rid, version, missing=False):
-        if missing:
-            return self.arm.get(rid)
-        return self.arm[rid]
-
-    def output(self):
-        return self.data[STATE]["outputs"]["attestation"]["value"]
-
-    def assignments(self, principal):
-        return [item for rid, item in self.arm.items() if "/providers/Microsoft.Authorization/roleAssignments/" in rid
-                and item["properties"]["principalId"] == principal]
-
-    def applied(self, phase):
-        self.arm.clear()
-        grants = {}
-        resources = []
-
-        def owned(kind, key, rid):
-            instance = dict(index_key=key, attributes=dict(id=rid))
-            resources.append(dict(mode="managed", type="azurerm_" + kind, name="run", instances=[instance]))
-
-        for key, rid in self.policy["identities"].items():
-            owned("user_assigned_identity", key, rid)
-            role = self.roles[key]
-            props = dict(principalId=role["principal"], clientId=role["client"], tenantId=self.tenant)
-            tags = dict(project="route66", run=INPUTS["deployment"], revision=INPUTS["candidate"])
-            self.arm[rid] = dict(id=rid, location=INPUTS["location"], tags=tags, properties=props)
-            children = rid + "/federatedIdentityCredentials"
-            self.arm[children] = dict(value=[])
-            if phase == "active":
-                owned("federated_identity_credential", key, children + "/github")
-                trust = dict(subject=self.policy["subject"], issuer=self.policy["issuer"],
-                             audiences=[self.policy["audience"]])
-                self.arm[children]["value"].append(dict(id=children + "/github", properties=trust))
-        if phase == "active":
-            for key, grant in self.policy["grants"].items():
-                owned("role_assignment", key, grant["id"])
-                props = dict(scope=grant["scope"], principalId=self.roles[grant["role"]]["principal"],
-                             principalType="ServicePrincipal",
-                             roleDefinitionId="/providers/Microsoft.Authorization/roleDefinitions/" + grant["definition"])
-                self.arm[grant["id"]] = dict(id=grant["id"], properties=props)
-                grants[key] = grant["id"]
-        item = dict(deployment=INPUTS["deployment"], candidate=INPUTS["candidate"], subject=self.policy["subject"],
-                    subscription=self.subscription, tenant=self.tenant, phase=phase,
-                    identities=copy.deepcopy(self.roles), grants=grants)
-        self.data[STATE] = dict(version=4, lineage="fixture", outputs=dict(attestation=dict(value=item)),
-                                resources=resources)
-
-
-class ControllerTests(unittest.TestCase):
+class BaselineTests(unittest.TestCase):
     def setUp(self):
-        self.operator = Operator()
-        controller.execute(self.operator, "reserve")
+        keep = {"TMPDIR", "TEMP", "TMP", "SYSTEMROOT"}
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items() if k.upper() in keep}, clear=True))
+        self.inputs = dict(subscription_id=guid(1), tenant_id=guid(2), location="westeurope",
+                           test_group="rg-tests", identity_group="rg-identities", ci_state_group="rg-backend",
+                           approved_subjects=list(controller.SUBJECTS.values()))
+        self.inventory = {role: dict(client=guid(i), principal=guid(100+i),
+                                     name="r66-6c4439a210661959abf2-" + role.replace("_", "-"))
+                          for i, role in enumerate(sorted(controller.AUDIENCES), 10)}
+        self.account = dict(environmentName="AzureCloud", id=guid(1), tenantId=guid(2), user=dict(type="user"))
+        self.cli = self.enterContext(patch.object(controller, "capture", side_effect=self.capture))
+        self.operator = controller.Operator(self.inputs)
+        self.assignments = {}
+        self.definitions = {}
+        self.requests = []
+        self.resources = dict(value=[])
+        self.directory = dict(value=[])
+        self.managed = {}
+        self.credentials = {}
+        self.enterContext(patch.object(controller.Operator, "management", side_effect=self.management))
+        self.enterContext(patch.object(controller.Operator, "request", side_effect=self.request))
+        scope = self.operator.group_id
+        for role, data in self.inventory.items():
+            principal = data["principal"]
+            self.assignments[principal] = dict(value=[])
+            rid = self.operator.identity_group + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + data["name"]
+            self.managed[rid] = dict(id=rid, location="West Europe", tags=dict(project="route66", purpose="live-tests", role=role),
+                                     properties=dict(clientId=data["client"], principalId=principal, tenantId=guid(2)))
+            path = rid + "/federatedIdentityCredentials"
+            self.credentials[path] = dict(value=[
+                dict(id=path + "/" + name, properties=dict(issuer="https://token.actions.githubusercontent.com",
+                     audiences=["api://AzureADTokenExchange"], subject=subject))
+                for name, subject in controller.SUBJECTS.items()])
+            if role not in controller.PERMISSIONS:
+                continue
+            seed = "route66/live/" + scope.lower() + "/" + role
+            definition = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+            definition_id = "/subscriptions/" + guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + definition
+            assignment = str(uuid.uuid5(uuid.NAMESPACE_URL, seed + "/" + principal))
+            self.assignments[principal]["value"].append(dict(
+                id=scope + "/providers/Microsoft.Authorization/roleAssignments/" + assignment,
+                properties=dict(principalId=principal, principalType="ServicePrincipal", scope=scope,
+                                roleDefinitionId=definition_id)))
+            self.definitions[definition] = dict(
+                id=definition_id, properties=dict(type="CustomRole", assignableScopes=[scope],
+                                                 permissions=[dict(copy.deepcopy(controller.PERMISSIONS[role]), notActions=[])]))
 
-    def prepared(self):
-        self.operator.applied("prepared")
-        controller.execute(self.operator, "prepared")
+    def capture(self, *args, **kwargs):
+        if args == ("az", "account", "show", "--output", "json"):
+            return json.dumps(self.account)
+        if args[:5] == ("az", "rest", "--method", "get", "--url"):
+            self.assertTrue(args[5].startswith("https://graph.microsoft.com/v1.0/servicePrincipals/"))
+            return json.dumps(self.directory)
+        self.assertEqual(("terraform", "output", "-json", "identities"), args)
+        self.assertEqual(controller.ROOT, kwargs["cwd"])
+        return json.dumps(self.inventory)
 
-    def test_exact_approval_to_verified_cleanup_and_consumer_compatibility(self):
-        op = self.operator
-        self.assertEqual("reserved", op.shared["active.json"]["phase"])
-        self.assertEqual(op.policy, op.data["approvals/ci-34-1.json"])
-        self.prepared()
-        record = dict(deployment=INPUTS["deployment"], candidate=INPUTS["candidate"], resources=op.policy["resources"])
-        subject = "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main"
-        with patch.object(azure_access, "subject", return_value=subject):
-            self.assertEqual(op.roles, azure_access.validate(op, record, op.shared["active.json"], "prepared"))
-            controller.execute(op, "authorize")
-            op.applied("active")
-            controller.execute(op, "active")
-            self.assertEqual(op.roles, azure_access.validate(op, record, op.shared["active.json"], "active"))
-            self.assertEqual(2, op.check_targets.call_count)
-        op.arm.clear()
-        op.data[STATE].update(outputs={}, resources=[])
-        controller.execute(op, "clean")
-        azure_access.clean(op.shared["active.json"], record)
-        self.assertEqual(op.shared["active.json"], op.shared["records/ci-34-1.json"])
-        with self.assertRaises(ValueError):
-            controller.execute(op, "reserve")
+    def management(self, path, version):
+        if path == self.operator.group_id + "/resources":
+            return self.resources
+        self.assertEqual(controller.IDENTITY_API, version)
+        if path in self.managed:
+            return self.managed[path]
+        return self.credentials[path]
 
-    def test_no_role_creation_without_exact_approved_subject_and_administrator(self):
-        for change in (dict(trusted_ref="refs/pull/9/merge"), dict(trusted_ref="refs/tags/v*"),
-                       dict(owner_id="52351970"), dict(repository_id="889549187"),
-                       dict(identity_group="TEST"), dict(owner_id=""), dict(enable_grants=True)):
+    def request(self, host, path):
+        self.assertEqual(controller.ARM, host)
+        self.requests.append(path)
+        if "/roleAssignments?" in path:
+            principal = unquote(path).split("'")[1]
+            return json.dumps(self.assignments[principal]), None
+        return json.dumps(self.definitions[path.split("?")[0].split("/")[-1]]), None
+
+    def assignment(self, role):
+        return self.assignments[self.inventory[role]["principal"]]["value"]
+
+    def permission(self, role):
+        definition = self.assignment(role)[0]["properties"]["roleDefinitionId"].split("/")[-1]
+        return self.definitions[definition]["properties"]["permissions"][0]
+
+    def verify(self):
+        controller.verify_assignments(self.operator, self.inventory)
+
+    def test_names_and_automatic_checks_are_scoped_to_the_test_group(self):
+        self.verify()
+        self.assertEqual(9, len(self.requests))
+        self.assertTrue(all(path.startswith(self.operator.group_id + "/providers/Microsoft.Authorization/")
+                            for path in self.requests))
+        self.assertEqual(1, self.cli.call_count)
+        self.assertEqual("r66-6c4439a210661959abf2-sql-setup", controller.identity_name(guid(1), "sql_setup"))
+        self.assertEqual([], self.permission("bus_admin")["actions"])
+        self.assertEqual([], self.permission("bus")["actions"])
+        self.assertEqual(2, len(self.permission("bus")["dataActions"]))
+        self.assertEqual(2, len(self.permission("bus_admin")["notDataActions"]))
+        for operation in self.permission("tables")["dataActions"]:
+            self.assertIn("/tableServices/tables/entities/", operation)
+
+    def test_audit_checks_subscription_and_emits_only_six_identifier_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve() / "baseline.json"
+            output = source.with_name("inventory.json")
+            source.write_text(json.dumps(self.inputs))
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(0, controller.main(["audit", str(source), "--output", str(output)]))
+            self.assertNotIn(guid(1), out.getvalue())
+            self.assertNotIn("client", out.getvalue())
+            self.assertEqual(self.inventory, json.loads(output.read_bytes()))
+            if os.name == "posix":
+                self.assertEqual(0, output.stat().st_mode & 0o077)
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(1, controller.main(["audit", str(source), "--output", str(output)]))
+            self.assertEqual(self.inventory, json.loads(output.read_bytes()))
+        self.assertEqual(6, len([q for q in self.requests if q.startswith(
+            "/subscriptions/" + guid(1) + "/providers/Microsoft.Authorization/roleAssignments?")]))
+
+    def test_reject_invalid_inventory_before_querying_azure(self):
+        for change in (dict(client=guid(0)), dict(principal=guid(0)), dict(name="other"), dict(principal=None),
+                       dict(client=guid(255).upper()),
+                       dict(principal=self.inventory["bus"]["client"]),
+                       dict(client=self.inventory["sql_runtime"]["client"]), dict(token="private")):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                controller.approval(INPUTS | change)
+                controller.check_inventory(guid(1), self.inventory | {"bus": self.inventory["bus"] | change})
+        self.inventory.pop("sql_setup")
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.assertFalse(self.requests)
+
+    def test_reject_new_grants_on_any_identity_including_sql(self):
+        for role, item in self.inventory.items():
+            extra = self.assignment(role)
+            extra.append(dict(scope="widened"))
+            with self.subTest(role=role), self.assertRaises(ValueError):
+                self.verify()
+            extra.pop()
+
+    def test_no_unknown_owners_types_or_restrictions(self):
+        props = self.assignment("bus_admin")[0]["properties"]
+        for change in (dict(principalType="User"), dict(principalId=guid(12)),
+                       dict(scope=self.operator.identity_group), dict(condition="other"),
+                       dict(roleDefinitionId=self.assignment("bus")[0]["properties"]["roleDefinitionId"])):
+            with self.subTest(change=change), patch.dict(props, change), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_role_changes_block_before_token_exchange(self):
+        for role in controller.PERMISSIONS:
+            rights = self.permission(role)
+            for field in ("actions", "dataActions", "notActions", "notDataActions"):
+                with self.subTest(role=role, field=field), patch.dict(rights, {field: ["*"]}), self.assertRaises(ValueError):
+                    self.verify()
+        self.permission("bus_admin")["notDataActions"].clear()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_reject_broader_scope_and_incomplete_inventory(self):
+        props = next(iter(self.definitions.values()))["properties"]
+        for changes in (dict(assignableScopes=["/"]), dict(type="BuiltInRole"), dict(permissions=[])):
+            with self.subTest(changes=changes), patch.dict(props, changes), self.assertRaises(ValueError):
+                self.verify()
+        for changes in (dict(value=[]), dict(nextLink="private-url")):
+            with patch.dict(self.assignments[self.inventory["bus"]["principal"]], changes), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_identity_arm_mismatch_or_occupied_group_blocks_operator(self):
+        for changes in (dict(value=[{}]), {"@odata.nextLink": "more"}):
+            with patch.dict(self.directory, changes), self.assertRaises(ValueError):
+                self.operator.audit()
+        for changes in (dict(value=[{}]), dict(nextLink="more")):
+            with patch.dict(self.resources, changes), self.assertRaises(ValueError):
+                self.operator.audit()
+        item = next(iter(self.managed.values()))
+        for field in ("clientId", "principalId", "tenantId"):
+            with patch.dict(item["properties"], {field: guid(888)}), self.assertRaises(ValueError):
+                self.operator.audit()
+
+    def test_only_reviewed_federations_and_no_additional_credentials(self):
+        self.assertEqual(self.inventory, self.operator.audit())
+        creds = next(iter(self.credentials.values()))
+        for key, value in dict(issuer="other", audiences=["other"], subject="repo:other",
+                               claimsMatchingExpression="*").items():
+            with patch.dict(creds["value"][0]["properties"], {key: value}), self.assertRaises(ValueError):
+                self.operator.audit()
+        self.inputs["approved_subjects"] = [controller.SUBJECTS["github-main"]]
+        with self.assertRaises(ValueError):
+            controller.Operator(self.inputs).audit()
+        for child in self.credentials.values():
+            child["value"].pop()
+        self.assertEqual(self.inventory, controller.Operator(self.inputs).audit())
+
+    def test_operator_only_and_distinct_groups(self):
+        for change in (dict(test_group="RG-IDENTITIES"), dict(identity_group="RG-BACKEND"), dict(test_group="RG-BACKEND"),
+                       dict(test_group="../test"), dict(approved_subjects=[]),
+                       dict(approved_subjects=[controller.SUBJECTS["github-release"]]),
+                       dict(approved_subjects=[controller.SUBJECTS["github-main"], "*"]),
+                       dict(enable_grants=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                controller.Operator(self.inputs | change)
         with patch.dict(os.environ, GITHUB_ACTIONS="true"), self.assertRaises(ValueError):
-            controller.Operator(INPUTS)
+            controller.Operator(self.inputs)
+        with patch.dict(self.account, tenantId=guid(3)), self.assertRaises(ValueError):
+            controller.Operator(self.inputs)
 
-    def test_configuration_and_deployment_are_pinned_before_first_apply(self):
-        op = self.operator
-        op.policy = controller.approval(INPUTS | dict(identity_group="other"))
-        with self.assertRaises(ValueError):
-            controller.execute(op, "clean")
-        op.policy = controller.approval(INPUTS | dict(deployment="ci-34-2"))
-        with self.assertRaises(ValueError):
-            controller.execute(op, "reserve")
 
-    def test_invalid_arm_observations_prevent_handoff(self):
-        op = self.operator
-        self.prepared()
-        controller.execute(op, "authorize")
-        for problem in ("subject", "role", "principal", "scope", "identity", "lineage", "state", "candidate", "expired"):
-            with self.subTest(problem=problem), self.assertRaises(ValueError):
-                op.applied("active")
-                props = op.arm[op.policy["grants"]["setup"]["id"]]["properties"]
-                if problem == "subject":
-                    rid = op.policy["identities"]["bus"]
-                    op.arm[rid + "/federatedIdentityCredentials"]["value"][0]["properties"]["subject"] = "wrong"
-                elif problem == "role":
-                    props["roleDefinitionId"] = "/providers/Microsoft.Authorization/roleDefinitions/" + str(uuid.uuid4())
-                elif problem == "principal":
-                    props["principalId"] = op.roles["bus"]["principal"]
-                elif problem == "scope":
-                    props["scope"] = "/subscriptions/" + op.subscription
-                elif problem == "identity":
-                    op.output()["identities"]["sql_setup"]["client"] = str(uuid.uuid4())
-                elif problem == "lineage":
-                    op.data[STATE]["lineage"] = "new"
-                elif problem == "state":
-                    op.data[STATE]["resources"][0]["instances"][0]["attributes"]["id"] = "/unexpected"
-                elif problem == "candidate":
-                    op.output()["candidate"] = "b" * 40
-                else:
-                    op.check_targets.side_effect = ValueError("expired")
-                controller.execute(op, "active")
-        self.assertEqual("prepared", op.shared["active.json"]["phase"])
 
-    def test_principal_inventory_rejects_unapproved_grants_even_after_identity_removal(self):
-        op = self.operator
-        extra = f"/subscriptions/{op.subscription}/providers/Microsoft.Authorization/roleAssignments/{uuid.uuid4()}"
-        principal = op.roles["sql_runtime"]["principal"]
-        for action in ("prepared", "authorize", "active", "clean"):
-            with self.subTest(action=action):
-                if action in ("prepared", "active"):
-                    op.applied(action)
-                elif action == "clean":
-                    op.arm.clear()
-                    op.data[STATE].update(outputs={}, resources=[])
-                op.arm[extra] = dict(id=extra, properties=dict(principalId=principal))
-                before = copy.deepcopy(op.shared)
-                with self.assertRaisesRegex(ValueError, "Unexpected role assignment"):
-                    controller.execute(op, action)
-                self.assertEqual(before, op.shared)
-                if action == "authorize":
-                    self.assertNotIn("authorized/ci-34-1.json", op.data)
-                del op.arm[extra]
-                controller.execute(op, action)
-
-    def test_active_requires_complete_consistent_inventory(self):
-        op = self.operator
-        self.prepared()
-        controller.execute(op, "authorize")
-        op.applied("active")
-        principal = op.roles["bus"]["principal"]
-        items = op.assignments(principal)
-        wrong = copy.deepcopy(items)
-        wrong[0]["properties"]["principalId"] = op.roles["tables"]["principal"]
-        for listed in (items[:1], items + items[:1], wrong):
-            with self.subTest(listed=listed), patch.object(op, "assignments", wraps=op.assignments) as read:
-                read.side_effect = lambda p: listed if p == principal else Operator.assignments(op, p)
-                with self.assertRaises(ValueError):
-                    controller.execute(op, "active")
-                self.assertEqual("prepared", op.shared["active.json"]["phase"])
-
-    def test_assignment_inventory_uses_subscription_and_principal_filter_and_rejects_partial_results(self):
-        operator = object.__new__(controller.Operator)
-        operator.subscription = self.operator.subscription
-        principal = self.operator.roles["sql_setup"]["principal"]
-        operator.request = Mock(return_value=(b'{"value":[]}', None))
-        self.assertEqual([], operator.assignments(principal))
-        operator.request.assert_called_once_with(
-            controller.ARM, f"/subscriptions/{operator.subscription}/providers/Microsoft.Authorization/roleAssignments"
-            f"?api-version={controller.ROLE_API}&$filter=principalId%20eq%20%27{principal}%27")
-        for body in (b'{"value":[],"nextLink":"https://example.org/second-page"}', b'{"value":{}}', b'{}', b'[]'):
-            operator.request = Mock(return_value=(body, None))
-            with self.subTest(body=body), self.assertRaises(ValueError):
-                operator.assignments(principal)
-            operator.request.assert_called_once()
-
-    def test_clean_requires_checkpoint_after_preparation_but_allows_an_unused_reservation(self):
-        unused = Operator()
-        controller.execute(unused, "reserve")
-        controller.execute(unused, "clean")
-        self.assertEqual("clean", unused.shared["active.json"]["phase"])
-        self.prepared()
-        op = self.operator
-        op.arm.clear()
-        op.data[STATE].update(outputs={}, resources=[])
-        del op.data["prepared/ci-34-1.json"]
-        with self.assertRaisesRegex(ValueError, "Missing identity checkpoint"):
-            controller.execute(op, "clean")
-        self.assertNotIn("records/ci-34-1.json", op.shared)
-
-    def test_active_requires_preapproval(self):
-        self.prepared()
-        self.operator.applied("active")
-        with self.assertRaises(ValueError):
-            controller.execute(self.operator, "active")
-
-    def test_clean_does_not_accept_an_empty_replacement_state(self):
-        self.prepared()
-        op = self.operator
-        op.arm.clear()
-        op.data[STATE].update(lineage="changed", resources=[], outputs={})
-        with self.assertRaises(ValueError):
-            controller.execute(op, "clean")
-
-    def test_target_checks_reject_broad_sql_access_and_stale_resources(self):
-        operator = object.__new__(controller.Operator)
-        operator.policy = self.operator.policy
-        operator.tenant = self.operator.tenant
-        operator.inventory = Mock(return_value=set(operator.policy["resources"]))
-        operator.verify_services = Mock()
-        operator.management = Mock(return_value=dict(tags=dict(
-            created_at="2026-01-01T00:00:00Z", expires_at="2026-01-01T02:00:00Z")))
-        principal = self.operator.roles["sql_setup"]["principal"]
-        with patch.dict(os.environ, AZURE_SQL_SETUP_IPV4="8.8.8.8", AZURE_SQL_TEST_IPV4="1.1.1.1"), \
-                patch.object(controller, "utc", return_value=1767225700) as clock:
-            operator.check_targets(principal)
-            with patch.dict(os.environ, AZURE_SQL_TEST_IPV4="0.0.0.0"), self.assertRaises(ValueError):
-                operator.check_targets(principal)
-            clock.return_value += 7200
-            with self.assertRaises(ValueError):
-                operator.check_targets(principal)
-            operator.verify_services.assert_called_once()
-
-    def test_partial_recovery_needs_empty_state_and_arm_before_conditional_clean(self):
-        op = self.operator
-        op.applied("active")
-        with self.assertRaises(ValueError):
-            controller.execute(op, "clean")
-        op.data[STATE].update(outputs={}, resources=[])
-        with self.assertRaises(ValueError):
-            controller.execute(op, "clean")
-        assignment = op.policy["grants"]["sender"]["id"]
-        op.arm = {assignment: op.arm[assignment]}
-        with self.assertRaises(ValueError):
-            controller.execute(op, "clean")
-        self.assertNotIn("records/ci-34-1.json", op.shared)
-        op.arm.clear()
-        op.conflict = True
-        with self.assertRaises(ValueError):
-            controller.execute(op, "clean")
-        self.assertEqual("reserved", op.shared["active.json"]["phase"])
-        op.conflict = False
-        controller.execute(op, "clean")
-        self.assertEqual("clean", op.shared["active.json"]["phase"])
-
-    def test_blob_writes_are_conditional_and_operator_storage_is_separate(self):
-        operator = object.__new__(controller.Operator)
-        operator.host = "backend.blob.core.windows.net"
-        operator.shared, operator.private, operator.subscription = "visible", "state", INPUTS["subscription_id"]
-        operator.request = Mock()
-        operator.blob("active.json", {"phase": "reserved"}, public=True)
-        self.assertEqual("*", operator.request.call_args.args[-1]["If-None-Match"])
-        self.assertIn("/visible/route66/", operator.request.call_args.args[1])
-        operator.blob("approvals/ci-34-1.json", {"phase": "prepared"}, "version")
-        self.assertEqual("version", operator.request.call_args.args[-1]["If-Match"])
-        self.assertIn("/state/route66/", operator.request.call_args.args[1])
+if __name__ == "__main__":
+    unittest.main()

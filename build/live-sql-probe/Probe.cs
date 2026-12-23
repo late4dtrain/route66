@@ -8,6 +8,9 @@ internal static class Probe
            OR ISNULL(CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')), '') NOT IN (@host, @server)
            OR DB_NAME() <> 'route66_tests'
             THROW 51001, 'Unexpected Azure SQL deployment', 1;
+        -- Both runner rules are present. Successful login alone cannot verify which route was used.
+        IF ISNULL(CONVERT(varchar(48), CONNECTIONPROPERTY('client_net_address')), '') <> @expectedIp
+            THROW 51011, 'Unexpected Azure SQL client route', 1;
 
         """;
 

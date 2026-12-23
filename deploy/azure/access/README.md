@@ -1,30 +1,30 @@
-# Provisioning access for Route66 live tests
+# Provisioning access for live tests
 
-An independent operator runs this root from a reviewed, pinned checkout. Never use the candidate checkout or GitHub Actions for a real plan or apply. Use [the offline tests](tests/scope.tftest.hcl) for CI. No grant is enabled by default. Require explicit authorisation for each federation, permission, network change and paid test.
+An Azure administrator manages this root once for each approved provisioning application. The GitHub workflow can only use the resulting scoped permissions. It cannot grant access. Review [the GitHub prerequisites](../readiness.md) and [the threat model](../../../plan/phase-9b-standard-github-runners.md) before enabling access. The test group must be empty and permanently reserved for Route66 tests.
 
-## Scope and prerequisites
+## Inputs and state
 
-Use an interactive Azure CLI user in the approved directory and subscription with narrowly scoped role definition and assignment administration. Keep these permissions and the operator's session outside GitHub. Reserve a private directory outside the checkout as `PRIVATE`. Use a clean environment without credential overrides, automatic variable files or shared plugin directories. Keep all plans, state and command output private.
+Use an independent, reviewed checkout on an administrator workstation, an Azure CLI user in the approved subscription and a private directory outside Git. Disable shell tracing and credential overrides. Keep plans and identifiers private. Run [offline tests](tests/scope.tftest.hcl) in CI. Never apply this root from GitHub or a PR checkout.
 
-Prepare `$PRIVATE/access.tfvars.json` with the following string fields. Keep the activation flags out of this file.
+Prepare `$PRIVATE/access.tfvars.json` with these string fields. Use separate private directories and state keys for main and release.
 
 | Fields | Required values |
 |---|---|
-| `subscription_id`, `tenant_id` | Lowercase UUIDs for the shared subscription and its directory |
-| `owner_id`, `repository_id` | Numeric strings independently checked against the public `late4dtrain/route66` repository, the [pinned GitHub IDs](../../../build/azure_scope.py) and the [immutable subject preflight](../../../.github/workflows/azure-preflight.yml) |
-| `trusted_ref` | `refs/heads/main` or one separately reviewed exact version tag such as `refs/tags/v1.0.0-pre.1` |
-| `main_client_id`, `main_principal_id` | Existing single-tenant `route66-github-azure-ci` application ID and its enterprise application's service principal object ID, both lowercase UUIDs |
-| `release_client_id`, `release_principal_id` | Separate `route66-github-azure-release` IDs, required for a tag. Omit both when preparing main without the release app. |
-| `test_group`, `identity_group` | Existing empty disposable group and separate [bootstrap](../bootstrap/README.md) identity group |
-| `attestation_group`, `attestation_account`, `attestation_container` | Dedicated operator storage group, account and shared attestations container |
-| `operator_state_container` | Private container in that operator account for approvals and state |
-| `ci_state_group`, `ci_state_account` | Existing CI backend group and account used solely for collision checks |
+| `subscription_id`, `tenant_id` | Lowercase, nonzero UUIDs for the shared subscription and directory |
+| `owner_id`, `repository_id` | Independently verified immutable GitHub IDs `52351969` and `889549186` |
+| `trusted_ref` | `refs/heads/main` or `environment:azure-release` |
+| `main_client_id`, `main_principal_id` | Application client ID and enterprise application object ID of the dedicated main app |
+| `release_client_id`, `release_principal_id` | Unique IDs for the release app. Required for release. Omit both for main when the release app has not been created. |
+| `test_group`, `identity_group`, `ci_state_group` | Three distinct existing groups for workloads, managed identities and state respectively |
 
-Verify real scopes and names independently. A wrong private input can point at the wrong resources. Use a private AzureRM backend file `$PRIVATE/access.hcl` with `resource_group_name`, `storage_account_name` and `container_name` pointing to the **operator state** container above. Choose a separate `key` of `route66/<subscription-id>/access/main.tfstate` or `route66/<subscription-id>/access/<exact-version-tag>.tfstate`. Use the default workspace and a separate working directory per key. Preserve the original key and lock for recovery. The [backend](versions.tf) uses Entra Blob authentication. Never supply a key credential, SAS or CI backend configuration.
+In `$PRIVATE/access.hcl` set `resource_group_name`, `storage_account_name` and `container_name` to the **existing private CI state container**. Select `route66-admin/<subscription-id>/access-main.tfstate` or `route66-admin/<subscription-id>/access-release.tfstate` as the `key`. Keep all administrator keys outside the CI prefix `route66/<subscription-id>/`. Use the default workspace and the [Entra CLI backend](versions.tf) with the administrator's own authorised login. No additional group, storage account or container is required. Never initialise from a workflow or pass credentials through backend files.
 
-## Review trust before granting access
+**Check isolation first.** A private container alone does not separate administrators and CI. Verify all existing data grants, group memberships, account key access and shared access signatures. Anyone with wider container rights could read or change administrator state. Confirm the operator can perform the required reads, writes, prefix lists and leases, and explicitly test that both CI apps are denied reads, lists, writes and leases under `route66-admin/` before activation. Use disposable fixtures under that prefix for negative testing. Never test writes against actual state. Stop if any client needs broader permissions, can list the container root or can reach the other prefix.
 
-From the repository root use Terraform 1.16.6 with the committed AzureRM 5.10.0 lock, Python 3.11+, GitHub CLI and Azure CLI. Keep app management outside this Terraform root. For an app with no federated credential, complete the [new credential procedure](../federation.md#new-credential-only) first. For an existing `route66-main` trust, leave the credential intact and use the following read-only check before the first Azure role assignment, including any CI backend grant.
+## Inspect and enable the baseline
+
+1. Independently verify the selected GitHub environment rules and [federation](../federation.md). Inspect the service principal's directory roles, privileged eligibility, group membership, inherited roles and grants across subscriptions and management groups. Keep activation off on unexpected or incomplete evidence.
+2. For a new app with its verified trust and no roles yet, check the empty baseline before granting anything.
 
 ```sh
 set -eu
@@ -32,35 +32,22 @@ umask 077
 ROOT=deploy/azure/access
 INPUT="$PRIVATE/access.tfvars.json"
 python3 -B build/entra_federation.py audit-before-grants "$INPUT"
-```
-
-This checks the registered application, service principal, public repository identity and sole approved credential. It requires zero visible Azure role assignments in the selected subscription, including child and inherited scopes. Independently verify privileged eligibility, directory roles, group memberships and access across subscriptions and management groups. Stop on unexpected access or incomplete visibility. Keep the proof app unchanged.
-
-Compare the exact [GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) with the reviewed preflight and private credential specification. The issuer is `https://token.actions.githubusercontent.com`, the audience is `api://AzureADTokenExchange` and the subject is `repo:late4dtrain@<owner-id>/route66@<repository-id>:ref:<trusted-ref>`. Review all workflows and write paths that can request tokens on this ref. Keep access disabled if they cannot be secured.
-
-Only after separate authorisation for the operator backend, initialize the new key and inspect the disabled plan.
-
-```sh
 terraform -chdir="$ROOT" init -reconfigure -input=false -lockfile=readonly -backend-config="$PRIVATE/access.hcl"
 terraform -chdir="$ROOT" plan -input=false -var-file="$INPUT"
 ```
 
-Require zero managed resources on first use. On an existing key, applying a plan without activation inputs **revokes** existing grants. Stop on unexpected state. If separately approved roles already exist, recheck federation with `python3 -B build/entra_federation.py audit-trust "$INPUT"` and compare every actual assignment with the approved inventory. That mode skips Azure RBAC and cannot replace the initial check.
-
-## Grant, prove and revoke
-
-After explicit approval create a separate private `$PRIVATE/enable.tfvars.json` containing only `enable_nonproduction_grants` set to Boolean `true` and `approved_subject` set to the exact verified subject. Generate a private plan.
+3. Expect zero managed resources on the first disabled plan. Applying a disabled plan on an existing enabled key **revokes** that access. For an already enabled app, use `audit-trust` and independently reconcile all effective grants.
+4. After one-time approval, create `$PRIVATE/enable.tfvars.json` with Boolean `enable_nonproduction_grants` set to `true` and `approved_subject` equal to the exact observed immutable subject. Prepare and review the plan.
 
 ```sh
 terraform -chdir="$ROOT" plan -input=false -var-file="$INPUT" \
   -var-file="$PRIVATE/enable.tfvars.json" -out="$PRIVATE/grants.tfplan"
 ```
 
-Require exactly two [custom roles](https://learn.microsoft.com/en-us/azure/role-based-access-control/custom-roles) and two assignments to the reviewed service principal. Compare the [fixed permissions](main.tf) with the actual plan and the registered [SQL operations](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/databases#microsoftsql). Reject replacements, wildcard actions and every unreviewed scope or change. Use only `terraform -chdir="$ROOT" apply "$PRIVATE/grants.tfplan"` after final approval. Never target individual resources.
+5. Require one custom role and one assignment to the selected provisioner at the exact test group. Compare every permission with [main.tf](main.tf). The only authorisation operations read role assignments and definitions for the live identity audit. The app can provision and delete Service Bus, Storage and SQL resources and configure SQL administration, firewall, authentication and database policies. Those rights cannot enforce individual SKUs or names. Rely on a dedicated empty group, policy controls, spending limits and a checked saved plan. Reject grants outside the group, role or identity writes, key listing, wildcard actions, data permissions, replacements and unrelated changes.
+6. Only after approval apply the saved plan with `terraform -chdir="$ROOT" apply "$PRIVATE/grants.tfplan"`. Independently verify the assignment and rejected out-of-scope calls. Grant [conditioned CI state access](../state-access.md) separately for this principal. Verify access to the reuse records under the same approved prefix and denial of delete and neighbouring paths. Never grant a provisioner access to administrator records.
+7. Complete the [reusable managed identity setup](../bootstrap/README.md). Confirm the main app can also recover an interrupted release using the original state. Admit an approved [live rehearsal](../terraform/README.md#first-authorised-trial) before enabling releases. No interactive step is part of a normal run.
 
-1. The provisioning assignment covers only the disposable group. SQL administrator, firewall and Entra-only settings are powerful. The pinned [server](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.10.0/internal/services/mssql/mssql_server_resource.go) and [database](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.10.0/internal/services/mssql/mssql_database_resource.go) implementations also manage server policies and read database configuration. The group must remain dedicated. RBAC cannot constrain all names, SKUs and settings inside it. Require the checked disposable plan, policy controls and independent verification.
-2. The attestation assignment is scoped to one container. Its [Blob condition](https://learn.microsoft.com/en-us/azure/storage/blobs/storage-auth-abac-examples) restricts reads to `route66/<subscription-id>/active.json` and `records/ci-*.json` under the same prefix. Store only operator attestations there. Test allowed reads, denied listing and denied access to neighbouring fixtures, private records and writes. Verify the provisioner cannot grant roles, modify groups or identities, list service keys or access other resources. Verify actual effective access after propagation. The shared CI backend requires its own approval and conditioned access outside this root.
+## Revocation
 
-Keep live switches off until the [live runbook](../terraform/README.md#first-authorised-trial) prerequisites are met. Offline mocks cannot establish effective permissions. Investigate denied calls against the activity log before considering any change. [PR and main checks](../terraform/README.md#pr-execution-and-the-merge-check) run without Azure. Every prerelease and stable release needs a fresh live run and confirmed teardown.
-
-To retire a trust, stop new submissions, finish verified cleanup and drain token issuance. The directory operator removes the exact federation. Using the original state and input, save a fresh plan **without** the enable file. Review deletion of only these assignments and definitions, then apply the saved plan. Revoke separate backend access through its owner. Verify no residual access after propagation and token expiry. Repeat for every tag immediately after use. Preserve the private state and approval evidence. On partial failure, keep activation blocked and reconcile the actual IDs against the saved plan and original state before retrying.
+Disable submissions first and keep main recovery available. Reconcile the original state and Azure resources, verify cleanup and wait for issued credentials to expire. Remove the exact federation and backend grant separately. Use the original inputs and key to save a disabled plan without the enable file. Review deletion of only the intended assignment and definition before applying. Verify revocation after propagation. Preserve state and reconcile incomplete changes by exact IDs before retrying.

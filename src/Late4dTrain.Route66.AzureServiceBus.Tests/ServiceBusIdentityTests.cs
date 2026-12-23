@@ -85,7 +85,7 @@ public class ServiceBusIdentityTests(ITestOutputHelper output)
 
         public override ServiceBusAdministrationClient Create(string fullyQualifiedNamespace, TokenCredential credential)
         {
-            fullyQualifiedNamespace.ShouldBe("route66-tests-0123456789abcdefabcd.servicebus.windows.net");
+            fullyQualifiedNamespace.ShouldBe("route66-sb-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.servicebus.windows.net");
             credential.ShouldBeOfType<LiveAzureCredential>();
             return Client;
         }
@@ -94,7 +94,10 @@ public class ServiceBusIdentityTests(ITestOutputHelper output)
     [Theory]
     [InlineData("ROUTE66_SERVICEBUS_CONNECTION_STRING", "unexpected")]
     [InlineData("ROUTE66_LIVE_BUS_NAMESPACE", "localhost")]
-    [InlineData("ROUTE66_LIVE_BUS_NAMESPACE", "route66-tests-0123456789abcdefabcd.servicebus.windows.net.example")]
+    [InlineData("ROUTE66_LIVE_BUS_NAMESPACE", "route66-sb-manual-0123456789abcdefabcd.servicebus.windows.net.example")]
+    [InlineData("ROUTE66_LIVE_BUS_NAMESPACE", "route66-sb-v0-0-1--pre-0123456789abcdefabcd.servicebus.windows.net")]
+    [InlineData("ROUTE66_LIVE_BUS_NAMESPACE", "route66-sb-v0-0-1-pre-0123456789abcdefabcd.database.windows.net")]
+    [InlineData("ROUTE66_LIVE_BUS_NAMESPACE", "route66-sb-v0-0-1-pre-0123456789abcdefabc.servicebus.windows.net")]
     [InlineData("ROUTE66_LIVE_BUS_ADMIN_TOKEN", "unexpected")]
     [InlineData("ROUTE66_LIVE_BUS_ADMIN_NAMESPACE", "unexpected")]
     [InlineData("ROUTE66_LIVE_BUS_PRINCIPAL", "00000000-0000-0000-0000-000000000000")]
@@ -200,7 +203,7 @@ public class ServiceBusIdentityTests(ITestOutputHelper output)
         var prefix = setup ? "ROUTE66_LIVE_BUS_ADMIN" : "ROUTE66_LIVE_BUS";
         return new Dictionary<string, string>
         {
-            [prefix + "_NAMESPACE"] = "route66-tests-0123456789abcdefabcd.servicebus.windows.net",
+            [prefix + "_NAMESPACE"] = "route66-sb-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.servicebus.windows.net",
             [prefix + "_PRINCIPAL"] = Guid.NewGuid().ToString(),
             [prefix + "_TENANT_ID"] = Guid.NewGuid().ToString(),
             [prefix + "_CLIENT_ID"] = Guid.NewGuid().ToString(),

@@ -18,12 +18,15 @@ class ReadinessTests(unittest.TestCase):
     def setUp(self):
         self.repo = dict(full_name="late4dtrain/route66", private=False, visibility="public", default_branch="main",
                          archived=False, fork=False, id=889549186, owner=dict(id=52351969))
-        self.variables = {
-            "BOOTSTRAP_ACCOUNT": "bootstrap", "BOOTSTRAP_CONTAINER": "public",
-            "PLAN_SQL_ADMIN_ID": "11111111-1111-1111-1111-111111111111", "PLAN_SQL_ADMIN_LOGIN": PRIVATE,
-            "AZURE_SETUP_RUNNER": "setup-group", "AZURE_TEST_RUNNER": "test-group",
-            "SQL_SETUP_IPV4": "1.1.1.1", "SQL_TEST_IPV4": "8.8.8.8", **dict.fromkeys(audit.SWITCHES, "true"),
+        self.variables = dict.fromkeys(audit.SWITCHES, "true")
+        self.environments = {
+            name: dict(name=name, can_admins_bypass=False, protection_rules=[dict(type="branch_policy")],
+                       deployment_branch_policy=dict(protected_branches=False, custom_branch_policies=True))
+            for name in ("azure-release", "nuget")
         }
+        self.policies = {name: [dict(name="v*", type="tag")] for name in self.environments}
+        self.environment_secrets = {"azure-release": [], "nuget": ["NUGET_USER"]}
+        self.hosted = dict(RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux", RUNNER_ARCH="X64")
         self.names = [*audit.SECRETS, PRIVATE]
         self.template = {"use_immutable_subject": True, "use_default": True}
         self.branch = dict(protected=True)
@@ -43,7 +46,17 @@ class ReadinessTests(unittest.TestCase):
         self.assertTrue(kwargs["check"])
         self.assertTrue(args[8].startswith("repos/late4dtrain/route66"))
         path = args[8].removeprefix("repos/late4dtrain/route66")
-        if path.startswith(("/actions/variables?", "/actions/secrets?")):
+        if path.startswith("/environments/"):
+            name = path.split("/")[2]
+            if path.endswith("/secrets?per_page=100"):
+                self.assertEqual(args[-2:], ["--paginate", "--slurp"])
+                rows = [dict(name=item) for item in self.environment_secrets[name]]
+                data = [dict(total_count=len(rows), secrets=rows)]
+            elif path.endswith("/deployment-branch-policies?per_page=100"):
+                data = dict(total_count=len(self.policies[name]), branch_policies=self.policies[name])
+            else:
+                data = self.environments[name]
+        elif path.startswith(("/actions/variables?", "/actions/secrets?")):
             self.assertEqual(args[-2:], ["--paginate", "--slurp"])
             kind = path.split("?")[0].split("/")[-1]
             items = ([dict(name="ROUTE66_" + k, value=v) for k, v in self.variables.items()] if kind == "variables"
@@ -65,7 +78,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_metadata_only_get_requests_and_paginated_inventory(self):
         self.run_audit(expected=0)
-        self.assertEqual(self.command.call_count, 6)
+        self.assertEqual(self.command.call_count, 12)
 
     def test_manual_only_omits_only_release_requirements(self):
         self.names.remove("AZURE_RELEASE_CLIENT_ID")
@@ -121,11 +134,11 @@ class ReadinessTests(unittest.TestCase):
     def test_reports_missing_names_and_unsafe_activation_without_values(self):
         self.names.remove("AZURE_CLIENT_ID")
         self.variables.pop("AZURE_RECOVERY_ENABLED")
-        self.variables.update(SQL_TEST_IPV4="10.0.0.2", AZURE_SETUP_RUNNER="ubuntu-24.04",
-                              PLAN_SQL_ADMIN_ID="invalid")
+        self.names.remove("ROUTE66_AZURE_IDENTITIES")
+        self.variables.update(AZURE_LOCATION=PRIVATE)
         text = self.run_audit()
-        for name in ("AZURE_CLIENT_ID", "AZURE_SETUP_RUNNER", "SQL_TEST_IPV4",
-                     "AZURE_RECOVERY_ENABLED", "PLAN_SQL_ADMIN_ID", "without recovery"):
+        for name in ("AZURE_CLIENT_ID", "ROUTE66_AZURE_IDENTITIES", "AZURE_LOCATION",
+                     "AZURE_RECOVERY_ENABLED", "without recovery"):
             self.assertIn(name, text)
 
     def test_default_template_is_not_immutable_evidence(self):
@@ -163,28 +176,24 @@ class ReadinessTests(unittest.TestCase):
         self.classic["enforce_admins"]["enabled"] = False
         self.assertIn("strict", self.run_audit())
 
-    def test_setup_and_test_labels_cannot_point_to_the_same_runner_pool(self):
-        self.variables["AZURE_TEST_RUNNER"] = self.variables["AZURE_SETUP_RUNNER"].upper()
-        self.assertIn("separate setup and test runner labels", self.run_audit())
-
-    @patch.object(audit, "check_egress")
-    def test_workflow_label_admission_is_local_and_uses_the_same_rules(self, check):
-        labels = {"ROUTE66_AZURE_SETUP_RUNNER": "setup-group", "ROUTE66_AZURE_TEST_RUNNER": "test-group"}
-        with patch.dict(audit.os.environ, labels, clear=True):
-            self.run_audit("--runner-labels", expected=0)
-        for name, label in labels.items():
-            with self.subTest(missing=name), patch.dict(audit.os.environ, {name: label}, clear=True):
-                self.assertIn("Missing or invalid", self.run_audit("--runner-labels"))
-            for value in ("", "ubuntu-latest", "Windows-2025", "macos-15", "SELF-HOSTED", "Linux",
-                          "ARM64", "x64", "windows", "macos", "arm", PRIVATE + "\n", "a" * 101):
-                with self.subTest(name=name, value=value), patch.dict(audit.os.environ, labels):
-                    audit.os.environ[name] = value
-                    self.assertIn(name, self.run_audit("--runner-labels"))
-        for test in ("setup-group", "SETUP-group"):
-            with patch.dict(audit.os.environ, dict(labels, ROUTE66_AZURE_TEST_RUNNER=test)):
-                self.assertIn("separate setup and test runner labels", self.run_audit("--runner-labels"))
-        self.command.assert_not_called()
-        check.assert_not_called()
+    def test_only_exact_tag_environment_with_no_bypass_or_pauses(self):
+        for name in self.environments:
+            for altered in (dict(name="other"), dict(can_admins_bypass=True), dict(can_admins_bypass=None),
+                            dict(protection_rules=[dict(type="required_reviewers")]),
+                            dict(protection_rules=[dict(type="wait_timer")]),
+                            dict(protection_rules=[dict(type="custom")]),
+                            dict(deployment_branch_policy=dict(protected_branches=True, custom_branch_policies=True))):
+                with self.subTest(name=name, altered=altered), patch.dict(self.environments[name], altered):
+                    self.assertIn("without reviewers", self.run_audit())
+                    self.run_audit("--manual-only", expected=0)
+            for policies in ([], [dict(name="v*", type="branch")], [dict(name="v*")], [dict(name="*", type="tag")],
+                             self.policies[name] + [dict(name="main", type="branch")]):
+                with self.subTest(name=name, policies=policies), patch.dict(self.policies, {name: policies}):
+                    self.assertIn("tag rule", self.run_audit())
+            with patch.dict(self.environment_secrets, {name: [PRIVATE]}):
+                self.assertIn("NUGET_USER", self.run_audit())
+        self.environment_secrets["nuget"] = []
+        self.assertIn("NUGET_USER", self.run_audit())
 
     def test_ruleset_can_supply_protection_when_classic_unavailable(self):
         self.classic.clear()
@@ -203,23 +212,21 @@ class ReadinessTests(unittest.TestCase):
 
     def test_cli_errors_and_partial_responses_never_leak(self):
         self.command.side_effect = subprocess.CalledProcessError(1, PRIVATE, stderr=PRIVATE)
-        self.assertEqual(self.run_audit().count("Unavailable"), 5)
+        self.assertEqual(self.run_audit().count("Unavailable"), 7)
         self.command.side_effect = None
         self.command.return_value = subprocess.CompletedProcess([], 0, b'[{"total_count":1,"secrets":[]}]')
         self.assertIn("Unavailable", self.run_audit())
 
-    @patch.object(audit, "check_egress")
-    def test_setup_runner_checks_only_approved_ip(self, check):
-        self.run_audit("--runner", "setup", expected=0)
-        check.assert_called_once_with("AZURE_SQL_SETUP_IPV4")
-        check.side_effect = ValueError(PRIVATE)
-        self.run_audit("--runner", "setup")
-        check.side_effect = audit.http.client.BadStatusLine(PRIVATE)
-        self.run_audit("--runner", "setup")
+    def test_hosted_setup_has_no_network_or_repository_queries(self):
+        with patch.dict(audit.os.environ, self.hosted, clear=True):
+            self.run_audit("--runner", "setup", expected=0)
+        for change in (dict(RUNNER_ENVIRONMENT="self-hosted"), dict(RUNNER_OS="Windows"), dict(RUNNER_ARCH="ARM64")):
+            with self.subTest(change=change), patch.dict(audit.os.environ, self.hosted | change):
+                self.assertIn("GitHub-hosted", self.run_audit("--runner", "setup"))
         self.command.assert_not_called()
 
-    @patch.object(audit, "check_egress")
-    def test_test_runner_checks_local_linux_x64_docker_without_writes(self, check):
+    def test_test_runner_checks_local_linux_x64_docker_without_writes(self):
+        self.enterContext(patch.dict(audit.os.environ, self.hosted))
         def docker(args, **kwargs):
             self.assertEqual(args[0], "docker")
             self.assertNotIn("GH_TOKEN", kwargs["env"])
@@ -234,7 +241,6 @@ class ReadinessTests(unittest.TestCase):
                          SecurityOptions=["name=seccomp,profile=builtin"])
         self.endpoint = "unix:///var/run/docker.sock"
         self.run_audit("--runner", "test", expected=0)
-        check.assert_called_once_with("AZURE_SQL_TEST_IPV4")
         self.info.update(Architecture="arm64")
         self.assertIn("x64 Docker", self.run_audit("--runner", "test"))
         self.endpoint = "tcp://example.invalid"

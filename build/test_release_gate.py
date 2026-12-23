@@ -1,8 +1,11 @@
 import copy
+import hashlib
 import io
 import json
 import os
 import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +21,7 @@ TREE = "e" * 40
 TAG = "f" * 40
 TAG_NAME = "v1.0.0-pre.1"
 TAG_REF = f"git/ref/tags/{TAG_NAME}"
-REPOSITORY = "example/route66"
+REPOSITORY = "late4dtrain/route66"
 TITLE = f"PR 17 merge {MERGE}"
 REQUIRED = ["test", "Containers (full)", "Containers (azure-sql)", "PR and main checks"]
 
@@ -34,12 +37,16 @@ def history(workflow, commit):
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
-            "GITHUB_SHA": TAG, "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REPOSITORY_ID": "8",
+            "GITHUB_SHA": TAG, "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REPOSITORY_ID": "889549186",
+            "GITHUB_REPOSITORY_OWNER_ID": "52351969", "GITHUB_EVENT_NAME": "push", "PUSH_SHA": COMMIT,
+            "GITHUB_REF_TYPE": "tag", "GITHUB_REF_PROTECTED": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+            "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/.github/workflows/release.yml@refs/tags/{TAG_NAME}",
             "GITHUB_REF_NAME": TAG_NAME, "GITHUB_REF": f"refs/tags/{TAG_NAME}"
         }))
+        os.environ.pop("GITHUB_OUTPUT", None)
         self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
         self.command = self.enterContext(patch("subprocess.run", side_effect=self.github))
-        self.repo = {"id": 8}
+        self.repo = {"id": 889549186}
         self.link = {"number": 17, "base": {"sha": BASE, "ref": "main", "repo": self.repo},
                      "head": {"sha": HEAD, "repo": self.repo}}
         self.pr = copy.deepcopy(self.link) | {
@@ -149,13 +156,18 @@ class ReleaseGateTests(unittest.TestCase):
         name = "v1.0.0"
         ref = f"refs/tags/{name}"
         self.responses[f"git/ref/tags/{name}"] = {"ref": ref, "object": {"type": "commit", "sha": COMMIT}}
-        with patch.dict(os.environ, GITHUB_SHA=COMMIT, GITHUB_REF=ref, GITHUB_REF_NAME=name):
+        with patch.dict(os.environ, GITHUB_SHA=COMMIT, GITHUB_REF=ref, GITHUB_REF_NAME=name,
+                        GITHUB_WORKFLOW_REF=f"{REPOSITORY}/.github/workflows/release.yml@{ref}"):
             self.assertEqual(0, release_gate.main())
             self.responses[f"git/ref/tags/{name}"]["ref"] = f"refs/tags/{TAG_NAME}"
             self.assertEqual(1, release_gate.main())
 
     def test_wrong_event_or_replaced_annotated_target_blocks_release(self):
         for change in ({"GITHUB_REF": "refs/heads/main"}, {"GITHUB_REF_NAME": "v*"},
+                       {"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"GITHUB_REF_PROTECTED": "false"},
+                       {"GITHUB_REF_TYPE": "branch"}, {"GITHUB_REPOSITORY_ID": "5"},
+                       {"GITHUB_REPOSITORY_OWNER_ID": "10"}, {"GITHUB_WORKFLOW_REF": "other"},
+                       {"RUNNER_ENVIRONMENT": "self-hosted"}, {"PUSH_SHA": BASE},
                        {"GITHUB_REF_NAME": "v1.0.0"}, {"GITHUB_SHA": TREE}):
             with self.subTest(change=change), patch.dict(os.environ, change):
                 self.assertEqual(1, release_gate.main())
@@ -357,9 +369,60 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(1, release_gate.main())
         self.assertNotIn("private error details", self.output.getvalue())
 
+    def package_fixture(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "packages"
+        directory.mkdir()
+        for suffix in ("nupkg", "snupkg"):
+            (directory / f"Late4dTrain.Route66.Core.1.0.0-pre.1.{suffix}").write_bytes(suffix.encode())
+        os.environ.update(GITHUB_OUTPUT=str(root / "output"), GITHUB_RUN_ATTEMPT="2", GITHUB_RUN_ID="90",
+                          PLANNED_ATTEMPT="2", PLANNED_TAG_OBJECT=TAG, PLANNED_COMMIT=COMMIT, ARTIFACT_ID="31",
+                          ARTIFACT_DIGEST="1" * 64, PACKAGE_IDS="Late4dTrain.Route66.Core")
+        self.enterContext(patch.object(release_gate, "read_projects", return_value={"Late4dTrain.Route66.Core": {}}))
+        self.verify = self.enterContext(patch.object(release_gate, "verify_packages"))
+        self.artifact = dict(id=31, name="packages-1.0.0-pre.1-2", size_in_bytes=100, digest="sha256:" + "1" * 64,
+                             expired=False, workflow_run=dict(id=90, head_sha=COMMIT))
+        self.inventory = dict(total_count=1, artifacts=[self.artifact])
+        self.responses["actions/runs/90/artifacts?name=packages-1.0.0-pre.1-2&per_page=2"] = self.inventory
+        return directory
+
+    def test_recheck_binds_the_original_tag_verified_upload_and_every_file(self):
+        directory = self.package_fixture()
+        self.assertEqual(0, release_gate.main(["--packages", str(directory)]))
+        self.verify.assert_called_once_with(directory, {"Late4dTrain.Route66.Core": {}}, "1.0.0-pre.1")
+        lines = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n"
+                        for path in sorted(directory.iterdir()))
+        expected = hashlib.sha256(lines.encode()).hexdigest()
+        self.assertEqual(f"tag_object={TAG}\ninventory={expected}\n", Path(os.environ["GITHUB_OUTPUT"]).read_text())
+        self.verify.side_effect = release_gate.ReleaseError("invalid package")
+        self.assertEqual(1, release_gate.main(["--packages", str(directory)]))
+
+    def test_recheck_rejects_replayed_or_ambiguous_package_evidence(self):
+        directory = self.package_fixture()
+        for values in (dict(PLANNED_TAG_OBJECT=HEAD), dict(PLANNED_COMMIT=BASE), dict(PLANNED_ATTEMPT="1"),
+                       dict(ARTIFACT_ID=""), dict(ARTIFACT_DIGEST="2" * 64), dict(PACKAGE_IDS="unexpected")):
+            with self.subTest(values=values), patch.dict(os.environ, values):
+                self.assertEqual(1, release_gate.main(["--packages", str(directory)]))
+        for values in (dict(id=32), dict(name="packages-1.0.0-pre.1-1"), dict(expired=True),
+                       dict(digest="sha256:" + "2" * 64), dict(size_in_bytes=0),
+                       dict(workflow_run=dict(id=91, head_sha=COMMIT)), dict(workflow_run=dict(id=90, head_sha=HEAD))):
+            with self.subTest(values=values), patch.dict(self.artifact, values):
+                self.assertEqual(1, release_gate.main(["--packages", str(directory)]))
+        with patch.dict(self.inventory, total_count=2, artifacts=[self.artifact, self.artifact]):
+            self.assertEqual(1, release_gate.main(["--packages", str(directory)]))
+        self.verify.assert_not_called()
+        self.assertFalse(Path(os.environ["GITHUB_OUTPUT"]).exists())
+
+    def test_replacement_of_annotated_object_on_same_commit_between_gates_is_rejected(self):
+        directory = self.package_fixture()
+        os.environ["GITHUB_SHA"] = COMMIT
+        self.responses[TAG_REF]["object"] = dict(type="commit", sha=COMMIT)
+        self.assertEqual(1, release_gate.main(["--packages", str(directory)]))
+        self.verify.assert_not_called()
+
     def test_prerelease_and_stable_tags_have_the_same_gate_before_live_tests_and_publication(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
-        self.assertIn('tags: ["v*"]', workflow)
+        self.assertIn('tags: ["v*", "!v-oidc-proof-*"]', workflow)
         self.assertNotIn("statuses:", workflow)
         self.assertIn("needs: plan", workflow)
         self.assertIn("azure: true", workflow)
@@ -367,3 +430,59 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("needs: [plan, pack, recheck]", workflow)
         self.assertEqual(2, workflow.count("python3 -B build/release_gate.py"))
         self.assertIn("needs: [plan, pack]", workflow)
+        self.assertIn("github.event.created && !github.event.deleted && !github.event.forced && github.ref_protected", workflow)
+        self.assertIn("ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}", workflow)
+        self.assertIn("AZURE_CLIENT_ID: ${{ secrets.AZURE_RELEASE_CLIENT_ID }}", workflow)
+        self.assertIn("build/release_gate.py --packages verified-packages", workflow)
+        self.assertEqual(2, workflow.count("digest-mismatch: error"))
+        self.assertEqual(2, workflow.count("artifact-ids: ${{ needs.pack.outputs.artifact_id }}"))
+        publish = workflow.split("\n  publish:\n")[1]
+        self.assertNotIn("actions/checkout", publish)
+        self.assertLess(publish.index("sha256sum"), publish.index("NuGet/login"))
+        self.assertLess(publish.index("git/ref/tags/"), publish.index("NuGet/login"))
+
+
+@unittest.skipUnless(os.name == "posix", "Execute the Linux Actions shell on a POSIX runner")
+class PublishFileTests(unittest.TestCase):
+    def test_actual_publish_step_stops_modified_missing_extra_or_mistagged_packages(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
+        check = workflow.split("      - name: Require the same package bytes", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(check.split("        run: |\n", 1)[1])
+        fake = 'gh() { printf "%s\\n" "$CURRENT"; }\n'
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        packages = root / "packages"
+        packages.mkdir()
+        env = dict(GITHUB_REF_NAME=TAG_NAME, GITHUB_REF=f"refs/tags/{TAG_NAME}", VERSION=TAG_NAME[1:],
+                   GITHUB_REPOSITORY=REPOSITORY, GITHUB_REF_PROTECTED="true", TAG_OBJECT=TAG, CURRENT=TAG,
+                   PACKAGE_IDS="Late4dTrain.Route66.Core", PATH=os.defpath)
+        package = f"{env['PACKAGE_IDS']}.{env['VERSION']}"
+        regular = packages / (package + ".nupkg")
+        symbols = packages / (package + ".snupkg")
+        regular.write_bytes(b"sample")
+        symbols.write_bytes(b"symbols")
+        with patch.dict(os.environ, GITHUB_RUN_ID="90", GITHUB_RUN_ATTEMPT="2", PLANNED_ATTEMPT="2",
+                        PLANNED_COMMIT=COMMIT, ARTIFACT_ID="31", ARTIFACT_DIGEST="1" * 64, PACKAGE_IDS=env["PACKAGE_IDS"]), \
+                patch.object(release_gate, "api", return_value=dict(total_count=1, artifacts=[dict(
+                    id=31, name="packages-1.0.0-pre.1-2", size_in_bytes=100, digest="sha256:" + "1" * 64, expired=False)])), \
+                patch.object(release_gate, "read_projects", return_value={env["PACKAGE_IDS"]: {}}), \
+                patch.object(release_gate, "verify_packages"):
+            env["INVENTORY"] = release_gate.package_evidence(packages, env["VERSION"], COMMIT)
+
+        def accepted(**changes):
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + script], cwd=root, env=env | changes,
+                                    capture_output=True, timeout=10)
+            return result.returncode == 0
+
+        self.assertTrue(accepted())
+        self.assertFalse(accepted(CURRENT=HEAD))
+        self.assertFalse(accepted(GITHUB_REF_PROTECTED="false"))
+        self.assertFalse(accepted(VERSION="1.0.0"))
+        self.assertFalse(accepted(INVENTORY=""))
+        (packages / ".extra").touch()
+        self.assertFalse(accepted())
+        (packages / ".extra").unlink()
+        regular.write_bytes(b"changed")
+        self.assertFalse(accepted())
+        regular.write_bytes(b"sample")
+        symbols.unlink()
+        self.assertFalse(accepted())

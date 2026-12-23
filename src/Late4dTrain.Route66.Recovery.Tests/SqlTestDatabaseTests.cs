@@ -7,7 +7,7 @@ namespace Late4dTrain.Route66.Recovery.Tests;
 
 public class SqlTestDatabaseTests
 {
-    private const string Server = "route66-sql-0123456789abcdef0123.database.windows.net";
+    private const string Server = "route66-sql-manual-a687a097b387d0443141.database.windows.net";
     private const string Resource = "https://database.windows.net/";
     private DateTimeOffset _now = DateTimeOffset.FromUnixTimeSeconds(2_000_000_000);
     private readonly Dictionary<string, string> _values = new()
@@ -22,6 +22,17 @@ public class SqlTestDatabaseTests
     };
 
     private SqlTestDatabase Read() => SqlTestDatabase.Read(k => _values.GetValueOrDefault(k), () => _now)!;
+
+    [Theory]
+    [InlineData("route66-sql-v1-0-0-c29686dc4034663581c3.database.windows.net")]
+    [InlineData("route66-sql-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.database.windows.net")]
+    [InlineData("route66-sql-v1-2-3-a-b-long-pr-4f9d2ad2339ea0bbd719.database.windows.net")]
+    public void ReleaseScopedHostsAreUsedExactly(string host)
+    {
+        _values["ROUTE66_LIVE_SQL_SERVER"] = host;
+        using var connection = Read().CreateConnection();
+        connection.DataSource.ShouldBe($"tcp:{host},1433");
+    }
 
     [Fact]
     public async Task APoolSharesTheCallbackAndCanReceiveANewTokenForTheSameIdentity()
@@ -72,7 +83,11 @@ public class SqlTestDatabaseTests
 
     [Theory]
     [InlineData("SERVER", "localhost")]
-    [InlineData("SERVER", "route66-sql-0123456789abcdef0123.database.windows.net.invalid")]
+    [InlineData("SERVER", Server + ".invalid")]
+    [InlineData("SERVER", "route66-sql-v1-2-3-a-b-long-pre-4f9d2ad2339ea0bbd719.database.windows.net")]
+    [InlineData("SERVER", "route66-sql-v1-02-3-4f9d2ad2339ea0bbd719.database.windows.net")]
+    [InlineData("SERVER", "route66-sql-v1-2-65535-4f9d2ad2339ea0bbd719.database.windows.net")]
+    [InlineData("SERVER", "route66-sql-v1-2-3-RC-4f9d2ad2339ea0bbd719.database.windows.net")]
     [InlineData("DATABASE", "master")]
     [InlineData("DATABASE", "route66_tests;TrustServerCertificate=true")]
     [InlineData("EXPIRES", "2000000060")]

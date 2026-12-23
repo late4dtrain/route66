@@ -38,6 +38,27 @@ variable "deployment_id" {
   }
 }
 
+locals {
+  # Mirror build/release.py. Only the three assembly components have a numeric upper bound.
+  number     = "(0|[1-9][0-9]*)"
+  identifier = "(${local.number}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
+  tag        = "^v${local.number}[.]${local.number}[.]${local.number}(-${local.identifier}([.]${local.identifier})*)?$"
+}
+
+variable "release" {
+  description = "Exact verified version tag or manual rehearsal marker in the original run record."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition = var.release == "manual" || (
+      length(var.release) <= 256 && can(regex(local.tag, var.release)) &&
+      try(alltrue([for part in split(".", split("-", trimprefix(var.release, "v"))[0]) : tonumber(part) <= 65534]), false)
+    )
+    error_message = "Use manual or a release tag of at most 256 characters with assembly version components from 0 to 65534."
+  }
+}
+
 variable "revision" {
   description = "Exact source commit under test."
   type        = string
@@ -93,7 +114,7 @@ variable "sql_admin_id" {
 }
 
 variable "sql_admin_login" {
-  description = "Expected Entra administrator login from the external controller."
+  description = "Expected Entra administrator login from the trusted identity inventory."
   type        = string
   validation {
     condition     = can(regex("^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,127}$", var.sql_admin_login))
@@ -106,7 +127,7 @@ variable "sql_setup_ipv4" {
   type        = string
   validation {
     condition     = try(cidrhost("${var.sql_setup_ipv4}/32", 0) == var.sql_setup_ipv4 && !strcontains(var.sql_setup_ipv4, ":") && !can(regex(local.reserved_ipv4, var.sql_setup_ipv4)), false)
-    error_message = "Specify a single public IPv4 address verified by the operator."
+    error_message = "Specify a single public IPv4 address observed on the setup runner."
   }
 }
 
@@ -115,6 +136,11 @@ variable "sql_test_ipv4" {
   type        = string
   validation {
     condition     = try(cidrhost("${var.sql_test_ipv4}/32", 0) == var.sql_test_ipv4 && !strcontains(var.sql_test_ipv4, ":") && !can(regex(local.reserved_ipv4, var.sql_test_ipv4)), false)
-    error_message = "Specify a single public IPv4 address verified by the operator."
+    error_message = "Specify a single public IPv4 address observed on the test runner."
+  }
+
+  validation {
+    condition     = var.sql_test_ipv4 != var.sql_setup_ipv4
+    error_message = "Setup and test runners require distinct addresses."
   }
 }

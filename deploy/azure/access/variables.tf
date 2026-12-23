@@ -1,20 +1,10 @@
 locals {
-  uuid = "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
-  # Match build/release.py. NuGet does not distinguish build metadata.
-  number     = "(0|[1-9][0-9]*)"
-  identifier = "(${local.number}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
-  tag        = "^refs/tags/v${local.number}[.]${local.number}[.]${local.number}(-${local.identifier}([.]${local.identifier})*)?$"
-
-  groups         = [var.identity_group, var.attestation_group, var.ci_state_group]
-  required_ids   = [var.tenant_id, var.subscription_id, var.main_principal_id]
-  release_ids    = [var.release_client_id, var.release_principal_id]
-  no_release     = var.release_client_id == null && var.release_principal_id == null
-  identities     = local.no_release ? local.required_ids : concat(local.required_ids, local.release_ids)
-  valid_accounts = alltrue([for account in [var.attestation_account, var.ci_state_account] : can(regex("^[a-z0-9]{3,24}$", account))])
-  valid_containers = alltrue([
-    for name in [var.attestation_container, var.operator_state_container] :
-    can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", name)) && !strcontains(name, "--")
-  ])
+  uuid         = "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  groups       = [var.identity_group, var.ci_state_group]
+  required_ids = [var.tenant_id, var.subscription_id, var.main_principal_id]
+  release_ids  = [var.release_client_id, var.release_principal_id]
+  no_release   = var.release_client_id == null && var.release_principal_id == null
+  identities   = local.no_release ? local.required_ids : concat(local.required_ids, local.release_ids)
 }
 
 variable "tenant_id" { type = string }
@@ -24,8 +14,8 @@ variable "repository_id" { type = string }
 variable "trusted_ref" {
   type = string
   validation {
-    condition     = var.trusted_ref == "refs/heads/main" || (length(var.trusted_ref) <= 180 && can(regex(local.tag, var.trusted_ref)))
-    error_message = "Use the exact main ref or one reviewed version tag."
+    condition     = contains(["refs/heads/main", "environment:azure-release"], var.trusted_ref)
+    error_message = "Use only the exact main ref or the protected azure-release environment."
   }
 }
 
@@ -40,12 +30,7 @@ variable "release_principal_id" {
 }
 
 variable "identity_group" { type = string }
-variable "attestation_group" { type = string }
-variable "attestation_account" { type = string }
-variable "attestation_container" { type = string }
-variable "operator_state_container" { type = string }
 variable "ci_state_group" { type = string }
-variable "ci_state_account" { type = string }
 
 variable "enable_nonproduction_grants" {
   type     = bool
@@ -72,14 +57,11 @@ variable "test_group" {
   type = string
   validation {
     condition = (
-      local.valid_accounts && local.valid_containers &&
       alltrue([for group in concat([var.test_group], local.groups) : can(regex("^[-a-zA-Z0-9_().]{1,90}$", group)) && !endswith(group, ".")]) &&
       alltrue([for group in local.groups : lower(group) != lower(var.test_group)]) &&
-      length(distinct([for group in local.groups : lower(group)])) == length(local.groups) &&
-      var.attestation_account != var.ci_state_account &&
-      var.attestation_container != var.operator_state_container
+      lower(var.identity_group) != lower(var.ci_state_group)
     )
-    error_message = "Separate test, identity, operator storage and CI state groups. Separate attestations from private state."
+    error_message = "Keep workload and identity groups separate from each other and the CI state group."
   }
 }
 variable "approved_subject" {

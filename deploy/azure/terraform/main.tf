@@ -1,9 +1,10 @@
 locals {
   # Mirror azure_plan.resource_ids. Child scopes must be known before apply.
-  suffix         = substr(sha256("late4dtrain/route66:${var.subscription_id}:${var.deployment_id}"), 0, 20)
-  namespace_name = "route66-tests-${local.suffix}"
+  release_label  = trimsuffix(substr(replace(lower(var.release), "/[.-]+/", "-"), 0, 18), "-")
+  suffix         = substr(sha256("late4dtrain/route66:${var.subscription_id}:${var.deployment_id}:${var.release}"), 0, 20)
+  namespace_name = "route66-sb-${local.release_label}-${local.suffix}"
   storage_name   = "r66t${local.suffix}"
-  server_name    = "route66-sql-${local.suffix}"
+  server_name    = "route66-sql-${local.release_label}-${local.suffix}"
   database_name  = "route66_tests"
   group_id       = "/subscriptions/${var.subscription_id}/resourceGroups/${var.resource_group}"
   server_id      = "${local.group_id}/providers/Microsoft.Sql/servers/${local.server_name}"
@@ -11,6 +12,7 @@ locals {
     project    = "route66"
     purpose    = "route66-integration-tests"
     run        = var.deployment_id
+    release    = var.release
     revision   = var.revision
     created_at = var.created_at
     expires_at = var.expires_at
@@ -92,7 +94,7 @@ resource "azurerm_mssql_database" "tests" {
   depends_on           = [azurerm_mssql_server.tests]
 }
 
-# Only independently approved, fixed egress addresses. Neither rule may
+# Use the two runners’ observed addresses for this attempt. Neither rule may
 # grant access to "all Azure services" or an entire address range.
 resource "azurerm_mssql_firewall_rule" "setup" {
   name             = "route66-setup"

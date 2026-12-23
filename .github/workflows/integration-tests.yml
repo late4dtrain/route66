@@ -25,6 +25,8 @@ on:
         type: string
         required: true
     secrets:
+      ROUTE66_AZURE_IDENTITIES:
+        required: false
       AZURE_CLIENT_ID:
         required: false
       AZURE_TENANT_ID:
@@ -82,18 +84,6 @@ jobs:
             [[ "$ENABLED" == true && "$RECOVERY" == true && "$SQL" == true && "$CI_SQL" == true ]]
             echo "deployment=ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.azure
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: build
-      - name: Check both runner labels before scheduling either live job
-        if: inputs.azure
-        env:
-          ROUTE66_AZURE_SETUP_RUNNER: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER }}
-          ROUTE66_AZURE_TEST_RUNNER: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}
-        run: python3 -B build/azure_readiness.py --runner-labels
 
   offline:
     needs: validate
@@ -125,6 +115,7 @@ jobs:
       original: ${{ needs.validate.outputs.deployment }}
       candidate_sha: ${{ inputs.candidate_sha }}
     secrets:
+      ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -136,25 +127,33 @@ jobs:
   live:
     needs: validate
     if: inputs.azure
-    runs-on: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
       actions: read
     env:
       CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
+      ORIGINAL_DEPLOYMENT: ${{ needs.validate.outputs.deployment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify test egress and isolate containers from link-local metadata
-        env:
-          AZURE_SQL_TEST_IPV4: ${{ vars.ROUTE66_SQL_TEST_IPV4 }}
+      - name: Verify the hosted test runner and isolate containers from link-local metadata
         run: |
           python3 -B build/azure_readiness.py --runner test
           sudo -n iptables -I DOCKER-USER 1 -d 169.254.0.0/16 -j REJECT
           sudo -n iptables -C DOCKER-USER -d 169.254.0.0/16 -j REJECT
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the trusted test-network SQL probe
+        run: dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release
+      - uses: ./.github/actions/receive-azure-handoff
+        id: handoff
+        with:
+          incoming: envelope
       - name: Fetch the exact candidate without persistent credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,12 +162,6 @@ jobs:
           persist-credentials: false
       - name: Verify the candidate checkout
         run: test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - uses: ./.github/actions/receive-azure-handoff
-        id: handoff
-        env:
-          ORIGINAL_DEPLOYMENT: ${{ needs.validate.outputs.deployment }}
-        with:
-          incoming: envelope
       - name: Run the full Release suite in isolation
         env:
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
@@ -176,11 +169,11 @@ jobs:
         run: python3 -B build/azure_handoff.py execute
       - name: Remove the recipient key even if provisioning or handoff failed
         if: always()
-        run: python3 -c 'import os, pathlib; (pathlib.Path(os.environ["RUNNER_TEMP"]) / "identity").unlink(missing_ok=True)'
+        run: python3 -B build/azure_handoff.py dispose
 
   cleanup:
     needs: [validate, provision, live]
-    if: always() && inputs.azure && needs.validate.result == 'success' && needs.provision.result == 'success'
+    if: always() && inputs.azure && needs.validate.result == 'success' && needs.provision.result == 'success' && needs.provision.outputs.deferred != format('ci-{0}-{1}', github.run_id, github.run_attempt)
     uses: ./.github/workflows/azure-terraform.yml
     permissions:
       contents: read
@@ -191,6 +184,7 @@ jobs:
       original: ${{ needs.validate.outputs.deployment }}
       candidate_sha: ${{ inputs.candidate_sha }}
     secrets:
+      ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -201,7 +195,7 @@ jobs:
 
   cleanup-partial:
     needs: [validate, provision]
-    if: always() && inputs.azure && needs.validate.result == 'success' && (needs.provision.result == 'failure' || needs.provision.result == 'cancelled')
+    if: always() && inputs.azure && needs.validate.result == 'success' && needs.provision.result != 'success'
     uses: ./.github/workflows/azure-terraform.yml
     permissions:
       contents: read
@@ -212,6 +206,7 @@ jobs:
       original: ${{ needs.validate.outputs.deployment }}
       candidate_sha: ${{ inputs.candidate_sha }}
     secrets:
+      ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -233,11 +228,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Delete only this run's handoff artifacts
+      - name: Remove and verify handoff artifacts from every attempt of this run
         env:
           ORIGINAL_DEPLOYMENT: ${{ needs.validate.outputs.deployment }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B build/azure_handoff.py purge
+        run: python3 -B build/azure_handoff.py purge-all
 
   result:
     needs: [validate, offline, provision, live, cleanup, cleanup-partial, purge]
@@ -254,12 +249,17 @@ jobs:
           VALID: ${{ needs.validate.result }}
           OFFLINE: ${{ needs.offline.result }}
           PROVISION: ${{ needs.provision.result }}
+          DEFERRED: ${{ needs.provision.outputs.deferred }}
           TEST: ${{ needs.live.result }}
           CLEANUP: ${{ needs.cleanup.result }}
           PURGE: ${{ needs.purge.result }}
         run: |
           [[ "$VALID" == success ]]
           if [[ "$LIVE" == true ]]; then
+            if [[ -n "$DEFERRED" ]]; then
+              echo "::error::Deployment deferred. No live certification was issued."
+              exit 1
+            fi
             echo "Tests $TEST, teardown $CLEANUP, handoff deletion $PURGE" >> "$GITHUB_STEP_SUMMARY"
             [[ "$PROVISION/$TEST/$CLEANUP/$PURGE" == success/success/success/success ]]
             echo "verified=true" >> "$GITHUB_OUTPUT"

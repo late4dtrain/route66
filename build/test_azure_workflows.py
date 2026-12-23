@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1] / ".github"
 HANDOFF = (ROOT / "actions/receive-azure-handoff/action.yml").read_text(encoding="utf-8")
+FETCH = (ROOT / "actions/fetch-azure-handoff/action.yml").read_text(encoding="utf-8")
 WORKFLOWS = ROOT / "workflows"
 
 
@@ -22,7 +23,7 @@ def job(file, name):
 class AzureWorkflowTests(unittest.TestCase):
     def test_all_receivers_use_the_trusted_checkout_and_exact_direction(self):
         for workflow, name, direction, step in (
-            ("azure-terraform", "terraform", "recipient", "handoff"),
+            ("azure-terraform", "main", "recipient", "handoff"),
             ("azure-preflight", "handoff", "${{ matrix.incoming }}", "artifact"),
             ("integration-tests", "live", "envelope", "handoff"),
         ):
@@ -32,27 +33,36 @@ class AzureWorkflowTests(unittest.TestCase):
             self.assertIn("persist-credentials: false", before)
             self.assertIn("incoming: " + direction, after)
             self.assertIn("steps." + step + ".outputs.digest", after)
+            self.assertIn("if: always()", after)
+            self.assertIn("azure_handoff.py dispose", after)
+            self.assertIn("ORIGINAL_DEPLOYMENT:", body)
             if direction != "recipient":
                 self.assertNotIn("id-token:", body)
                 self.assertNotIn("secrets.", body)
-                self.assertIn("if: always()", after)
-                self.assertIn("unlink(missing_ok=True)", after)
             else:
                 self.assertIn("uses: azure/login@", after)
         self.assertNotIn("actions/checkout", job("azure-preflight", "identity"))
 
-    def test_handoff_only_exchanges_a_single_verified_artifact(self):
+    def test_handoff_verifies_the_three_ordered_artifacts(self):
         self.assertIn("using: composite", HANDOFF)
-        self.assertNotRegex(HANDOFF, r"secrets\.|id-token:|azure/login|candidate/|continue-on-error")
-        self.assertIn("sha256sum -c -", HANDOFF)
+        self.assertNotRegex(HANDOFF + FETCH, r"secrets\.|id-token:|azure/login|candidate/|continue-on-error")
+        installer = (ROOT / "actions/setup-age/action.yml").read_text(encoding="utf-8")
+        self.assertIn("sha256sum -c -", installer)
+        self.assertIn("uses: ./.github/actions/setup-age", HANDOFF)
+        self.assertIn("uses: ./.github/actions/setup-age", job("component-tests", "test"))
+        self.assertIn("LiveSqlProbe.csproj", job("component-tests", "test"))
+        self.assertIn("azure_handoff.py setup", HANDOFF)
+        self.assertLess(HANDOFF.index("incoming: setup"), HANDOFF.index("azure_handoff.py prepare"))
+        self.assertEqual(2, HANDOFF.count("uses: ./.github/actions/fetch-azure-handoff"))
+        self.assertRegex(FETCH, r"uses: actions/download-artifact@[0-9a-f]{40}\b")
         self.assertEqual(2, len(re.findall(r"uses: actions/[\w-]+@[0-9a-f]{40}\b", HANDOFF)))
-        self.assertIn("artifact-ids: ${{ steps.artifact.outputs.id }}", HANDOFF)
-        self.assertIn("digest-mismatch: error", HANDOFF)
-        self.assertIn("skip-decompress: true", HANDOFF)
+        self.assertIn("artifact-ids: ${{ steps.artifact.outputs.id }}", FETCH)
+        self.assertIn("digest-mismatch: error", FETCH)
+        self.assertIn("skip-decompress: true", FETCH)
         self.assertIn("value: ${{ steps.artifact.outputs.digest }}", HANDOFF)
         self.assertIn("if: inputs.incoming == 'recipient'", HANDOFF)
         self.assertIn("run: python3 -B build/azure_handoff.py recipient", HANDOFF)
-        self.assertIn('run: python3 -B build/azure_handoff.py wait "$INCOMING"', HANDOFF)
+        self.assertIn('run: python3 -B build/azure_handoff.py wait "$INCOMING"', FETCH)
 
     def test_no_pr_path_to_live_deployment_or_azure_permissions(self):
         self.assertFalse((WORKFLOWS / "azure-pr-tests.yml").exists())
@@ -66,11 +76,8 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("  pull_request:", plan)
         self.assertNotIn("workflow_dispatch", plan)
         self.assertIn("validate-terraform", job("terraform-azure-plan", "validate"))
-        manual = job("terraform-azure-live-plan", "target")
-        self.assertIn("github.ref == 'refs/heads/main'", manual)
-        self.assertIn("github.event_name == 'workflow_dispatch'", manual)
-        self.assertIn("validate-terraform", manual)
-        self.assertIn("needs: target", job("terraform-azure-live-plan", "plan"))
+        for filename in ("terraform-azure-live-plan.yml", "terraform-azure-apply.yml"):
+            self.assertFalse((WORKFLOWS / filename).exists())
 
     def test_manual_and_release_paths_stay_separate(self):
         workflow = (WORKFLOWS / "integration-tests.yml").read_text(encoding="utf-8")
@@ -81,13 +88,13 @@ class AzureWorkflowTests(unittest.TestCase):
             body = job("integration-tests", name)
             self.assertIn("needs: validate", body)
             self.assertIn("if: inputs.azure", body)
-        lifecycle = job("azure-terraform", "terraform").split("uses: azure/login@")[0]
+        lifecycle = job("azure-terraform", "main").split("uses: azure/login@")[0]
         self.assertIn('test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"', lifecycle)
         self.assertIn("provision/push/refs/tags/v*", lifecycle)
         self.assertIn("*/workflow_dispatch/refs/heads/main", lifecycle)
         self.assertNotIn("workflow_run", lifecycle)
         release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
-        self.assertIn('tags: ["v*"]', release)
+        self.assertIn('tags: ["v*", "!v-oidc-proof-*"]', release)
         self.assertEqual(2, release.count("python3 -B build/release_gate.py"))
         test = job("release", "test")
         self.assertIn("needs: plan", test)
@@ -101,32 +108,31 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [plan, verify-live]", job("release", "pack"))
         self.assertIn("needs: [plan, pack, recheck]", job("release", "publish"))
 
-    def test_live_labels_are_checked_on_hosted_jobs_before_scheduling_both_runners(self):
-        admission = job("integration-tests", "validate")
-        labels = job("azure-terraform", "labels")
-        for body in (admission, labels):
+    def test_hosted_runners_exchange_addresses_before_checkout_and_use_separate_trusts(self):
+        main = job("azure-terraform", "main")
+        tag = job("azure-terraform", "release")
+        tests = job("integration-tests", "live")
+        for body in (main, tag, tests, job("integration-tests", "validate")):
             self.assertIn("runs-on: ubuntu-24.04", body)
-            self.assertNotRegex(body, r"secrets\.|id-token:|: write|continue-on-error|azure/login")
-            self.assertIn("ref: ${{ github.sha }}", body)
-            self.assertIn("persist-credentials: false", body)
-            for role in ("SETUP", "TEST"):
-                name = f"ROUTE66_AZURE_{role}_RUNNER"
-                self.assertIn(name + ": ${{ vars." + name + " }}", body)
-            self.assertIn("run: python3 -B build/azure_readiness.py --runner-labels", body)
-        checkout, check = admission.split("uses: actions/checkout@")
-        self.assertIn("if [[ \"$LIVE\" == true ]]", checkout)
-        self.assertEqual(2, check.count("if: inputs.azure"))
-        for name in ("provision", "live"):
-            self.assertIn("needs: validate", job("integration-tests", name))
-        self.assertIn("runs-on: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}", job("integration-tests", "live"))
-        self.assertIn("if: inputs.operation == 'provision' || inputs.operation == 'apply' || inputs.operation == 'plan'",
-                      labels)
-        lifecycle = job("azure-terraform", "terraform")
-        self.assertIn("needs: labels", lifecycle)
-        self.assertIn("needs.labels.result == 'success' && !cancelled()", lifecycle)
-        self.assertIn("vars.ROUTE66_AZURE_SETUP_RUNNER || (needs.labels.result == 'skipped' && 'ubuntu-24.04')", lifecycle)
-        self.assertIn("always() && (inputs.operation == 'cleanup' || inputs.operation == 'destroy' || "
-                      "inputs.operation == 'sweep' ||", lifecycle)
+            self.assertNotRegex(body, r"AZURE_\w+_RUNNER|ROUTE66_SQL_\w+_IPV4|BOOTSTRAP_|continue-on-error")
+        self.assertIn("github.ref == 'refs/heads/main'", main)
+        self.assertNotIn("environment:", main)
+        self.assertIn("environment: azure-release", tag)
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", tag)
+        self.assertIn("steps: &lifecycle", main)
+        self.assertIn("steps: *lifecycle", tag)
+        self.assertLess(main.index("azure_access.py issuer"), main.index("uses: azure/login@"))
+        self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", main)
+        self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", job("release", "test"))
+        self.assertNotRegex(tests, r"secrets\.|id-token:|azure/login|environment:|: write")
+        self.assertLess(tests.index("LiveSqlProbe.csproj"), tests.index("receive-azure-handoff"))
+        self.assertLess(tests.index("receive-azure-handoff"), tests.index("path: candidate"))
+        self.assertLess(tests.index("path: candidate"), tests.index("azure_handoff.py execute"))
+        self.assertIn("DOCKER-USER", tests)
+        for name in ("provision", "cleanup", "cleanup-partial"):
+            self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", job("integration-tests", name))
+        for name in ("destroy", "reconcile"):
+            self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", job("terraform-azure-destroy", name))
 
     def test_cleanup_and_purge_are_independent_of_test_success(self):
         for name in ("cleanup", "cleanup-partial", "purge"):
@@ -134,11 +140,19 @@ class AzureWorkflowTests(unittest.TestCase):
             self.assertIn("if: always() && inputs.azure && needs.validate.result == 'success'", body)
             self.assertNotIn("needs.live.result", body)
             self.assertIn("needs.validate.outputs.deployment", body)
-        self.assertIn("needs.provision.result == 'success'", job("integration-tests", "cleanup"))
+        cleanup = job("integration-tests", "cleanup")
+        self.assertIn("needs.provision.result == 'success'", cleanup)
+        self.assertIn("needs.provision.outputs.deferred != format('ci-{0}-{1}', github.run_id, github.run_attempt)", cleanup)
         partial = job("integration-tests", "cleanup-partial")
-        for result in ("failure", "cancelled"):
-            self.assertIn(f"needs.provision.result == '{result}'", partial)
+        self.assertIn("needs.provision.result != 'success'", partial)
+        self.assertNotIn("deferred", partial + job("integration-tests", "purge"))
+        self.assertIn("azure_handoff.py purge-all", job("integration-tests", "purge"))
+        workflow = (WORKFLOWS / "azure-terraform.yml").read_text()
+        self.assertIn("jobs.main.outputs.deferred || jobs.release.outputs.deferred", workflow)
+        self.assertIn("deferred: ${{ steps.deploy.outputs.deferred }}", job("azure-terraform", "main"))
+        self.assertIn("outputs: *admission", job("azure-terraform", "release"))
         final = job("integration-tests", "result")
+        self.assertIn("DEFERRED: ${{ needs.provision.outputs.deferred }}", final)
         self.assertIn("if: always()", final)
         for name in ("validate", "provision", "live", "cleanup", "purge"):
             self.assertIn(f"needs.{name}.result", final)
@@ -156,6 +170,18 @@ class LiveShellTests(unittest.TestCase):
                                              GITHUB_STEP_SUMMARY=str(Path(root) / "summary")),
                                     capture_output=True, timeout=5)
             return result.returncode == 0, output.read_text().strip() if output.exists() else ""
+
+    def test_exactly_one_trusted_lifecycle_job_must_succeed(self):
+        for event, ref, privileged in (("push", "refs/tags/v1.0.0-pre.1", "RELEASE"),
+                                       ("workflow_dispatch", "refs/heads/main", "MAIN"),
+                                       ("schedule", "refs/heads/main", "MAIN"),
+                                       ("pull_request", "refs/heads/main", None)):
+            for main in ("success", "skipped", "failure"):
+                for tag in ("success", "skipped", "failure"):
+                    result, _ = self.gate("result", workflow="azure-terraform", GITHUB_EVENT_NAME=event,
+                                          GITHUB_REF=ref, MAIN=main, RELEASE=tag)
+                    self.assertEqual(result, (privileged == "MAIN" and (main, tag) == ("success", "skipped")) or
+                                     (privileged == "RELEASE" and (main, tag) == ("skipped", "success")))
 
     def test_partial_rerun_cannot_publish_an_earlier_live_pass(self):
         plan = job("release", "plan")
@@ -196,6 +222,8 @@ class LiveShellTests(unittest.TestCase):
         good = dict(LIVE="true", VALID="success", PROVISION="success", TEST="success",
                     CLEANUP="success", PURGE="success", OFFLINE="skipped")
         self.assertEqual((True, "verified=true"), self.gate("result", **good))
+        for deferred in ("ci-101-1", "ci-101-2", "unknown"):
+            self.assertEqual((False, ""), self.gate("result", **good, DEFERRED=deferred))
         for job_name in ("VALID", "PROVISION", "TEST", "CLEANUP", "PURGE"):
             for state in ("failure", "cancelled", "skipped", ""):
                 with self.subTest(job_name=job_name, state=state):

@@ -1,7 +1,9 @@
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 import azure_plan
+import live_identity
 
 
 # Fixed independently against the pinned Terraform/AzureRM mock-provider plan.
@@ -11,15 +13,15 @@ VARIABLES = {
     "sql_admin_id": "33333333-3333-3333-3333-333333333333", "sql_admin_login": "test-administrator",
     "sql_setup_ipv4": "8.8.8.8", "sql_test_ipv4": "9.9.9.9",
     "resource_group": "rg-tests", "location": "westeurope", "deployment_id": "ci-123-1",
-    "revision": "a" * 40,
+    "revision": "a" * 40, "release": "manual",
     "created_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-01T12:00:00Z",
 }
 GROUP = f"/subscriptions/{VARIABLES['subscription_id']}/resourceGroups/rg-tests"
-NAMESPACE = GROUP + "/providers/Microsoft.ServiceBus/namespaces/route66-tests-f0898d5f8942b9af1cab"
-SERVER = GROUP + "/providers/Microsoft.Sql/servers/route66-sql-f0898d5f8942b9af1cab"
+NAMESPACE = GROUP + "/providers/Microsoft.ServiceBus/namespaces/route66-sb-manual-a687a097b387d0443141"
+SERVER = GROUP + "/providers/Microsoft.Sql/servers/route66-sql-manual-a687a097b387d0443141"
 IDS = {
     "namespace": NAMESPACE,
-    "storage": GROUP + "/providers/Microsoft.Storage/storageAccounts/r66tf0898d5f8942b9af1cab",
+    "storage": GROUP + "/providers/Microsoft.Storage/storageAccounts/r66ta687a097b387d0443141",
     "sql_server": SERVER, "sql_database": SERVER + "/databases/route66_tests",
     "setup_firewall": SERVER + "/firewallRules/route66-setup",
     "test_firewall": SERVER + "/firewallRules/route66-test",
@@ -27,15 +29,15 @@ IDS = {
 OUTPUTS = {
     "servicebus_namespace_id": NAMESPACE, "storage_account_id": IDS["storage"],
     "sql_server_id": SERVER, "sql_database_id": IDS["sql_database"],
-    "servicebus_namespace": "route66-tests-f0898d5f8942b9af1cab.servicebus.windows.net",
-    "tables_endpoint": "https://r66tf0898d5f8942b9af1cab.table.core.windows.net",
-    "sql_server": "route66-sql-f0898d5f8942b9af1cab.database.windows.net",
+    "servicebus_namespace": "route66-sb-manual-a687a097b387d0443141.servicebus.windows.net",
+    "tables_endpoint": "https://r66ta687a097b387d0443141.table.core.windows.net",
+    "sql_server": "route66-sql-manual-a687a097b387d0443141.database.windows.net",
     "sql_database": "route66_tests",
 }
 PROVIDER = "registry.terraform.io/hashicorp/azurerm"
 AZAPI = "registry.terraform.io/azure/azapi"
 TAGS = {
-    "project": "route66", "purpose": "route66-integration-tests", "run": "ci-123-1",
+    "project": "route66", "purpose": "route66-integration-tests", "run": "ci-123-1", "release": "manual",
     "revision": "a" * 40, "created_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-01T12:00:00Z",
 }
 COMMON = {"location": "westeurope", "parent_id": GROUP, "response_export_values": ["id"], "tags": TAGS}
@@ -133,6 +135,53 @@ class AzurePlanTests(unittest.TestCase):
             self.assertRegex(other["storage"].split("/")[-1], r"^r66t[a-f0-9]{20}$")
         self.assertEqual(set(IDS), azure_plan.validate_plan(plan(), "create", VARIABLES))
 
+    def test_all_clients_use_the_same_release_names_as_the_terraform_mock(self):
+        subscription = VARIABLES["subscription_id"]
+        for release, label, suffix in (
+            ("manual", "manual", "a687a097b387d0443141"),
+            ("v0.0.1-pre.1", "v0-0-1-pre-1", "2387bd7c7a12d3a0aba7"),
+            ("v1.0.0", "v1-0-0", "c29686dc4034663581c3"),
+            ("v65534.65534.65534", "v65534-65534-65534", "3b2aa3a7c321c01a96ec"),
+            ("v1.2.3-a--B----.Long-PRERELEASE.1", "v1-2-3-a-b-long-pr", "4f9d2ad2339ea0bbd719"),
+            ("v1.2.3-a----b---.Long-PRERELEASE.2", "v1-2-3-a-b-long-pr", "7a760f4aba8084104815"),
+        ):
+            with self.subTest(release=release):
+                ids = azure_plan.resource_ids(subscription, "rg-tests", "ci-123-1", release)
+                hosts = live_identity.targets(subscription, "ci-123-1", release)
+                self.assertEqual(f"route66-sb-{label}-{suffix}.servicebus.windows.net", hosts["servicebus_namespace"])
+                self.assertEqual(f"route66-sql-{label}-{suffix}.database.windows.net", hosts["sql_server"])
+                self.assertEqual(f"https://r66t{suffix}.table.core.windows.net", hosts["tables_endpoint"])
+                self.assertEqual(hosts, {key: azure_plan.endpoints(ids)[key] for key in hosts})
+                retry = live_identity.targets(subscription, "ci-123-2", release)
+                for key in ("servicebus_namespace", "sql_server", "tables_endpoint"):
+                    self.assertNotEqual(hosts[key], retry[key])
+                tags = azure_plan.tags("ci-123-1", "a" * 40, VARIABLES["created_at"], VARIABLES["expires_at"], release)
+                self.assertEqual(release, tags["release"])
+        self.assertEqual("v1-2-3-abcdefghij", azure_plan.release_slug("v1.2.3-abcdefghij.-x"))
+        self.assertEqual(18, len(azure_plan.release_slug("v1.2.3-" + "x" * 249)))
+
+    def test_release_binding_cannot_be_inferred_from_an_incoming_manifest(self):
+        deployment, release = "ci-123-1", "v1.2.3-BETA.1"
+        subscription = VARIABLES["subscription_id"]
+        manifest = dict(version=2, deployment=deployment, subscription=subscription, tenant=VARIABLES["tenant_id"],
+                        targets=live_identity.targets(subscription, deployment, release),
+                        grants={k: dict(principal=k, client=k) for k in live_identity.CANDIDATE})
+        with patch.object(live_identity, "validate_grant"):
+            live_identity.validate_manifest(manifest, deployment, release)
+            for other in ("manual", "v1.2.3-beta.1", "v1.2.3"):
+                with self.subTest(other=other), self.assertRaises(ValueError):
+                    live_identity.validate_manifest(manifest, deployment, other)
+
+    def test_release_mismatch_blocks_create_and_destroy(self):
+        for mode in ("create", "destroy"):
+            document = plan(mode)
+            document["variables"]["release"]["value"] = "v1.0.0"
+            self.reject(document, mode, VARIABLES | {"release": "v1.0.0"})
+            document = plan(mode)
+            target = "after" if mode == "create" else "before"
+            document["resource_changes"][0]["change"][target]["tags"]["release"] = "v1.0.0"
+            self.reject(document, mode)
+
     def test_partial_teardown_only_includes_resources_in_refreshed_state(self):
         for keys in (tuple(IDS), ("sql_server", "sql_database"), ("sql_server", "test_firewall"), ("namespace",), ("storage",), ()):
             with self.subTest(keys=keys):
@@ -148,10 +197,14 @@ class AzurePlanTests(unittest.TestCase):
     def test_unsafe_or_unexpected_inputs_are_rejected(self):
         for key, value in (
             ("deployment_id", "../other"), ("resource_group", "rg/other"),
+            ("release", "Manual"), ("release", "v01.2.3"), ("release", "v1.2.3-alpha.01"),
+            ("release", "v1.2.3+metadata"), ("release", "v1.2.65535"), ("release", "v1.2.3-" + "x" * 250),
+            ("release", "v1.2.3\n"), ("release", "v1.2.3/rc"), ("release", None),
             ("subscription_id", "private-value"), ("location", "other region"),
             ("tenant_id", "invalid"), ("sql_admin_id", "00000000-0000-0000-0000-000000000000"),
             ("sql_admin_login", "private-value/"), ("sql_setup_ipv4", "0.0.0.0"), ("sql_test_ipv4", "9.9.9.0/24"),
-            ("sql_setup_ipv4", "127.0.0.1"), ("sql_test_ipv4", "224.0.0.1"), ("revision", "main"), ("created_at", "unknown"),
+            ("sql_setup_ipv4", "127.0.0.1"), ("sql_test_ipv4", "224.0.0.1"), ("sql_setup_ipv4", "9.9.9.9"),
+            ("revision", "main"), ("created_at", "unknown"),
             ("expires_at", "2026-12-01T12:00:01Z"), ("expires_at", VARIABLES["created_at"]),
         ):
             with self.subTest(key=key):

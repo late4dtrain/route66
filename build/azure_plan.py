@@ -5,6 +5,8 @@ import ipaddress
 import re
 from datetime import datetime, timedelta
 
+from release import ReleaseError, release_version
+
 
 ADDRESSES = {
     "namespace": "azapi_resource.namespace",
@@ -24,7 +26,7 @@ _GUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SQL_SETTINGS = ("tenant_id", "sql_admin_id", "sql_admin_login", "sql_setup_ipv4", "sql_test_ipv4")
 _INPUTS = {
     "subscription_id", "resource_group", "location", "deployment_id",
-    "revision", "created_at", "expires_at",
+    "revision", "created_at", "expires_at", "release",
     *SQL_SETTINGS,
 }
 
@@ -35,19 +37,35 @@ def _require(condition):
         raise ValueError("Unexpected Terraform configuration, resource target or action.")
 
 
-def resource_ids(subscription_id, resource_group, deployment_id):
-    """Derive the same targets as main.tf before any state or resource is created."""
+def release_slug(release):
+    """The exact tag is kept for ownership and hashing, even when the DNS label is shortened."""
+    _require(isinstance(release, str) and len(release) <= 256)
+    if release != "manual":
+        try:
+            release_version(release)
+        except ReleaseError:
+            raise ValueError("Invalid deployment release.") from None
+    return re.sub(r"[.-]+", "-", release.lower())[:18].rstrip("-")
+
+
+def resource_names(subscription_id, deployment_id, release="manual"):
     _require(re.fullmatch(_GUID, subscription_id))
-    _require(re.fullmatch(r"[A-Za-z0-9_.()-]{1,90}", resource_group) and not resource_group.endswith("."))
     _require(re.fullmatch(r"ci-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}", deployment_id))
-    scope = f"/subscriptions/{subscription_id}/resourceGroups/{resource_group}/providers"
-    seed = f"late4dtrain/route66:{subscription_id}:{deployment_id}"
+    label = release_slug(release)
+    seed = f"late4dtrain/route66:{subscription_id}:{deployment_id}:{release}"
     suffix = hashlib.sha256(seed.encode()).hexdigest()[:20]
-    namespace = f"{scope}/Microsoft.ServiceBus/namespaces/route66-tests-{suffix}"
-    server = f"{scope}/Microsoft.Sql/servers/route66-sql-{suffix}"
+    return f"route66-sb-{label}-{suffix}", f"r66t{suffix}", f"route66-sql-{label}-{suffix}"
+
+
+def resource_ids(subscription_id, resource_group, deployment_id, release="manual"):
+    """Derive the same targets as main.tf before any state or resource is created."""
+    _require(re.fullmatch(r"[A-Za-z0-9_.()-]{1,90}", resource_group) and not resource_group.endswith("."))
+    namespace, storage, sql = resource_names(subscription_id, deployment_id, release)
+    scope = f"/subscriptions/{subscription_id}/resourceGroups/{resource_group}/providers"
+    server = f"{scope}/Microsoft.Sql/servers/{sql}"
     return {
-        "namespace": namespace,
-        "storage": f"{scope}/Microsoft.Storage/storageAccounts/r66t{suffix}",
+        "namespace": f"{scope}/Microsoft.ServiceBus/namespaces/{namespace}",
+        "storage": f"{scope}/Microsoft.Storage/storageAccounts/{storage}",
         "sql_server": server, "sql_database": f"{server}/databases/route66_tests",
         "setup_firewall": f"{server}/firewallRules/route66-setup",
         "test_firewall": f"{server}/firewallRules/route66-test",
@@ -65,20 +83,27 @@ def endpoints(ids):
     }
 
 
+def public_address(value):
+    try:
+        ip = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise ValueError("Invalid runner address") from None
+    _require(ip.is_global and not ip.is_multicast and not ip.is_reserved and str(ip) == value)
+    return value
+
+
 def validate_sql(settings):
     for key in ("tenant_id", "sql_admin_id"):
         value = settings[key]
         _require(re.fullmatch(_GUID, value) and value != "00000000-0000-0000-0000-000000000000")
     _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}", settings["sql_admin_login"]))
+    _require(settings["sql_setup_ipv4"] != settings["sql_test_ipv4"])
     for key in ("sql_setup_ipv4", "sql_test_ipv4"):
-        try:
-            ip = ipaddress.IPv4Address(settings[key])
-        except ValueError:
-            raise ValueError("Invalid SQL network setting") from None
-        _require(ip.is_global and not ip.is_multicast and str(ip) == settings[key])
+        public_address(settings[key])
 
 
-def tags(deployment_id, revision, created_at, expires_at):
+def tags(deployment_id, revision, created_at, expires_at, release="manual"):
+    release_slug(release)
     _require(re.fullmatch(r"[0-9a-f]{40}", revision))
     for timestamp in (created_at, expires_at):
         _require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", timestamp))
@@ -86,7 +111,7 @@ def tags(deployment_id, revision, created_at, expires_at):
     _require(timedelta() < lifetime <= timedelta(hours=2))
     return {
         "project": "route66", "purpose": "route66-integration-tests", "run": deployment_id,
-        "revision": revision, "created_at": created_at, "expires_at": expires_at,
+        "revision": revision, "created_at": created_at, "expires_at": expires_at, "release": release,
     }
 
 
@@ -126,7 +151,7 @@ def _configuration(config, outputs):
 
 
 def _settings(ids, variables):
-    ownership = tags(*(variables[k] for k in ("deployment_id", "revision", "created_at", "expires_at")))
+    ownership = tags(*(variables[k] for k in ("deployment_id", "revision", "created_at", "expires_at", "release")))
     common = {"location": variables["location"], "tags": ownership}
     arm = common | {"parent_id": ids["namespace"].split("/providers/")[0], "response_export_values": ["id"]}
     return {
@@ -233,7 +258,8 @@ def _validate(plan, mode, variables):
     _require(not plan.get("deferred_changes") and not plan.get("action_invocations"))
     _require(plan["variables"] == {key: {"value": value} for key, value in variables.items()})
     validate_sql(variables)
-    ids = resource_ids(variables["subscription_id"], variables["resource_group"], variables["deployment_id"])
+    ids = resource_ids(variables["subscription_id"], variables["resource_group"], variables["deployment_id"],
+                       variables["release"])
     outputs = endpoints(ids)
     _configuration(plan["configuration"], outputs)
     changes = plan.get("output_changes", {})

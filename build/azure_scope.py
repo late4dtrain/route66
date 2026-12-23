@@ -9,7 +9,8 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from email.utils import formatdate
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
+from xml.etree import ElementTree as ET
 
 from azure_plan import API_VERSIONS, resource_ids, tags
 
@@ -54,6 +55,22 @@ def require_route66_job():
     require(os.environ.get("GITHUB_REPOSITORY") == REPOSITORY and
             os.environ.get("GITHUB_REPOSITORY_OWNER_ID") == str(OWNER_ID) and
             os.environ.get("GITHUB_REPOSITORY_ID") == str(REPOSITORY_ID), "Unexpected repository identity")
+
+
+def release_label():
+    """Derive the original resource label, never from a dispatch parameter."""
+    ref = os.environ["GITHUB_REF"]
+    if ref == "refs/heads/main":
+        require(os.environ["GITHUB_EVENT_NAME"] in ("workflow_dispatch", "schedule"), "Untrusted main event")
+        return "manual"
+    require(os.environ["GITHUB_EVENT_NAME"] == "push" and ref.startswith("refs/tags/v"), "Expected a release")
+    from release import ReleaseError, release_version
+    tag = ref.removeprefix("refs/tags/")
+    try:
+        require(len(tag) <= 256 and tag == "v" + release_version(tag), "Invalid release tag")
+    except ReleaseError as exc:
+        raise ValueError("Invalid release tag") from exc
+    return tag
 
 
 def utc():
@@ -130,11 +147,8 @@ class Scope:
             if response.status == 404 and missing:
                 code = json.loads(data)["error"]["code"] if host == ARM else response.getheader("x-ms-error-code")
                 if host == ARM:
-                    assignment = re.search(rf"/providers/Microsoft\.Authorization/roleAssignments/{GUID}\?",
-                                           path, flags=re.IGNORECASE)
                     absent = code in ("ResourceNotFound", "ParentResourceNotFound", "MessagingEntityNotFound",
                                       "StorageAccountNotFound", "ServerNotFound")
-                    absent |= bool(assignment) and code == "RoleAssignmentDoesNotExist"
                 else:
                     absent = code == "BlobNotFound"
                 require(absent, "Absence could not be established")
@@ -143,7 +157,7 @@ class Scope:
                 raise OSError("Transient Azure request failure")
             require(response.status == (200 if body is None else 201),
                     f"Azure request failed ({response.status}). Check access, locks and concurrent changes")
-            if host != ARM:
+            if host != ARM and not path.startswith(f"/{self.container}?restype=container&comp=list&"):
                 require(response.getheader("x-ms-lease-status") != "locked", "Backend lease is active")
                 require(response.getheader("ETag"), "Missing blob version")
             return data, response.getheader("ETag")
@@ -155,21 +169,48 @@ class Scope:
         return json.loads(data) if data is not None else None
 
     def read(self, key):
-        require(re.fullmatch(rf"records/(?:active|{DEPLOYMENT})\.json|{DEPLOYMENT}\.tfstate", key),
+        require(re.fullmatch(rf"records/(?:active|{DEPLOYMENT}|guards/{NUMBER}-{DEPLOYMENT})\.json|{DEPLOYMENT}\.tfstate", key),
                 "Invalid deployment blob")
         data, etag = self.request(self.host, self.prefix + key, missing=True)
         # An interrupted Terraform init can leave a zero-length state. Its ETag still marks the key occupied.
         return json.loads(data) if data else None, etag
 
     def write(self, key, record, etag=None):
-        require(re.fullmatch(rf"records/(?:active|{DEPLOYMENT})\.json", key), "Invalid deployment record")
+        require(re.fullmatch(rf"records/(?:active|{DEPLOYMENT}|guards/{NUMBER}-{DEPLOYMENT})\.json", key), "Invalid deployment record")
         condition = {"If-Match": etag} if etag else {"If-None-Match": "*"}
         _, version = self.request(self.host, self.prefix + key, json.dumps(record).encode(),
                                   {"x-ms-blob-type": "BlockBlob", "Content-Type": "application/json", **condition})
         return version
 
-    def targets(self, deployment):
-        ids = resource_ids(self.subscription, self.group, deployment)
+    def reuse_guards(self):
+        # Names encode deadlines, so rolling back active.json cannot hide a newer guard.
+        # The backend role has no delete right. Limit listing to this subscription's prefix.
+        prefix = self.prefix.split("/", 2)[2] + "records/guards/"
+        marker = ""
+        seen = set()
+        while True:
+            query = dict(restype="container", comp="list", prefix=prefix)
+            if marker:
+                query["marker"] = marker
+            data, _ = self.request(self.host, f"/{self.container}?" + urlencode(query))
+            root = ET.fromstring(data)
+            require(root.tag == "EnumerationResults" and root.findtext("Prefix") == prefix
+                    and root.find("Blobs") is not None and root.find("NextMarker") is not None,
+                    "Invalid guard listing")
+            for blob in root.find("Blobs"):
+                name = blob.findtext("Name") or ""
+                match = re.fullmatch(re.escape(prefix) + rf"({NUMBER})-({DEPLOYMENT})\.json", name)
+                require(blob.tag == "Blob" and match and not blob.findtext("Name", "").startswith("/"),
+                        "Unrecognised expiry guard")
+                yield int(match[1]), match[2]
+            marker = root.findtext("NextMarker")
+            if not marker:
+                break
+            require(marker not in seen and len(seen) < 100, "Incomplete guard listing")
+            seen.add(marker)
+
+    def targets(self, deployment, release="manual"):
+        ids = resource_ids(self.subscription, self.group, deployment, release)
         require(ids["storage"].split("/")[-1].lower() != self.account, "Backend name collision")
         return ids
 
@@ -192,7 +233,7 @@ class Scope:
                 "Unexpected resources in the dedicated group")
         found = set()
         expected_tags = tags(record["deployment"], record["candidate"],
-                             timestamp(record["created"]), timestamp(record["expires"]))
+                             timestamp(record["created"]), timestamp(record["expires"]), record["release"])
 
         def owned(key, resource):
             require(resource["id"].lower() == expected[key].lower(), "Azure resource ID mismatch")

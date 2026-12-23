@@ -1,4 +1,4 @@
-"""Exercise the live handoff with fixed synthetic values and no Azure access."""
+"""Exercise the real runner address exchange using only synthetic grants and no Azure access."""
 
 import base64
 import copy
@@ -6,6 +6,7 @@ import json
 import os
 import sys
 
+import azure_access
 import azure_handoff as handoff
 from azure_scope import require, utc
 from live_identity import AUDIENCES, CANDIDATE, targets, validate_manifest
@@ -48,15 +49,21 @@ def run(operation):
     context = handoff.binding()
     require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
             and os.environ["GITHUB_REF"] == "refs/heads/main"
+            and context["GITHUB_WORKFLOW_REF"].endswith("/azure-preflight.yml@refs/heads/main")
             and context["GITHUB_SHA"] == context["CANDIDATE_SHA"],
             "Preflight requires a manual run on main")
     if operation == "send":
+        setup = azure_access.observe_egress()
+        test = handoff.test_ipv4()
+        require(setup != test, "Runners share an address")
         exercise()
+        require(azure_access.observe_egress() == setup, "Setup egress changed")
         handoff.encrypt(dict(candidate=context["CANDIDATE_SHA"], deployment=handoff.deployment(),
-                             expires=utc() + 600), synthetic(utc()))
+                             sql_setup_ipv4=setup, sql_test_ipv4=test, release="manual", expires=utc() + 600),
+                        synthetic(utc()))
     elif operation == "receive":
-        packet = handoff.decrypt()
-        require(packet == synthetic(packet["grants"]["bus"]["expires"] - 3600), "Unexpected preflight payload")
+        with handoff.verified_payload() as packet:
+            require(packet == synthetic(packet["grants"]["bus"]["expires"] - 3600), "Unexpected preflight payload")
     else:
         raise ValueError("Unknown preflight operation")
 

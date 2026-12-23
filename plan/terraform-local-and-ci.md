@@ -1,6 +1,6 @@
 # Terraform for local and CI integration tests
 
-Status: implementation in progress; static Terraform/workflow checks and live Azure verification remain pending.
+**Historical proposal, superseded.** Use [Phase 9B](phase-9b-standard-github-runners.md) and the [current runbook](../deploy/azure/terraform/README.md). Do not apply the former standalone workflows, container-wide access or connection string outputs below.
 
 ## Objective
 

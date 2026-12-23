@@ -19,9 +19,9 @@ runs:
         SQL_SERVER: ${{ inputs.sql_server }}
       run: |
         [[ "$SQL_SERVER" == true || "$SQL_SERVER" == false ]] || { echo "::error::Expected a boolean SQL Server opt-in"; exit 1; }
-        docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine
-        docker run -d --name postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=route66 -e POSTGRES_PASSWORD=route66 -e POSTGRES_DB=route66 postgres:17
-        docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet route66 --bind_ip_all
+        docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine@sha256:43337eefeadfb4e41a3ca19fc469f0bc93db4c318438767eea89c427c1bea657
+        docker run -d --name postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=route66 -e POSTGRES_PASSWORD=route66 -e POSTGRES_DB=route66 postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208 --replSet route66 --bind_ip_all
 
     - name: Start SQL Server
       if: inputs.sql_server == 'true'
@@ -30,7 +30,7 @@ runs:
         password="R66-a$(openssl rand -hex 16)"
         echo "::add-mask::$password"
         export MSSQL_SA_PASSWORD="$password" SQLCMDPASSWORD="$password"
-        docker run -d --name sqlserver -p 127.0.0.1:1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD mcr.microsoft.com/mssql/server:2022-latest
+        docker run -d --name sqlserver -p 127.0.0.1:1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD mcr.microsoft.com/mssql/server:2022-latest@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff
         for attempt in $(seq 1 60); do
           docker exec -e SQLCMDPASSWORD sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1" >/dev/null 2>&1 && break
           if [ "$attempt" = 60 ]; then echo "::error::SQL Server didn't start"; exit 1; fi
@@ -45,7 +45,7 @@ runs:
         account_key="$(openssl rand -base64 64 | tr -d '\n')"
         echo "::add-mask::$account_key"
         export AZURITE_ACCOUNTS="route66:$account_key"
-        docker run -d --name azurite -p 127.0.0.1:10002:10002 -e AZURITE_ACCOUNTS mcr.microsoft.com/azure-storage/azurite:3.37.0 azurite-table --tableHost 0.0.0.0 --loose
+        docker run -d --name azurite -p 127.0.0.1:10002:10002 -e AZURITE_ACCOUNTS mcr.microsoft.com/azure-storage/azurite:3.37.0@sha256:830430c1da1a2d537e08f3e6764dd1f5ae00cf0346bcaf625b968ec3f0971fd5 azurite-table --tableHost 0.0.0.0 --loose
         echo "ROUTE66_AZURE_TABLES_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=route66;AccountKey=$account_key;TableEndpoint=http://127.0.0.1:10002/route66;" >> "$GITHUB_ENV"
 
     - name: Wait for the containers

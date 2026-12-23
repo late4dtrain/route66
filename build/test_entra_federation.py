@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import entra_federation as federation
-from release import ReleaseError
 
 
 def guid(n):
@@ -19,7 +18,7 @@ def guid(n):
 
 class FederationTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, clear=True))
+        self.enterContext(patch.dict(os.environ, TMPDIR=tempfile.gettempdir(), clear=True))
         self.config = dict(owner_id="52351969", repository_id="889549186", trusted_ref="refs/heads/main",
                            tenant_id=guid(1), subscription_id=guid(2),
                            main_client_id=guid(3), main_principal_id=guid(4))
@@ -39,8 +38,8 @@ class FederationTests(unittest.TestCase):
 
     def test_prepare_uses_no_cli_and_refuses_existing_or_repository_paths(self):
         with (tempfile.TemporaryDirectory() as tmp, patch.object(federation, "capture") as capture,
-              patch.object(federation, "ROOT", Path(tmp).resolve() / "repo")):
-            federation.ROOT.mkdir()
+              patch("state_access.ROOT", Path(tmp).resolve() / "repo") as repo):
+            repo.mkdir()
             inputs, output = (Path(tmp).resolve() / f"{name}.json" for name in ("in", "out"))
             inputs.write_text(json.dumps(self.config))
             self.assertEqual(0, federation.main(["prepare", str(inputs), "--output", str(output)]))
@@ -48,24 +47,34 @@ class FederationTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 federation.write_new(output, {})
             with self.assertRaises(ValueError):
-                federation.write_new(federation.ROOT / "trust.json", self.trust)
+                federation.write_new(repo / "trust.json", self.trust)
             capture.assert_not_called()
 
-    def test_release_has_its_own_principal_and_exact_subject_per_tag(self):
-        config = self.config | dict(trusted_ref="refs/tags/v1.0.0-pre", release_client_id=guid(6),
+    def test_rejects_ambiguous_input_and_other_git_checkouts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", new_callable=io.StringIO):
+            root = Path(tmp).resolve()
+            source, output = root / "in.json", root / "trust.json"
+            source.write_text('{"trusted_ref":"refs/heads/main",' + json.dumps(self.config)[1:])
+            self.assertEqual(1, federation.main(["prepare", str(source), "--output", str(output)]))
+            self.assertFalse(output.exists())
+            (root / ".git").mkdir()
+            with self.assertRaises(ValueError):
+                federation.write_new(output, self.trust)
+
+    def test_release_uses_a_separate_principal_and_only_the_release_environment(self):
+        config = self.config | dict(trusted_ref="environment:azure-release", release_client_id=guid(6),
                                     release_principal_id=guid(7))
         mode, trust = federation.expected(config)
         self.assertEqual("release", mode)
-        self.assertEqual("repo:late4dtrain@52351969/route66@889549186:ref:refs/tags/v1.0.0-pre", trust["subject"])
-        other = federation.expected(config | dict(trusted_ref="refs/tags/v1.0.0"))[1]
-        self.assertNotEqual(trust["name"], other["name"])
-        for change in (dict(release_client_id=guid(3)), dict(release_principal_id=guid(4)),
+        self.assertEqual("repo:late4dtrain@52351969/route66@889549186:environment:azure-release", trust["subject"])
+        self.assertEqual("route66-azure-release", trust["name"])
+        for change in (dict(release_client_id=None), dict(release_client_id=guid(3)), dict(release_principal_id=guid(4)),
                        dict(repository_id="*"), dict(tenant_id=guid(0)), dict(owner_id="01")):
             with self.assertRaises(ValueError):
                 federation.expected(config | change)
-        for ref in ("refs/pull/3/merge", "refs/heads/feature", "refs/tags/v*", "refs/tags/v1.0.0-",
+        for ref in ("refs/tags/v1.0.0", "environment:nuget", "environment:azure-release:dev", "refs/pull/3/merge", "refs/heads/feature", "refs/tags/v*", "refs/tags/v1.0.0-",
                     "refs/tags/v1.01.1", "refs/tags/v1.0.0-..", "refs/tags/v1.0.0+build"):
-            with self.subTest(ref=ref), self.assertRaises((ValueError, ReleaseError)):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
                 federation.expected(config | dict(trusted_ref=ref))
 
     def test_interactive_audit_only_uses_reads(self):
@@ -91,6 +100,7 @@ class FederationTests(unittest.TestCase):
                       subprocess.CalledProcessError(1, "private-command")):
             responses = self.lookups[:-2] + [roles, [self.trust]]
             with (self.subTest(roles=roles), patch.object(federation, "read", side_effect=responses),
+                  patch.object(federation, "private_path", side_effect=lambda p: p),
                   patch.object(Path, "read_bytes", return_value=json.dumps(self.config).encode()),
                   patch("sys.stdout", new_callable=io.StringIO) as out,
                   patch("sys.stderr", new_callable=io.StringIO) as err):
@@ -104,8 +114,8 @@ class FederationTests(unittest.TestCase):
                 for marker in ("private-", guid(2), guid(4)):
                     self.assertNotIn(marker, out.getvalue() + err.getvalue())
 
-    def test_pre_grant_audit_checks_the_release_principal_for_a_release_tag(self):
-        settings = self.config | dict(trusted_ref="refs/tags/v1.0.0-pre.1", release_client_id=guid(6),
+    def test_pre_grant_audit_checks_the_release_principal_for_the_release_environment(self):
+        settings = self.config | dict(trusted_ref="environment:azure-release", release_client_id=guid(6),
                                       release_principal_id=guid(7))
         responses = copy.deepcopy(self.lookups)
         for obj in responses[2:4]:

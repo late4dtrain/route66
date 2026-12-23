@@ -20,6 +20,7 @@ variables {
   resource_group  = "rg-tests"
   location        = "westeurope"
   deployment_id   = "ci-123-1"
+  release         = "manual"
   revision        = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   created_at      = "2026-12-01T10:00:00Z"
   expires_at      = "2026-12-01T12:00:00Z"
@@ -30,11 +31,11 @@ run "targets_match_the_run_record" {
 
   assert {
     condition = (
-      output.servicebus_namespace == "route66-tests-f0898d5f8942b9af1cab.servicebus.windows.net" &&
-      output.tables_endpoint == "https://r66tf0898d5f8942b9af1cab.table.core.windows.net" &&
-      output.sql_server == "route66-sql-f0898d5f8942b9af1cab.database.windows.net" &&
+      output.servicebus_namespace == "route66-sb-manual-a687a097b387d0443141.servicebus.windows.net" &&
+      output.tables_endpoint == "https://r66ta687a097b387d0443141.table.core.windows.net" &&
+      output.sql_server == "route66-sql-manual-a687a097b387d0443141.database.windows.net" &&
       output.sql_database == "route66_tests" &&
-      output.sql_database_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.Sql/servers/route66-sql-f0898d5f8942b9af1cab/databases/route66_tests" &&
+      output.sql_database_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.Sql/servers/route66-sql-manual-a687a097b387d0443141/databases/route66_tests" &&
       output.servicebus_namespace_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.ServiceBus/namespaces/${azapi_resource.namespace.name}" &&
       output.storage_account_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.Storage/storageAccounts/${azapi_resource.storage.name}"
     )
@@ -50,6 +51,7 @@ run "targets_match_the_run_record" {
         project    = "route66"
         purpose    = "route66-integration-tests"
         run        = var.deployment_id
+        release    = var.release
         revision   = var.revision
         created_at = var.created_at
         expires_at = var.expires_at
@@ -84,6 +86,80 @@ run "targets_match_the_run_record" {
     )
     error_message = "Only the two approved egress addresses are allowed."
   }
+}
+
+run "prerelease_matches_the_trusted_inventory" {
+  command = plan
+  variables {
+    release = "v0.0.1-pre.1"
+  }
+  assert {
+    condition = (
+      output.servicebus_namespace == "route66-sb-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.servicebus.windows.net" &&
+      output.tables_endpoint == "https://r66t2387bd7c7a12d3a0aba7.table.core.windows.net" &&
+      output.sql_server == "route66-sql-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.database.windows.net" &&
+      azurerm_mssql_database.tests.tags.release == var.release
+    )
+    error_message = "The original release must bind every name and tag."
+  }
+}
+
+run "stable_release" {
+  command = plan
+  variables {
+    release = "v1.0.0"
+  }
+  assert {
+    condition     = azapi_resource.namespace.name == "route66-sb-v1-0-0-c29686dc4034663581c3"
+    error_message = "The sample stable version must match the trusted inventory."
+  }
+}
+
+run "abbreviated_label_retains_exact_release" {
+  command = plan
+  variables {
+    release = "v1.2.3-a--B----.Long-PRERELEASE.1"
+  }
+  assert {
+    condition = (
+      azapi_resource.namespace.name == "route66-sb-v1-2-3-a-b-long-pr-4f9d2ad2339ea0bbd719" &&
+      length(azapi_resource.namespace.name) == 50 &&
+      azapi_resource.namespace.tags.release == var.release
+    )
+    error_message = "Shorten only the readable label. Preserve the full tag in the hash and resource tags."
+  }
+}
+
+run "invalid_release" {
+  command = plan
+  variables {
+    release = "v1.2.3-pre.01"
+  }
+  expect_failures = [var.release]
+}
+
+run "invalid_assembly_version" {
+  command = plan
+  variables {
+    release = "v65535.0.0"
+  }
+  expect_failures = [var.release]
+}
+
+run "oversize_azure_tag" {
+  command = plan
+  variables {
+    release = "v1.2.3-${join("", [for i in range(250) : "x"])}"
+  }
+  expect_failures = [var.release]
+}
+
+run "shared_runner_address" {
+  command = plan
+  variables {
+    sql_test_ipv4 = "8.8.8.8"
+  }
+  expect_failures = [var.sql_test_ipv4]
 }
 
 run "wrong_group" {

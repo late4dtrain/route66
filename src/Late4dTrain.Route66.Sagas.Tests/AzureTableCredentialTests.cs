@@ -12,7 +12,7 @@ namespace Late4dTrain.Route66.Sagas.Tests;
 
 public class AzureTableCredentialTests
 {
-    private const string Service = "https://r66t0123456789abcdefabcd.table.core.windows.net/";
+    private const string Service = "https://r66t2387bd7c7a12d3a0aba7.table.core.windows.net/";
 
     [Theory]
     [AutoData]
@@ -102,8 +102,16 @@ public class AzureTableCredentialTests
         values[DurableStores.AzureTablesVariable] = "unexpected";
         Assert.Throws<InvalidOperationException>(Options);
         values.Remove(DurableStores.AzureTablesVariable);
-        values["ROUTE66_LIVE_TABLES_ENDPOINT"] = "https://localhost";
-        Assert.Throws<InvalidOperationException>(Options);
+        string[] invalidEndpoints =
+        [
+            "https://localhost", Service + "other", Service.TrimEnd('/') + ".example",
+            "https://r66tv0-0-1-pre-1-2387bd7c7a12d3a0aba7.table.core.windows.net"
+        ];
+        foreach (var invalid in invalidEndpoints)
+        {
+            values["ROUTE66_LIVE_TABLES_ENDPOINT"] = invalid;
+            Assert.Throws<InvalidOperationException>(Options);
+        }
         values.Remove("ROUTE66_LIVE_TABLES_ENDPOINT");
         Assert.Throws<InvalidOperationException>(Options);
     }

@@ -5,7 +5,9 @@ import json
 import os
 import signal
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import call, patch
 
 import azure_deployment as deploy
@@ -47,11 +49,17 @@ class Storage(azure_scope.Scope):
         self.etags[key] = (etag or 0) + 1
         return self.etags[key]
 
+    def reuse_guards(self):
+        for key in self.data:
+            if key.startswith("records/guards/"):
+                when, deployment = key.split("/")[-1][:-5].split("-", 1)
+                yield int(when), deployment
+
     def inventory(self, record, *, complete=False):
         return self.found.copy()
 
     def persist(self, *resources):
-        ids = self.targets(TARGET)
+        ids = self.data[deploy.ACTIVE]["resources"]
         items = []
         for key in resources:
             kind, name = ADDRESSES[key].split(".")
@@ -83,6 +91,7 @@ class TerraformTimeoutTests(unittest.TestCase):
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, SETTINGS))
+        self.enterContext(patch("builtins.print"))
         self.scope = Storage()
         self.access = self.enterContext(patch.object(deploy, "azure_access", autospec=True))
         self.verify = self.enterContext(patch.object(self.scope, "verify_services"))
@@ -105,7 +114,7 @@ class DeploymentTests(unittest.TestCase):
     def test_deployment_must_match_the_trusted_commit(self):
         with patch.dict(os.environ, CANDIDATE_SHA="a" * 40), self.assertRaises(ValueError):
             deploy.new_record(self.scope)
-        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_SHA="a" * 40), \
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v1.0.0", GITHUB_SHA="a" * 40), \
                 patch.object(deploy, "capture", return_value=SHA.encode()):
             self.assertEqual(SHA, deploy.new_record(self.scope)["candidate"])
 
@@ -130,19 +139,151 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             deploy.Deployment(self.scope).reserve()
 
-    def test_plan_never_applies_or_reuses_an_id(self):
-        self.deployment.create("plan", ".")
+    def test_no_standalone_azure_plan_or_apply(self):
+        for operation in ("plan", "apply"):
+            with self.assertRaisesRegex(ValueError, "Unknown operation"):
+                deploy.main(operation)
         self.tf.apply.assert_not_called()
         self.access.prepare_settings.assert_not_called()
-        self.access.before_apply.assert_not_called()
+
+    def test_cleanup_does_not_wait_for_expiry_but_next_run_must(self):
+        self.deployment.create(".")
+        record = self.deployment.record
+        key, guard = self.deployment.guard(record)
+        self.assertEqual(guard, self.scope.data[key])
+        self.assertGreaterEqual(record["reuse_after"], record["created"] + deploy.GUARD_DURATION)
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        self.deployment.recover("cleanup", ".")
+        self.assertEqual("clean", record["phase"])
+        self.assertEqual(guard, self.scope.data[key])
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), patch.object(deploy, "utc") as now:
+            now.return_value = record["reuse_after"] - 1
+            with self.assertRaisesRegex(ValueError, "reuse blocked"):
+                deploy.Deployment(self.scope).reserve()
+            now.return_value += 1
+            deploy.Deployment(self.scope).reserve()
+        self.assertEqual("ci-55-2", self.scope.data[deploy.ACTIVE]["deployment"])
+
+    def test_validated_deadline_defers_only_the_new_attempt_without_reservation(self):
+        self.deployment.create(".")
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        self.deployment.recover("cleanup", ".")
+        original = copy.deepcopy(self.scope.data)
+        self.tf.reset_mock()
+        self.access.reset_mock()
+        output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "output"
+        with patch.object(deploy, "Scope", return_value=self.scope), patch.object(self.scope, "verify"), \
+                patch.dict(os.environ, GITHUB_OUTPUT=str(output)), patch("azure_handoff.defer") as defer:
+            # Replaying the same attempt is never a deferral.
+            with self.assertRaises(ValueError):
+                deploy.main("provision")
+            defer.assert_not_called()
+            self.assertFalse(output.exists())
+            with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2", ORIGINAL_DEPLOYMENT="ci-55-2"):
+                with patch.dict(os.environ, CANDIDATE_SHA="a" * 40), self.assertRaises(ValueError):
+                    deploy.main("provision")
+                defer.assert_not_called()
+                with patch.object(self.scope, "reuse_guards", return_value=[]), self.assertRaises(ValueError):
+                    deploy.main("provision")
+                defer.assert_not_called()
+                defer.side_effect = ValueError("unverified recipient")
+                with self.assertRaises(ValueError):
+                    deploy.main("provision")
+                self.assertFalse(output.exists())
+                defer.reset_mock(side_effect=True)
+                deploy.main("provision")
+                defer.assert_called_once_with()
+        self.assertEqual("deferred=ci-55-2\n", output.read_text())
+        self.assertEqual(original, self.scope.data)
+        self.tf.apply.assert_not_called()
         self.access.authorize.assert_not_called()
-        self.access.verify_clean.assert_called_once()
-        self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "clean")
-        with self.assertRaises(ValueError):
-            self.deployment.reserve()
+        self.access.prepare_settings.assert_not_called()
+
+    def test_failed_exchange_keeps_guard_and_corruption_blocks_sign_off_after_deletion(self):
+        self.access.authorize.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.deployment.create(".")
+        key, _ = self.deployment.guard(self.deployment.record)
+        self.scope.data[key]["reuse_after"] = 0
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        with self.assertRaisesRegex(ValueError, "reuse evidence"):
+            self.deployment.recover("cleanup", ".")
+        self.assertFalse(self.scope.found)
+        self.assertEqual("destroying", self.scope.data[deploy.ACTIVE]["phase"])
+
+    def test_newer_marker_survives_rollback_and_missing_pointer(self):
+        self.deployment.reserve()
+        self.deployment.finish()
+        key = f"records/guards/{deploy.utc() + 600}-ci-56-1.json"
+        self.scope.write(key, {})
+        with self.assertRaisesRegex(ValueError, "reuse blocked"):
+            deploy.Deployment(self.scope).reserve()
+        del self.scope.data[deploy.ACTIVE], self.scope.etags[deploy.ACTIVE]
+        with self.assertRaisesRegex(ValueError, "Missing deployment history"):
+            deploy.Deployment(self.scope).reserve()
+
+    def test_no_exchange_after_failed_conditional_readback(self):
+        read = self.scope.read
+        def stale(key):
+            return (None, None) if key.startswith("records/guards/") else read(key)
+        with patch.object(self.scope, "read", side_effect=stale), self.assertRaisesRegex(ValueError, "reuse evidence"):
+            self.deployment.create(".")
+        self.access.authorize.assert_not_called()
+
+    def test_recovery_from_main_uses_original_release_targets_and_recorded_addresses(self):
+        tag = "v0.0.1-pre.1"
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/" + tag), \
+                patch.object(deploy, "capture", return_value=SHA.encode()):
+            self.deployment.create(".")
+        record = self.deployment.record
+        self.assertEqual(tag, deploy.variables(self.scope, record)["release"])
+        self.assertIn(tag.replace(".", "-"), record["resources"]["namespace"])
+        for changes in (dict(release="manual"), dict(naming=2), dict(reuse_after=0)):
+            with self.assertRaises(ValueError):
+                deploy.validate_record(self.scope, record | changes, TARGET)
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        run = dict(id=55, repository=dict(id=889549186), status="completed", head_sha=SHA)
+        with patch.object(deploy, "github", return_value=run):
+            deploy.Deployment(self.scope).recover("destroy", ".")
+        self.assertEqual(tag, self.scope.data[deploy.ACTIVE]["release"])
+        self.assertFalse(self.scope.found)
+
+    def test_empty_group_without_any_state_after_apply_cannot_be_certified_clean(self):
+        self.deployment.reserve()
+        self.deployment.save("applying")
+        with self.assertRaisesRegex(ValueError, "No persisted Terraform state"):
+            self.deployment.recover("cleanup", ".")
+        self.assertEqual("destroying", self.scope.data[deploy.ACTIVE]["phase"])
+        self.assertNotIn("records/" + TARGET + ".json", self.scope.data)
+
+    def test_state_client_never_opens_administrator_keys_or_unrelated_paths(self):
+        scope = azure_scope.Scope()
+        with patch.object(scope, "request") as request:
+            for key in (f"route66-admin/{GUID}/bootstrap.tfstate", "../access-main.tfstate",
+                        "records/../../route66-admin/other", "records/guards/0-unknown.json"):
+                with self.assertRaises(ValueError):
+                    scope.read(key)
+                with self.assertRaises(ValueError):
+                    scope.write(key, {})
+            request.assert_not_called()
+
+    def test_guard_listing_scopes_every_page_and_rejects_unknown_items(self):
+        scope = azure_scope.Scope()
+        prefix = f"route66/{GUID}/records/guards/"
+        def page(name, marker=""):
+            return (f"<EnumerationResults><Prefix>{prefix}</Prefix><Blobs><Blob><Name>{name}</Name></Blob>"
+                    f"</Blobs><NextMarker>{marker}</NextMarker></EnumerationResults>".encode(), None)
+        pages = [page(prefix + "100-ci-10-1.json", "n+/"), page(prefix + "900-ci-10-2.json")]
+        with patch.object(scope, "request", side_effect=pages) as request:
+            self.assertEqual([(100, "ci-10-1"), (900, "ci-10-2")], list(scope.reuse_guards()))
+            self.assertIn("marker=n%2B%2F", request.call_args.args[1])
+            self.assertIn("prefix=route66%2F", request.call_args.args[1])
+        for name in (prefix + "junk", "elsewhere/100-ci-10-1.json"):
+            with patch.object(scope, "request", return_value=page(name)), self.assertRaises(ValueError):
+                list(scope.reuse_guards())
 
     def test_cleanup_rerun_uses_original_state_and_preserves_empty_history(self):
-        self.deployment.create("apply", ".")
+        self.deployment.create(".")
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "ready")
         self.tf.apply.side_effect = lambda: self.scope.persist()
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
@@ -154,10 +295,10 @@ class DeploymentTests(unittest.TestCase):
         deploy.Deployment(self.scope).recover("cleanup", ".")
         self.assertEqual(self.tf.apply.call_count, 2)
 
-    def test_independent_approval_and_azure_checks_precede_data_tokens(self):
+    def test_baseline_and_azure_checks_precede_data_tokens(self):
         self.access.before_apply.side_effect = lambda _: self.tf.apply.assert_not_called()
         self.verify.side_effect = lambda _: self.access.authorize.assert_not_called()
-        self.deployment.create("provision", ".")
+        self.deployment.create(".")
         record = self.deployment.record
         self.access.prepare_settings.assert_called_once_with(self.scope, TARGET)
         self.access.before_apply.assert_called_once_with(record)
@@ -169,30 +310,26 @@ class DeploymentTests(unittest.TestCase):
     def test_unverified_service_authentication_prevents_authorization(self):
         self.verify.side_effect = ValueError("Unexpected service authentication")
         with self.assertRaises(ValueError):
-            self.deployment.create("provision", ".")
+            self.deployment.create(".")
         self.assertEqual("applying", self.scope.data[deploy.ACTIVE]["phase"])
         self.access.authorize.assert_not_called()
 
-    def test_recovery_requires_revocation_even_with_an_empty_group(self):
+    def test_recovery_requires_verified_baseline_even_with_an_empty_group(self):
         self.deployment.reserve()
-        self.access.revoke.side_effect = ValueError("Independent revocation not confirmed")
-        with self.assertRaisesRegex(ValueError, "Independent revocation"):
+        self.access.verify_clean.side_effect = ValueError("Unexpected baseline")
+        with self.assertRaisesRegex(ValueError, "Unexpected baseline"):
             self.deployment.recover("cleanup", ".")
         self.assertEqual("destroying", self.scope.data[deploy.ACTIVE]["phase"])
         self.tf.apply.assert_not_called()
-        self.access.revoke.side_effect = None
-        self.access.verify_clean.side_effect = ValueError("Bootstrap record incomplete")
-        with self.assertRaisesRegex(ValueError, "Bootstrap record"):
-            self.deployment.recover("cleanup", ".")
         self.assertNotIn("records/" + TARGET + ".json", self.scope.data)
 
-    def test_revoke_even_when_ownership_blocks_cleanup_and_never_adopt_a_reservation_collision(self):
+    def test_never_adopt_a_reservation_collision(self):
         self.deployment.reserve()
         self.scope.found.add("namespace")
         for _ in range(2):
             with self.assertRaisesRegex(ValueError, "Unexpected resources before apply"):
                 deploy.Deployment(self.scope).recover("cleanup", ".")
-        self.assertEqual(2, self.access.revoke.call_count)
+        self.access.verify_clean.assert_not_called()
         self.tf.run.assert_not_called()
         self.tf.apply.assert_not_called()
 
@@ -202,10 +339,11 @@ class DeploymentTests(unittest.TestCase):
         self.access.verify_clean.assert_called_once_with(None)
 
     def test_sweeper_also_checks_independent_active_record_after_prior_clean_operation(self):
-        self.deployment.create("plan", ".")
+        self.deployment.reserve()
+        self.deployment.finish()
         self.access.verify_clean.reset_mock()
         self.deployment.recover("sweep", ".")
-        self.assertEqual([call(self.deployment.record), call(None)], self.access.verify_clean.call_args_list)
+        self.access.verify_clean.assert_called_once_with(self.deployment.record)
 
     def test_wrong_attempt_cannot_create_again_or_clean_another_run(self):
         self.deployment.reserve()
@@ -214,7 +352,7 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(deploy, "Scope") as scope, patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
             scope.return_value.read.return_value = None, None
             with self.assertRaisesRegex(ValueError, "Restart"):
-                deploy.main("apply")
+                deploy.main("provision")
         self.tf.apply.assert_not_called()
 
     def test_missing_backend_cannot_confirm_cleanup_and_unrecorded_resources_trigger_an_alert(self):
@@ -226,13 +364,15 @@ class DeploymentTests(unittest.TestCase):
         self.tf.apply.assert_not_called()
 
     def test_prior_clean_record_does_not_prove_a_different_attempt_was_destroyed(self):
-        self.deployment.create("plan", ".")
+        self.deployment.reserve()
+        self.deployment.finish()
         with patch.dict(os.environ, ORIGINAL_DEPLOYMENT="ci-55-2"), self.assertRaisesRegex(ValueError, "Missing original"):
             self.deployment.recover("cleanup", ".")
         self.tf.apply.assert_not_called()
 
     def test_late_resources_after_cleanup_block_success_and_further_spending(self):
-        self.deployment.create("plan", ".")
+        self.deployment.reserve()
+        self.deployment.finish()
         for source in ("azure", "state"):
             if source == "azure":
                 self.scope.found.add("namespace")
@@ -247,7 +387,8 @@ class DeploymentTests(unittest.TestCase):
         self.tf.apply.assert_not_called()
 
     def test_historical_cleanup_does_not_touch_another_active_deployment(self):
-        self.deployment.create("plan", ".")
+        self.deployment.reserve()
+        self.deployment.finish()
         with patch.dict(os.environ, GITHUB_RUN_ID="56"):
             deploy.Deployment(self.scope).reserve()
         with self.assertRaisesRegex(ValueError, "Another deployment"):
@@ -275,7 +416,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.tf.plan.call_count, 2)
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "clean")
 
-    def test_sql_server_import_precedes_owned_children_and_revoke_precedes_removal(self):
+    def test_sql_server_import_precedes_owned_children_and_verification_follows_removal(self):
         self.deployment.reserve()
         self.deployment.save("applying")
         keys = ["sql_server", "sql_database", "setup_firewall"]
@@ -283,15 +424,15 @@ class DeploymentTests(unittest.TestCase):
         self.tf.plan.return_value = set(keys)
         self.tf.run.side_effect = lambda *args: self.scope.persist(*keys)
         self.tf.apply.side_effect = lambda: self.scope.persist()
-        self.access.revoke.side_effect = lambda _: self.tf.run.assert_not_called()
+        self.access.verify_clean.side_effect = lambda _: self.assertFalse(self.scope.found)
         self.deployment.recover("cleanup", ".")
-        self.access.revoke.assert_called_once()
+        self.access.verify_clean.assert_called()
         self.assertEqual(self.tf.run.call_args_list, [
             call("import", "-input=false", "-lock-timeout=90s", ADDRESSES[key], self.scope.targets(TARGET)[key])
             for key in keys])
 
     def test_scope_drift_lineage_and_legacy_state_fail_closed(self):
-        self.deployment.create("apply", ".")
+        self.deployment.create(".")
         original = copy.deepcopy(self.scope.data)
         for mutate in (lambda: self.scope.data[deploy.ACTIVE].update(fingerprint="unknown"),
                        lambda: self.scope.data[STATE].update(lineage="other"),
@@ -316,7 +457,7 @@ class DeploymentTests(unittest.TestCase):
         self.tf.apply.assert_not_called()
 
     def test_unconfirmed_deletion_blocks_new_work(self):
-        self.deployment.create("apply", ".")
+        self.deployment.create(".")
         with self.assertRaises(ValueError):
             deploy.Deployment(self.scope).recover("cleanup", ".")
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "destroying")

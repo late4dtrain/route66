@@ -1,6 +1,7 @@
 """Verify current PR jobs or the exact tested tree and main build of a release tag."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -8,8 +9,9 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
-from release import TAG
+from release import ReleaseError, read_projects, release_version, verify_packages
 
 
 COMPONENTS = "component-tests.yml"
@@ -225,13 +227,62 @@ def current_tag(name, event_sha, commit):
     return original
 
 
-def check_release():
+def package_evidence(directory, version, commit):
+    # The uploader, verifier and publisher must all refer to one immutable artifact
+    # from this attempt. An earlier attempt can still have successful job outputs.
+    attempt = number(os.environ["GITHUB_RUN_ATTEMPT"])
+    run = number(os.environ["GITHUB_RUN_ID"])
+    require(number(os.environ["PLANNED_ATTEMPT"]) == attempt and os.environ["PLANNED_COMMIT"] == commit,
+            "Re-run all jobs to verify the exact planned release attempt.")
+    artifact_id = number(os.environ["ARTIFACT_ID"])
+    expected = f"packages-{version}-{attempt}"
+    artifacts = api(f"actions/runs/{run}/artifacts?name={expected}&per_page=2")
+    require(artifacts["total_count"] == len(artifacts["artifacts"]) == 1, "Missing or ambiguous package artifact.")
+    item, = artifacts["artifacts"]
+    digest = os.environ["ARTIFACT_DIGEST"].removeprefix("sha256:")
+    require(re.fullmatch("[a-f0-9]{64}", digest) and item["digest"] == "sha256:" + digest
+            and item["id"] == artifact_id and item["name"] == expected
+            and item["expired"] is False and item["size_in_bytes"] > 0,
+            "The package artifact differs from the verified upload.")
+    if item.get("workflow_run") is not None:
+        require(item["workflow_run"]["id"] == run and item["workflow_run"]["head_sha"] == commit,
+                "Wrong package workflow run or revision.")
+
+    projects = read_projects()
+    require(projects and os.environ["PACKAGE_IDS"] == " ".join(projects), "Unexpected package dependency order.")
+    verify_packages(directory, projects, version)
+    # Match GNU sha256sum over each verified regular file, then hash that ordered
+    # inventory. The NuGet job can compare the exact bytes without running checkout code.
+    inventory = hashlib.sha256()
+    for path in sorted(directory.iterdir(), key=lambda p: p.name):
+        with path.open("rb") as source:
+            checksum = hashlib.file_digest(source, "sha256").hexdigest()
+        inventory.update(f"{checksum} *{path.name}\n".encode())
+    return inventory.hexdigest()
+
+
+def check_release(packages=None):
+    # Keep the offline PR checker independent of the Azure workflow modules.
+    from azure_scope import require_route66_job
+    require_route66_job()
     name = os.environ["GITHUB_REF_NAME"]
-    require(TAG.fullmatch(name) and os.environ["GITHUB_REF"] == f"refs/tags/{name}", "Expected a release tag.")
+    version = release_version(name)
+    ref = f"refs/tags/{name}"
+    # Leave room for package IDs and extensions in the published filenames.
+    require(len(name) <= 180 and os.environ["GITHUB_EVENT_NAME"] == "push"
+            and os.environ["GITHUB_REF"] == ref and os.environ["GITHUB_REF_PROTECTED"] == "true"
+            and os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+            and os.environ["GITHUB_WORKFLOW_REF"] == f"{os.environ['GITHUB_REPOSITORY']}/.github/workflows/release.yml@{ref}",
+            "Expected a protected version tag in the release workflow.")
     event_sha = sha(os.environ["GITHUB_SHA"])
     commit, tagged = git("HEAD", event_sha + "^{commit}")
     require(sha(commit) == tagged, "The checkout differs from the tagged commit.")
     tag_object = current_tag(name, event_sha, commit)
+    require(sha(os.environ["PUSH_SHA"]) in (tag_object, commit), "Release object differs from the push.")
+    outputs = {"tag_object": tag_object}
+    if packages is not None:
+        require(os.environ["PLANNED_TAG_OBJECT"] == tag_object, "The original release tag was replaced.")
+        outputs["inventory"] = package_evidence(packages, version, commit)
     pulls = api(f"commits/{commit}/pulls?per_page=100")
     merged = [pr for pr in pulls if pr["merged_at"] and pr["base"]["ref"] == "main"
               and pr["merge_commit_sha"] == commit]
@@ -251,20 +302,26 @@ def check_release():
     check_evidence(pr, candidate, api(f"git/commits/{commit}"))
     check_main(commit)
     require(current_tag(name, event_sha, commit) == tag_object, "The release tag changed during verification.")
+    if "GITHUB_OUTPUT" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for key, value in outputs.items():
+                print(f"{key}={value}", file=output)
     return candidate
 
 
 def main(argv=()):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pr", type=int, help="Check an open PR from its trusted main base before merging")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pr", type=int, help="Check an open PR from its trusted main base before merging")
+    mode.add_argument("--packages", type=Path, help="Recheck the downloaded package artifact before publication")
     options = parser.parse_args(argv)
     try:
-        candidate = check_release() if options.pr is None else check_pr(options.pr)
+        candidate = check_release(options.packages) if options.pr is None else check_pr(options.pr)
     except GateError as error:
         print(f"::error::{error}")
     except (OSError, subprocess.SubprocessError):
         print("::error::Unable to read GitHub test evidence or the trusted checkout.")
-    except (KeyError, ValueError, TypeError, AttributeError):
+    except (KeyError, ValueError, TypeError, AttributeError, ReleaseError):
         print("::error::Missing or invalid GitHub test evidence.")
     else:
         print(f"Verified component, container and Terraform evidence for {candidate.description}.")

@@ -2,35 +2,88 @@ name: Azure CI preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      release_subject:
+        description: Check only the azure-release subject on a protected v* tag at the current main revision
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
+  reject-invalid-ref:
+    if: >-
+      (inputs.release_subject && (!github.ref_protected || !startsWith(github.ref, 'refs/tags/v'))) ||
+      (!inputs.release_subject && github.ref != 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - run: echo "::error::Unable to verify the requested GitHub subject." && exit 1
+
   identity:
-    if: github.repository == 'late4dtrain/route66' && github.ref == 'refs/heads/main'
+    if: github.repository == 'late4dtrain/route66' && github.ref == 'refs/heads/main' && !inputs.release_subject
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       id-token: write
     steps:
-      - name: Compare GitHub claims without signing in to Azure
+      - &verify-subject
+        name: Compare GitHub claims without signing in to Azure
         shell: python
         run: |
           import base64
           import http.client
           import json
           import os
+          import re
+          import subprocess
+          import time
           from contextlib import closing
           from urllib.parse import urlencode, urlsplit
 
+          def github(path):
+              result = subprocess.run(["gh", "api", "--method", "GET", f"repos/{repo}/{path}"],
+                                      capture_output=True, check=True, timeout=15)
+              return json.loads(result.stdout)
+
+          def current_tag():
+              branch = github("branches/main")
+              tag = github("git/ref/tags/" + tag_name)
+              target = tag["object"]
+              if branch["protected"] is not True or tag["ref"] != ref:
+                  raise ValueError()
+              if target["type"] == "tag":
+                  annotated = github("git/tags/" + target["sha"])
+                  if annotated["tag"] != tag_name or annotated["sha"] != target["sha"]:
+                      raise ValueError()
+                  target = annotated["object"]
+              if target["type"] != "commit" or branch["commit"]["sha"] != target["sha"] or target["sha"] != env["GITHUB_SHA"]:
+                  raise ValueError()
+              return tag["object"]["sha"]
+
           # Diagnostic only. Never send the assertion to Azure or print it, its claims or error bodies.
+          release = os.environ.get("CHECK_RELEASE_SUBJECT") == "true"
+          label = "azure-release" if release else "main"
           try:
               env = os.environ
               repo = "late4dtrain/route66"
               ref = "refs/heads/main"
-              if (env["GITHUB_REPOSITORY"] != repo or env["GITHUB_REF"] != ref
-                      or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"):
+              if (env["GITHUB_REPOSITORY"] != repo
+                      or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+                      or env["GITHUB_REPOSITORY_OWNER_ID"] != "52351969"
+                      or env["GITHUB_REPOSITORY_ID"] != "889549186"):
                   raise ValueError()
+              if release:
+                  tag_name = env["GITHUB_REF_NAME"]
+                  ref = "refs/tags/" + tag_name
+                  if (not re.fullmatch(r"v[a-zA-Z0-9._-]{1,179}", tag_name)
+                          or env["GITHUB_REF_PROTECTED"] != "true" or env["GITHUB_REF_TYPE"] != "tag"):
+                      raise ValueError()
+              if env["GITHUB_REF"] != ref:
+                  raise ValueError()
+              if release:
+                  original = current_tag()
               audience = "api://AzureADTokenExchange"
               url = urlsplit(env["ACTIONS_ID_TOKEN_REQUEST_URL"])
               if (url.scheme != "https" or not url.hostname.endswith(".actions.githubusercontent.com")
@@ -53,13 +106,39 @@ jobs:
               expected = dict(iss="https://token.actions.githubusercontent.com", aud=audience,
                               repository=repo, repository_id=repo_id, repository_owner_id=owner_id,
                               ref=ref, sha=env["GITHUB_SHA"], event_name="workflow_dispatch")
+              subject = "ref:" + ref
+              if release:
+                  subject = "environment:azure-release"
+                  expected.update(environment="azure-release", ref_type="tag",
+                                  runner_environment="github-hosted", run_id=env["GITHUB_RUN_ID"],
+                                  run_attempt=env["GITHUB_RUN_ATTEMPT"], workflow_sha=env["GITHUB_SHA"],
+                                  workflow_ref=f"{repo}/.github/workflows/azure-preflight.yml@{ref}")
+                  if claims["exp"] <= time.time() or original != current_tag():
+                      raise ValueError()
               if any(claims.get(k) != v for k, v in expected.items()):
                   raise ValueError()
-              if claims["sub"] != f"repo:late4dtrain@{owner_id}/route66@{repo_id}:ref:{ref}":
+              if claims["sub"] != f"repo:late4dtrain@{owner_id}/route66@{repo_id}:{subject}":
                   raise ValueError()
           except Exception:
-              raise SystemExit("Unable to verify the expected GitHub main subject.") from None
-          print("Verified immutable main subject.")
+              raise SystemExit(f"Unable to verify the expected GitHub {label} subject.") from None
+          print(f"Verified immutable {label} subject.")
+
+  release-identity:
+    if: >-
+      inputs.release_subject && github.repository == 'late4dtrain/route66' &&
+      github.repository_owner_id == '52351969' && github.repository_id == '889549186' &&
+      github.ref_protected && startsWith(github.ref, 'refs/tags/v')
+    environment: azure-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CHECK_RELEASE_SUBJECT: "true"
+    steps:
+      - *verify-subject
 
   handoff:
     needs: identity
@@ -83,7 +162,7 @@ jobs:
         id: artifact
         with:
           incoming: ${{ matrix.incoming }}
-      - name: Encrypt synthetic data for the verified recipient
+      - name: Check distinct stable IPs and encrypt synthetic data for the test runner
         if: matrix.incoming == 'recipient'
         env:
           ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
@@ -95,14 +174,14 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
-      - name: Decrypt and verify the synthetic data
+      - name: Verify the original address, current egress and synthetic data
         if: matrix.incoming == 'envelope'
         env:
           ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
         run: python3 -B build/azure_preflight.py receive
-      - name: Remove the recipient key if the synthetic handoff stopped early
-        if: always() && matrix.incoming == 'envelope'
-        run: python3 -c 'import os, pathlib; (pathlib.Path(os.environ["RUNNER_TEMP"]) / "identity").unlink(missing_ok=True)'
+      - name: Remove the ephemeral key even on a failed exchange
+        if: always()
+        run: python3 -B build/azure_handoff.py dispose
 
   purge:
     needs: [identity, handoff]
@@ -122,7 +201,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Retrying only this job increments the attempt without recreating either artifact.
+          # Retrying only this job increments the attempt without recreating any artifacts.
+          failed=0
           for ((attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++)); do
-            ORIGINAL_DEPLOYMENT="ci-$GITHUB_RUN_ID-$attempt" python3 -B build/azure_handoff.py purge
+            ORIGINAL_DEPLOYMENT="ci-$GITHUB_RUN_ID-$attempt" python3 -B build/azure_handoff.py purge || failed=1
           done
+          exit "$failed"

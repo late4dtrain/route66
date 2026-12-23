@@ -1,4 +1,6 @@
 using System.Data;
+using System.Net;
+using System.Net.Sockets;
 using Late4dTrain.Route66.Testing;
 using Microsoft.Data.SqlClient;
 
@@ -8,6 +10,9 @@ try
 {
     if (args is not [("setup" or "runtime" or "schema")]) return 1;
     var mode = args[0];
+    var expectedIp = Environment.GetEnvironmentVariable("ROUTE66_LIVE_SQL_EXPECTED_IPV4");
+    if (!IPAddress.TryParse(expectedIp, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
+        ip.ToString() != expectedIp) return 1;
     var identity = LiveAccessToken.Read("ROUTE66_LIVE_SQL");
     var sql = mode switch
     {
@@ -17,7 +22,10 @@ try
         "schema" => Probe.CheckUser + Probe.Schema,
         _ => Probe.CheckUser + Probe.Runtime
     };
-    using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+    var remaining = identity.ExpiresOn - DateTimeOffset.UtcNow - TimeSpan.FromSeconds(90);
+    if (remaining <= TimeSpan.Zero) return 1;
+    var limit = TimeSpan.FromMinutes(3);
+    using var deadline = new CancellationTokenSource(remaining < limit ? remaining : limit);
     for (var attempt = 0; ; attempt++)
     {
         try
@@ -28,6 +36,7 @@ try
             await using var command = new SqlCommand(Probe.CheckTarget + sql, connection);
             command.Parameters.Add("@host", SqlDbType.NVarChar, 128).Value = host;
             command.Parameters.Add("@server", SqlDbType.NVarChar, 128).Value = host.Split('.')[0];
+            command.Parameters.Add("@expectedIp", SqlDbType.VarChar, 48).Value = expectedIp;
             command.Parameters.Add("@username", SqlDbType.NVarChar, 128).Value = $"route66_{mode}";
             command.Parameters.Add("@client", SqlDbType.UniqueIdentifier).Value = identity.ClientId;
             await command.ExecuteNonQueryAsync(deadline.Token);

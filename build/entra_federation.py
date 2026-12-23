@@ -1,7 +1,6 @@
 """Prepare one explicit Entra application trust offline or audit a dedicated app read-only."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -11,17 +10,17 @@ import uuid
 from pathlib import Path
 
 from azure_access import EXCHANGE, ISSUER
+from state_access import private_path, unique_fields
 from azure_scope import GUID, OWNER_ID, REPOSITORY, REPOSITORY_ID, capture, is_route66_repository, require
-from release import ReleaseError, release_version
 
 
-ROOT = Path(__file__).resolve().parents[1]
 MAIN = "refs/heads/main"
+RELEASE = "environment:azure-release"
 AUDITS = ("audit-empty", "audit-before-grants", "audit-trust")
 
 
 def guid(value):
-    require(re.fullmatch(GUID, value) and str(uuid.UUID(value)) == value and uuid.UUID(value).int,
+    require(isinstance(value, str) and re.fullmatch(GUID, value) and str(uuid.UUID(value)) == value and uuid.UUID(value).int,
             "Expected a canonical nonzero ID")
     return value
 
@@ -30,27 +29,23 @@ def expected(settings):
     owner, repo = (settings[key] for key in ("owner_id", "repository_id"))
     require(owner == str(OWNER_ID) and repo == str(REPOSITORY_ID), "Unexpected immutable IDs")
     ref = settings["trusted_ref"]
-    if ref == MAIN:
-        purpose, name = "main", "route66-main"
-    else:
-        require(ref.startswith("refs/tags/") and len(ref) <= 180, "Expected a single exact tag")
-        release_version(ref.removeprefix("refs/tags/"))
-        purpose, name = "release", "route66-tag-" + hashlib.sha256(ref.encode()).hexdigest()[:24]
+    require(ref in (MAIN, RELEASE), "Expected immutable main or the protected release environment")
+    purpose, name, context = (("main", "route66-main", "ref:" + MAIN) if ref == MAIN
+                              else ("release", "route66-azure-release", RELEASE))
     main = [guid(settings["main_" + field]) for field in ("client_id", "principal_id")]
     ids = main
     if purpose == "release" or settings.get("release_client_id") or settings.get("release_principal_id"):
-        ids = main + [guid(settings["release_" + field]) for field in ("client_id", "principal_id")]
+        ids = main + [guid(settings.get("release_" + field)) for field in ("client_id", "principal_id")]
     require(len(set(ids)) == len(ids), "Dedicated main and release identities are required")
-    guid(settings["subscription_id"])
-    guid(settings["tenant_id"])
+    require(guid(settings["subscription_id"]) != guid(settings["tenant_id"]), "Duplicate subscription and tenant")
     trust = dict(name=name, issuer=ISSUER, audiences=[EXCHANGE],
-                 subject=f"repo:late4dtrain@{owner}/route66@{repo}:ref:{ref}")
+                 subject=f"repo:late4dtrain@{owner}/route66@{repo}:{context}")
     return purpose, trust
 
 
 def write_new(path, trust):
-    require(path.is_absolute() and not path.resolve().is_relative_to(ROOT)
-            and path.suffix == ".json" and not path.is_symlink(), "Use a private external JSON file")
+    path = private_path(path)
+    require(path.suffix == ".json", "Use a private external JSON file")
     with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf8") as output:
         json.dump(trust, output, indent=2)
         output.write("\n")
@@ -110,7 +105,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="New absolute JSON path outside the repository for prepare")
     args = parser.parse_args(argv)
     try:
-        settings = json.loads(args.inputs.read_bytes())
+        settings = json.loads(private_path(args.inputs).read_bytes(), object_pairs_hook=unique_fields)
         if args.action == "prepare":
             require(args.output is not None, "An output path is required")
             write_new(args.output, expected(settings)[1])
@@ -123,7 +118,7 @@ def main(argv=None):
                 print("This trust check does not inspect Azure RBAC.")
             else:
                 print("No visible role assignments in the selected subscription, including child and inherited scopes.")
-    except (OSError, ValueError, AttributeError, KeyError, TypeError, ReleaseError, subprocess.SubprocessError):
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.SubprocessError):
         print("Federation check failed. Review operator permissions, identity and private inputs.", file=sys.stderr)
         return 1
     return 0

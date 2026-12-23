@@ -100,7 +100,7 @@ class AzureScopeTests(unittest.TestCase):
                 self.scope.write("ci-1-1.tfstate", {})
             request.assert_not_called()
 
-    def test_assignment_specific_404_only_proves_absence_of_an_exact_assignment(self):
+    def test_assignment_errors_cannot_prove_resource_absence(self):
         scope = azure_scope.Scope()
         scope.tokens[azure_scope.ARM] = (azure_scope.utc() + 300, "synthetic")
         with patch.object(azure_scope.http.client, "HTTPSConnection") as connection:
@@ -109,7 +109,6 @@ class AzureScopeTests(unittest.TestCase):
             response.read.return_value = b'{"error":{"code":"RoleAssignmentDoesNotExist"}}'
             path = self.ids["namespace"] + "/providers/Microsoft.Authorization/roleAssignments/"
             assignment = path + SETTINGS["AZURE_SQL_ADMIN_ID"]
-            self.assertIsNone(scope.management(assignment, "2022-04-01", missing=True))
-            for resource in (self.server, path, path + "anything", assignment + "/other"):
+            for resource in (self.server, self.ids["namespace"], assignment):
                 with self.subTest(resource=resource), self.assertRaises(ValueError):
                     scope.management(resource, "2022-04-01", missing=True)

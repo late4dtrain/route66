@@ -2,19 +2,17 @@
 
 import argparse
 import http.client
-import ipaddress
 import json
 import os
 import re
 import subprocess
 import sys
 
-from azure_access import check_egress
-from azure_scope import GUID, REPOSITORY, is_route66_repository
+from azure_scope import REPOSITORY, is_route66_repository
 from local_services import Services, clean_env
 
 MANUAL_SECRETS = (
-    "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+    "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "ROUTE66_AZURE_IDENTITIES",
     "AZURE_TEST_RESOURCE_GROUP", "TERRAFORM_STATE_RESOURCE_GROUP_NAME",
     "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "TERRAFORM_STATE_CONTAINER_NAME",
 )
@@ -41,8 +39,8 @@ def get(path, *, pages=False):
     return json.loads(result.stdout)
 
 
-def inventory(kind):
-    data = get(f"/actions/{kind}?per_page=100", pages=True)
+def inventory(kind, base="/actions"):
+    data = get(f"{base}/{kind}?per_page=100", pages=True)
     items = {item["name"]: item["value"] if kind == "variables" else None
              for page in data for item in page[kind]}
     if not data or any(page["total_count"] != len(items) for page in data):
@@ -50,44 +48,32 @@ def inventory(kind):
     return items
 
 
-def valid_ip(value):
-    try:
-        address = ipaddress.IPv4Address(value)
-        return address.is_global and not address.is_multicast and str(address) == value
-    except ValueError:
-        return False
-
-
-def runner(value):
-    return (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}", value)
-            and not value.lower().startswith(("ubuntu-", "windows-", "macos-"))
-            and value.lower() not in ("self-hosted", "linux", "windows", "macos", "x64", "arm", "arm64"))
-
-
-def runner_labels(values):
-    names = ("ROUTE66_AZURE_SETUP_RUNNER", "ROUTE66_AZURE_TEST_RUNNER")
-    problems = ["Missing or invalid " + name for name in names if not runner(values.get(name, ""))]
-    if not problems and values[names[0]].lower() == values[names[1]].lower():
-        problems.append("Use separate setup and test runner labels")
-    return problems
+def environment(name):
+    base = "/environments/" + name
+    info = get(base)
+    rules = info["protection_rules"]
+    policy = info["deployment_branch_policy"]
+    if (info["name"] != name or info.get("can_admins_bypass") is not False
+            or not isinstance(rules, list) or any(rule["type"] != "branch_policy" for rule in rules)
+            or policy["protected_branches"] is not False or policy["custom_branch_policies"] is not True):
+        return ["Require selected tags without reviewers, waits, custom gates or administrator bypass"]
+    selected = get(base + "/deployment-branch-policies?per_page=100")
+    if (type(selected["total_count"]) is not int or selected["total_count"] != 1
+            or len(selected["branch_policies"]) != 1 or selected["branch_policies"][0]["name"] != "v*"
+            or selected["branch_policies"][0].get("type") != "tag"):
+        return ["Require exactly one tag rule v* and no branches"]
+    # Environment secrets override repository secrets. Both environments are dedicated.
+    expected = {"NUGET_USER"} if name == "nuget" else set()
+    if inventory("secrets", base).keys() != expected:
+        return ["Use only NUGET_USER in nuget and no secrets in azure-release"]
+    return []
 
 
 def settings(manual_only=False):
     values = inventory("variables")
-    validators = {
-        "BOOTSTRAP_ACCOUNT": lambda v: re.fullmatch("[a-z0-9]{3,24}", v),
-        "BOOTSTRAP_CONTAINER": lambda v: "--" not in v and re.fullmatch("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", v),
-        "PLAN_SQL_ADMIN_ID": lambda v: re.fullmatch(GUID, v) and v.strip("0-"),
-        "PLAN_SQL_ADMIN_LOGIN": lambda v: re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}", v),
-        "SQL_SETUP_IPV4": valid_ip, "SQL_TEST_IPV4": valid_ip,
-    }
-    problems = runner_labels(values)
+    problems = []
     if not re.fullmatch("[a-z][a-z0-9]{1,30}", values.get("ROUTE66_AZURE_LOCATION") or "westeurope"):
         problems.append("Invalid ROUTE66_AZURE_LOCATION")
-    for suffix, valid in validators.items():
-        name = "ROUTE66_" + suffix
-        if not valid(values.get(name, "")):
-            problems.append("Missing or invalid " + name)
     switches = MANUAL_SWITCHES if manual_only else SWITCHES
     for suffix in switches:
         name = "ROUTE66_" + suffix
@@ -170,16 +156,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--manual-only", action="store_true", help="Audit GitHub prerequisites for a manual trial only")
-    mode.add_argument("--runner-labels", action="store_true", help="Check only the two runner labels in the environment")
     mode.add_argument("--runner", choices=("setup", "test"), help="Check only this runner, without GitHub API calls")
     args = parser.parse_args(argv)
-    if args.runner_labels:
-        checks = [("Dedicated setup and test labels", lambda: runner_labels(os.environ))]
-    elif args.runner:
-        def egress():
-            check_egress("AZURE_SQL_" + args.runner.upper() + "_IPV4")
+    if args.runner:
+        def hosted():
+            expected = {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
+            if any(os.environ.get(name) != value for name, value in expected.items()):
+                return ["Use a standard GitHub-hosted Linux x64 runner"]
             return []
-        checks = [("Approved static egress", egress)]
+        checks = [("Hosted runner", hosted)]
         if args.runner == "test":
             checks.append(("Local Docker", docker))
     else:
@@ -188,6 +173,9 @@ def main(argv=None):
         checks = [("Public repository", repository), ("Branch safeguards", protection), ("OIDC settings", oidc),
                   ("Repository secret names", lambda: secrets(args.manual_only)),
                   ("Repository variables and activation", lambda: settings(args.manual_only))]
+        if not args.manual_only:
+            checks.extend([("Azure release environment", lambda: environment("azure-release")),
+                           ("NuGet environment", lambda: environment("nuget"))])
     blocked = False
     for title, check in checks:
         try:
@@ -201,7 +189,7 @@ def main(argv=None):
                 print(f"[BLOCKED] {title} - {problem}")
         else:
             print(f"[OK] {title}")
-    print("Diagnostics only. Operator verification and separate approvals remain required.")
+    print("Diagnostics only. Verify the one-time setup and release policy before activation.")
     return int(blocked)
 
 

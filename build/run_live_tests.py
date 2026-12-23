@@ -12,7 +12,8 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import container_sql
-from azure_scope import require, utc
+from azure_access import SQL_PROBE, check_egress
+from azure_scope import capture, release_label, require, utc
 from container_tests import Containers, check_reports
 from live_identity import environment, validate_manifest
 from local_services import clean_env
@@ -27,6 +28,17 @@ def tls_ready(host, port):
     with socket.create_connection((host, port), timeout=5) as raw:
         with ssl.create_default_context().wrap_socket(raw, server_hostname=host):
             return True
+
+
+def probe_sql(manifest):
+    # The handoff checked this VM's HTTPS egress. Use the trusted binary to verify the
+    # actual SQL route and contained user before any code from the candidate can run.
+    grant = manifest["grants"]["sql_schema"]
+    env = clean_env() | environment("sql_schema", manifest["tenant"], manifest["targets"], grant)
+    env["ROUTE66_LIVE_SQL_EXPECTED_IPV4"] = os.environ["AZURE_SQL_TEST_IPV4"]
+    remaining = grant["expires"] - utc() - 90
+    require(remaining > 30, "Insufficient SQL probe lifetime")
+    capture("dotnet", str(SQL_PROBE), "schema", cwd=SQL_PROBE.parent, env=env, timeout=min(195, remaining))
 
 
 class LiveServices(Containers):
@@ -93,9 +105,12 @@ def verify_stage(stage, results, since):
 def run(candidate: Path, manifest: dict, accepted: bool) -> str:
     require(accepted is True, "The live suite requires CI SQL Server licence acceptance")
     deployment = "ci-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+    release = release_label()
+    validate_manifest(manifest, deployment, release)
+    probe_sql(manifest)
     summaries = []
     for stage in STAGES:
-        validate_manifest(manifest, deployment)
+        validate_manifest(manifest, deployment, release)
         print("Running isolated", stage, "tests", flush=True)
         services = LiveServices(stage)
         with tempfile.TemporaryDirectory() as directory:
@@ -112,6 +127,9 @@ def run(candidate: Path, manifest: dict, accepted: bool) -> str:
                     for port in (443, 5671):
                         services.wait("Service Bus", lambda: tls_ready(bus, port))
                     services.wait("Azure Tables", lambda: tls_ready(tables, 443))
+                elif stage == "azure-sql":
+                    # Earlier stages and the isolated build can take long enough for egress to drift.
+                    check_egress("AZURE_SQL_TEST_IPV4")
                 since = services.test(stage, manifest, local)
             summaries.append(verify_stage(stage, results, since))
     return " ".join(summaries)

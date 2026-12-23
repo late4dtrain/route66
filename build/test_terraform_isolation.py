@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github/workflows/terraform-azure-plan.yml").read_text(encoding="utf-8")
-VALIDATE = WORKFLOW.split("\n  validate:", 1)[1].split("\n  target:", 1)[0]
+VALIDATE = WORKFLOW.split("\n  validate:", 1)[1]
 DIRECTORY = ROOT / ".github/actions/validate-terraform"
 ACTION = (DIRECTORY / "action.yml").read_text(encoding="utf-8")
 SCRIPT = (DIRECTORY / "validate.sh").read_text(encoding="utf-8")

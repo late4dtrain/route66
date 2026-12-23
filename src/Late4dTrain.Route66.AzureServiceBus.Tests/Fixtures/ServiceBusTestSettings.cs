@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Late4dTrain.Route66.DependencyInjection;
@@ -36,7 +35,7 @@ internal sealed class ServiceBusTestSettings
         var prefix = IsSetup ? SetupPrefix : Prefix;
         _namespace = read(prefix + "_NAMESPACE");
         if (_local is not null || IsSetup == runtime || _namespace is null ||
-            !Regex.IsMatch(_namespace, @"\Aroute66-tests-[0-9a-f]{20}\.servicebus\.windows\.net\z"))
+            !LiveTestHost.Matches(_namespace, "route66-sb-", ".servicebus.windows.net"))
             throw new InvalidOperationException("A single live namespace and a single purpose-specific identity are required.");
 
         _credential = new LiveAzureCredential(LiveAccessToken.Read(prefix, read),

@@ -1,105 +1,54 @@
-# Independent administrator control for live tests
+# Reusable identities for live Azure tests
 
-This [Terraform root](main.tf) owns six user-assigned managed identities for one deployment, their exact GitHub federations and four data-role assignments. The [operator helper](../../../build/bootstrap_controller.py) verifies and records the operator's decisions. It never applies Terraform or changes an Azure role. Keep all live switches disabled until an approved trial proves this procedure, failure recovery and billing limits.
+An administrator configures six user-assigned managed identities in a dedicated identity group once. Their names derive from the subscription and role. The disposable group, identity group and CI state group must be separate. GitHub cannot apply this root, change a federation, create a grant or read administrator state. No per-run operator, approval file or extra storage account is required.
 
 ## Trust boundary
 
-Use an independently reviewed, pinned checkout on an administrator-controlled machine. Use an interactive Azure CLI user in the approved tenant and subscription. Keep that user's login, Terraform state, grant authority and access to private records outside Route66 Actions and the disposable group. Never run the helper or this root in a PR checkout. Never federate the operator to a Route66 subject.
+The [provisioner](../access/README.md) is a separate app restricted to the workload group and the [CI state prefix](../state-access.md). This root assigns three custom roles at the workload group. Keep that group exclusive to Route66. Other resources placed there would inherit the grants. The app and all identities must have distinct principals and clients.
 
-- Use an existing dedicated identity group separate from the test and state groups. The routine provisioner must have no grant authority, identity administration or operator storage write access.
-- Confirm the operator can read role assignments throughout the selected subscription. Keep this access with the operator. Independently check group membership, grants outside the subscription and permissions outside Azure RBAC. The helper can verify only the assignments visible to its caller for each principal.
-- Use a separate private storage account for administrative records. Put state and approvals in one container. Put only the read-only attestations needed by [the trusted workflow](../../../build/azure_access.py) in another. Use Entra Blob authentication, versioning and restricted network access. Grant the trusted workflow only read access to the attestation paths it needs. Grant the candidate no access to either container.
-- Verify the immutable repository and owner IDs, the exact issuer, audience and subject from the reviewed preflight, and the source of the request independently. Confirm the exact main or release tag ref and candidate SHA. A tag needs separate authorization. An exact subject identifies a ref, so all workflows with permission to obtain an assertion on that ref need review. Keep activation blocked when those write paths cannot be controlled.
-- Confirm spending permission, location, approved fixed setup and test egress, owner, expiry and an independent recovery operator before starting. Register required resource providers through the administrator process. Confirm no old job, token exchange or Terraform operation is still running.
+| Role | Allowed access |
+|---|---|
+| `bus` | The two [Service Bus messaging data operations](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/integration#microsoftservicebus) only. Delivery must fail to create a queue. |
+| `bus_admin` | Service Bus SDK entity setup. No ARM actions. The Service Bus data-action wildcard excludes generation and revocation of delegation keys. Only the isolated management test on the test VM receives this token. The full delivery suite receives the separate bus token. |
+| `tables` | Table read, create, update and delete plus entity operations. No Blob, key, storage account or role administration. |
+| `sql_setup` | Entra administrator of the temporary logical server only. Used exclusively by trusted setup. |
+| `sql_runtime`, `sql_schema` | Separate contained database identities with SQL grants created in the fresh database. No Azure role assignments for any SQL identity. |
+
+**Service Bus trial gate.** Microsoft lists no standalone SDK management data operation. [Data Owner](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/integration#azure-service-bus-data-owner) includes wildcard ARM rights and is excluded. The custom data wildcard can include send, receive and future operations. Review the current operation inventory before granting. The exclusions apply to this role only. Confirm the provider accepts them and independently prove entity setup, denial of administration for delivery, denial of key operations and no access to state. A failed trial blocks activation. Do not silently widen access or substitute a built-in owner role.
 
 ## Prepare private inputs
 
-Set `AZURE_BOOTSTRAP_ACCOUNT`, `AZURE_BOOTSTRAP_CONTAINER` (shared attestations), `BOOTSTRAP_STATE_CONTAINER` (operator only), `AZURE_SQL_SETUP_IPV4` and `AZURE_SQL_TEST_IPV4` in the operator environment. The attestation and operator containers must differ. Use a private directory outside the checkout with read access restricted to the administrator. The examples assume a POSIX shell at the repository root and `PRIVATE` pointing to that directory.
-
-Create `$PRIVATE/approval.tfvars.json` with these **string** fields only. The helper derives every identity, scope, role, issuer, audience and federation name. Do not include secrets, grant IDs, tokens, a caller-selected scope or `enable_grants`.
-
-| Fields | Required values |
-|---|---|
-| `subscription_id`, `tenant_id` | Independently approved lowercase UUIDs |
-| `identity_group`, `test_group`, `location` | The separate identity and test groups and approved Azure region |
-| `owner_id`, `repository_id` | Exactly `"52351969"` and `"889549186"`, the verified immutable GitHub IDs for late4dtrain and Route66 |
-| `trusted_ref` | `refs/heads/main` or one explicitly approved `refs/tags/v…` |
-| `candidate`, `deployment` | Exact 40-character candidate SHA and `ci-<run-id>-<original-attempt>` |
-
-Create `$PRIVATE/backend.hcl` for the AzureRM backend using the operator's own resource group, `storage_account_name` and private `container_name`. Set `use_azuread_auth = true`, use the administrator's Azure CLI session and set `key` to `route66/<lowercase-subscription-id>/<deployment>.tfstate`. Use a new key for every deployment and never reuse a key on another run. Keep the same key during recovery. Do not use a non-default Terraform workspace, ambient credential overrides, shared plugin directories or unreviewed `.auto.tfvars` files.
-
-## Issue and attest access
-
-Only proceed to each apply after reviewing the saved plan. Stop on replacements, unrelated resources, new providers, unexpected actions, ambiguous ownership or scope differences. Preserve the private plans and records on failure. The workflow waits only a bounded time for each attestation. Arrange the operator handoffs before starting. A timeout requires recovery rather than widening permissions or extending an expired approval.
-
-### 1. Reserve and prepare
-
-Run `reserve` **before Terraform initialization** so the new state blob must still be absent. It checks the expected identity and role-assignment IDs in Azure, records the intended principals, targets, grants and federations under `approvals/<deployment>.json` and conditionally reserves `active.json`. All paths in both containers begin with `route66/<lowercase-subscription-id>/`.
+1. Review the protected GitHub sources, [federation and preflight](../federation.md), budget, incident owner and reserved empty group. Drain previous deployments and credentials before switching baselines. Never repurpose a per-run state key.
+2. Use an independent approved checkout, a clean administrator CLI environment and a directory `$PRIVATE` outside any repository restricted to that user. Disable shell tracing. Use the [Entra CLI backend](versions.tf) with the administrator's own authorised data access. No CI role can substitute for operator access.
+3. Create `$PRIVATE/backend.hcl` with the existing CI state `resource_group_name`, `storage_account_name`, private `container_name` and separate key `route66-admin/<subscription-id>/bootstrap.tfstate`. Use a dedicated working directory and the default workspace. No additional container is needed. Confirm the administrator can list, read, write and lease its own prefix and verify [CI denial of administrator keys](../access/README.md#inputs-and-state) before activation. Never store an administrator key below `route66/<subscription-id>/`.
+4. Prepare `$PRIVATE/baseline.tfvars.json` with exactly seven fields. Use nonzero lowercase UUID strings for `subscription_id` and `tenant_id`, the approved Azure region in `location`, the three group names in `identity_group`, `test_group`, `ci_state_group`, and an array `approved_subjects`. Start with an empty array.
 
 ```sh
+set -eu
 umask 077
 ROOT=deploy/azure/bootstrap
-INPUT="$PRIVATE/approval.tfvars.json"
-python3 -B build/bootstrap_controller.py reserve "$INPUT"
-terraform -chdir="$ROOT" init -reconfigure -lockfile=readonly -backend-config="$PRIVATE/backend.hcl"
-terraform -chdir="$ROOT" plan -var-file="$INPUT" -out="$PRIVATE/prepare.tfplan"
+INPUT="$PRIVATE/baseline.tfvars.json"
+terraform -chdir="$ROOT" init -reconfigure -input=false -lockfile=readonly -backend-config="$PRIVATE/backend.hcl"
+terraform -chdir="$ROOT" plan -input=false -var-file="$INPUT" -out="$PRIVATE/baseline.tfplan"
 ```
 
-The plan must create only the six named identities with the deployment and revision tags. At this point there are no assignments or federations. After approval, apply and attest.
+On the first disabled plan expect exactly six identities with no federation or permissions. Review names, tags, tenant, location and every change. Stop on drift, replacement, unapproved scope or unrelated action. Apply the saved plan only after approval with `terraform -chdir="$ROOT" apply "$PRIVATE/baseline.tfplan"`. Verify the new principals have no inherited or unrelated access.
+
+## Approve and verify the baseline
+
+1. Set `approved_subjects` to the reviewed immutable main subject from [federation](../federation.md). Save a fresh plan under a new private filename. Expect six main federations, three custom definitions and three assignments to the corresponding identities. Confirm all IDs and scopes independently before applying the approved plan.
+2. Later, when the protected `azure-release` environment and its subject have been verified and approved, add the exact environment subject alongside main. The only new resources should be six additional federations. Removing release should remove only those six. Emptying the array revokes all federations and grants while retaining the six identities.
+3. After propagation, verify the baseline with the test group empty. The [audit](../../../build/bootstrap_controller.py) reads the operator's Terraform output and actual Azure resources. It checks the six identities and trusts, exact role definitions and assignments, and rejects unexpected direct assignments visible across the subscription, transitive membership, application roles and delegated grants. Ensure visibility of inherited and child scopes. Separately check directory memberships, privileged eligibility, assignments elsewhere and any other source of access.
 
 ```sh
-terraform -chdir="$ROOT" apply "$PRIVATE/prepare.tfplan"
-python3 -B build/bootstrap_controller.py prepared "$INPUT"
+python3 -B build/bootstrap_controller.py audit "$INPUT" --output "$PRIVATE/identities.json"
 ```
 
-The helper compares the private backend output, `terraform output -json attestation` and independent ARM observations. It records the state lineage and actual principal and client IDs privately and writes `prepared` to the shared current record. The trusted provisioner can now configure the separate SQL setup identity as the Entra administrator on the disposable server. This identity never reaches the candidate.
+4. The new file contains six entries keyed by the role names above. Each has only `name`, `client` and `principal`. Protect the identifiers. Store the compact JSON as the repository Actions secret `ROUTE66_AZURE_IDENTITIES` after approval. Never print it or place it in an artifact, workflow input, public variable or checkout. Rerun the audit to a new file after changes. Reconcile any rotation before updating the secret.
+5. The trusted live job checks group-scoped assignments and definitions again before use. It cannot establish the absence of permissions outside its own view. Run the [approved rehearsal](../terraform/README.md#first-authorised-trial) with positive and negative tests before activation.
 
-Before publishing `prepared` and before authorizing grants, the helper queries ARM at subscription scope for each of the six principal IDs. All six lists must be empty. At activation they must match the four assignments below exactly, including their scopes, principal IDs and role definitions. A failed, malformed or paginated response blocks the handoff. Investigate unexpected access before retrying.
+## Reuse and recovery
 
-### 2. Verify the disposable targets and grant access
+The [reuse guard](../../../plan/phase-9b-standard-github-runners.md#2-make-identity-reuse-safe-before-spending) must block a new deployment while a prior token could still be valid. Never clear or reset the guard to retry. Normal cleanup destroys temporary workloads and verifies absence independently. Standing roles, identities and federations survive.
 
-Wait for the trusted deployment to create its exact namespace, account, SQL server, database and reviewed firewall rules. Confirm the deployment has not been superseded. `authorize` checks ownership, revision, egress, expiry, service settings and the SQL administrator independently using ARM.
-
-```sh
-python3 -B build/bootstrap_controller.py authorize "$INPUT"
-terraform -chdir="$ROOT" plan -var-file="$INPUT" -var=enable_grants=true -out="$PRIVATE/grant.tfplan"
-```
-
-Review all six federations and the following fixed assignments against the original approval. Compare role IDs with the Azure built-in [Service Bus roles](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/integration#azure-service-bus-data-owner) and [Table role](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/storage#storage-table-data-contributor).
-
-| Identity | Permission and boundary |
-|---|---|
-| `bus` | Separate Azure Service Bus Data Sender and Data Receiver assignments on the temporary namespace |
-| `bus_admin` | Azure Service Bus Data Owner on that namespace, used only for the isolated management checks |
-| `tables` | Storage Table Data Contributor on the temporary storage account |
-| `sql_setup`, `sql_runtime`, `sql_schema` | No ARM data role. The trusted SQL setup tool manages scoped contained database users and verifies the runtime and schema checks separately. |
-
-After approval, apply. Require the shared record still matches the same deployment. The helper verifies the grants, actual federations and unchanged identity IDs against the prior private approval before exposing the active attestation.
-
-```sh
-terraform -chdir="$ROOT" apply "$PRIVATE/grant.tfplan"
-python3 -B build/bootstrap_controller.py active "$INPUT"
-```
-
-If Azure reads lag, inspect the approved scope and retry the attestation only. Never issue a substitute identity. No access token, secret, signing key, Terraform output file or state blob is copied to the shared container.
-
-## Revoke and recover
-
-When testing ends or a job fails, stop further token issuance and coordinate with the cleanup operator. Use the original private inputs, reviewed checkout, backend and state lineage. For partial provisioning, compare every state entry and actual ARM ID with the private approval. Reconcile interrupted operations before planning removal. Never import or delete by prefix, move a state key, force-unlock a lease or remove an entire group.
-
-```sh
-terraform -chdir="$ROOT" plan -destroy -var-file="$INPUT" -var=enable_grants=true -out="$PRIVATE/remove.tfplan"
-```
-
-Review the removal plan against the exact identities, federations and role IDs. It must remove only the resources owned by this deployment. Stop on unrecorded resources or outstanding operations. After explicit approval, remove and verify.
-
-```sh
-terraform -chdir="$ROOT" apply "$PRIVATE/remove.tfplan"
-python3 -B build/bootstrap_controller.py clean "$INPUT"
-```
-
-The helper requires empty operator state and checks the actual identities and all expected role IDs independently. A missing parent identity also removes its child federation. A reservation interrupted before any state was created can be closed only after those checks. The helper conditionally writes `records/<deployment>.json` followed by `active.json` with verified absence and empty identities and grants. A conflict, active lease or unexpected response blocks completion. A failed final write can be retried with the original approval after investigating the failure.
-
-Preserve the private `prepared/<deployment>.json` checkpoint. Once identities have been recorded, cleanup uses those principal IDs to verify the assignment lists are empty even after identity deletion. For a partial apply interrupted before this checkpoint, record any created principal IDs privately and check their assignments independently before and after removal. Escalate any unexpected assignment to the subscription administrator before changing it.
-
-Revocation cannot recall a token already received by a test. Ensure the independent [resource cleanup](../terraform/README.md) also completes and removes the database, server and other temporary targets. Confirm absence and that prior-run tokens cannot access later targets. Review retained records, alert on orphans and block new spending until both cleanup records reconcile.
+For exceptional recovery, stop new work, preserve the original records, keep trusted main recovery enabled and resolve every ambiguous resource. After cleanup and expiry, review a plan with no approved subjects to withdraw grants and trust. Verify the exact role assignments and federations are gone before considering deletion of the identities. Keep administrator state private. An interrupted change requires reconciliation from the original state before retry.

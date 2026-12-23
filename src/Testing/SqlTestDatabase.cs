@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
 namespace Late4dTrain.Route66.Testing;
@@ -36,7 +35,7 @@ internal sealed class SqlTestDatabase
         if (server is null && database is null && !LiveAccessToken.Configured(Prefix, read))
             return string.IsNullOrWhiteSpace(local) ? null : new SqlTestDatabase(local);
 
-        if (local is not null || server is null || !Regex.IsMatch(server, @"\Aroute66-sql-[0-9a-f]{20}\.database\.windows\.net\z")
+        if (local is not null || server is null || !LiveTestHost.Matches(server, "route66-sql-", ".database.windows.net")
             || database != "route66_tests")
             throw new InvalidOperationException("Invalid or ambiguous Azure SQL test target.");
 
