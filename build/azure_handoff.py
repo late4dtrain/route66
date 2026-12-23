@@ -134,6 +134,30 @@ def wait_for(kind):
     raise TimeoutError("Missing handoff")
 
 
+def remove_artifact(kind, attempt):
+    # The run-scoped listing can lag behind DELETE. Never delete a replacement ID.
+    item = artifact(kind, attempt)
+    if item is None:
+        return
+    try:
+        capture("gh", "api", "--method", "DELETE", f"repos/{REPOSITORY}/actions/artifacts/{item['id']}")
+    except (OSError, subprocess.SubprocessError):
+        # The server may have committed even though its reply was lost.
+        print(f"::warning::Checking uncertain {kind} deletion for attempt {attempt}.", flush=True)
+    for delay in (0, 1, 2, 4, 8):
+        if delay:
+            time.sleep(delay)
+        try:
+            current = artifact(kind, attempt)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if current is None:
+            print(f"Confirmed {kind} absent for attempt {attempt}.", flush=True)
+            return
+        require(current["id"] == item["id"], "Artifact changed during purge")
+    raise ValueError("Artifact purge is unconfirmed")
+
+
 def purge(*, all_attempts=False):
     # A retry of cleanup can still refer to the original attempt. A complete
     # release retry must also reconcile artifacts left by interrupted attempts.
@@ -144,11 +168,9 @@ def purge(*, all_attempts=False):
     for attempt in attempts:
         for kind in LIMITS:
             try:
-                item = artifact(kind, str(attempt))
-                if item:
-                    capture("gh", "api", "--method", "DELETE", f"repos/{REPOSITORY}/actions/artifacts/{item['id']}")
-                    require(artifact(kind, str(attempt)) is None, "Artifact purge is unconfirmed")
+                remove_artifact(kind, str(attempt))
             except Exception:
+                print(f"::error::Could not verify {kind} removal for attempt {attempt}.", flush=True)
                 # Try the remaining artifacts, but never report a partial purge as success.
                 failed = True
     require(not failed, "Handoff purge could not be verified")
@@ -306,4 +328,6 @@ if __name__ == "__main__":
     except ProvisioningFailed:
         sys.exit("::error::Provisioning failed before handoff. Check the provisioning and cleanup jobs.")
     except Exception:
+        if sys.argv[1:] in (["purge"], ["purge-all"]):
+            sys.exit("::error::Handoff artifact cleanup unverified. Check this run's artifact inventory.")
         sys.exit("::error::Live tests or confidential handoff failed. No private diagnostics were uploaded.")

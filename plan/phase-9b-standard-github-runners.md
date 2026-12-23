@@ -74,6 +74,8 @@ Deleting a database clears its data. It does not invalidate an access token. A t
 
 ## 3. Implement the ACI test group
 
+Run Service Bus and Tables on the isolated test runner concurrently with ACI after the guarded handoff. Require independent results, bounded artifact deletion verification and teardown after both paths finish. Report only fixed launcher stage and project labels before deleting ACI.
+
 - [ ] In Terraform and the Python plan, target and recovery validators replace the logical server, database and firewall rules with the exact ACI group. Remove SQL administrator, SQL access-token, address discovery and managed SQL feature switches from the new workflow. Preserve recovery for existing records until all previous attempts are clean. Disable admission during cutover.
 - [ ] Check the configured region (initially UK South), [ACI quotas and image constraints](https://learn.microsoft.com/en-us/azure/container-instances/container-instances-quotas), Linux x64 image availability, licence terms, memory and CPU requests, scratch space and image pull limits before spending. Pin all images by digest. Validate the SQL Server image starts under ACI restrictions. Block rollout on incompatibility.
 - [ ] Build the exact reviewed commit on GitHub. Transfer uses an immutable SDK image and a short-lived read-only download of a hashed test bundle in a private blob in the temporary account. First prove narrowly scoped, keyless transfer and result retrieval without widening account access. Keep signed URLs out of Terraform plans, state, logs and artifacts. If this requires additional rights, stop for review. Never publish an image or package as a side effect of a rehearsal.

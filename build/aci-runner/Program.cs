@@ -7,6 +7,8 @@ using MongoDB.Driver;
 using Npgsql;
 using RabbitMQ.Client;
 
+// The controller translates only fixed exit codes into public diagnostics.
+var stage = 10;
 try
 {
     await RunAsync();
@@ -17,7 +19,7 @@ catch (Exception error)
     Console.WriteLine(error.GetType().Name);
     // Provider errors and signed URLs must never reach the container logs.
     Console.Error.WriteLine("ACI readiness, execution or evidence transfer failed.");
-    return 1;
+    return stage;
 }
 
 static string Take(string name)
@@ -27,7 +29,7 @@ static string Take(string name)
     return value;
 }
 
-static async Task RunAsync()
+async Task RunAsync()
 {
     var destination = Take("RESULT_URL");
     var binding = Take("EVIDENCE");
@@ -36,6 +38,7 @@ static async Task RunAsync()
     var postgres = $"Host=127.0.0.1;Username=route66;Password={password};Database=route66";
     var rabbit = $"amqp://route66:{password}@127.0.0.1:5672/";
     const string mongo = "mongodb://127.0.0.1:27017/?directConnection=true&replicaSet=route66";
+    stage = 11;
     using var startup = new CancellationTokenSource(TimeSpan.FromMinutes(3));
     var token = startup.Token;
     await Task.WhenAll(Ready("SQL", async () =>
@@ -75,6 +78,7 @@ static async Task RunAsync()
         throw new InvalidOperationException();
     }, token));
 
+    stage = 12;
     Console.WriteLine("Services ready");
     var start = new ProcessStartInfo("dotnet")
     {
@@ -102,6 +106,20 @@ static async Task RunAsync()
         var assembly = Path.Combine(directory, "bin/Release/net10.0", Path.GetFileNameWithoutExtension(project) + ".dll");
         if (assembly.EndsWith(".AzureServiceBus.Tests.dll", StringComparison.Ordinal))
             continue;
+        stage = Path.GetFileName(directory) switch
+        {
+            "Late4dTrain.Route66.Core.Tests" => 20,
+            "Late4dTrain.Route66.Inbox.Tests" => 21,
+            "Late4dTrain.Route66.Operations.Tests" => 22,
+            "Late4dTrain.Route66.Outbox.EntityFrameworkCore.Tests" => 23,
+            "Late4dTrain.Route66.Outbox.Tests" => 24,
+            "Route66.Perf.Tests" => 25,
+            "Late4dTrain.Route66.Recovery.Tests" => 26,
+            "Late4dTrain.Route66.Sagas.Tests" => 27,
+            "Late4dTrain.Route66.Direct.Tests" => 28,
+            "Late4dTrain.Route66.RabbitMq.Tests" => 29,
+            _ => 30
+        };
         Console.WriteLine(Path.GetFileName(directory));
         start.ArgumentList.Add(assembly);
         using var tests = Process.Start(start) ?? throw new InvalidOperationException();
@@ -128,6 +146,7 @@ static async Task RunAsync()
         start.ArgumentList.Remove(assembly);
     }
 
+    stage = 40;
     using var stream = new MemoryStream();
     using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, true))
     {
@@ -158,11 +177,18 @@ static async Task RunAsync()
         await stream.CopyToAsync(file);
         return;
     }
+    stage = 41;
     using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
     using var request = new HttpRequestMessage(HttpMethod.Put, destination) { Content = new StreamContent(stream) };
     request.Headers.Add("x-ms-blob-type", "BlockBlob");
     request.Headers.Add("If-None-Match", "*");
     using var response = await http.SendAsync(request);
+    stage = (int)response.StatusCode switch
+    {
+        403 => 42,
+        409 or 412 => 43,
+        _ => 44
+    };
     response.EnsureSuccessStatusCode();
 }
 

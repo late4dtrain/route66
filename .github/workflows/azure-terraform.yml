@@ -134,6 +134,21 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
+      - name: Run ACI providers alongside the isolated Service Bus and Tables runner
+        if: inputs.operation == 'provision' && steps.deploy.outputs.deferred == ''
+        env:
+          ACI_DIGEST: ${{ steps.deploy.outputs.bundle }}
+          ARM_USE_OIDC: "true"
+          ARM_USE_CLI: "false"
+          ARM_USE_AZUREAD: "true"
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_TEST_RESOURCE_GROUP: ${{ secrets.AZURE_TEST_RESOURCE_GROUP }}
+          TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+          TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+          TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+        run: python3 -B build/azure_deployment.py aci
       - name: Remove the ephemeral setup key
         if: always() && inputs.operation == 'provision'
         run: python3 -B build/azure_handoff.py dispose

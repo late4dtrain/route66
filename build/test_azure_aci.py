@@ -58,6 +58,20 @@ class AciTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             aci.monitor(self.scope, self.record, 200)
 
+    def test_failure_diagnostics_report_only_known_stages_before_deletion(self):
+        for code, stage in ((29, "RabbitMq"), (42, "upload forbidden"), (50, "bundle download"),
+                            (137, "process killed"), (99, "launcher startup")):
+            status = dict(state="Terminated", exitCode=code, detailStatus="private signed URL")
+            self.services[-1]["properties"]["instanceView"] = {"currentState": status}
+            with patch("builtins.print") as log, self.assertRaises(ValueError):
+                aci.monitor(self.scope, self.record, 201)
+            log.assert_called_once_with(f"::error::ACI sdk failed at {stage} (exit {code}).", flush=True)
+
+    def test_runner_exit_codes_match_the_public_project_labels(self):
+        source = (Path(__file__).parent / "aci-runner/Program.cs").read_text()
+        for code in range(20, 30):
+            self.assertIn(f'Route66.{aci.FAILURES[code]}.Tests" => {code},', source)
+
     def test_removal_is_scoped_and_requires_confirmed_absence(self):
         with patch.object(aci, "mutate") as change:
             self.scope.inventory.side_effect = ValueError("foreign tags")
