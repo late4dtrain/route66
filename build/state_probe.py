@@ -1,4 +1,4 @@
-"""Small, opt-in Blob smoke test. Never log paths, tokens, or service responses."""
+"""Opt-in Blob verification. Never log paths, tokens, or service responses."""
 
 import hashlib
 import http.client
@@ -59,6 +59,8 @@ def main():
     account = setting("TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "[a-z0-9]{3,24}")
     container = setting("TERRAFORM_STATE_CONTAINER_NAME", "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
     subscription = setting("ARM_SUBSCRIPTION_ID", GUID).lower()
+    drill = os.environ.get("DRILL_SHA256", "")
+    require(not drill or re.fullmatch("[a-f0-9]{64}", drill), "Invalid drill digest")
     token = json.loads(capture("az", "account", "get-access-token", "--resource",
                                "https://storage.azure.com/", "-o", "json"))["accessToken"]
     identity = claims(token)
@@ -73,16 +75,19 @@ def main():
                    dict(principal=identity["oid"], client=setting("ARM_CLIENT_ID", GUID).lower(),
                         token=token, expires=identity["exp"]))
 
-    def request(method, path, *, body=None, headers=None):
-        target = "/" + container + ("" if path.startswith("?") else "/") + path
+    def request(method, path, *, body=None, headers=None, other=None):
+        target = "/" + (other or container) + ("" if path.startswith("?") else "/") + path
         with closing(http.client.HTTPSConnection(account + ".blob.core.windows.net", timeout=15)) as client:
             client.request(method, target, body, {"Authorization": "Bearer " + token,
                            "x-ms-date": formatdate(usegmt=True), "x-ms-version": "2023-11-03", **(headers or {})})
             response = client.getresponse()
             return (response.status, response.getheader("x-ms-error-code"), response.getheader("ETag"),
-                    response.read(16384) if response.status == 200 else b"")
+                    response.read(65536) if response.status == 200 else b"")
 
     probe(subscription, run, request)
+    if drill:
+        from state_drill import run_drill
+        run_drill(subscription, run, container, drill, request)
 
 
 if __name__ == "__main__":
