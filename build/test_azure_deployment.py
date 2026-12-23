@@ -333,6 +333,63 @@ class DeploymentTests(unittest.TestCase):
         self.tf.run.assert_not_called()
         self.tf.apply.assert_not_called()
 
+    def test_recovery_check_requires_manual_main_without_destroy_inputs(self):
+        with patch.dict(os.environ, ORIGINAL_DEPLOYMENT="", CONFIRMATION=""), patch.object(deploy, "Scope") as scope, \
+                patch.object(deploy, "Deployment") as deployment:
+            for change in (dict(GITHUB_EVENT_NAME="schedule"), dict(GITHUB_REF="refs/heads/other"),
+                           dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v1.0.0"),
+                           dict(ORIGINAL_DEPLOYMENT=TARGET), dict(CONFIRMATION="DESTROY")):
+                with self.subTest(change=change), patch.dict(os.environ, change), self.assertRaises(ValueError):
+                    deploy.main("check")
+            scope.assert_not_called()
+            deploy.main("check")
+            scope.return_value.verify.assert_called_once_with()
+            deployment.assert_called_once_with(scope.return_value)
+            self.assertEqual([call.check_recovery()], deployment.return_value.method_calls)
+
+    def test_recovery_check_requires_empty_group_and_no_guards_without_a_record(self):
+        with patch.object(self.scope, "management", return_value={"value": []}) as resources, \
+                patch.object(self.scope, "write") as write:
+            self.deployment.check_recovery()
+            self.access.verify_clean.assert_called_once_with(None)
+            for response in ({"value": [{"id": "unknown"}]}, {"value": [], "nextLink": "more"}):
+                resources.return_value = response
+                with self.assertRaises(ValueError):
+                    self.deployment.check_recovery()
+            resources.return_value = {"value": []}
+            with patch.object(self.scope, "reuse_guards", return_value=[(1, TARGET)]), self.assertRaises(ValueError):
+                self.deployment.check_recovery()
+            write.assert_not_called()
+        deploy.Terraform.assert_not_called()
+
+    def test_recovery_check_revalidates_clean_history_without_writes(self):
+        self.deployment.reserve()
+        self.deployment.finish()
+        self.access.reset_mock()
+        with patch.object(self.scope, "write") as write:
+            self.deployment.check_recovery()
+            self.access.verify_clean.assert_called_once_with(self.deployment.record)
+            self.scope.found.add("namespace")
+            with self.assertRaises(ValueError):
+                self.deployment.check_recovery()
+            write.assert_not_called()
+        deploy.Terraform.assert_not_called()
+
+    def test_recovery_check_never_recovers_an_active_or_expired_record(self):
+        record = deploy.new_record(self.scope)
+        expires = record["expires"]
+        with patch.object(self.scope, "write") as write, patch.object(deploy, "github") as github:
+            for phase in ("reserved", "applying", "ready", "destroying"):
+                self.deployment.record = dict(record, phase=phase, apply_started=phase != "reserved",
+                                              reuse_after=record["created"] + deploy.GUARD_DURATION if phase == "ready" else 0)
+                for now in (expires - 1, expires + 1):
+                    with self.subTest(phase=phase, now=now), patch.object(deploy, "utc", return_value=now), \
+                            self.assertRaises(ValueError):
+                        self.deployment.check_recovery()
+            write.assert_not_called()
+            github.assert_not_called()
+        deploy.Terraform.assert_not_called()
+
     def test_sweeper_checks_independent_record_when_no_azure_record_or_group_resources_remain(self):
         with patch.object(self.scope, "management", return_value={"value": []}):
             self.deployment.recover("sweep", ".")
