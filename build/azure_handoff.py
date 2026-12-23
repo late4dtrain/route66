@@ -77,27 +77,51 @@ def epoch(value):
     return int(when.timestamp())
 
 
+class PendingMetadata(ValueError):
+    """GitHub has not yet returned a complete run-scoped artifact listing."""
+
+
 def artifact(kind, attempt=None):
     run = setting("GITHUB_RUN_ID", NUMBER)
     expected = name(kind, attempt)
     result = github(f"actions/runs/{run}/artifacts?name={expected}&per_page=2")
     entries = result["artifacts"]
-    require(result["total_count"] == len(entries) <= 1, "Ambiguous artifact")
+    count = result["total_count"]
+    require(type(count) is int and 0 <= count <= 1 and isinstance(entries, list) and len(entries) <= 1,
+            "Ambiguous artifact")
+    if count != len(entries):
+        raise PendingMetadata("Listing changed during publication")
     if not entries:
         return None
     item = entries[0]
     require(item["name"] == expected and item["expired"] is False
-            and type(item["size_in_bytes"]) is int and 0 < item["size_in_bytes"] <= LIMITS[kind]
-            and re.fullmatch(NUMBER, str(item["id"])) and re.fullmatch("sha256:[a-f0-9]{64}", item["digest"]),
-            "Invalid artifact metadata")
+            and re.fullmatch(NUMBER, str(item["id"])), "Invalid artifact identity")
     if item.get("workflow_run") is not None:
         require(str(item["workflow_run"]["id"]) == run, "Cross-run artifact")
+    if item.get("digest") in (None, "") or item.get("size_in_bytes") in (None, 0):
+        raise PendingMetadata("Incomplete artifact metadata")
+    require(type(item["size_in_bytes"]) is int and 0 < item["size_in_bytes"] <= LIMITS[kind]
+            and re.fullmatch("sha256:[a-f0-9]{64}", item["digest"]), "Invalid artifact metadata")
     # Purge also handles old attempts. Only a receiver needs fresh evidence.
     if attempt is None:
         now = utc()
         require(now - FRESH <= epoch(item["created_at"]) <= now + SKEW and now < epoch(item["expires_at"]),
                 "Stale artifact")
     return item
+
+
+def lookup(kind, attempt=None):
+    # Retry reads only. Every response still has to pass the full identity and digest checks.
+    for delay in (0, 1, 2, 4, 8):
+        if delay:
+            time.sleep(delay)
+        try:
+            return artifact(kind, attempt)
+        except (PendingMetadata, OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            if delay == 8:
+                print(f"::error::Unable to confirm {kind} artifact metadata after five reads.", flush=True)
+                raise
+            print(f"Retrying incomplete {kind} artifact lookup.", flush=True)
 
 
 def provisioning_failed():
@@ -121,7 +145,7 @@ def wait_for(kind):
     check_status = kind == "envelope" and "azure-preflight.yml@" not in os.environ.get("GITHUB_WORKFLOW_REF", "")
     next_check = 0
     while time.monotonic() < deadline:
-        item = artifact(kind)
+        item = lookup(kind)
         if item:
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 print(f"id={item['id']}\ndigest={item['digest']}", file=output)
@@ -136,7 +160,7 @@ def wait_for(kind):
 
 def remove_artifact(kind, attempt):
     # The run-scoped listing can lag behind DELETE. Never delete a replacement ID.
-    item = artifact(kind, attempt)
+    item = lookup(kind, attempt)
     if item is None:
         return
     try:
@@ -149,7 +173,7 @@ def remove_artifact(kind, attempt):
             time.sleep(delay)
         try:
             current = artifact(kind, attempt)
-        except (OSError, subprocess.SubprocessError):
+        except (PendingMetadata, OSError, subprocess.SubprocessError, json.JSONDecodeError):
             continue
         if current is None:
             print(f"Confirmed {kind} absent for attempt {attempt}.", flush=True)
@@ -328,6 +352,8 @@ if __name__ == "__main__":
     except ProvisioningFailed:
         sys.exit("::error::Provisioning failed before handoff. Check the provisioning and cleanup jobs.")
     except Exception:
+        if len(sys.argv) == 3 and sys.argv[1] == "wait" and sys.argv[2] in LIMITS:
+            sys.exit(f"::error::Could not verify the run-bound {sys.argv[2]} artifact before download.")
         if sys.argv[1:] in (["purge"], ["purge-all"]):
             sys.exit("::error::Handoff artifact cleanup unverified. Check this run's artifact inventory.")
         sys.exit("::error::Live tests or confidential handoff failed. No private diagnostics were uploaded.")

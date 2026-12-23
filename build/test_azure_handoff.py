@@ -53,6 +53,26 @@ class HandoffTests(unittest.TestCase):
                     total_count=1, artifacts=[item | bad])), self.assertRaises(ValueError):
                 handoff.artifact("recipient")
 
+    def test_lookup_waits_for_a_complete_listing_and_digest_before_download(self):
+        item = self.item("envelope")
+        complete = dict(total_count=1, artifacts=[item])
+        output = self.root / "output"
+        with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), patch.object(handoff, "github", side_effect=[
+                OSError(), dict(total_count=1, artifacts=[]), dict(total_count=1, artifacts=[item | dict(digest=None)]),
+                dict(total_count=1, artifacts=[item | dict(size_in_bytes=0)]), complete]):
+            handoff.wait_for("envelope")
+        self.assertEqual(output.read_text(), f"id=56\ndigest={item['digest']}\n")
+
+    def test_lookup_never_accepts_ambiguous_cross_run_or_permanently_incomplete_metadata(self):
+        item = self.item("envelope")
+        for response, calls in ((dict(total_count=2, artifacts=[item]), 1),
+                                (dict(total_count=1, artifacts=[item | dict(workflow_run={"id": 92})]), 1),
+                                (dict(total_count=1, artifacts=[item | dict(digest="wrong")]), 1),
+                                (dict(total_count=1, artifacts=[]), 5)):
+            with patch.object(handoff, "github", return_value=response) as api, self.assertRaises(ValueError):
+                handoff.lookup("envelope")
+            self.assertEqual(api.call_count, calls)
+
     def test_cleanup_retry_removes_all_three_original_artifacts_and_cannot_restart_exchange(self):
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), patch.object(handoff, "github") as api, \
                 patch.object(handoff, "capture") as delete:
