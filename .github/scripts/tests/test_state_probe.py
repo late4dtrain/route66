@@ -50,6 +50,14 @@ class StateProbeTests(unittest.TestCase):
         with patch.dict(os.environ, DRILL_SHA256="d" * 64), patch("state_drill.run_drill") as drill:
             state_probe.main()
             self.assertEqual(drill.call_args.args[:4], (SUBSCRIPTION, RUN, "shared-state", "d" * 64))
+        with patch.dict(os.environ, PROVISIONER="AZURE_RELEASE_CLIENT_ID", GITHUB_REF="refs/tags/v-oidc-proof-1"):
+            with self.assertRaises(ValueError):
+                state_probe.require_state_context()
+            with patch.dict(os.environ, DRILL_SHA256="d" * 64):
+                state_probe.require_state_context()
+                for ref in ("refs/heads/main", "refs/tags/v0.0.1-pre.1", "refs/tags/v-oidc-proof-0"):
+                    with patch.dict(os.environ, GITHUB_REF=ref), self.assertRaises(ValueError):
+                        state_probe.require_state_context()
 
     @unittest.skipUnless(os.name == "posix", "Exercise the hosted Bash admission step on Linux")
     def test_workflow_rejects_unsafe_dispatches_before_login(self):
@@ -60,16 +68,21 @@ class StateProbeTests(unittest.TestCase):
         env = dict(GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_REPOSITORY_ID="889549186",
                    GITHUB_REPOSITORY_OWNER_ID="52351969", GITHUB_REF="refs/heads/main",
                    GITHUB_REF_PROTECTED="true", GITHUB_SHA="a" * 40, GITHUB_RUN_ATTEMPT="1",
+                   PROVISIONER="AZURE_CLIENT_ID", GITHUB_EVENT_NAME="workflow_dispatch",
                    REVIEW_SHA256="b" * 64, DRILL_SHA256="", CONFIRM="true", LIVE="")
         valid_drill = dict(DRILL_SHA256="c" * 64)
+        proof = dict(GITHUB_REF="refs/tags/v-oidc-proof-1", PROVISIONER="AZURE_RELEASE_CLIENT_ID")
+        self.assertLess(workflow.index("check_release_actors()"), workflow.index("uses: azure/login@"))
         for change in ({}, valid_drill, dict(GITHUB_REF="refs/heads/pr"), dict(CONFIRM="false"), dict(LIVE="true"),
+                       proof, proof | valid_drill, proof | valid_drill | dict(GITHUB_REF="refs/tags/v1.0.0"),
+                       proof | valid_drill | dict(PROVISIONER="AZURE_CLIENT_ID"), dict(GITHUB_EVENT_NAME="push"),
                        dict(DRILL_SHA256="../bad"), dict(DRILL_SHA256="A" * 64),
                        dict(GITHUB_SHA="c" * 40), dict(REVIEW_SHA256=""), dict(GITHUB_RUN_ATTEMPT="2"),
                        dict(GITHUB_REPOSITORY_ID="123"), dict(GITHUB_REF_PROTECTED="false")):
             with self.subTest(change=change):
                 result = subprocess.run(["bash", "-c", "gh() { echo " + "a" * 40 + "; }\n" + script],
                                         env=env | change, timeout=5, capture_output=True)
-                self.assertEqual(not change or change == valid_drill, result.returncode == 0)
+                self.assertEqual(change in ({}, valid_drill, proof | valid_drill), result.returncode == 0)
 
     def exercise(self, *, deletion=DENIED, outside=DENIED, listed=BLOB, marker="", content=None, version=ETAG):
         calls, prefixes, blob = set(), set(), None

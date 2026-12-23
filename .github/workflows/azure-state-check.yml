@@ -25,13 +25,16 @@ concurrency:
 
 jobs:
   check:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v-oidc-proof-') }}
+    env:
+      PROVISIONER: AZURE_CLIENT_ID
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
-    steps:
-      - name: Require an explicit check on the current protected main before activation
+    steps: &check-state
+      - name: Require current protected main or a protected proof tag on the same commit
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIRM: ${{ inputs.confirm }}
@@ -41,7 +44,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == late4dtrain/route66 && "$GITHUB_REPOSITORY_ID" == 889549186 ]]
-          [[ "$GITHUB_REPOSITORY_OWNER_ID" == 52351969 && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_REPOSITORY_OWNER_ID" == 52351969 && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          if [[ "$PROVISIONER" == AZURE_RELEASE_CLIENT_ID ]]; then
+            [[ "$GITHUB_REF" =~ ^refs/tags/v-oidc-proof-[1-9][0-9]*$ && -n "$DRILL_SHA256" ]]
+          else
+            [[ "$PROVISIONER" == AZURE_CLIENT_ID && "$GITHUB_REF" == refs/heads/main ]]
+          fi
           [[ "$GITHUB_REF_PROTECTED" == true && "$CONFIRM" == true && "${LIVE:-false}" == false ]]
           [[ "$REVIEW_SHA256" =~ ^[a-f0-9]{64}$ ]]
           [[ -z "$DRILL_SHA256" || "$DRILL_SHA256" =~ ^[a-f0-9]{64}$ ]]
@@ -50,6 +58,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Require administrator access before testing the release identity
+        if: env.PROVISIONER == 'AZURE_RELEASE_CLIENT_ID'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .github/scripts
+        run: python3 -B -c 'from release_gate import check_release_actors; check_release_actors()'
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         if: inputs.drill_sha256 != ''
         with:
@@ -57,12 +71,12 @@ jobs:
           terraform_wrapper: false
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-id: ${{ secrets[env.PROVISIONER] }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
       - name: Verify scoped Blob access and the selected isolation checks
         env:
-          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_CLIENT_ID: ${{ secrets[env.PROVISIONER] }}
           ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           REVIEW_SHA256: ${{ inputs.review_sha256 }}
@@ -71,3 +85,15 @@ jobs:
           TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
           TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
         run: python3 -B .github/scripts/state_probe.py
+
+  release-check:
+    if: startsWith(github.ref, 'refs/tags/v-oidc-proof-')
+    environment: azure-release
+    env:
+      PROVISIONER: AZURE_RELEASE_CLIENT_ID
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps: *check-state
