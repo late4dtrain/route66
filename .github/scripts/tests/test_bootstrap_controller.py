@@ -106,7 +106,12 @@ class BaselineTests(unittest.TestCase):
                             for path in self.requests))
         self.assertEqual(1, self.cli.call_count)
         self.assertEqual("r66-6c4439a210661959abf2-tables", controller.identity_name(guid(1), "tables"))
-        self.assertEqual([], self.permission("bus_admin")["actions"])
+        bus = "Microsoft.ServiceBus/namespaces/"
+        self.assertCountEqual([bus + suffix for suffix in (
+            "read", "queues/read", "queues/write", "topics/read", "topics/write",
+            "topics/subscriptions/read", "topics/subscriptions/write",
+            "topics/subscriptions/rules/read", "topics/subscriptions/rules/write",
+        )], self.permission("bus_admin")["actions"])
         self.assertEqual([], self.permission("bus")["actions"])
         self.assertEqual(2, len(self.permission("bus")["dataActions"]))
         self.assertEqual(2, len(self.permission("bus_admin")["notDataActions"]))
@@ -157,6 +162,13 @@ class BaselineTests(unittest.TestCase):
                        dict(scope=self.operator.identity_group), dict(condition="other"),
                        dict(roleDefinitionId=self.assignment("bus")[0]["properties"]["roleDefinitionId"])):
             with self.subTest(change=change), patch.dict(props, change), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_setup_requires_entity_writes_and_rejects_namespace_changes(self):
+        rights = self.permission("bus_admin")
+        for changes in ([], [a for a in rights["actions"] if not a.endswith("/queues/write")],
+                        rights["actions"] + ["Microsoft.ServiceBus/namespaces/write"]):
+            with self.subTest(actions=changes), patch.dict(rights, actions=changes), self.assertRaises(ValueError):
                 self.verify()
 
     def test_role_changes_block_before_token_exchange(self):

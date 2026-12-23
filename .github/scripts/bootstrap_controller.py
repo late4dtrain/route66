@@ -21,11 +21,15 @@ SUBJECT = f"repo:late4dtrain@{OWNER_ID}/route66@{REPOSITORY_ID}:"
 SUBJECTS = {"github-main": SUBJECT + "ref:refs/heads/main",
             "github-release": SUBJECT + "environment:azure-release"}
 TABLE = "Microsoft.Storage/storageAccounts/tableServices/tables"
+BUS = "Microsoft.ServiceBus/namespaces"
+TOPOLOGY = ("queues", "topics", "topics/subscriptions", "topics/subscriptions/rules")
 PERMISSIONS = {
     "bus": dict(actions=[], dataActions=[
         "Microsoft.ServiceBus/namespaces/messages/send/action",
         "Microsoft.ServiceBus/namespaces/messages/receive/action"], notDataActions=[]),
-    "bus_admin": dict(actions=[], dataActions=["Microsoft.ServiceBus/*"], notDataActions=[
+    "bus_admin": dict(actions=[BUS + "/read"] + [
+        f"{BUS}/{entity}/{verb}" for entity in TOPOLOGY for verb in ("read", "write")
+    ], dataActions=["Microsoft.ServiceBus/*"], notDataActions=[
         "Microsoft.ServiceBus/namespaces/generateUserDelegationKey/action",
         "Microsoft.ServiceBus/namespaces/revokeUserDelegationKeys/action"]),
     "tables": dict(actions=[TABLE + "/" + verb for verb in ("read", "write", "delete")],
