@@ -267,6 +267,10 @@ public static class Consumer
         routes.UseSagas(options => options.UseAzureTableStorageStore());
 """ + extra + """
     }
+
+    public static void ConfigureIdentity(Route66Builder routes, System.Uri endpoint, Azure.Core.TokenCredential credential) =>
+        routes.UseSagas(options => options.UseAzureTableStorageStore(endpoint, credential,
+            settings => settings.TableName = "ConsumerSagas"));
 }
 """, encoding="utf-8")
 
@@ -592,6 +596,14 @@ public static class Consumer
             options.{select};
         }});
     }}
+"""
+        if provider == "SqlServer":
+            code += """
+    public static void ConfigureIdentity(Route66Builder routes, Func<Microsoft.Data.SqlClient.SqlConnection> connect) =>
+        routes.UseRecovery(options => options.UseSqlServerStore(connect, "consumer_recovery"));
+
+    public static IRecoveryStore Store(Func<Microsoft.Data.SqlClient.SqlConnection> connect) =>
+        new Late4dTrain.Route66.Recovery.SqlServer.SqlServerRecoveryStore(connect);
 """
     (directory / "Consumer.cs").write_text(code + "}\n", encoding="utf-8")
 

@@ -12,6 +12,16 @@ from unittest.mock import Mock, call, patch
 import container_tests as jobs
 
 
+WORKFLOW = (jobs.ROOT / ".github/workflows/component-tests.yml").read_text(encoding="utf-8")
+COMPONENT, REST = WORKFLOW.split("\n  fork-components:", 1)
+FORK, REST = REST.split("\n  containers:", 1)
+MATRIX, CHECKS = REST.split("\n  checks:", 1)
+TRUSTED_PR = ("github.event.pull_request.head.repo.id != null && "
+              "github.event.pull_request.head.repo.id == github.event.repository.id && "
+              "github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User'")
+EVENTS = "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')"
+
+
 class ContainerTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
@@ -49,12 +59,12 @@ class ContainerTests(unittest.TestCase):
                 jobs.check_reports(directory)
 
     def test_fork_jobs_use_base_tools_and_an_isolated_merge_archive(self):
-        workflow = (jobs.ROOT / ".github/workflows/component-tests.yml").read_text(encoding="utf-8")
-        self.assertEqual(3, workflow.count("github.event.sender.type == 'User'"))
-        self.assertEqual(3, workflow.count("github.event.pull_request.head.repo.id != null"))
-        fork, matrix = workflow.split("\n  fork-components:", 1)[1].split("\n  containers:", 1)
-        for job in (fork, matrix):
-            self.assertIn("github.event.pull_request.base.sha", job)
+        self.assertIn(f"if: github.event_name != 'pull_request' || ({TRUSTED_PR})", COMPONENT)
+        self.assertIn(f"if: github.event_name == 'pull_request' && !({TRUSTED_PR})", FORK)
+        self.assertIn("CONTROL_SHA: ${{ github.event.pull_request.base.sha }}", FORK)
+        self.assertIn(f"(github.event_name == 'push' || ({TRUSTED_PR})) && github.sha || "
+                      "github.event.pull_request.base.sha", " ".join(MATRIX.split()))
+        for job in (FORK, MATRIX):
             self.assertIn("path: control", job)
             self.assertIn("ref: ${{ env.CONTROL_SHA }}", job)
             self.assertIn('[[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]', job)
@@ -63,16 +73,49 @@ class ContainerTests(unittest.TestCase):
             self.assertIn("path: candidate", job)
             self.assertIn("ref: ${{ github.sha }}", job)
             self.assertNotRegex(job, r"secrets\.|id-token:|: write|continue-on-error|pull_request_target")
-        self.assertIn('git -C candidate archive "$GITHUB_SHA" | bash control/build/fork_components.sh', fork)
-        self.assertIn('python3 -B control/build/container_tests.py', matrix)
-        self.assertIn('--candidate candidate', matrix)
-        self.assertIn('shell: bash', matrix)
-        self.assertIn('fail-fast: false', matrix)
-        for suite in ("full", "azure-sql"):
-            self.assertIn("- suite: " + suite, matrix)
+            self.assertEqual(2, job.count("persist-credentials: false"))
+        self.assertIn('git -C candidate archive "$GITHUB_SHA" | bash control/build/fork_components.sh', FORK)
         fast = (jobs.ROOT / "build/fork_components.sh").read_text(encoding="utf-8")
         self.assertIn('test ! -e /var/run/docker.sock', fast)
         self.assertNotRegex(fast, r"--mount|--volume|--privileged|--network.host")
+
+    def test_pull_requests_and_main_pushes_run_two_independent_read_only_suites(self):
+        self.assertIn("  push:\n    branches: [main]", COMPONENT)
+        self.assertIn("github.event.pull_request.number || github.run_id", COMPONENT)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", COMPONENT)
+        self.assertIn("  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]", COMPONENT)
+        self.assertIn("run-name: ${{ github.event_name == 'pull_request' && "
+                      "format('PR {0} merge {1}', github.event.number, github.sha) || github.workflow }}", COMPONENT)
+        self.assertIn("if: " + EVENTS + "\n", MATRIX)
+        self.assertIn("name: Containers (${{ matrix.suite }})", MATRIX)
+        self.assertIn("permissions:\n      contents: read", MATRIX)
+        self.assertIn("timeout-minutes: 55", MATRIX)
+        self.assertIn("fail-fast: false", MATRIX)
+        self.assertEqual(2, MATRIX.count("- suite:"))
+        for suite, image in (("full", "sql-server"), ("azure-sql", "azure-sql")):
+            self.assertIn(f"- suite: {suite}\n            option: --accept-{image}-eula", MATRIX)
+            self.assertIn(suite + ": ${{ steps.verified.outputs." + suite + " }}", MATRIX)
+        self.assertIn("id: verified\n        shell: bash", MATRIX)
+        self.assertLess(MATRIX.index('python3 -B control/build/container_tests.py "$SUITE" "$LICENCE_OPTION" '
+                                     '--candidate candidate | tee'), MATRIX.index('echo "$SUITE=success" >> "$GITHUB_OUTPUT"'))
+
+    def test_aggregate_requires_the_right_component_path_and_both_cleanup_outputs(self):
+        self.assertIn("name: PR and main checks", CHECKS)
+        self.assertIn("if: always() && (" + EVENTS + ")\n", CHECKS)
+        self.assertIn("needs: [test, fork-components, containers]", CHECKS)
+        self.assertIn("permissions: {}", CHECKS)
+        self.assertIn("timeout-minutes: 2", CHECKS)
+        self.assertNotRegex(CHECKS, r"uses:|: write|continue-on-error|secrets\.|github\.token")
+        self.assertIn("TRUSTED: >- ${{ github.event_name == 'push' || (" + TRUSTED_PR + ") }}",
+                      " ".join(CHECKS.split()))
+        for key, source in (("COMPONENT", "test.result"), ("ISOLATED", "fork-components.result"),
+                            ("CONTAINERS", "containers.result"), ("FULL", "containers.outputs.full"),
+                            ("AZURE_SQL", "containers.outputs.azure-sql")):
+            self.assertIn(key + ": ${{ needs." + source + " }}", CHECKS)
+        self.assertIn('case "$TRUSTED/$COMPONENT/$ISOLATED" in', CHECKS)
+        self.assertIn("true/success/skipped|false/skipped/success) ;;", CHECKS)
+        self.assertIn('if [[ "$CONTAINERS/$FULL/$AZURE_SQL" != success/success/success ]]', CHECKS)
+        self.assertEqual(2, CHECKS.count("exit 1"))
 
     def test_licence_acceptance_must_be_explicit_and_for_the_selected_image(self):
         with patch.object(jobs, "Containers") as factory, patch("sys.stderr", new_callable=io.StringIO):

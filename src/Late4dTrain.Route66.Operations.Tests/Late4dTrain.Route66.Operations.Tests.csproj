@@ -6,6 +6,8 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <Compile Include="..\Testing\SqlTestDatabase.cs" Link="Fixtures\SqlTestDatabase.cs" />
+        <Compile Include="..\Testing\LiveAccessToken.cs" Link="Fixtures\LiveAccessToken.cs" />
         <PackageReference Include="AutoFixture.Xunit2" Version="4.18.1" />
         <PackageReference Include="coverlet.collector" Version="6.0.4" />
         <PackageReference Include="Shouldly" Version="4.3.0" />

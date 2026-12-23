@@ -13,6 +13,14 @@ public sealed class SqlServerRecoveryStore : IRecoveryStore, IRecoveryWorkQuery,
         _table = new RecoveryTable(() => new SqlConnection(connectionString), tableName);
     }
 
+    /// <summary>Supply a fresh closed connection per operation. The store opens and disposes each connection.</summary>
+    public SqlServerRecoveryStore(Func<SqlConnection> connectionFactory, string tableName = "route66_recovery")
+    {
+        if (connectionFactory is null) throw new ArgumentNullException(nameof(connectionFactory));
+        _table = new RecoveryTable(() => connectionFactory() ??
+            throw new InvalidOperationException("The SQL Server recovery connection factory returned null."), tableName);
+    }
+
     public bool IsDurable => true;
     public Task InitializeAsync(CancellationToken token) => _table.InitializeAsync(token);
     public Task<IReadOnlyList<RecoveryIndex>> ScanQuarantinedAsync(string owner, string endpointId, string? after,

@@ -2,6 +2,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Sagas.SqlServer;
 using Late4dTrain.Route66.Sagas.Tests.Fixtures;
 using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Shouldly;
 using TestStack.BDDfy;
 
@@ -94,8 +95,7 @@ public class SqlServerSagaIdentityTests
 
         public async Task GivenAFreshTable()
         {
-            _options.ConnectionString = DurableStores.ConnectionString(DurableStores.SqlServerVariable)!;
-            _store = new SqlServerSagaStateStore(_options);
+            _store = new SqlServerSagaStateStore(_options, SqlTestDatabase.Connect);
             (await Assert.ThrowsAsync<SqlException>(() => _store.ValidateSchemaAsync())).Number.ShouldBe(51066);
             await _store.EnsureCreatedAsync();
             await _store.ValidateSchemaAsync();
@@ -112,7 +112,7 @@ public class SqlServerSagaIdentityTests
         public async Task AndAnIncompleteBinaryKeyBeforePendingWork()
         {
             await _store.InsertAsync("checkout", "valid", new SagaRecord(null, "[]", null));
-            await using var session = new SqlConnection(_options.ConnectionString);
+            await using var session = SqlTestDatabase.Connect();
             await session.OpenAsync();
             await using var command = new SqlCommand($@"INSERT INTO [dbo].[{_options.TableName}]
     ([SagaNameBytes], [SagaKeyBytes], [UnsentMessages], [Version], [CreatedAt], [UpdatedAt])
@@ -129,7 +129,7 @@ VALUES (CONVERT(VARBINARY(400), N'checkout'), 0x21, N'[]', 1, SYSUTCDATETIME(), 
 
         public async Task WhenReopeningAndEnsuringTheTableExists()
         {
-            _store = new SqlServerSagaStateStore(_options);
+            _store = new SqlServerSagaStateStore(_options, SqlTestDatabase.Connect);
             await _store.EnsureCreatedAsync();
         }
 
@@ -147,7 +147,7 @@ VALUES (CONVERT(VARBINARY(400), N'checkout'), 0x21, N'[]', 1, SYSUTCDATETIME(), 
             _activeVersion = await _store.InsertAsync("checkout", "active", new SagaRecord("{}", null, null));
             // SQL Server requires recreating the constraint to change IGNORE_DUP_KEY on its index.
             var table = _options.TableName;
-            await using var session = new SqlConnection(_options.ConnectionString);
+            await using var session = SqlTestDatabase.Connect();
             await session.OpenAsync();
             await using var command = new SqlCommand($@"ALTER TABLE [dbo].[{table}] DROP CONSTRAINT [PK_{table}];
 ALTER TABLE [dbo].[{table}] ADD CONSTRAINT [PK_{table}]
@@ -163,7 +163,7 @@ ALTER TABLE [dbo].[{table}] ADD CONSTRAINT [PK_{table}]
             _duplicate.ShouldBeOfType<SagaConflictException>();
             (await _store.FindAsync("checkout", "active")).ShouldNotBeNull().Version.ShouldBe(_activeVersion);
             (await Assert.ThrowsAsync<SqlException>(() => _store.ValidateSchemaAsync())).Number.ShouldBe(51066);
-            var reopened = new SqlServerSagaStateStore(_options);
+            var reopened = new SqlServerSagaStateStore(_options, SqlTestDatabase.Connect);
             (await Assert.ThrowsAsync<SqlException>(() => reopened.EnsureCreatedAsync())).Number.ShouldBe(51066);
             (await Assert.ThrowsAsync<SqlException>(() => reopened.FindAsync("checkout", "active"))).Number.ShouldBe(51066);
         }

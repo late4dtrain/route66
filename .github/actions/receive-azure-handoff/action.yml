@@ -1,0 +1,58 @@
+name: Receive Azure handoff
+description: Exchange a setup public key, encrypted test address and encrypted grant envelope on trusted runners.
+inputs:
+  incoming:
+    description: Either recipient on the provisioning runner or envelope on the isolated test runner
+    required: true
+outputs:
+  digest:
+    description: Expected SHA256 of the single unarchived file
+    value: ${{ steps.artifact.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Require a supported handoff direction
+      shell: bash
+      env:
+        INCOMING: ${{ inputs.incoming }}
+      run: '[[ "$INCOMING" == recipient || "$INCOMING" == envelope ]]'
+    - uses: ./.github/actions/setup-age
+    - name: Generate the setup recipient
+      if: inputs.incoming == 'recipient'
+      shell: bash
+      run: python3 -B build/azure_handoff.py setup
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: inputs.incoming == 'recipient'
+      with:
+        path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-setup
+        archive: false
+        if-no-files-found: error
+        retention-days: 1
+    - uses: ./.github/actions/fetch-azure-handoff
+      if: inputs.incoming == 'envelope'
+      id: setup
+      with:
+        incoming: setup
+    - name: Measure test egress and encrypt the observation and return recipient
+      if: inputs.incoming == 'envelope'
+      shell: bash
+      env:
+        ARTIFACT_DIGEST: ${{ steps.setup.outputs.digest }}
+      run: python3 -B build/azure_handoff.py prepare
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: inputs.incoming == 'envelope'
+      with:
+        path: ${{ runner.temp }}/route66-${{ github.run_id }}-${{ github.run_attempt }}-recipient
+        archive: false
+        if-no-files-found: error
+        retention-days: 1
+    - uses: ./.github/actions/fetch-azure-handoff
+      id: artifact
+      with:
+        incoming: ${{ inputs.incoming }}
+    - name: Validate the bound recipient before provisioning
+      if: inputs.incoming == 'recipient'
+      shell: bash
+      env:
+        ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
+      run: python3 -B build/azure_handoff.py recipient

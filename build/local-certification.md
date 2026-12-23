@@ -4,7 +4,7 @@ Use [certify_local.py](certify_local.py) to validate a specific Route66 candidat
 
 ## Container checks on pull requests
 
-The [Component tests workflow](../.github/workflows/component-tests.yml) checks the PR merge revision when a PR opens, reopens, changes or becomes ready for review. The fast job and both Docker jobs must pass. They run independently, including on drafts and fork PRs when GitHub permits execution. A pending approval or merge conflict can prevent a run. Pushes to `main` and manual dispatches retain the fast job. There is no cloud login, infrastructure deployment, package publication or dependency on a private simulator repository.
+The [Component tests workflow](../.github/workflows/component-tests.yml) checks the PR merge revision when a PR opens, reopens, changes or becomes ready for review. The fast job and both Docker jobs must pass. They run independently, including on drafts and fork PRs when GitHub permits execution. A pending approval or merge conflict can prevent a run. Every push to `main` repeats both container jobs and the fast job on the pushed revision. **PR and main checks** requires the correct fast job for the event, two successful matrix results and cleanup. Manual dispatch of Component tests retains the fast job only. There is no cloud login, infrastructure deployment, package publication or dependency on a private simulator repository.
 
 ### Fork and bot isolation
 

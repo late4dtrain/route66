@@ -1,0 +1,13 @@
+name: Set up age
+description: Install the pinned Linux x64 age tools for live handoff and offline checks.
+runs:
+  using: composite
+  steps:
+    - name: Install checksum-verified age 1.4.0
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+        echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+        tar -xzf age.tar.gz age/age age/age-keygen
+        echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"

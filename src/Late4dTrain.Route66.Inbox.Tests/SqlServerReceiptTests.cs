@@ -2,6 +2,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Inbox.Tests.Fixtures;
 using Late4dTrain.Route66.Outbox.SqlServer;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Data.SqlClient;
 using Shouldly;
 using TestStack.BDDfy;
@@ -23,9 +24,9 @@ public class SqlServerReceiptTests
     public async Task ConcurrentOutboxInitializersCreateOnlyMissingIndexes(bool dropPending, bool dropCompleted, bool dropParked, Guid id)
     {
         const string variable = RelationalInboxFixture.SqlServer;
-        var value = Environment.GetEnvironmentVariable(variable);
+        var value = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this SQL Server integration test.");
-        await using var fixture = new ExistingOutbox(value!, $"r66_]'{id:N}");
+        await using var fixture = new ExistingOutbox($"r66_]'{id:N}");
         this.Given(_ => fixture.GivenAnOutboxWithReceipts(dropPending, dropCompleted, dropParked))
             .When(_ => fixture.WhenInitializingConcurrentlyAndAgain())
             .Then(_ => fixture.ThenAllIndexesExistAndRetainedIndexesAreUnchanged())
@@ -39,15 +40,15 @@ public class SqlServerReceiptTests
     public async Task QuotedTableAndSuppressedCountsPreserveReceiptSemantics(bool useOutbox)
     {
         const string variable = RelationalInboxFixture.SqlServer;
-        var value = Environment.GetEnvironmentVariable(variable);
+        var value = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this SQL Server integration test.");
         var name = $"r66_]'{Guid.NewGuid():N}";
         var table = $"[dbo].[{name.Replace("]", "]]")}]";
-        await using var fixture = new RelationalReceiptFixture(() => new SqlConnection(value), table);
+        await using var fixture = new RelationalReceiptFixture(SqlTestDatabase.Connect, table);
 
         SqlConnection OpenWithNoCount()
         {
-            var connection = new SqlConnection(value);
+            var connection = SqlTestDatabase.Connect();
             try
             {
                 connection.Open();
@@ -82,16 +83,15 @@ public class SqlServerReceiptTests
             .BDDfy();
     }
 
-    private sealed class ExistingOutbox(string connection, string name) : IAsyncDisposable
+    private sealed class ExistingOutbox(string name) : IAsyncDisposable
     {
         private readonly string _table = $"[dbo].{Quote(name)}";
         private Dictionary<string, long> _retained = null!;
 
         private static string Quote(string identifier) => $"[{identifier.Replace("]", "]]")}]";
 
-        private SqlServerOutboxStore CreateStore() => new(new SqlServerOutboxStoreOptions
+        private SqlServerOutboxStore CreateStore() => new(SqlTestDatabase.Connect, new SqlServerOutboxStoreOptions
         {
-            ConnectionString = connection,
             TableName = name
         });
 
@@ -147,7 +147,7 @@ public class SqlServerReceiptTests
                 JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id
                 WHERE i.object_id = OBJECT_ID(@table, N'U') AND i.has_filter = 1 AND i.is_disabled = 0
                 """;
-            await using var observer = new SqlConnection(connection);
+            await using var observer = SqlTestDatabase.Connect();
             await observer.OpenAsync();
             await using var command = new SqlCommand(sql, observer);
             command.Parameters.AddWithValue("@table", _table);
@@ -160,7 +160,7 @@ public class SqlServerReceiptTests
 
         private async Task ExecuteAsync(string sql)
         {
-            await using var observer = new SqlConnection(connection);
+            await using var observer = SqlTestDatabase.Connect();
             await observer.OpenAsync();
             await using var command = new SqlCommand(sql, observer);
             await command.ExecuteNonQueryAsync();

@@ -31,11 +31,15 @@ public class AzureTableSagaStateStore : ISagaStateStore, ISagaStoreSchema, ISaga
         var settings = options.Snapshot("Sagas:Store");
         try
         {
-            _table = new TableClient(settings.ConnectionString, settings.TableName);
+            _table = settings.Endpoint is null
+                ? new TableClient(settings.ConnectionString, settings.TableName)
+                : new TableClient(settings.Endpoint, settings.TableName, settings.Credential);
         }
         catch (Exception error) when (error is ArgumentException or FormatException)
         {
-            throw new ArgumentException("Invalid Sagas:Store:ConnectionString.");
+            throw new ArgumentException(settings.Endpoint is null
+                ? "Invalid Sagas:Store:ConnectionString."
+                : "Invalid Sagas:Store:Endpoint.");
         }
     }
 

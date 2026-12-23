@@ -11,6 +11,7 @@ using Late4dTrain.Route66.Recovery.MongoDb;
 using Late4dTrain.Route66.Recovery.PostgreSql;
 using Late4dTrain.Route66.Recovery.SqlServer;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Shouldly;
@@ -142,7 +143,7 @@ public class RecoveryStoreTests
     [InlineAutoData("ROUTE66_MONGODB_CONNECTION_STRING")]
     public async Task EndpointPagingUsesTheScopedStoreIndex(string variable, Guid id)
     {
-        var settings = Environment.GetEnvironmentVariable(variable);
+        var settings = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(settings), "Configure a disposable recovery store.");
         await using var scenario = new EndpointPageFixture(id, variable, settings!);
         this.Given(_ => scenario.GivenSparseQuarantines())
@@ -176,7 +177,7 @@ public class RecoveryStoreTests
     [InlineAutoData("ROUTE66_MONGODB_CONNECTION_STRING")]
     public Task HandoffSurvivesRestartAndOnlyTheCurrentLeaseCanFinish(string variable, Guid id)
     {
-        Skip.If(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(variable)), "Configure a disposable recovery store.");
+        Skip.If(string.IsNullOrWhiteSpace(SqlTestDatabase.Settings(variable)), "Configure a disposable recovery store.");
         return ExerciseAsync(variable, id);
     }
 
@@ -311,7 +312,7 @@ public class RecoveryStoreTests
             var settings = Environment.GetEnvironmentVariable(variable)!;
             return variable switch
             {
-                "ROUTE66_SQLSERVER_CONNECTION_STRING" => new SqlServerRecoveryStore(settings),
+                "ROUTE66_SQLSERVER_CONNECTION_STRING" => new SqlServerRecoveryStore(SqlTestDatabase.Connect),
                 "ROUTE66_POSTGRESQL_CONNECTION_STRING" => new PostgreSqlRecoveryStore(settings),
                 _ => new MongoDbRecoveryStore((_mongo ??= new MongoClient(settings)).GetDatabase("route66_tests"))
             };

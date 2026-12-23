@@ -10,15 +10,11 @@ on:
         type: string
       confirmation:
         type: string
-      pr_number:
-        type: string
-      head_sha:
-        type: string
-      base_sha:
-        type: string
       candidate_sha:
         type: string
     secrets:
+      ROUTE66_AZURE_IDENTITIES:
+        required: false
       AZURE_CLIENT_ID:
         required: false
       AZURE_TENANT_ID:
@@ -33,29 +29,32 @@ on:
         required: false
       TERRAFORM_STATE_CONTAINER_NAME:
         required: false
+    outputs:
+      deferred:
+        description: Exact attempt rejected by a previous token deadline before reservation
+        value: ${{ jobs.main.outputs.deferred || jobs.release.outputs.deferred }}
 
 permissions: {}
 
 jobs:
-  terraform:
+  # Keep the main subject ref-based. Only a release can use the tag-restricted environment.
+  main:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
-    env:
-      PR_NUMBER: ${{ inputs.pr_number || '0' }}
-      HEAD_SHA: ${{ inputs.head_sha || github.sha }}
-      BASE_SHA: ${{ inputs.base_sha || github.sha }}
+    outputs: &admission
+      deferred: ${{ steps.deploy.outputs.deferred }}
+    env: &context
+      ORIGINAL_DEPLOYMENT: ${{ inputs.original }}
       CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
       AZURE_CORE_OUTPUT: none
       AZURE_ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
       AZURE_TEST_LOCATION: ${{ vars.ROUTE66_AZURE_LOCATION || 'westeurope' }}
-      ROUTE66_AZURE_MAINTAINERS: ${{ vars.ROUTE66_AZURE_MAINTAINERS }}
-    steps:
+    steps: &lifecycle
       - name: Reserve time for graceful Terraform shutdown
         run: echo "TERRAFORM_DEADLINE=$(($(date +%s) + 26 * 60))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,50 +68,39 @@ jobs:
           CONFIRMATION: ${{ inputs.confirmation }}
           RECOVERY: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
         run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           case "$OPERATION/$GITHUB_EVENT_NAME/$GITHUB_REF" in
-            provision/workflow_run/refs/heads/main|cleanup/workflow_run/refs/heads/main) ;;
             provision/push/refs/tags/v*|cleanup/push/refs/tags/v*) git merge-base --is-ancestor HEAD origin/main ;;
             sweep/schedule/refs/heads/main) ;;
             */workflow_dispatch/refs/heads/main) ;;
             *) exit 1 ;;
           esac
           case "$OPERATION" in
-            apply|destroy) [[ "$CONFIRMATION" == "${OPERATION^^}" ]] ;;
+            destroy) [[ "$CONFIRMATION" == "${OPERATION^^}" ]] ;;
           esac
           case "$OPERATION" in
-            provision|apply|plan) [[ "$AZURE_ENABLED" == true && "$RECOVERY" == true ]] ;;
+            provision) [[ "$AZURE_ENABLED" == true && "$RECOVERY" == true ]] ;;
             sweep|destroy) [[ "$RECOVERY" == true ]] ;;
             cleanup) ;;
             *) exit 1 ;;
           esac
-      - name: Install checksum-verified age 1.4.0
+      - name: Verify the hosted setup runner
         if: inputs.operation == 'provision'
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
-          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
-          tar -xzf age.tar.gz age/age age/age-keygen
-          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
-      - name: Await this attempt's recipient
-        if: inputs.operation == 'provision'
-        id: handoff
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B build/azure_handoff.py wait recipient
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        run: python3 -B build/azure_readiness.py --runner setup
+      - name: Require exact immutable identity before opening a deployment
+        run: python3 -B build/azure_access.py issuer
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: inputs.operation == 'provision'
         with:
-          artifact-ids: ${{ steps.handoff.outputs.id }}
-          digest-mismatch: error
-          skip-decompress: true
-          merge-multiple: true
-          path: ${{ runner.temp }}/incoming
-      - name: Validate recipient before spending
+          dotnet-version: 10.0.x
+      - name: Compile the trusted SQL probe before acquiring data tokens
         if: inputs.operation == 'provision'
-        env:
-          ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
-        run: python3 -B build/azure_handoff.py recipient
+        run: dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release
+      - uses: ./.github/actions/receive-azure-handoff
+        if: inputs.operation == 'provision'
+        id: handoff
+        with:
+          incoming: recipient
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.16.6
@@ -123,9 +111,10 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Check ownership and apply only the inspected plan
+        id: deploy
         env:
           OPERATION: ${{ inputs.operation }}
-          ORIGINAL_DEPLOYMENT: ${{ inputs.original }}
+          ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
           CONFIRMATION: ${{ inputs.confirmation }}
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
@@ -147,6 +136,40 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
+      - name: Remove the ephemeral setup key
+        if: always() && inputs.operation == 'provision'
+        run: python3 -B build/azure_handoff.py dispose
       - name: Escalate unverified cleanup
         if: failure() && (inputs.operation == 'cleanup' || inputs.operation == 'destroy' || inputs.operation == 'sweep')
         run: echo "::error::Check the original run and recover outstanding Azure resources immediately. New deployments are blocked by any open record."
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: azure-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs: *admission
+    env: *context
+    steps: *lifecycle
+
+  result:
+    needs: [main, release]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Require the correct lifecycle job to have run
+        env:
+          MAIN: ${{ needs.main.result }}
+          RELEASE: ${{ needs.release.result }}
+        run: |
+          case "$GITHUB_EVENT_NAME/$GITHUB_REF" in
+            push/refs/tags/v*) test "$MAIN/$RELEASE" = skipped/success ;;
+            workflow_dispatch/refs/heads/main|schedule/refs/heads/main) test "$MAIN/$RELEASE" = success/skipped ;;
+            *) exit 1 ;;
+          esac

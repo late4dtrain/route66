@@ -2,6 +2,7 @@ using AutoFixture.Xunit2;
 using Late4dTrain.Route66.Abstractions.Handlers;
 using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.DependencyInjection;
+using Late4dTrain.Route66.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,7 +22,7 @@ public class EntityFrameworkProducerTests
     [InlineAutoData(SqlServer)]
     public async Task RetryingTheWholeTransactionCommitsOneOrderAndOneBatch(string variable, Guid orderId)
     {
-        var connection = Environment.GetEnvironmentVariable(variable);
+        var connection = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(connection), $"Set {variable} to run the EF Core outbox test.");
         await using var fixture = new Scenario(variable == PostgreSql, connection!, orderId);
         this.Given(_ => fixture.GivenAnOrderTableAndAProducerAsync())
@@ -54,9 +55,9 @@ public class EntityFrameworkProducerTests
     {
         private const string Fingerprint = "submit-order-v1";
         private readonly string _key = orderId.ToString("N");
-        private readonly DbContextOptions<Orders> _options = (postgres
+        private Orders CreateContext() => new((postgres
             ? new DbContextOptionsBuilder<Orders>().UseNpgsql(connection)
-            : new DbContextOptionsBuilder<Orders>().UseSqlServer(connection)).Options;
+            : new DbContextOptionsBuilder<Orders>().UseSqlServer(SqlTestDatabase.Connect(), contextOwnsConnection: true)).Options);
         private readonly List<ProducerResult> _attempts = new();
         private readonly List<string> _delivered = new();
         private ServiceProvider _provider = null!;
@@ -66,7 +67,7 @@ public class EntityFrameworkProducerTests
 
         public async Task GivenAnOrderTableAndAProducerAsync()
         {
-            await using var db = new Orders(_options);
+            await using var db = CreateContext();
             await db.Database.ExecuteSqlRawAsync(postgres
                 ? "CREATE TABLE IF NOT EXISTS route66_ef_orders (id uuid PRIMARY KEY)"
                 : "IF OBJECT_ID('route66_ef_orders', 'U') IS NULL CREATE TABLE route66_ef_orders (id uniqueidentifier PRIMARY KEY)");
@@ -86,7 +87,7 @@ public class EntityFrameworkProducerTests
                     }
                     else
                     {
-                        options.UseSqlServerStore(connection);
+                        options.UseSqlServerStore(SqlTestDatabase.Connect);
                     }
                 });
             });
@@ -97,10 +98,10 @@ public class EntityFrameworkProducerTests
 
         public async Task WhenRetryingWithAFreshContextAfterRollbackAsync()
         {
-            await using var bootstrap = new Orders(_options);
+            await using var bootstrap = CreateContext();
             await new RetryOnce(bootstrap).ExecuteAsync(async () =>
             {
-                await using var db = new Orders(_options);
+                await using var db = CreateContext();
                 await using var transaction = await db.Database.BeginTransactionAsync();
                 var result = await _producer.StageAsync(db, _key, Fingerprint, async (writer, token) =>
                 {
@@ -127,7 +128,7 @@ public class EntityFrameworkProducerTests
         public async Task ThenASeparateReaderSeesOnlyTheSecondAttemptAsync()
         {
             _attempts.Count.ShouldBe(2);
-            await using var reader = new Orders(_options);
+            await using var reader = CreateContext();
             (await reader.Set<Order>().CountAsync(order => order.Id == orderId)).ShouldBe(1);
             var found = (await _producer.FindAsync(_key, Fingerprint)).ShouldNotBeNull();
             found.MessageIds.ShouldBe(_attempts[1].MessageIds);
@@ -137,7 +138,7 @@ public class EntityFrameworkProducerTests
 
         public async Task AndADuplicateCannotRepeatTheBusinessCallbackAsync()
         {
-            await using var db = new Orders(_options);
+            await using var db = CreateContext();
             await using var transaction = await db.Database.BeginTransactionAsync();
             await Assert.ThrowsAsync<ProducerConflictException>(() => _producer.StageAsync(db, _key, Fingerprint, (_, _) =>
             {
@@ -171,7 +172,7 @@ public class EntityFrameworkProducerTests
             }
             if (_tableReady)
             {
-                await using var db = new Orders(_options);
+                await using var db = CreateContext();
                 await db.Set<Order>().Where(order => order.Id == orderId).ExecuteDeleteAsync();
             }
         }

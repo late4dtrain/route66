@@ -56,20 +56,9 @@ echo
 export ConnectionStrings__ServiceBus
 ```
 
-### Test namespace from Terraform
+### Choosing a namespace
 
-Follow the [backend prerequisites](../../deploy/azure/terraform/README.md#state-and-prerequisites) and [local demo instructions](../../deploy/azure/terraform/README.md#local-usage) once. The Terraform example creates a namespace and storage account and can incur Azure charges. Use a dedicated local demo group and state key outside the CI scope.
-
-In each host terminal use the same Azure CLI identity, subscription, checkout and initialized backend as the provisioning terminal. From the repository root, capture the sensitive output without printing it.
-
-```bash
-set +x
-export ARM_USE_CLI=true ARM_USE_OIDC=false
-export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
-export ARM_TENANT_ID="$(az account show --query tenantId -o tsv)"
-ConnectionStrings__ServiceBus=$(terraform -chdir=deploy/azure/terraform output -raw servicebus_connection_string)
-export ConnectionStrings__ServiceBus
-```
+Use the local simulator or a dedicated demo namespace you control. The [CI Terraform configuration](../../deploy/azure/terraform/README.md) disables local authentication and provides no connection string for this demo.
 
 ## Running it
 
@@ -137,4 +126,4 @@ If startup fails, check that the chosen profile has its own key and that both te
 
 ## Afterwards
 
-Stop both hosts and unset the demo variables in each terminal. `EnsureCreated` leaves broker entities in place. Remove only demo resources you created. If you used Terraform, wait until any mixed demo sharing this namespace has stopped. Then follow the [local teardown steps](../../deploy/azure/terraform/README.md#local-usage) to review the exact destroy plan, apply it and confirm cleanup of the demo resources. If that terminal was interrupted, [recover the same target](../../deploy/azure/terraform/README.md#migration-and-interrupted-runs).
+Stop both hosts and unset the demo variables in each terminal. `EnsureCreated` leaves broker entities in place. Remove only demo resources you created. Wait until any other demos sharing the namespace have stopped before removing it.

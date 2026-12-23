@@ -15,18 +15,20 @@ public sealed class AzurePendingPagesFixture : IAsyncDisposable
 
     public void SkipUnlessTheStoreIsAvailable()
     {
-        var reason = DurableStores.Unavailable(DurableStores.AzureTablesVariable, "Azure Table Storage");
+        var reason = AzureTableTestSettings.Unavailable;
         Skip.If(reason is not null, reason);
     }
 
     private async Task<TableClient> CreateTableAsync()
     {
         var name = DurableStores.FreshName("Pending");
-        var connection = DurableStores.ConnectionString(DurableStores.AzureTablesVariable)!;
-        var table = new TableClient(connection, name);
+        var options = AzureTableTestSettings.ForIntegration(name);
+        var table = options.Endpoint is null
+            ? new TableClient(options.ConnectionString, name)
+            : new TableClient(options.Endpoint, name, options.Credential);
         await table.CreateAsync();
         _table = table;
-        _lookup = new AzureTableSagaStateStore(new AzureTableSagaStoreOptions { ConnectionString = connection, TableName = name });
+        _lookup = new AzureTableSagaStateStore(options);
         return table;
     }
 

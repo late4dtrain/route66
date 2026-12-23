@@ -12,6 +12,8 @@
         <PackageReference Include="AutoFixture.Xunit2" Version="4.18.1" />
         <PackageReference Include="coverlet.collector" Version="6.0.4"/>
         <Compile Include="..\Testing\MessageAssertions.cs" Link="Fixtures\MessageAssertions.cs" />
+        <Compile Include="..\Testing\LiveAccessToken.cs" Link="Fixtures\LiveAccessToken.cs" />
+        <Compile Include="..\Testing\LiveAzureCredential.cs" Link="Fixtures\LiveAzureCredential.cs" />
         <PackageReference Include="Shouldly" Version="4.3.0" />
         <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.12" />
         <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.12" />

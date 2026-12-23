@@ -14,21 +14,35 @@ namespace Late4dTrain.Route66.AzureServiceBus.Tests.Fixtures;
 // it uses, and the queues are deleted afterwards.
 public class ServiceBusQueryNamespaceFixture
 {
-    private readonly string _connectionString =
-        Environment.GetEnvironmentVariable(ServiceBusNamespaceTheoryAttribute.ConnectionStringVariable) ?? string.Empty;
-
-    private readonly string _queryQueueName = $"route66-tests-{Guid.NewGuid():N}";
-    private readonly string _answerQueueName = $"route66-tests-{Guid.NewGuid():N}";
+    private readonly ServiceBusTestSettings _settings = new();
+    private string _queryQueueName = null!;
+    private string _answerQueueName = null!;
     private readonly List<ServiceProvider> _applications = new();
     private readonly List<DinnerView?> _results = new();
     private ServiceProvider? _frontOfHouse;
     private Exception? _failure;
 
-    public void GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates()
-        => GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates(false);
-
-    public void GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates(bool restricted)
+    internal static async Task ProvisionQueryQueuesAsync(ServiceBusTestSettings settings)
     {
+        var admin = settings.Administration();
+        foreach (var purpose in new[] { "restricted", "open", "failure" })
+        {
+            await admin.CreateQueueAsync(settings.Entity("query-" + purpose));
+            var answer = settings.Entity("answer-" + purpose);
+            await admin.CreateQueueAsync(new CreateQueueOptions(answer) { RequiresSession = true });
+            (await admin.GetQueueAsync(answer)).Value.RequiresSession.ShouldBeTrue();
+        }
+    }
+
+    public void GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates() => StartKitchen("failure", false);
+
+    public void GivenAKitchenThatAnswersGetDinnerFromAQueueItCreates(bool restricted) =>
+        StartKitchen(restricted ? "restricted" : "open", restricted);
+
+    private void StartKitchen(string purpose, bool restricted)
+    {
+        _queryQueueName = _settings.Entity("query-" + purpose);
+        _answerQueueName = _settings.Entity("answer-" + purpose);
         var services = new ServiceCollection();
         services.AddTransient<IQueryHandler<GetDinner, DinnerView?>, GetDinnerHandler>();
         Start(services, "https://late4dtrain.com/kitchen", serviceBus =>
@@ -76,7 +90,9 @@ public class ServiceBusQueryNamespaceFixture
     {
         WithCleanUp(() =>
         {
-            QueueProperties answerQueue = new ServiceBusAdministrationClient(_connectionString).GetQueueAsync(_answerQueueName).GetAwaiter().GetResult();
+            // Live setup already verified this property before delivery began.
+            if (!_settings.IsLocal) return;
+            QueueProperties answerQueue = _settings.Administration().GetQueueAsync(_answerQueueName).GetAwaiter().GetResult();
             answerQueue.RequiresSession.ShouldBeTrue();
         });
     }
@@ -109,7 +125,7 @@ public class ServiceBusQueryNamespaceFixture
         {
             route66Options.Source = new Uri(source);
             route66Options.MessageTypePrefix = "com.late4dtrain.tests";
-            route66Options.UseAzureServiceBus(_connectionString, configureServiceBus).EnsureCreated();
+            _settings.Register(route66Options, configureServiceBus, create: true);
         });
 
         var serviceProvider = services.BuildServiceProvider();
@@ -155,7 +171,8 @@ public class ServiceBusQueryNamespaceFixture
         }
 
         _applications.Clear();
-        var administrationClient = new ServiceBusAdministrationClient(_connectionString);
+        if (!_settings.IsLocal) return;
+        var administrationClient = _settings.Administration();
         foreach (var queueName in new[] { _queryQueueName, _answerQueueName })
         {
             if (administrationClient.QueueExistsAsync(queueName).GetAwaiter().GetResult())

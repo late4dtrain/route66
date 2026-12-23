@@ -29,14 +29,13 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
     with:
       operation: destroy
       confirmation: ${{ inputs.confirmation }}
       original: ${{ inputs.deployment_id }}
     secrets:
+      ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -51,12 +50,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
-      statuses: read
       id-token: write
     with:
       operation: sweep
     secrets:
+      ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}

@@ -8,7 +8,7 @@ using Late4dTrain.Route66.Messaging;
 using Late4dTrain.Route66.Receiving;
 using Late4dTrain.Route66.Recovery;
 using Late4dTrain.Route66.Serialization.SystemTextJson;
-using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Shouldly;
@@ -37,10 +37,10 @@ internal sealed class OrderedProjectionFixture : TimeProvider, IAsyncDisposable
 
     public OrderedProjectionFixture(string variable, Guid id)
     {
-        var settings = Environment.GetEnvironmentVariable(variable);
+        var settings = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(settings), $"Set {variable} to test ordered projections.");
         _postgres = variable == RelationalInboxFixture.PostgreSql;
-        _connect = _postgres ? () => new NpgsqlConnection(settings) : () => new SqlConnection(settings);
+        _connect = _postgres ? () => new NpgsqlConnection(settings) : SqlTestDatabase.Connect;
         _table = $"route66_seq_{id:N}";
         _source = new Uri($"urn:shop:{id:N}");
     }

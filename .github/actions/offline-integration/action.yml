@@ -1,0 +1,108 @@
+name: Offline integration tests
+description: Run Route66 against local disposable services and verify each enabled integration suite.
+inputs:
+  sql_server:
+    description: "Set to true only to run SQL Server and accept its container licence (https://go.microsoft.com/fwlink/?linkid=857698)."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Start RabbitMQ, PostgreSQL and MongoDB
+      shell: bash
+      env:
+        SQL_SERVER: ${{ inputs.sql_server }}
+      run: |
+        [[ "$SQL_SERVER" == true || "$SQL_SERVER" == false ]] || { echo "::error::Expected a boolean SQL Server opt-in"; exit 1; }
+        docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 -e RABBITMQ_DEFAULT_USER=route66 -e RABBITMQ_DEFAULT_PASS=route66 rabbitmq:4.4-alpine@sha256:43337eefeadfb4e41a3ca19fc469f0bc93db4c318438767eea89c427c1bea657
+        docker run -d --name postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=route66 -e POSTGRES_PASSWORD=route66 -e POSTGRES_DB=route66 postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208 --replSet route66 --bind_ip_all
+
+    - name: Start SQL Server
+      if: inputs.sql_server == 'true'
+      shell: bash
+      run: |
+        password="R66-a$(openssl rand -hex 16)"
+        echo "::add-mask::$password"
+        export MSSQL_SA_PASSWORD="$password" SQLCMDPASSWORD="$password"
+        docker run -d --name sqlserver -p 127.0.0.1:1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD mcr.microsoft.com/mssql/server:2022-latest@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff
+        for attempt in $(seq 1 60); do
+          docker exec -e SQLCMDPASSWORD sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1" >/dev/null 2>&1 && break
+          if [ "$attempt" = 60 ]; then echo "::error::SQL Server didn't start"; exit 1; fi
+          sleep 2
+        done
+        docker exec -e SQLCMDPASSWORD sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "CREATE DATABASE route66_tests"
+        echo "ROUTE66_SQLSERVER_CONNECTION_STRING=Server=localhost,1433;Database=route66_tests;User ID=sa;Password=$password;TrustServerCertificate=true" >> "$GITHUB_ENV"
+
+    - name: Start Azurite
+      shell: bash
+      run: |
+        account_key="$(openssl rand -base64 64 | tr -d '\n')"
+        echo "::add-mask::$account_key"
+        export AZURITE_ACCOUNTS="route66:$account_key"
+        docker run -d --name azurite -p 127.0.0.1:10002:10002 -e AZURITE_ACCOUNTS mcr.microsoft.com/azure-storage/azurite:3.37.0@sha256:830430c1da1a2d537e08f3e6764dd1f5ae00cf0346bcaf625b968ec3f0971fd5 azurite-table --tableHost 0.0.0.0 --loose
+        echo "ROUTE66_AZURE_TABLES_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=route66;AccountKey=$account_key;TableEndpoint=http://127.0.0.1:10002/route66;" >> "$GITHUB_ENV"
+
+    - name: Wait for the containers
+      shell: bash
+      run: |
+        wait_for() {
+          local service=$1
+          shift
+          for _ in $(seq 1 90); do
+            if "$@" >/dev/null 2>&1; then return 0; fi
+            sleep 2
+          done
+          echo "::error::$service didn't start"
+          return 1
+        }
+        ready_log() {
+          # Read the entire stream to avoid a broken pipe under bash -o pipefail.
+          docker logs "$1" 2>&1 | grep -E "$2"
+        }
+
+        # Early rabbitmq-diagnostics calls can create an Erlang cookie with the wrong owner.
+        wait_for rabbitmq ready_log rabbitmq 'Server startup complete'
+        wait_for postgres docker exec postgres pg_isready -U route66 -d route66
+        wait_for mongo ready_log mongo 'Waiting for connections'
+        # Inbox and outbox tests enlist business writes in MongoDB transactions.
+        docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"route66",members:[{_id:0,host:"localhost:27017"}]})'
+        wait_for mongo docker exec mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'
+        wait_for azurite ready_log azurite 'Azurite Table service successfully (started|listening)'
+
+    - name: Test
+      id: tests
+      env:
+        DOTNET_NOLOGO: "true"
+        DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+        ROUTE66_RABBITMQ_CONNECTION_STRING: amqp://route66:route66@localhost:5672/
+        ROUTE66_POSTGRESQL_CONNECTION_STRING: Host=localhost;Port=5432;Username=route66;Password=route66;Database=route66
+        ROUTE66_MONGODB_CONNECTION_STRING: mongodb://localhost:27017
+        ROUTE66_OUTBOX_MONGODB_CONNECTION_STRING: mongodb://localhost:27017/?replicaSet=route66&directConnection=true
+        ROUTE66_INBOX_MONGODB_CONNECTION_STRING: mongodb://localhost:27017/?replicaSet=route66&directConnection=true
+      shell: bash
+      run: |
+        # SDK exceptions and TRX attachments can contain endpoints, credentials and message bodies.
+        if ! dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results > "$RUNNER_TEMP/route66-tests.log" 2>&1; then
+          echo "::error::Integration tests failed. Review the test counts and reproduce locally for diagnostics."
+          exit 1
+        fi
+
+    - name: Summarise test results without raw logs or attachments
+      if: always() && steps.tests.outcome != 'skipped'
+      shell: bash
+      run: python3 -B build/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Check every enabled integration service ran successfully
+      env:
+        SQL_SERVER: ${{ inputs.sql_server }}
+      shell: bash
+      run: |
+        checks=(--integration --azurite)
+        if [[ "$SQL_SERVER" == true ]]; then checks+=(--sql-server); fi
+        python3 -B build/verify_azure_test_results.py test-results "${checks[@]}"

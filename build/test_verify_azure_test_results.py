@@ -364,6 +364,30 @@ class LocalInventoryTests(unittest.TestCase):
             runpy.run_path(str(SCRIPT), run_name="__main__")
         return errors.getvalue()
 
+    def test_setup_requires_a_single_fresh_success_from_the_exact_identity_scenario(self):
+        from run_live_tests import MANAGEMENT, verify_stage
+        suite, method = MANAGEMENT.rsplit(".", 1)
+        fixture = self.trx.replace("Example", suite).replace("Theory", method).replace(
+            "One.Tests.dll", "Late4dTrain.Route66.AzureServiceBus.Tests.dll")
+        self.file.write_text(fixture)
+        with self.assertRaises(ValueError):
+            verify_stage("management", self.folder, self.since)
+        one = fixture[:fixture.index('<UnitTestResult executionId="e2"')] + fixture[fixture.index("</Results>"):]
+        one = one.replace('="2"', '="1"')
+        self.file.write_text(one)
+        self.assertEqual("Service Bus setup verified.", verify_stage("management", self.folder, self.since))
+        with self.assertRaises(ValueError):
+            verify_stage("management", self.folder, "2026-01-01T10:02:01Z")
+        self.file.write_text(one.replace(method, "DifferentMethod"))
+        with self.assertRaises(ValueError):
+            verify_stage("management", self.folder, self.since)
+
+    def test_live_full_requires_the_delivery_identity_check(self):
+        suite = "AzureServiceBus.Tests.ServiceBusIdentityTests"
+        scenario = "NamespaceSetupIsIsolatedFromDelivery"
+        self.assertIn(scenario, self.missing_checks(suite, "DifferentMethod", live=True))
+        self.assertNotIn(scenario, self.missing_checks(suite, scenario, live=True))
+
     def test_live_mode_requires_every_namespace_query_variant_and_forbids_reduced_runs(self):
         method = "Query_ToAnotherApplication_IsAnsweredOnTheAskersSessionOfItsAnswerQueue"
         errors = self.missing_checks("AzureServiceBus.Tests.ServiceBusNamespaceTests", method,

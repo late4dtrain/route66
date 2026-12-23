@@ -1,26 +1,33 @@
-output "resource_group_name" {
-  description = "The existing test group retained after teardown."
-  value       = data.azurerm_resource_group.tests.name
+# Resolve all targets at plan time so the saved plan can be checked against
+# the reserved inventory. The deployment also verifies actual Azure IDs.
+output "servicebus_namespace_id" {
+  value = "${local.group_id}/providers/Microsoft.ServiceBus/namespaces/${local.namespace_name}"
 }
 
-output "servicebus_namespace_name" {
-  description = "The Service Bus namespace."
-  value       = azurerm_servicebus_namespace.tests.name
+output "storage_account_id" {
+  value = "${local.group_id}/providers/Microsoft.Storage/storageAccounts/${local.storage_name}"
 }
 
-output "servicebus_connection_string" {
-  description = "Connection string with Manage, Send and Listen, for ROUTE66_SERVICEBUS_CONNECTION_STRING."
-  value       = azurerm_servicebus_namespace_authorization_rule.tests.primary_connection_string
-  sensitive   = true
+output "sql_server_id" {
+  value = local.server_id
 }
 
-output "storage_account_name" {
-  description = "The storage account for the Azure Tables saga store tests."
-  value       = azurerm_storage_account.tests.name
+output "sql_database_id" {
+  value = "${local.server_id}/databases/${local.database_name}"
 }
 
-output "storage_connection_string" {
-  description = "The storage account's connection string, for ROUTE66_AZURE_TABLES_CONNECTION_STRING."
-  value       = azurerm_storage_account.tests.primary_connection_string
-  sensitive   = true
+output "servicebus_namespace" {
+  value = "${local.namespace_name}.servicebus.windows.net"
+}
+
+output "tables_endpoint" {
+  value = "https://${local.storage_name}.table.core.windows.net"
+}
+
+output "sql_server" {
+  value = "${local.server_name}.database.windows.net"
+}
+
+output "sql_database" {
+  value = local.database_name
 }

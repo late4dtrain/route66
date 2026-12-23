@@ -1,0 +1,57 @@
+name: Azure state permission check
+
+on:
+  workflow_dispatch:
+    inputs:
+      review_sha256:
+        description: SHA-256 of the approved private state-review.json file (64 lowercase hex digits only)
+        required: true
+        type: string
+      confirm:
+        description: Create one synthetic blob and verify that its deletion and broader lists are denied
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require an explicit check on the current protected main before activation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRM: ${{ inputs.confirm }}
+          REVIEW_SHA256: ${{ inputs.review_sha256 }}
+          LIVE: ${{ vars.ROUTE66_AZURE_ENABLED }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == late4dtrain/route66 && "$GITHUB_REPOSITORY_ID" == 889549186 ]]
+          [[ "$GITHUB_REPOSITORY_OWNER_ID" == 52351969 && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_REF_PROTECTED" == true && "$CONFIRM" == true && "${LIVE:-false}" == false ]]
+          [[ "$REVIEW_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" == "$(gh api repos/late4dtrain/route66/commits/main --jq .sha)" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Test only the synthetic Blob fixture and listing boundary
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          REVIEW_SHA256: ${{ inputs.review_sha256 }}
+          TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
+          TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
+          TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
+        run: python3 -B build/state_probe.py

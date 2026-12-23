@@ -4,7 +4,7 @@ using Late4dTrain.Route66.Abstractions.Messages;
 using Late4dTrain.Route66.Abstractions.Routers;
 using Late4dTrain.Route66.DependencyInjection;
 using Late4dTrain.Route66.Messaging;
-using Microsoft.Data.SqlClient;
+using Late4dTrain.Route66.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -23,7 +23,7 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
 
     public RelationalInboxFixture(string variable)
     {
-        var value = Environment.GetEnvironmentVariable(variable);
+        var value = SqlTestDatabase.Settings(variable);
         Skip.If(string.IsNullOrWhiteSpace(value), $"Set {variable} to run this inbox integration test.");
         if (variable == PostgreSql)
         {
@@ -32,7 +32,7 @@ internal sealed class RelationalInboxFixture : IAsyncDisposable
         }
         else
         {
-            _connect = () => new SqlConnection(value);
+            _connect = SqlTestDatabase.Connect;
             _register = options => options.UseSqlServerStore(_connect).EnsureCreated();
         }
     }

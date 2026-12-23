@@ -26,17 +26,21 @@ dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'Category!=In
 
 [ServiceBusNamespaceTests](ServiceBusNamespaceTests.cs) verifies batch delivery under the original command IDs, subscription filtering and successful and failed queries across applications. It uses a session-enabled answer queue. The lock-loss test creates a queue with a five-second lock and waits for redelivery before trying to complete the original delivery.
 
-Set `ROUTE66_SERVICEBUS_CONNECTION_STRING` privately for a dedicated Standard namespace with Manage rights. The fixtures create and delete queues and topics named `route66-tests-<guid>` or `route66-orders-<guid>`. Check for leftovers if a run is interrupted.
+For local tests, set `ROUTE66_SERVICEBUS_CONNECTION_STRING` privately for a simulator or dedicated Standard namespace with Manage rights. The fixtures create and delete queues and topics named `route66-tests-<guid>` or `route66-board-<guid>`. Check for leftovers if a run is interrupted.
 
 ```sh
 dotnet test src/Late4dTrain.Route66.AzureServiceBus.Tests --filter 'Category=Integration'
 ```
 
-Omit the filter for the full project. The [namespace theory](Fixtures/ServiceBusNamespaceTheoryAttribute.cs) skips live tests when the variable is missing or blank.
+Omit the filter for the full project. The [namespace theory](Fixtures/ServiceBusNamespaceTheoryAttribute.cs) skips integration tests when no profile is configured. A partial live profile or mixing the two authentication modes fails the tests.
+
+## Live managed identities
+
+The [live launcher](../../build/run_live_tests.py) runs [namespace setup](ServiceBusIdentityTests.cs) in a separate process with a short-lived entity-management credential for the disposable namespace. Setup runs `EnsureCreated` and verifies the subscription filter and session queue settings. The full suite receives only the sender and receiver credential for that namespace. It verifies that queue creation is denied and exercises delivery using the entities created by setup. The processes agree on entity names because the namespace belongs to a single run. Teardown removes the entire namespace.
 
 ## Test against a local simulator
 
-The namespace fixtures use one setting for both the messaging client and the administration client. A compatible simulator needs to create and delete entities, filter subscriptions, support sessions on the answer queue and support native dead-letter subqueues for queues and subscriptions. A simulator that only accepts preconfigured queues cannot run the entire suite.
+The simulator fixtures use one setting for both the messaging client and the administration client. A compatible simulator needs to create and delete entities, filter subscriptions, support sessions on the answer queue and support native dead-letter subqueues for queues and subscriptions. A simulator that only accepts preconfigured queues cannot run the entire suite.
 
 For a local simulator exposing AMQP over TLS on port 5671 and HTTPS administration on 443, use its namespace-level .NET client profile for `localhost` and ensure the test process trusts the local development certificate. Supply the value through `ROUTE66_SERVICEBUS_CONNECTION_STRING` and run the namespace filter above. A dashboard health check alone does not verify messaging. Check that all namespace scenarios ran and passed, including redelivery on lock expiry.
 

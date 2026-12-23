@@ -39,8 +39,8 @@ public class ServiceBusRecoveryNamespaceTests
     private sealed class Scenario(Guid id, bool subscription) : IAsyncDisposable, IEventHandler<Placed>
     {
         private const string Endpoint = "orders.projection";
-        private readonly string _settings = Environment.GetEnvironmentVariable(ServiceBusNamespaceTheoryAttribute.ConnectionStringVariable)!;
-        private readonly string _source = $"route66-orders-{id:N}";
+        private readonly ServiceBusTestSettings _settings = new();
+        private string _source = null!;
         private readonly List<string> _delivered = new();
         private ServiceProvider _services = null!;
         private string _messageId = null!;
@@ -55,21 +55,22 @@ public class ServiceBusRecoveryNamespaceTests
 
         public async Task GivenAnEventInTheDeadLetterQueue()
         {
-            _admin = new ServiceBusAdministrationClient(_settings);
-            if (subscription)
+            _source = _settings.Entity(subscription ? "orders-topic" : "orders-queue");
+            _admin = _settings.IsLocal ? _settings.Administration() : null;
+            if (_admin is not null && subscription)
             {
                 await _admin.CreateTopicAsync(_source);
                 _created = true;
                 await _admin.CreateSubscriptionAsync(_source, Subscriber);
             }
-            else
+            else if (_admin is not null)
             {
                 await _admin.CreateQueueAsync(_source);
                 _created = true;
             }
 
             _services = Build();
-            _client = new ServiceBusClient(_settings);
+            _client = _settings.Client();
             await using var sender = _client.CreateSender(_source);
             await using var receiver = subscription ? _client.CreateReceiver(_source, Subscriber) : _client.CreateReceiver(_source);
             await sender.SendMessageAsync(ServiceBusMessageFactory.Create(await EnvelopeAsync()));
@@ -115,7 +116,7 @@ public class ServiceBusRecoveryNamespaceTests
             {
                 routes.Source = new Uri("urn:orders:reader");
                 routes.UseRecovery(options => options.UseInMemoryStoreForTests());
-                routes.UseAzureServiceBus(_settings, bus =>
+                _settings.Register(routes, bus =>
                 {
                     var receive = bus.Receive<Placed>().DurableRetry(Endpoint, importDeadLetters: true);
                     if (subscription)
