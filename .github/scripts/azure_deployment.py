@@ -202,6 +202,7 @@ class Terraform:
 
 
 MANUAL_WORKFLOW = ".github/workflows/integration-tests.yml"
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
 
 
 def fresh_manual_run():
@@ -212,24 +213,48 @@ def fresh_manual_run():
             and os.environ.get("GITHUB_RUN_ATTEMPT") == "1")
 
 
-def verify_manual_purge(record):
+def protected_release():
+    ref = os.environ.get("GITHUB_REF", "")
+    return (os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and ref.startswith("refs/tags/v")
+            and os.environ.get("GITHUB_REF_PROTECTED") == "true"
+            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{REPOSITORY}/{RELEASE_WORKFLOW}@{ref}"
+            and release_label() != "manual")
+
+
+def verify_purge(record):
     _, run_id, attempt = record["deployment"].split("-")
-    require(run_id != os.environ["GITHUB_RUN_ID"], "Start a fresh manual run")
+    manual = record["release"] == "manual"
+    if run_id == os.environ["GITHUB_RUN_ID"]:
+        require(not manual and protected_release() and record["release"] == release_label()
+                and int(attempt) < int(setting("GITHUB_RUN_ATTEMPT", NUMBER)),
+                "Expected a completed earlier release attempt")
     root = "actions/runs/" + run_id
-    run = github(root)
+    # A full tag rerun keeps the run ID. Query the exact completed attempt.
+    run = github(root if manual else f"{root}/attempts/{attempt}")
     require(str(run["id"]) == run_id and str(run["repository"]["id"]) == record["repository_id"]
-            and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
-            and run["path"] == MANUAL_WORKFLOW and run["head_sha"] == record["trusted"]
+            and run["event"] == ("workflow_dispatch" if manual else "push")
+            and run["head_branch"] == ("main" if manual else record["release"])
+            and run["path"] == (MANUAL_WORKFLOW if manual else RELEASE_WORKFLOW)
+            and run["head_sha"] == record["trusted"]
             and run["status"] == "completed" and str(run["run_attempt"]) == attempt,
-            "Previous manual run is incomplete or mismatched")
+            "Previous run is incomplete or mismatched")
     jobs = github(f"{root}/attempts/{attempt}/jobs?per_page=100")
-    purge = [job for job in jobs["jobs"] if job["name"] == "purge"]
+    purge = [job for job in jobs["jobs"] if job["name"] == ("purge" if manual else "test / purge")]
     require(jobs["total_count"] == len(jobs["jobs"]) and len(purge) == 1
             and str(purge[0]["run_id"]) == run_id and str(purge[0]["run_attempt"]) == attempt
             and purge[0]["status"] == "completed" and purge[0]["conclusion"] == "success",
             "Previous handoff purge did not succeed")
-    artifacts = github(root + "/artifacts?per_page=1")
-    require(artifacts["total_count"] == 0 and artifacts["artifacts"] == [], "Previous artifacts remain")
+    artifacts = github(root + "/artifacts?per_page=100")
+    # A release retains verified package archives. Never exempt handoff artifacts.
+    allowed = set()
+    if not manual and run_id == os.environ["GITHUB_RUN_ID"]:
+        # The new attempt's public setup and recipient files may already exist.
+        allowed = {f"route66-{run_id}-{os.environ['GITHUB_RUN_ATTEMPT']}-{kind}" for kind in ("setup", "recipient")}
+    package = re.compile(r"packages-" + re.escape(record["release"][1:]) + r"-[1-9][0-9]*")
+    require(artifacts["total_count"] == len(artifacts["artifacts"])
+            and all(item.get("name") in allowed or (not manual and package.fullmatch(item.get("name", "")))
+                    for item in artifacts["artifacts"]), "Previous artifacts remain")
 
 
 class Deployment:
@@ -275,26 +300,24 @@ class Deployment:
         self.save("ready")
         require(self.scope.read(ACTIVE) == (self.record, self.version), "Reservation changed")
 
-    def manual_retry(self, active):
-        # Only fresh manual runs accept token overlap. Never erase or shorten a guard.
-        if not fresh_manual_run() or self.record["release"] != "manual":
+    def verified_retry(self, active):
+        # Release planning checks both administrators and binds the full attempt.
+        if not (fresh_manual_run() or protected_release()):
             return False
         if not self.record["reuse_after"]:
-            verify_manual_purge(self.record)
+            verify_purge(self.record)
         else:
             require((self.record["reuse_after"], self.record["deployment"]) in active,
-                    "Missing current manual guard")
+                    "Missing current guard")
         for deadline, target in active:
             history, etag = self.scope.read("records/" + target + ".json")
             require(etag and history and history["phase"] == "clean" and history["reuse_after"] == deadline,
-                    "Incomplete recovery evidence for manual retry")
+                    "Incomplete recovery evidence for retry")
             validate_record(self.scope, history, target)
-            if history["release"] != "manual":
-                return False
             if target != self.record["deployment"]:
                 require(deadline - guard_duration(history) <= self.record["created"], "Unexpected newer reuse guard")
                 self.verify_clean(history)
-            verify_manual_purge(history)
+            verify_purge(history)
         return True
 
     def reserve(self):
@@ -307,8 +330,8 @@ class Deployment:
         require(not self.record or self.record["reuse_after"] <= deadline, "Incomplete identity reuse listing")
         now = utc()
         active = [(value, target) for value, target in guards if value > now]
-        if active and self.manual_retry(active):
-            print("Verified manual cleanup and artifact purge. Prior manual tokens may still be valid.", flush=True)
+        if active and self.verified_retry(active):
+            print("Verified cleanup and handoff purge. Prior tokens may still be valid.", flush=True)
         elif active:
             print("::error::Earlier test grants may still be valid. Retry after " + timestamp(deadline), flush=True)
             # A rolled-back pointer, conflicting marker or retry of the old deployment
@@ -397,7 +420,7 @@ class Deployment:
             deadline = max((value for value, _ in self.scope.reuse_guards()), default=0)
             require(deadline >= self.record["reuse_after"], "Incomplete identity reuse listing")
             if deadline > utc():
-                print("Release guard expires after " + timestamp(deadline), flush=True)
+                print("Prior tokens may remain valid until " + timestamp(deadline), flush=True)
             return
         # A missing or moved backend must not hide a billable orphan.
         resources = self.scope.management(self.scope.group_id + "/resources", "2021-04-01")
