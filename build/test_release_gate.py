@@ -41,7 +41,8 @@ class ReleaseGateTests(unittest.TestCase):
             "GITHUB_REPOSITORY_OWNER_ID": "52351969", "GITHUB_EVENT_NAME": "push", "PUSH_SHA": COMMIT,
             "GITHUB_REF_TYPE": "tag", "GITHUB_REF_PROTECTED": "true", "RUNNER_ENVIRONMENT": "github-hosted",
             "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/.github/workflows/release.yml@refs/tags/{TAG_NAME}",
-            "GITHUB_REF_NAME": TAG_NAME, "GITHUB_REF": f"refs/tags/{TAG_NAME}"
+            "GITHUB_REF_NAME": TAG_NAME, "GITHUB_REF": f"refs/tags/{TAG_NAME}",
+            "GITHUB_ACTOR": "initiator", "GITHUB_ACTOR_ID": "71", "GITHUB_TRIGGERING_ACTOR": "initiator"
         }))
         os.environ.pop("GITHUB_OUTPUT", None)
         self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
@@ -56,6 +57,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.tested = {"sha": MERGE, "parents": [{"sha": BASE}, {"sha": HEAD}], "tree": {"sha": TREE}}
         self.merged = {"sha": COMMIT, "parents": [{"sha": BASE}], "tree": {"sha": TREE}}
         self.responses = {
+            "collaborators/initiator/permission": dict(permission="admin", user=dict(login="initiator", id=71, type="User")),
             TAG_REF: {"ref": f"refs/tags/{TAG_NAME}", "object": {"type": "tag", "sha": TAG}},
             f"git/tags/{TAG}": {"sha": TAG, "tag": TAG_NAME, "object": {"type": "commit", "sha": COMMIT}},
             "pulls/17": self.pr, f"commits/{COMMIT}/pulls?per_page=100": [self.pr],
@@ -119,6 +121,22 @@ class ReleaseGateTests(unittest.TestCase):
     def open_pr(self):
         self.checkout = BASE
         self.pr.update(state="open", merged=False, merged_at=None, merge_commit_sha=MERGE, mergeable=True)
+
+    def test_release_and_rerun_require_current_admins_before_live_checks(self):
+        initial = self.responses["collaborators/initiator/permission"]
+        with patch.dict(initial, permission="write"):
+            self.assertEqual(1, release_gate.main())
+        for change in (dict(id=73), dict(login="different"), dict(type="Bot")):
+            with self.subTest(change=change), patch.dict(initial["user"], change):
+                self.assertEqual(1, release_gate.main())
+        retry = dict(permission="write", user=dict(login="retry", id=72, type="User"))
+        self.responses["collaborators/retry/permission"] = retry
+        with patch.dict(os.environ, GITHUB_TRIGGERING_ACTOR="retry", GITHUB_RUN_ATTEMPT="2"):
+            self.assertEqual(1, release_gate.main())
+            retry["permission"] = "admin"
+            self.assertEqual(0, release_gate.main())
+            with patch.dict(initial, permission="maintain"):
+                self.assertEqual(1, release_gate.main())
 
     def test_release_requires_successful_main_push_on_the_exact_merged_commit(self):
         for change in (dict(event="pull_request"), dict(head_branch="other"), dict(head_sha=HEAD),

@@ -261,6 +261,19 @@ def package_evidence(directory, version, commit):
     return inventory.hexdigest()
 
 
+def check_release_actors():
+    # Reruns inherit the original actor's privileges even when a writer requested them.
+    original = os.environ["GITHUB_ACTOR"]
+    for login in dict.fromkeys((original, os.environ["GITHUB_TRIGGERING_ACTOR"])):
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", login), "Expected a GitHub user.")
+        access = api(f"collaborators/{login}/permission")
+        user = access["user"]
+        require(access["permission"] == "admin" and user["type"] == "User"
+                and user["login"].lower() == login.lower()
+                and (login != original or user["id"] == number(os.environ["GITHUB_ACTOR_ID"])),
+                "Only current repository administrators can initiate or re-run a release.")
+
+
 def check_release(packages=None):
     # Keep the offline PR checker independent of the Azure workflow modules.
     from azure_scope import require_route66_job
@@ -274,6 +287,7 @@ def check_release(packages=None):
             and os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
             and os.environ["GITHUB_WORKFLOW_REF"] == f"{os.environ['GITHUB_REPOSITORY']}/.github/workflows/release.yml@{ref}",
             "Expected a protected version tag in the release workflow.")
+    check_release_actors()
     event_sha = sha(os.environ["GITHUB_SHA"])
     commit, tagged = git("HEAD", event_sha + "^{commit}")
     require(sha(commit) == tagged, "The checkout differs from the tagged commit.")
