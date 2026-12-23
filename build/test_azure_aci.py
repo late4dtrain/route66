@@ -78,7 +78,7 @@ class AciTests(unittest.TestCase):
                 aci.capability("account", "results", "w", 500)
             blob.assert_not_called()
             for name, permission in (("suite", "r"), ("results", "c")):
-                token = f"sp={permission}&sr=b&skoid=user&spr=https&sig=synthetic"
+                token = f"sp={permission}&sr=b&skoid=user&spr=https&sig=synthetic&se=1970-01-01T00%3A08%3A00Z"
                 blob.return_value = token.encode()
                 self.assertTrue(aci.capability("account", name, permission, 500).endswith(token))
                 for bad in ("sp=rw", "sr=c", "spr=http", "skoid="):
@@ -86,6 +86,15 @@ class AciTests(unittest.TestCase):
                         "skoid=user", bad).encode()
                     with self.assertRaises(ValueError):
                         aci.capability("account", name, permission, 500)
+
+    def test_signed_transfer_must_expire_within_the_current_attempt(self):
+        base = "sp=c&sr=b&skoid=user&spr=https&sig=synthetic"
+        for suffix in ("", "&se=", "&se=invalid", "&se=1970-01-01T00:08:00",
+                       "&se=1970-01-01T00:03:20Z", "&se=1970-01-01T00:08:21Z",
+                       "&se=1970-01-01T00:08Z&se=1970-01-01T00:09Z"):
+            with self.subTest(suffix=suffix), patch.object(aci, "blob", return_value=(base + suffix).encode()), \
+                    self.assertRaises(ValueError):
+                aci.capability("account", "results", "c", 500)
 
     def test_stale_unbound_or_unsafe_archive_is_rejected_before_parsing(self):
         for binding, name in (("old", "0.trx"), ("current", "../0.trx"), ("current", "other.trx")):

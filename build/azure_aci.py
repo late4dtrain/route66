@@ -103,9 +103,18 @@ def capability(account, name, permission, deadline):
     require((name, permission) in (("suite", "r"), ("results", "c")), "Unexpected transfer request")
     token = blob(account, "generate-sas", "--as-user", "--https-only", "--permissions", permission,
                  "--name", name, "--expiry", expiry, "-o", "tsv").decode().strip()
-    fields = parse_qs(token, strict_parsing=True)
-    require(fields.get("sp") == [permission] and fields.get("sr") == ["b"] and fields.get("skoid")
-            and fields.get("spr") == ["https"] and fields.get("sig"), "Unexpected transfer capability")
+    fields = parse_qs(token, strict_parsing=True, keep_blank_values=True)
+    require(all(len(values) == 1 and values[0] for values in fields.values())
+            and fields.get("sp") == [permission] and fields.get("sr") == ["b"] and "skoid" in fields
+            and fields.get("spr") == ["https"] and "sig" in fields and "se" in fields,
+            "Unexpected transfer capability")
+    # The CLI accepts minute precision and can serialize the signed expiry with seconds.
+    try:
+        signed = datetime.fromisoformat(fields["se"][0])
+    except ValueError:
+        raise ValueError("Invalid transfer expiry") from None
+    require(signed.tzinfo is not None and utc() < signed.timestamp() <= deadline,
+            "Transfer capability outside the approved window")
     return f"https://{account}.blob.core.windows.net/{CONTAINER}/{name}?{token}"
 
 
