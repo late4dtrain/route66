@@ -1,0 +1,103 @@
+name: Entra CI sign-in proof
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  signin:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'late4dtrain/route66' && github.repository_owner_id == '52351969' &&
+      github.repository_id == '889549186' && github.ref == 'refs/heads/main' &&
+      github.event.repository.visibility == 'public' && github.event.repository.fork == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify the immutable main identity and exchange its assertion once
+        env:
+          REPOSITORY_VISIBILITY: ${{ github.event.repository.visibility }}
+          REPOSITORY_FORK: ${{ toJSON(github.event.repository.fork) }}
+          ROUTE66_SIGNIN_TENANT_ID: ${{ secrets.ROUTE66_SIGNIN_TENANT_ID }}
+          ROUTE66_SIGNIN_CLIENT_ID: ${{ secrets.ROUTE66_SIGNIN_CLIENT_ID }}
+        shell: python
+        run: |
+          import base64
+          import http.client
+          import json
+          import os
+          import re
+          import uuid
+          from contextlib import closing
+          from urllib.parse import parse_qsl, urlencode, urlsplit
+
+          def require(condition):
+              if not condition:
+                  raise ValueError()
+
+          def identifier(name):
+              value = os.environ[name]
+              parsed = uuid.UUID(value)
+              require(parsed.int and str(parsed) == value)
+              return value
+
+          def request(host, method, target, headers, body=None):
+              # HTTPSConnection verifies TLS and never follows redirects.
+              with closing(http.client.HTTPSConnection(host, timeout=15)) as connection:
+                  connection.request(method, target, body=body, headers=headers)
+                  response = connection.getresponse()
+                  require(response.status == 200)
+                  data = response.read(16385)
+                  require(len(data) <= 16384)
+                  return json.loads(data)
+
+          try:
+              env = os.environ
+              repo, owner_id, repo_id = "late4dtrain/route66", "52351969", "889549186"
+              ref, sha = "refs/heads/main", env["GITHUB_SHA"]
+              workflow = f"{repo}/.github/workflows/entra-ci-signin.yml@{ref}"
+              run_id = env["GITHUB_RUN_ID"]
+              require(re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch("[1-9][0-9]*", run_id))
+              require(env["REPOSITORY_VISIBILITY"] == "public" and env["REPOSITORY_FORK"] == "false")
+              # GitHub expressions compare strings case-insensitively. Recheck exact values here.
+              context = dict(repository=repo, repository_owner_id=owner_id, repository_id=repo_id,
+                             ref=ref, sha=sha, event_name="workflow_dispatch", run_attempt="1",
+                             workflow_ref=workflow, workflow_sha=sha, run_id=run_id)
+              require(all(env["GITHUB_" + key.upper()] == value for key, value in context.items()))
+              tenant = identifier("ROUTE66_SIGNIN_TENANT_ID")
+              client = identifier("ROUTE66_SIGNIN_CLIENT_ID")
+
+              audience = "api://AzureADTokenExchange"
+              url = urlsplit(env["ACTIONS_ID_TOKEN_REQUEST_URL"])
+              require(url.scheme == "https" and url.hostname.endswith(".actions.githubusercontent.com")
+                      and url.port in (None, 443) and url.username is None and not url.fragment
+                      and url.path.startswith("/") and not url.path.startswith("//"))
+              require(all(key.lower() != "audience" for key, _ in parse_qsl(url.query, keep_blank_values=True)))
+              query = "&".join(filter(None, [url.query, urlencode({"audience": audience})]))
+              assertion = request(url.hostname, "GET", url.path + "?" + query, {
+                  "Authorization": "Bearer " + env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})["value"]
+              # Check the context before forwarding. Entra validates the signed assertion.
+              _, payload, _ = assertion.split(".")
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+              expected = dict(context, iss="https://token.actions.githubusercontent.com", aud=audience,
+                              repository_visibility="public",
+                              sub=f"repo:late4dtrain@{owner_id}/route66@{repo_id}:ref:{ref}")
+              require(all(claims.get(key) == value for key, value in expected.items()))
+              require(claims.get("job_workflow_ref", workflow) == workflow and
+                      claims.get("job_workflow_sha", sha) == sha)
+
+              # Only the token endpoint is called. Discard the bearer token without using it.
+              form = urlencode(dict(grant_type="client_credentials", client_id=client,
+                                    client_assertion_type="urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                                    client_assertion=assertion, scope="https://management.azure.com/.default"))
+              result = request("login.microsoftonline.com", "POST", f"/{tenant}/oauth2/v2.0/token",
+                               {"Content-Type": "application/x-www-form-urlencoded"}, form)
+              require(result["token_type"] == "Bearer" and isinstance(result["access_token"], str)
+                      and result["access_token"].strip() and type(result["expires_in"]) is int
+                      and result["expires_in"] > 0)
+          except Exception:
+              raise SystemExit("Entra sign-in proof failed.") from None
+          print("Verified immutable main sign-in. No Azure resource API calls were made.")
