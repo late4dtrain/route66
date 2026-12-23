@@ -243,11 +243,42 @@ class DeploymentTests(unittest.TestCase):
                 deploy.Deployment(self.scope).reserve()
         self.assertEqual(TARGET, self.scope.data[deploy.ACTIVE]["deployment"])
 
-    def test_manual_dispatch_does_not_override_release_history_or_missing_cleanup(self):
+    def test_release_and_prerelease_start_immediately_after_verified_manual_cleanup(self):
+        responses = self.manual_retry_fixture()
+        for tag in ("v1.0.0", "v0.0.1-pre.1"):
+            ref = "refs/tags/" + tag
+            with self.subTest(tag=tag), patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF=ref,
+                    GITHUB_WORKFLOW_REF=f"{deploy.REPOSITORY}/{deploy.RELEASE_WORKFLOW}@{ref}"), \
+                    patch.object(deploy, "capture", return_value=SHA.encode()), \
+                    patch.object(deploy, "github", side_effect=responses):
+                scope = self.scope.reopen()
+                deploy.Deployment(scope).reserve()
+                self.assertEqual(tag, scope.data[deploy.ACTIVE]["release"])
+                self.assertLess(scope.data[deploy.ACTIVE]["created"], self.deployment.record["reuse_after"])
+
+    def test_release_rerun_verifies_exact_prior_attempt_and_only_allows_package_and_new_public_artifacts(self):
+        run, jobs, _ = self.manual_retry_fixture()
+        tag = "v0.0.1-pre.1"
+        ref = "refs/tags/" + tag
+        record = self.deployment.record | dict(release=tag)
+        run.update(event="push", head_branch=tag, path=deploy.RELEASE_WORKFLOW)
+        jobs["jobs"][0]["name"] = "test / purge"
+        items = [dict(name="packages-0.0.1-pre.1-1"), dict(name="route66-55-2-setup")]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF=ref, GITHUB_RUN_ID="55",
+                        GITHUB_RUN_ATTEMPT="2", GITHUB_WORKFLOW_REF=f"{deploy.REPOSITORY}/{deploy.RELEASE_WORKFLOW}@{ref}"):
+            with patch.object(deploy, "github", side_effect=[run, jobs, dict(total_count=2, artifacts=items)]) as api:
+                deploy.verify_purge(record)
+                self.assertEqual("actions/runs/55/attempts/1", api.call_args_list[0].args[0])
+            for item in ("route66-55-1-setup", "route66-55-2-envelope", "packages-1.0.0-1"):
+                with patch.object(deploy, "github", side_effect=[run, jobs, dict(total_count=1, artifacts=[dict(name=item)])]), \
+                        self.assertRaises(ValueError):
+                    deploy.verify_purge(record)
+            with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="1"), self.assertRaises(ValueError):
+                deploy.verify_purge(record)
+
+    def test_manual_dispatch_does_not_override_missing_cleanup(self):
         self.manual_retry_fixture()
         with patch.object(deploy, "github") as api:
-            with patch.dict(self.deployment.record, release="v1.0.0"):
-                self.assertFalse(self.deployment.manual_retry([(self.deployment.record["reuse_after"], TARGET)]))
             self.scope.found.add("namespace")
             with self.assertRaises(ValueError):
                 deploy.Deployment(self.scope).reserve()
@@ -596,7 +627,7 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(self.scope, "write") as write, patch("builtins.print") as log, \
                 patch.object(self.scope, "reuse_guards", return_value=[(deadline, TARGET), (1, TARGET)]):
             self.deployment.check_recovery()
-            log.assert_called_once_with("Release guard expires after " + deploy.timestamp(deadline), flush=True)
+            log.assert_called_once_with("Prior tokens may remain valid until " + deploy.timestamp(deadline), flush=True)
             write.assert_not_called()
             self.access.authorize.assert_not_called()
 
