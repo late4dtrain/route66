@@ -465,16 +465,22 @@ class Deployment:
                 changes = tf.plan("destroy")
                 require(changes <= owned and self.scope.inventory(record) <= changes, "Unsafe deletion target")
                 self.save("destroying")
+                print("Applying the checked destruction plan.", flush=True)
                 tf.apply()
-                for _ in range(18):
-                    if not self.scope.inventory(record) and not self.state():
-                        self.finish()
-                        return
-                    time.sleep(10)
+                break
             except (OSError, subprocess.SubprocessError):
                 if attempt == 2:
                     raise
             time.sleep(15)
+        # ARM can list a deleting namespace while its GET no longer returns a
+        # complete resource. Never reimport or reapply after a successful destroy.
+        print("Waiting for the workload group to empty after destruction.", flush=True)
+        for _ in range(18):
+            if not self.scope.listed_ids(record) and not self.scope.inventory(record) and not self.state():
+                print("Checking final state, roles and cleanup history.", flush=True)
+                self.finish()
+                return
+            time.sleep(10)
         raise ValueError("Resource absence was not confirmed")
 
 

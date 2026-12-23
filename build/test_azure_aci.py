@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
 import azure_aci as aci
@@ -101,6 +101,44 @@ class AciTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         aci.capability("account", name, permission, 500)
 
+    def test_probe_prefers_create_and_only_falls_back_on_permission_mismatch(self):
+        for denied in (False, True):
+            with self.subTest(denied=denied), patch.object(aci, "blob") as blob, \
+                    patch.object(aci.http.client, "HTTPSConnection") as https:
+                blob.side_effect = lambda _, op, *args: ((
+                    "sp=" + args[args.index("--permissions") + 1] +
+                    "&sr=b&skoid=user&spr=https&sig=synthetic&se=1970-01-01T00%3A08%3A00Z"
+                ).encode() if op == "generate-sas" else b"")
+                responses = [Mock(status=201, getheader=Mock(return_value='"probe-version"'))]
+                if denied:
+                    responses.insert(0, Mock(status=403, getheader=Mock(return_value="AuthorizationPermissionMismatch")))
+                connection = https.return_value
+                connection.getresponse.side_effect = responses
+                url = aci.result_capability("account", 500)
+                self.assertIn("/route66-aci/results?sp=" + ("w" if denied else "c") + "&", url)
+                self.assertEqual(1 + int(denied), connection.request.call_count)
+                for invocation in connection.request.call_args_list:
+                    method, path, _, headers = invocation.args
+                    self.assertEqual(method, "PUT")
+                    self.assertTrue(path.startswith("/route66-aci/results?"))
+                    self.assertEqual(headers["If-None-Match"], "*")
+                self.assertEqual(blob.call_args, call("account", "delete", "--name", "results",
+                                                     "--if-match", '"probe-version"'))
+
+    def test_probe_does_not_expand_access_or_delete_on_an_unexpected_response(self):
+        for status, code in ((403, "AuthenticationFailed"), (403, None), (401, "AuthorizationPermissionMismatch"),
+                             (409, None), (412, None), (201, None)):
+            with self.subTest(status=status, code=code), patch.object(aci, "blob") as blob, \
+                    patch.object(aci, "capability", return_value="https://account.blob.core.windows.net/route66-aci/results?sp=c") as sign, \
+                    patch.object(aci.http.client, "HTTPSConnection") as https:
+                response = https.return_value.getresponse.return_value
+                response.status = status
+                response.getheader.return_value = code
+                with self.assertRaises(ValueError):
+                    aci.result_capability("account", 500)
+                sign.assert_called_once_with("account", "results", "c", 500, create_denied=False)
+                blob.assert_not_called()
+
     def test_signed_transfer_must_expire_within_the_current_attempt(self):
         base = "sp=c&sr=b&skoid=user&spr=https&sig=synthetic"
         for suffix in ("", "&se=", "&se=invalid", "&se=1970-01-01T00:08:00",
@@ -125,6 +163,7 @@ class AciTests(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as directory, patch.dict(aci.os.environ, TERRAFORM_DEADLINE="4000"),
               patch.object(aci, "capture", return_value=b'{"created":true}'), patch.object(aci, "blob"),
               patch.object(aci, "capability", return_value="signed"),
+              patch.object(aci, "result_capability", return_value="signed"),
               patch.object(aci, "mutate", side_effect=TimeoutError), patch.object(aci, "remove") as cleanup):
             path = Path(directory) / "suite"
             path.write_bytes(b"private")

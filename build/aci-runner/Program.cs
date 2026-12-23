@@ -181,6 +181,7 @@ async Task RunAsync()
     using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
     using var request = new HttpRequestMessage(HttpMethod.Put, destination) { Content = new StreamContent(stream) };
     request.Headers.Add("x-ms-blob-type", "BlockBlob");
+    request.Headers.Add("x-ms-version", "2023-11-03");
     request.Headers.Add("If-None-Match", "*");
     using var response = await http.SendAsync(request);
     stage = (int)response.StatusCode switch

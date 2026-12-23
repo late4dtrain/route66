@@ -52,6 +52,7 @@ class LiveServices(Containers):
         since = datetime.now(timezone.utc).isoformat()
         for name in projects:
             project = "Late4dTrain.Route66." + name + ".Tests"
+            print(f"Executing {name} {stage} tests.", flush=True)
             remaining = min(grants[k]["expires"] for k in STAGES[stage]) - utc() - 90
             require(remaining > 30, "Insufficient token lifetime")
             self.dotnet("test", f"src/{project}/{project}.csproj", "--configuration", "Release", "--no-build",
@@ -86,6 +87,30 @@ def verify_stage(stage, results, since):
     return "Service Bus setup verified."
 
 
+def failure_category(results):
+    # Only fixed diagnostic labels leave the runner. Never emit candidate text,
+    # XML, service responses, token contents or file names.
+    try:
+        check_reports(results)
+        for path in results.glob("*.trx"):
+            for node in ET.parse(path).findall(".//{*}ErrorInfo/{*}Message"):
+                text = node.text or ""
+                for marker, label in (
+                    ("UnauthorizedAccessException", "service authorization"),
+                    ("Status: 403", "service authorization"),
+                    ("Status: 401", "service authentication"),
+                    ("MessagingEntityNotFound", "missing messaging entity"),
+                    ("The requested resource is outside this live test", "credential scope"),
+                    ("TimeoutException", "timeout"),
+                ):
+                    if marker in text:
+                        return label
+                return "test assertion or service operation"
+    except (OSError, ValueError, ET.ParseError):
+        return "invalid report"
+    return "no failure report"
+
+
 def run(candidate: Path, manifest: dict, accepted: bool) -> str:
     require(accepted is True, "The live suite requires CI SQL Server licence acceptance")
     deployment = "ci-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
@@ -100,14 +125,32 @@ def run(candidate: Path, manifest: dict, accepted: bool) -> str:
             private = Path(directory).resolve()
             results = private / "results"
             results.mkdir(mode=0o700)
-            with services.running():
-                services.build(private, candidate)
-                if stage == "full":
+            operation = "SDK startup"
+            try:
+                with services.running():
+                    operation = "build"
+                    services.build(private, candidate)
+                    operation = "Service Bus connectivity"
                     bus = manifest["targets"]["servicebus_namespace"]
-                    tables = manifest["targets"]["tables_endpoint"].removeprefix("https://")
-                    for port in (443, 5671):
-                        services.wait("Service Bus", lambda: tls_ready(bus, port))
-                    services.wait("Azure Tables", lambda: tls_ready(tables, 443))
-                since = services.test(stage, manifest)
-            summaries.append(verify_stage(stage, results, since))
+                    services.wait("Service Bus HTTPS", lambda: tls_ready(bus, 443))
+                    if stage == "full":
+                        services.wait("Service Bus AMQP", lambda: tls_ready(bus, 5671))
+                        operation = "Table connectivity"
+                        tables = manifest["targets"]["tables_endpoint"].removeprefix("https://")
+                        services.wait("Azure Tables", lambda: tls_ready(tables, 443))
+                    failed = False
+                    try:
+                        since = services.test(stage, manifest)
+                    except (RuntimeError, subprocess.SubprocessError):
+                        failed = True
+                    operation = "SDK cleanup"
+                if failed:
+                    operation = "test execution (" + failure_category(results) + ")"
+                    raise RuntimeError("Native test process failed")
+                operation = "report verification"
+                summaries.append(verify_stage(stage, results, since))
+                print(f"Verified {stage} test results.", flush=True)
+            except Exception:
+                print(f"::error::Native {stage} failed during {operation}.", flush=True)
+                raise
     return " ".join(summaries)

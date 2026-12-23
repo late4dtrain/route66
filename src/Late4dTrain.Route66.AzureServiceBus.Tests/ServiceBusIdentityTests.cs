@@ -190,6 +190,45 @@ public class ServiceBusIdentityTests(ITestOutputHelper output)
             SetupCredential(seconds: 75).WaitForReadAccessAsync(Unexpected));
     }
 
+    [Fact]
+    public async Task SetupCanReadAnEmptyNamespaceThroughTheRealAdministrationPipeline()
+    {
+        using var handler = new EmptyNamespace();
+        using var http = new HttpClient(handler);
+        var credential = SetupCredential(86400);
+        var client = new ServiceBusAdministrationClient(
+            "route66-sb-manual-0123456789abcdefabcd.servicebus.windows.net", credential,
+            new ServiceBusAdministrationClientOptions { Transport = new Azure.Core.Pipeline.HttpClientTransport(http) });
+        await ServiceBusTestSettings.WaitForNamespaceAsync(credential, client);
+        handler.Reads.ShouldBe(1);
+    }
+
+    private sealed class EmptyNamespace : HttpMessageHandler
+    {
+        public int Reads { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Method.ShouldBe(HttpMethod.Get);
+            request.Headers.Authorization!.Scheme.ShouldBe("Bearer");
+            request.RequestUri!.AbsolutePath.ShouldBe("/$namespaceinfo");
+            Reads++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    <entry xmlns="http://www.w3.org/2005/Atom">
+                      <content type="application/xml">
+                        <NamespaceInfo xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+                          <Name>route66</Name>
+                        </NamespaceInfo>
+                      </content>
+                    </entry>
+                    """,
+                    System.Text.Encoding.UTF8, "application/atom+xml")
+            });
+        }
+    }
+
     private static LiveAzureCredential SetupCredential(int seconds = 600)
     {
         var values = Identity(true);

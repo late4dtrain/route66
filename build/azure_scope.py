@@ -222,13 +222,17 @@ class Scope:
             time.sleep(10)
         raise OSError("Inconsistent Azure inventory")
 
-    def _inventory(self, record):
-        expected = record["resources"]
+    def listed_ids(self, record):
         all_resources = self.management(self.group_id + "/resources", "2021-04-01")
-        allowed = {rid.lower() for rid in expected.values()}
+        allowed = {rid.lower() for rid in record["resources"].values()}
         require(not all_resources.get("nextLink") and
                 all(item["id"].lower() in allowed for item in all_resources["value"]),
                 "Unexpected resources in the dedicated group")
+        return {item["id"].lower() for item in all_resources["value"]}
+
+    def _inventory(self, record):
+        expected = record["resources"]
+        observed = self.listed_ids(record)
         found = set()
         expected_tags = tags(record["deployment"], record["candidate"],
                              timestamp(record["created"]), timestamp(record["expires"]), record["release"])
@@ -245,7 +249,6 @@ class Scope:
             if resource is not None:
                 owned(key, resource)
         # ARM's group listing can lag a successful delete. Never mistake that for confirmed absence.
-        observed = {item["id"].lower() for item in all_resources["value"]}
         if observed <= {expected[k].lower() for k in found}:
             return found
         return None

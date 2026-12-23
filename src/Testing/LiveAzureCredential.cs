@@ -19,9 +19,19 @@ internal sealed class LiveAzureCredential(LiveAccessToken token, string scope) :
         ValueTask.FromResult(GetToken(requestContext, cancellationToken));
 
     // Entra can issue a token before the service sees a new role. Only retry a
-    // read-only listing, never the actual setup, delivery or negative tests.
-    internal async Task WaitForReadAccessAsync<T>(Func<CancellationToken, AsyncPageable<T>> list,
+    // read-only probe, never the actual setup, delivery or negative tests.
+    internal Task WaitForReadAccessAsync<T>(Func<CancellationToken, AsyncPageable<T>> list,
         CancellationToken cancellationToken = default, TimeSpan? retryDelay = null) where T : notnull
+        => WaitForReadAccessAsync(async token =>
+        {
+            var pages = list(token).AsPages(pageSizeHint: 1).GetAsyncEnumerator(token);
+            await using var cleanup = pages.ConfigureAwait(false);
+            if (!await pages.MoveNextAsync().ConfigureAwait(false))
+                throw new InvalidOperationException("Missing Azure readiness response.");
+        }, cancellationToken, retryDelay);
+
+    internal async Task WaitForReadAccessAsync(Func<CancellationToken, Task> probe,
+        CancellationToken cancellationToken = default, TimeSpan? retryDelay = null)
     {
         var remaining = token.ExpiresOn - DateTimeOffset.UtcNow - TimeSpan.FromSeconds(90);
         if (remaining <= TimeSpan.Zero) throw new InvalidOperationException("Insufficient live token lifetime.");
@@ -34,11 +44,7 @@ internal sealed class LiveAzureCredential(LiveAccessToken token, string scope) :
             request.CancelAfter(TimeSpan.FromSeconds(15));
             try
             {
-                // AsyncPageable is lazy. An empty first page is normal for a fresh deployment.
-                var pages = list(request.Token).AsPages(pageSizeHint: 1).GetAsyncEnumerator(request.Token);
-                await using var cleanup = pages.ConfigureAwait(false);
-                if (!await pages.MoveNextAsync().ConfigureAwait(false))
-                    throw new InvalidOperationException("Missing Azure readiness response.");
+                await probe(request.Token).ConfigureAwait(false);
                 request.Token.ThrowIfCancellationRequested();
                 return;
             }

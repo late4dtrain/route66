@@ -78,6 +78,23 @@ public class AzureTableCredentialTests
         (await AzureTableTestSettings.PrepareAsync(options)).ShouldBeSameAs(options);
     }
 
+    private sealed class EmptyTables : HttpMessageHandler
+    {
+        public int Reads { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Method.ShouldBe(HttpMethod.Get);
+            request.Headers.Authorization!.Scheme.ShouldBe("Bearer");
+            request.RequestUri!.AbsolutePath.ShouldBe("/Tables");
+            Reads++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"value":[]}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     [Fact]
     public async Task LiveFixturesRequireAnIsolatedTargetAndStorageAudience()
     {
@@ -92,6 +109,13 @@ public class AzureTableCredentialTests
         };
         AzureTableSagaStoreOptions Options() => AzureTableTestSettings.Options("Test", k => values.GetValueOrDefault(k));
         var options = Options();
+        using var handler = new EmptyTables();
+        using var http = new HttpClient(handler);
+        await AzureTableTestSettings.PrepareAsync(options, new Azure.Data.Tables.TableClientOptions
+        {
+            Transport = new Azure.Core.Pipeline.HttpClientTransport(http)
+        });
+        handler.Reads.ShouldBe(1);
         options.ConnectionString.ShouldBeEmpty();
         options.Endpoint.ShouldBe(new Uri(Service));
         var credential = options.Credential.ShouldNotBeNull();
