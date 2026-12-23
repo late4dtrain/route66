@@ -63,13 +63,23 @@ Treat repository variables as public. The switches require lowercase `true`.
 
 | Variable | Activation condition |
 |---|---|
-| `ROUTE66_AZURE_LOCATION` | Test region, default `westeurope` |
+| `ROUTE66_AZURE_LOCATION` | Required for new live deployments. Use the Azure region code, such as `uksouth`. |
 | `ROUTE66_AZURE_RECOVERY_ENABLED` | Enable first for manual destruction and scheduled reconciliation. Keep enabled during rollback. |
 | `ROUTE66_AZURE_ENABLED` | Enable new deployments after permission and spend approval. Applies to live manual runs and tags. |
 | `ROUTE66_CI_SQL_SERVER` | Requires acceptance of the [SQL Server container terms](https://go.microsoft.com/fwlink/?linkid=857698) for live runs |
 | `ROUTE66_RELEASE_SQL_SERVER` | Additional SQL Server opt-in for both tag paths |
 
 Allow two [standard hosted Ubuntu jobs](../readiness.md#verify-actual-runners) to run concurrently. The [handoff action](../../../.github/actions/receive-azure-handoff/action.yml) uses ephemeral encryption keys. The test VM needs Docker, pinned images, package sources and service connectivity. Keep cloud metadata, OIDC, service keys and administrator tokens inaccessible to candidate code.
+
+### Select the workload region
+
+Use stable group names such as `rg-route66-ci` and `rg-route66-identities` for new setups. Existing groups can keep their names. [The group's location stores its metadata](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/overview#resource-groups). Service Bus, temporary storage and the SQL server use the selected workload region. The database inherits its server's location. Leave the identity inventory, group IDs, role assignments and backend unchanged.
+
+1. Disable new admissions. Verify the previous deployment's cleanup and artifact removal. Keep recovery enabled for any open record.
+2. Check policy, data residency, pricing and service availability. As an administrator, check the subscription's [SQL capabilities](https://learn.microsoft.com/en-us/rest/api/sql/capabilities/list-by-location?view=rest-sql-2023-08-01) for the selected location, server version 12.0 and Basic edition. A region listed as `Visible` with a provisioning restriction requires [region access](https://learn.microsoft.com/en-us/azure/azure-sql/database/quota-increase-request?view=azuresql#enable-subscription-access-to-a-region) or a different approved region. No subscription-wide read grant is required for CI.
+3. Set the repository Actions variable `ROUTE66_AZURE_LOCATION`. Verify recovery before enabling another approved run. Live admission rejects missing or malformed values. Offline tests need no region.
+
+Cleanup, including scheduled recovery, uses the original record's region and trusted Terraform revision even if the variable changes or disappears. The backend prefix, original scope fingerprint and identity reuse deadlines remain in force across changes. Do not edit old records to switch regions.
 
 ## Local usage
 

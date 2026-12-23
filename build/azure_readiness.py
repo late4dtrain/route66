@@ -9,6 +9,7 @@ import subprocess
 import sys
 from datetime import date, datetime, timezone
 
+from azure_plan import LOCATION
 from azure_scope import REPOSITORY, is_route66_repository
 from local_services import Services, clean_env
 
@@ -75,7 +76,7 @@ def environment(name):
 def settings(manual_only=False, *, solo=False):
     values = inventory("variables")
     problems = []
-    if not re.fullmatch("[a-z][a-z0-9]{1,30}", values.get("ROUTE66_AZURE_LOCATION") or "westeurope"):
+    if not re.fullmatch(LOCATION, values.get("ROUTE66_AZURE_LOCATION") or ""):
         problems.append("Invalid ROUTE66_AZURE_LOCATION")
     switches = MANUAL_SWITCHES if manual_only else SWITCHES
     for suffix in switches:

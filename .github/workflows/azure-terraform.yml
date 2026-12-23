@@ -53,7 +53,7 @@ jobs:
       CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
       AZURE_CORE_OUTPUT: none
       AZURE_ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
-      AZURE_TEST_LOCATION: ${{ vars.ROUTE66_AZURE_LOCATION || 'westeurope' }}
+      AZURE_TEST_LOCATION: ${{ vars.ROUTE66_AZURE_LOCATION }}
     steps: &lifecycle
       - name: Reserve time for graceful Terraform shutdown
         run: echo "TERRAFORM_DEADLINE=$(($(date +%s) + 26 * 60))" >> "$GITHUB_ENV"

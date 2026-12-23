@@ -68,6 +68,7 @@ jobs:
           ENABLED: ${{ vars.ROUTE66_AZURE_ENABLED }}
           RECOVERY: ${{ vars.ROUTE66_AZURE_RECOVERY_ENABLED }}
           CI_SQL: ${{ vars.ROUTE66_CI_SQL_SERVER }}
+          AZURE_TEST_LOCATION: ${{ vars.ROUTE66_AZURE_LOCATION }}
           CANDIDATE: ${{ inputs.candidate_sha }}
           PLANNED_ATTEMPT: ${{ inputs.planned_attempt }}
           RELEASE_SQL: ${{ vars.ROUTE66_RELEASE_SQL_SERVER }}
@@ -82,6 +83,7 @@ jobs:
           esac
           if [[ "$LIVE" == true ]]; then
             [[ "$ENABLED" == true && "$RECOVERY" == true && "$SQL" == true && "$CI_SQL" == true ]]
+            [[ "$AZURE_TEST_LOCATION" =~ ^[a-z][a-z0-9]{1,30}$ ]]
             echo "deployment=ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
 

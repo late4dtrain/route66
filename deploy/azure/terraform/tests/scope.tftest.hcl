@@ -170,12 +170,31 @@ run "wrong_group" {
   expect_failures = [data.azurerm_resource_group.tests]
 }
 
-run "wrong_region" {
+run "workload_region_is_independent_of_group_metadata" {
   command = plan
   variables {
-    location = "eastus"
+    location = "uksouth"
   }
-  expect_failures = [data.azurerm_resource_group.tests]
+  assert {
+    condition = (
+      data.azurerm_resource_group.tests.location == "westeurope" &&
+      azapi_resource.namespace.location == var.location &&
+      azapi_resource.storage.location == var.location &&
+      azurerm_mssql_server.tests.location == var.location &&
+      azapi_resource.namespace.parent_id == data.azurerm_resource_group.tests.id &&
+      azapi_resource.storage.parent_id == data.azurerm_resource_group.tests.id &&
+      azurerm_mssql_server.tests.resource_group_name == var.resource_group
+    )
+    error_message = "Place all temporary services in the requested region inside the approved group."
+  }
+}
+
+run "invalid_workload_region" {
+  command = plan
+  variables {
+    location = "UK South"
+  }
+  expect_failures = [var.location]
 }
 
 run "excessive_lifetime" {

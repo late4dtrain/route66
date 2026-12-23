@@ -18,6 +18,7 @@ ADDRESSES = {
 }
 SQL_CHILDREN = {"sql_database", "setup_firewall", "test_firewall"}
 API_VERSIONS = {"namespace": "2024-01-01", "storage": "2023-05-01"}
+LOCATION = r"[a-z][a-z0-9]{1,30}"
 _KEYS = {address: key for key, address in ADDRESSES.items()}
 _GROUP = "data.azurerm_resource_group.tests"
 _AZURERM = "registry.terraform.io/hashicorp/azurerm"
@@ -231,7 +232,8 @@ def _existing(plan, mode, ids, settings):
         if item["address"] == _GROUP:
             _require(not group_read and item["mode"] == "data" and item["provider_name"] == _AZURERM)
             _require(item["values"]["id"].lower() == ids["namespace"].split("/providers/")[0].lower())
-            _require(item["values"]["location"] == settings["namespace"]["location"])
+            # The group's region controls metadata storage. Only managed resources must match the run.
+            _require(re.fullmatch(LOCATION, item["values"]["location"].replace(" ", "").lower()))
             group_read = True
             continue
         key = _target(item)
@@ -252,7 +254,7 @@ def _existing(plan, mode, ids, settings):
 
 def _validate(plan, mode, variables):
     _require(mode in ("create", "destroy") and set(variables) == _INPUTS)
-    _require(re.fullmatch(r"[a-z][a-z0-9]{1,49}", variables["location"]))
+    _require(re.fullmatch(LOCATION, variables["location"]))
     _require(re.fullmatch(r"1\.[0-9]+", plan["format_version"]))
     _require(plan["complete"] is True and plan["errored"] is False)
     _require(not plan.get("deferred_changes") and not plan.get("action_invocations"))
