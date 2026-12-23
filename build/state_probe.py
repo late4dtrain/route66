@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from xml.etree import ElementTree
 
 from azure_scope import DEPLOYMENT, GUID, NUMBER, capture, require, require_route66_job, setting
-from live_identity import claims, validate_grant
+from live_identity import claims, validate_state_grant as validate_grant
 from state_access import review_bytes
 
 

@@ -279,7 +279,9 @@ class Deployment:
         targets = tf.endpoints(record)
         print("Reserving the identity reuse deadline before handoff.", flush=True)
         self.reserve_issuance()
+        print("Issuing scoped native test grants.", flush=True)
         azure_access.authorize(record, targets)
+        print("Encrypted the native test handoff.", flush=True)
         return bundle
 
     def run_aci(self, bundle):
@@ -325,6 +327,10 @@ class Deployment:
         if self.record is not None:
             require(self.record["phase"] == "clean", "Deployment still open")
             self.verify_clean(self.record)
+            deadline = max((value for value, _ in self.scope.reuse_guards()), default=0)
+            require(deadline >= self.record["reuse_after"], "Incomplete identity reuse listing")
+            if deadline > utc():
+                print("Identity reuse allowed after " + timestamp(deadline), flush=True)
             return
         # A missing or moved backend must not hide a billable orphan.
         resources = self.scope.management(self.scope.group_id + "/resources", "2021-04-01")

@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from azure_scope import (DEPLOYMENT, NUMBER, OWNER_ID, REPOSITORY, REPOSITORY_ID, SHA,
                          Scope, release_label, require, require_route66_job, setting, utc)
 from bootstrap_controller import check_inventory, verify_assignments
-from live_identity import AUDIENCES, CANDIDATE, claims, targets, validate_grant
+from live_identity import AUDIENCES, CANDIDATE, claims, targets, token_response, validate_grant
 
 ISSUER = "https://token.actions.githubusercontent.com"
 EXCHANGE = "api://AzureADTokenExchange"
@@ -89,16 +89,19 @@ def exchange(role, tenant, identity):
     body = urlencode(dict(client_id=identity["client"], grant_type="client_credentials",
                           scope=AUDIENCES[role] + "/.default", client_assertion=assertion(),
                           client_assertion_type="urn:ietf:params:oauth:client-assertion-type:jwt-bearer")).encode()
-    result = json.loads(fetch("login.microsoftonline.com", f"/{tenant}/oauth2/v2.0/token",
-                              {"Content-Type": "application/x-www-form-urlencoded"}, body))
-    token = result["access_token"]
-    issued = claims(token)
-    require(result.get("token_type") == "Bearer" and type(issued.get("nbf")) is int,
-            "Unexpected token response")
-    grant = dict(token=token, principal=identity["principal"], client=identity["client"],
-                 expires=issued["exp"])
-    validate_grant(role, tenant, grant, minimum=900)
-    return grant
+    requested = utc()
+    try:
+        result = json.loads(fetch("login.microsoftonline.com", f"/{tenant}/oauth2/v2.0/token",
+                                  {"Content-Type": "application/x-www-form-urlencoded"}, body),
+                            object_pairs_hook=unique_fields)
+    except Exception:
+        print(f"::error::Entra exchange failed for {role}.", flush=True)
+        raise
+    try:
+        return token_response(role, tenant, identity, result, requested)
+    except Exception:
+        print(f"::error::Rejected {role} response metadata or remaining lifetime.", flush=True)
+        raise
 
 
 def unique_fields(pairs):
@@ -181,13 +184,23 @@ def authorize(record, endpoints):
             all(endpoints[k] == v for k, v in expected.items()) and
             all(endpoints[k].lower() == v.lower() for k, v in ids.items()), "Unexpected Terraform output")
     identities = verified_identities(scope, record)
-    grants = {role: issue(record, role, scope.tenant, identities) for role in sorted(CANDIDATE)}
+    grants = {}
+    for role in sorted(CANDIDATE):
+        try:
+            grants[role] = issue(record, role, scope.tenant, identities)
+        except Exception:
+            print(f"::error::Could not issue a reserved {role} grant.", flush=True)
+            raise
     require(verified_identities(scope, record) == identities, "Identity baseline changed during verification")
     issuance_budget(record)
     for role, grant in grants.items():
         validate_grant(role, scope.tenant, grant, minimum=900)
-    encrypt(record, dict(version=2, deployment=deployment, subscription=scope.subscription,
-                         tenant=scope.tenant, targets=expected, grants=grants))
+    try:
+        encrypt(record, dict(version=3, deployment=deployment, subscription=scope.subscription,
+                             tenant=scope.tenant, targets=expected, grants=grants))
+    except Exception:
+        print("::error::Could not bind and encrypt the verified grant envelope.", flush=True)
+        raise
 
 
 if __name__ == "__main__":

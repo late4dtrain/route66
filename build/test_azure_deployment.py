@@ -506,6 +506,17 @@ class DeploymentTests(unittest.TestCase):
             write.assert_not_called()
         deploy.Terraform.assert_not_called()
 
+    def test_recovery_check_reports_latest_guard_without_issuing_or_changing_access(self):
+        self.deployment.reserve()
+        self.deployment.finish()
+        deadline = deploy.utc() + 600
+        with patch.object(self.scope, "write") as write, patch("builtins.print") as log, \
+                patch.object(self.scope, "reuse_guards", return_value=[(deadline, TARGET), (1, TARGET)]):
+            self.deployment.check_recovery()
+            log.assert_called_once_with("Identity reuse allowed after " + deploy.timestamp(deadline), flush=True)
+            write.assert_not_called()
+            self.access.authorize.assert_not_called()
+
     def test_recovery_check_never_recovers_an_active_or_expired_record(self):
         record = deploy.new_record(self.scope)
         expires = record["expires"]

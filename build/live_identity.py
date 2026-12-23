@@ -1,6 +1,7 @@
 """Validate a short-lived, run-specific data-plane grant. No ambient Azure credential chain."""
 
 import base64
+import hashlib
 import json
 import re
 
@@ -26,15 +27,14 @@ def targets(subscription, deployment, release="manual"):
 
 
 def claims(token):
-    # Defense in depth for tokens from the direct TLS exchange. Only Entra and
-    # the target service authenticate these tokens. Never log or forward claims.
+    # GitHub assertions and the independent state audit only. Never log claims.
     require(isinstance(token, str) and len(token) <= 8192 and
             re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, flags=re.ASCII), "Invalid token")
     data = token.split(".")[1]
     return json.loads(base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)))
 
 
-def validate_grant(role, tenant, grant, *, minimum=120):
+def validate_state_grant(role, tenant, grant, *, minimum=120):
     require(set(grant) == {"principal", "client", "expires", "token"} and
             all(re.fullmatch(GUID, value) for value in (tenant, grant["principal"], grant["client"])),
             "Invalid identity")
@@ -51,14 +51,43 @@ def validate_grant(role, tenant, grant, *, minimum=120):
             "Unusable data-plane grant")
 
 
+def binding(role, tenant, grant):
+    # Detect accidental swaps inside the encrypted handoff. This is not token authentication.
+    fields = [role, AUDIENCES[role], tenant, grant["client"], grant["principal"], grant["expires"], grant["token"]]
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
+
+
+def token_response(role, tenant, identity, response, requested):
+    # The trusted caller selects the tenant endpoint, scope and audited client. Azure owns
+    # the access token format. Start the usable lifetime before the request, never at receipt.
+    lifetime = response.get("expires_in")
+    require(response.get("token_type") == "Bearer" and type(lifetime) is int and 900 < lifetime <= 7200,
+            "Invalid grant response or lifetime")
+    grant = dict(client=identity["client"], principal=identity["principal"], expires=requested + lifetime,
+                 token=response["access_token"])
+    grant["binding"] = binding(role, tenant, grant)
+    validate_grant(role, tenant, grant, minimum=900)
+    return grant
+
+
+def validate_grant(role, tenant, grant, *, minimum=120):
+    require(role in AUDIENCES and set(grant) == {"principal", "client", "expires", "token", "binding"}
+            and all(isinstance(v, str) and re.fullmatch(GUID, v) for v in (tenant, grant["principal"], grant["client"]))
+            and len({tenant, grant["principal"], grant["client"]}) == 3, "Invalid identity")
+    now = utc()
+    require(type(grant["expires"]) is int and now + minimum < grant["expires"] <= now + 7200
+            and isinstance(grant["token"], str) and re.fullmatch(r"[!-~]{1,8192}", grant["token"])
+            and grant["binding"] == binding(role, tenant, grant), "Unusable data-plane grant")
+
+
 def validate_manifest(manifest, deployment, release="manual", *, minimum=120):
     require(set(manifest) == {"version", "deployment", "subscription", "tenant", "targets", "grants"}
-            and manifest["version"] == 2 and manifest["deployment"] == deployment
+            and manifest["version"] == 3 and manifest["deployment"] == deployment
             and manifest["targets"] == targets(manifest["subscription"], deployment, release)
             and set(manifest["grants"]) == CANDIDATE, "Invalid live manifest")
     for role, grant in manifest["grants"].items():
         validate_grant(role, manifest["tenant"], grant, minimum=minimum)
-    for key in ("client", "principal"):
+    for key in ("client", "principal", "token"):
         require(len({g[key] for g in manifest["grants"].values()}) == len(CANDIDATE),
                 "Identity reuse across roles")
 
