@@ -24,12 +24,13 @@ internal static class AzureTableTestSettings
         };
     }
 
-    internal static async Task<AzureTableSagaStoreOptions> PrepareAsync(AzureTableSagaStoreOptions settings)
+    internal static async Task<AzureTableSagaStoreOptions> PrepareAsync(AzureTableSagaStoreOptions settings,
+        TableClientOptions? options = null)
     {
         if (settings.Endpoint is not null)
         {
             var credential = (LiveAzureCredential)settings.Credential!;
-            var service = new TableServiceClient(settings.Endpoint, credential);
+            var service = new TableServiceClient(settings.Endpoint, credential, options ?? new TableClientOptions());
             await credential.WaitForReadAccessAsync(ct => service.QueryAsync(maxPerPage: 1, cancellationToken: ct))
                 .ConfigureAwait(false);
         }

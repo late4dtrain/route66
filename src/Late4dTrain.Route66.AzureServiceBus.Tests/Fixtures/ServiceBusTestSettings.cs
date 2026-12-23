@@ -77,9 +77,13 @@ internal sealed class ServiceBusTestSettings
     {
         if (!IsSetup) throw new InvalidOperationException("Expected the live entity setup identity.");
         var admin = Administration();
-        await _credential!.WaitForReadAccessAsync(admin.GetQueuesAsync);
+        await WaitForNamespaceAsync(_credential!, admin);
         return admin;
     }
+
+    // A new namespace can have no queues. Check the namespace before creating the first one.
+    internal static Task WaitForNamespaceAsync(LiveAzureCredential credential, ServiceBusAdministrationClient admin) =>
+        credential.WaitForReadAccessAsync(ct => admin.GetNamespacePropertiesAsync(ct));
 
     public async Task VerifyAdministrationDeniedAsync(Guid id)
     {

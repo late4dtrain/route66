@@ -64,6 +64,9 @@ class Storage(azure_scope.Scope):
     def inventory(self, record, *, complete=False):
         return self.found.copy()
 
+    def listed_ids(self, record):
+        return {record["resources"][key].lower() for key in self.found}
+
     def persist(self, *resources):
         ids = self.data[deploy.ACTIVE]["resources"]
         items = []
@@ -694,6 +697,26 @@ class DeploymentTests(unittest.TestCase):
                                             ADDRESSES["storage"], self.scope.targets(TARGET)["storage"] + "?api-version=2023-05-01")
         self.assertEqual(self.tf.plan.call_count, 2)
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "clean")
+
+    def test_delayed_namespace_removal_does_not_repeat_destroy(self):
+        self.deployment.create(".")
+        self.tf.apply.reset_mock()
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        with patch.object(self.scope, "listed_ids", side_effect=[{"namespace"}, {"namespace"}, set()]):
+            self.deployment.recover("cleanup", ".")
+        self.tf.apply.assert_called_once()
+        self.assertEqual("clean", self.scope.data[deploy.ACTIVE]["phase"])
+
+    def test_unconfirmed_deletion_never_reimports_or_records_success(self):
+        self.deployment.create(".")
+        self.tf.apply.reset_mock()
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        with patch.object(self.scope, "listed_ids", return_value={"namespace"}), \
+                self.assertRaisesRegex(ValueError, "absence was not confirmed"):
+            self.deployment.recover("cleanup", ".")
+        self.tf.apply.assert_called_once()
+        self.tf.run.assert_not_called()
+        self.assertEqual("destroying", self.scope.data[deploy.ACTIVE]["phase"])
 
     def test_partial_aci_cleanup_precedes_storage_deletion(self):
         self.deployment.reserve()

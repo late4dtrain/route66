@@ -8,7 +8,7 @@ import secrets
 import time
 import zipfile
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import container_sql
 from azure_plan import ACI_API, tags
@@ -107,9 +107,10 @@ def blob(account, operation, *args):
                    "--container-name", CONTAINER, "--only-show-errors", *args, timeout=160)
 
 
-def capability(account, name, permission, deadline):
+def capability(account, name, permission, deadline, *, create_denied=False):
     expiry = datetime.fromtimestamp(deadline, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-    require((name, permission) in (("suite", "r"), ("results", "c")), "Unexpected transfer request")
+    allowed = (("results", "w"),) if create_denied else (("suite", "r"), ("results", "c"))
+    require((name, permission) in allowed, "Unexpected transfer request")
     token = blob(account, "generate-sas", "--as-user", "--https-only", "--permissions", permission,
                  "--name", name, "--expiry", expiry, "-o", "tsv").decode().strip()
     fields = parse_qs(token, strict_parsing=True, keep_blank_values=True)
@@ -125,6 +126,37 @@ def capability(account, name, permission, deadline):
     require(signed.tzinfo is not None and utc() < signed.timestamp() <= deadline,
             "Transfer capability outside the approved window")
     return f"https://{account}.blob.core.windows.net/{CONTAINER}/{name}?{token}"
+
+
+def result_capability(account, deadline):
+    # Exercise the exact signed URL and first-create condition before paying for ACI.
+    # Never follow redirects, expose the SAS, or delete a replacement blob.
+    for permission in ("c", "w"):
+        url = capability(account, "results", permission, deadline, create_denied=permission == "w")
+        target = urlsplit(url)
+        host = f"{account}.blob.core.windows.net"
+        require(target.scheme == "https" and target.netloc == host and target.path == f"/{CONTAINER}/results"
+                and target.query and not target.fragment, "Unexpected upload destination")
+        connection = http.client.HTTPSConnection(host, timeout=20)
+        try:
+            connection.request("PUT", target.path + "?" + target.query, b"probe", {
+                "If-None-Match": "*", "x-ms-blob-type": "BlockBlob", "x-ms-version": "2023-11-03"})
+            response = connection.getresponse()
+            if (permission == "c" and response.status == 403 and
+                    response.getheader("x-ms-error-code") == "AuthorizationPermissionMismatch"):
+                print("Blob create permission declined. Checking write on the same results blob.", flush=True)
+                continue
+            if response.status != 201:
+                print(f"::error::Results upload probe failed (HTTP {response.status}).", flush=True)
+                raise ValueError("Upload not confirmed")
+            etag = response.getheader("ETag")
+            require(etag and etag.startswith('"') and etag.endswith('"'), "Missing probe version")
+        finally:
+            connection.close()
+        blob(account, "delete", "--name", "results", "--if-match", etag)
+        print("Verified conditional results upload and removed the probe.", flush=True)
+        return url
+    raise ValueError("Missing upload permission")
 
 
 def mutate(scope, target, spec=None):
@@ -222,7 +254,7 @@ def run(scope, record, bundle):
     require(json.loads(created)["created"] is True, "Transfer container already exists")
     blob(account, "upload", "--name", "suite", "--file", str(bundle), "--overwrite", "false", "--no-progress")
     spec = specification(record, capability(account, "suite", "r", deadline),
-                         capability(account, "results", "c", deadline), digest, binding)
+                         result_capability(account, deadline), digest, binding)
     require(scope.inventory(record) == {"storage", "namespace"}, "Unexpected inventory before ACI")
     require(deadline - utc() >= 300, "Too little time left to launch ACI")
     since = timestamp(utc())

@@ -69,6 +69,26 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(2, len({c.args[1] for c in verify.call_args_list}))
             self.assertTrue(all(not c.args[1].exists() for c in verify.call_args_list))
 
+    def test_failed_management_reports_only_a_fixed_category_after_cleanup(self):
+        with (patch.object(live, "LiveServices") as factory, patch.object(live, "tls_ready", return_value=True),
+              patch("builtins.print") as log):
+            services = factory.return_value
+            services.running.side_effect = nullcontext
+            services.wait.side_effect = lambda name, probe: probe()
+
+            def fail(*args):
+                directory = services.build.call_args.args[0] / "results"
+                (directory / "test.trx").write_text(
+                    "<TestRun><ErrorInfo><Message>private-marker Status: 403</Message></ErrorInfo></TestRun>")
+                raise RuntimeError("private-marker")
+
+            services.test.side_effect = fail
+            with self.assertRaisesRegex(RuntimeError, "Native test process failed"):
+                live.run(Path("candidate"), self.manifest, True)
+            factory.assert_called_once_with("management")
+            self.assertIn("service authorization", str(log.call_args_list))
+            self.assertNotIn("private-marker", str(log.call_args_list))
+
     def test_candidate_gets_only_stage_specific_data_tokens_on_test_exec(self):
         for stage, roles in live.STAGES.items():
             services = live.LiveServices(stage)
