@@ -12,14 +12,14 @@ An external run needs **disposable infrastructure**, the explicit `--external` s
 
 ## Local certification profiles
 
-Run the [Phase 9A runner](../build/certify_local.py) from the repository root with the local simulator configured as described in [Running the tests](../README.md#running-the-tests). Use the SQL Server flag only after accepting the container licence terms. Keep the Docker engine local. No credentials are passed on the command line.
+Run the [Phase 9A runner](../.github/scripts/certify_local.py) from the repository root with the local simulator configured as described in [Running the tests](../README.md#running-the-tests). Use the SQL Server flag only after accepting the container licence terms. Keep the Docker engine local. No credentials are passed on the command line.
 
 ```powershell
 # Short validation, including real loopback services
-python -B build/certify_local.py --accept-sql-server-eula
+python -B .github/scripts/certify_local.py --accept-sql-server-eula
 
 # Separate reservation on a quiet, dedicated host for the extended profile
-python -B build/certify_local.py --accept-sql-server-eula --dedicated-host
+python -B .github/scripts/certify_local.py --accept-sql-server-eula --dedicated-host
 ```
 
 The [performance stage](certify.py) runs after integration and incident testing. Keep the source checkout and toolchain fixed. It rebuilds one copy of the current driver against isolated Git archives of Phase 5 (`931bbdd`), Phase 6 (`b9d36db`) and the candidate. Only the Phase 5 build uses the compatibility switch. The source tree, driver files, compiled driver and resolved dependency graph are fingerprinted. Each child receives only its required local service settings.

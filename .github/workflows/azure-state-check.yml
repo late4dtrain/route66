@@ -70,4 +70,4 @@ jobs:
           TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
           TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
           TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
-        run: python3 -B build/state_probe.py
+        run: python3 -B .github/scripts/state_probe.py

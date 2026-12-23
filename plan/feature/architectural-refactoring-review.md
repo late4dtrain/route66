@@ -42,7 +42,7 @@ Use the [verification commands](architectural-refactoring.md#verification-comman
 | Full Release tests | 1,037 passed including 234 integration cases. Zero failures and zero skips. The TRX verifier confirmed all 28 required suites. |
 | Infrastructure | Temporary SQL Server 2022, PostgreSQL 17, MongoDB 7 replica set, RabbitMQ 4.4 and Azurite 3.37. The existing local Service Bus simulator was used. No live Azure service was tested. |
 | Formatting | Exit code 0. No changes across 626 files. The SDK reported project references without matching metadata while loading the workspace, also observed at baseline. |
-| Release and architecture | 23 Python tests passed. `build/release.py check` found 25 packages in 17 components. `build/smoke_packages.py` checked the packages and compiled 14 isolated consumers, including public policy, recovery, store and session extensions. |
+| Release and architecture | 23 Python tests passed. `.github/scripts/release.py check` found 25 packages in 17 components. `.github/scripts/smoke_packages.py` checked the packages and compiled 14 isolated consumers, including public policy, recovery, store and session extensions. |
 | Documentation | Checked relative file references and local section anchors across 53 Markdown files. All 11 JSON examples parsed. |
 | Workflows | Local actionlint 1.7.9 checks passed for component, integration and release workflows with shellcheck and pyflakes disabled. GitHub-hosted workflows and publishing were outside the local run. |
 
@@ -105,7 +105,7 @@ The user approved this provisioning change. Use the [provisioning instructions](
 
 One initial combined run timed out awaiting RabbitMQ readiness. The temporary harness switched to the broker's startup signal. A later PostgreSQL socket abort was reproducible while the runner changed threads between BDDfy steps and cleanup. The three affected PostgreSQL fixtures now run on the thread pool. Ten consecutive reruns of twelve PostgreSQL tests passed without retries inside the tests. The full Release run was repeated after this correction.
 
-The [result verifier](../../build/verify_azure_test_results.py) now covers the nested PostgreSQL cases, RabbitMQ setup, logging and broker telemetry, and the MongoDB saga index query. In mixed classes it requires the integration method itself, so passing component tests cannot hide a missing or skipped infrastructure test.
+The [result verifier](../../.github/scripts/verify_azure_test_results.py) now covers the nested PostgreSQL cases, RabbitMQ setup, logging and broker telemetry, and the MongoDB saga index query. In mixed classes it requires the integration method itself, so passing component tests cannot hide a missing or skipped infrastructure test.
 
 ## PR #44 correctness review
 
@@ -142,7 +142,7 @@ The first full run exposed a PostgreSQL socket abort during Inbox initialization
 | Formatting with no restore | Exit 0. Normal output reported a workspace-loading warning. Diagnostic verification reported 0 of 627 files formatted. |
 | Release and architecture | 23 Python tests passed. The graph check covered 25 packages in 17 components. Offline packing verified dependencies, versions and contents. All 14 isolated consumers built with 0 warnings and 0 errors. |
 
-[TRX verification](../../build/verify_azure_test_results.py) with `--integration --sql-server` confirmed all 28 required suites. Counts below are from the full run. The two mixed classes count only their integration methods.
+[TRX verification](../../.github/scripts/verify_azure_test_results.py) with `--integration --sql-server` confirmed all 28 required suites. Counts below are from the full run. The two mixed classes count only their integration methods.
 
 | Service | Suites | Cases passed |
 |---|---:|---:|

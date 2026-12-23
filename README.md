@@ -1809,6 +1809,14 @@ For a terminal step, assert that the record disappears after the last message is
 
 ## Running the tests
 
+With Docker Desktop running Linux x64 containers, Git and Python 3.11+, run both container suites from the repository root after accepting [both SQL image licences](build/local-certification.md).
+
+```sh
+python -B .github/scripts/container_tests.py both --accept-sql-server-eula --accept-azure-sql-eula
+```
+
+The command builds and tests the Release solution, cleans up, then runs Azure SQL compatibility in a fresh environment. It requires no Azure account.
+
 From the repository root, use the .NET 10 SDK. The solution includes the libraries, all eleven test projects and the demos.
 
 For the [Phase 9A local certification exercise](build/local-certification.md), use the separate runner. It builds a private package feed, verifies provider coverage, runs crash and rollback drills, checks local monitoring and reconciles load against observed effects. Its default profile leaves capacity and long-duration memory certification open. It has no live Azure mode.
@@ -1826,8 +1834,8 @@ Every PR and every push to `main` get [two isolated container jobs](build/local-
 To run the release tooling checks from the repository root, use Python 3.11 or later.
 
 ```sh
-python -B build/release.py check
-python -B -m unittest discover -s build -p 'test_*.py' -v
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
 ```
 
 Mark tests that require an external service with `[Trait("Category", "Integration")]` on the test class or method. The full integration workflow runs both categories. Keep in-memory cases in the component suite.
@@ -1865,14 +1873,14 @@ dotnet test src/Route66.slnx --configuration Release
 
 A single-node MongoDB replica set in Docker supports the inbox and outbox transactions. Start MongoDB with `--replSet`, initialize the replica set and wait for the node to become primary. Set each MongoDB variable for the suites you want to run. All three can use the same isolated replica set. An unset variable skips that suite's MongoDB tests.
 
-For a fully local run, use [the Service Bus simulator](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator) and Azurite. Append `--logger trx --results-directory <fresh-directory>` to the Release test command. With all providers enabled, run `python -B build/verify_azure_test_results.py <fresh-directory> --integration --sql-server`. Omit `--azurite` here because it would exclude the Service Bus checks.
+For a fully local run, use [the Service Bus simulator](src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator) and Azurite. Append `--logger trx --results-directory <fresh-directory>` to the Release test command. With all providers enabled, run `python -B .github/scripts/verify_azure_test_results.py <fresh-directory> --integration --sql-server`. Omit `--azurite` here because it would exclude the Service Bus checks.
 
 The [integration workflow](.github/workflows/integration-tests.yml) runs `src/Route66.slnx` in Release mode. Start it manually from `main` in Actions for a rehearsal without publication. The Azure option defaults to off. After [Azure setup and recovery](deploy/azure/terraform/README.md), select both Azure and SQL Server for a live run. Each approved prerelease and stable release tag also requires its own full live run. Detailed test output stays off the public log.
 
 - RabbitMQ, PostgreSQL, MongoDB and optionally SQL Server run in containers.
 - The [live workflow](deploy/azure/terraform/README.md) runs SQL Server, PostgreSQL, MongoDB, RabbitMQ and their tests inside one temporary Azure Container Instances group. A separate GitHub runner tests real Service Bus and Azure Tables with short-lived managed identity tokens. No inbound database ports are exposed. Every attempt requires fresh results, verified teardown and artifact deletion.
 - With Azure disabled, the workflow uses Azurite for Azure Tables and skips the Service Bus namespace tests.
-- [Result verification](build/verify_azure_test_results.py) checks required TRX suites for the chosen services. It covers RabbitMQ, PostgreSQL, the three MongoDB suites and Azure Tables. It also checks Service Bus when Azure is enabled and SQL Server when selected.
+- [Result verification](.github/scripts/verify_azure_test_results.py) checks required TRX suites for the chosen services. It covers RabbitMQ, PostgreSQL, the three MongoDB suites and Azure Tables. It also checks Service Bus when Azure is enabled and SQL Server when selected.
 
 ## Releasing
 
@@ -1886,7 +1894,7 @@ One tag releases **all 35 packages** at the same [semantic version](https://semv
 
 The leading `v` belongs only to the tag. The workflow also accepts other SemVer prerelease suffixes such as `-beta.1`. Each of the three numeric components must fit the SDK's generated assembly version (0–65534). Component tags and build metadata such as `+build.1` are unsupported.
 
-The 25 components below document package boundaries. The dependency column includes transitive component dependencies. [Release planning](build/release.py) checks the graph using `Route66Component` and `ProjectReference`. The architecture checks also cover linked shared source files and access to internal types.
+The 25 components below document package boundaries. The dependency column includes transitive component dependencies. [Release planning](.github/scripts/release.py) checks the graph using `Route66Component` and `ProjectReference`. The architecture checks also cover linked shared source files and access to internal types.
 
 | Component | Packages | Depends on |
 |---|---|---|
@@ -1922,7 +1930,7 @@ Before merging into `main`, review the PR and [verify component, container and o
 
 Only a repository administrator may start or rerun a prerelease or stable release. GitHub [runs retries with the original actor's privileges](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs). The release gate verifies the current administrator permission of both the original actor and the person requesting a rerun before live tests and again after packaging. It stops if GitHub cannot confirm access.
 
-1. **Plan.** The [release workflow](.github/workflows/release.yml) validates the tag and its ancestry. The [release gate](build/release_gate.py) checks both PR workflows against the tested merge commit, its parents and the resulting tree. The exact tagged commit must have passed the component and container jobs on a push to `main`. The workflow rechecks this evidence after packaging. Missing, skipped, stale or incomplete required checks block the release. Branch rules govern PR approval. The tag workflow does not count PR reviews.
+1. **Plan.** The [release workflow](.github/workflows/release.yml) validates the tag and its ancestry. The [release gate](.github/scripts/release_gate.py) checks both PR workflows against the tested merge commit, its parents and the resulting tree. The exact tagged commit must have passed the component and container jobs on a push to `main`. The workflow rechecks this evidence after packaging. Missing, skipped, stale or incomplete required checks block the release. Branch rules govern PR approval. The tag workflow does not count PR reviews.
 2. **Test.** Every prerelease and stable tag requires a fresh [live Azure run](.github/workflows/integration-tests.yml) on the tagged commit. The ACI provider suite, native Azure checks, identity checks, verified teardown and handoff deletion must all succeed before packaging. A manual run or an earlier tag cannot satisfy this requirement.
 3. **Pack.** A job without publishing access packs each project using the shared SDK version. Verification checks each manifest, direct Route66 dependency, version and payload. It rejects extra files in the upload folder or inside any package or symbol archive. The job uploads one verified artifact.
 4. **Publish.** The publishing job downloads the same artifact, checks its digest and package inventory, verifies the tag again and uses [Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) to exchange the job's OIDC token for a short-lived NuGet key. Packages are pushed with their symbols in dependency order. No previous Route66 release is required.
@@ -1931,21 +1939,21 @@ NuGet publishes packages individually. If a push fails, stop and compare the fee
 
 ### Verifying packages locally
 
-For [online vulnerability checks](build/dependency-audit.md), run `python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json`. Component CI requires a complete audit of the solution and clean packed consumers and rejects unresolved high or critical findings. The standard job uploads a JSON report with the tested SDK, runtime, package coverage and findings. On PRs the standard job requires a non-empty head repository ID matching the base repository and human accounts for both the PR author and the event sender. [All other PRs](build/local-certification.md#fork-and-bot-isolation) run the same audit inside a disposable container and upload no artifact.
+For [online vulnerability checks](build/dependency-audit.md), run `python -B .github/scripts/smoke_packages.py --audit-report artifacts/dependency-audit.json`. Component CI requires a complete audit of the solution and clean packed consumers and rejects unresolved high or critical findings. The standard job uploads a JSON report with the tested SDK, runtime, package coverage and findings. On PRs the standard job requires a non-empty head repository ID matching the base repository and human accounts for both the PR author and the event sender. [All other PRs](build/local-certification.md#fork-and-bot-isolation) run the same audit inside a disposable container and upload no artifact.
 
-After restoring the solution, run the [package smoke test](build/smoke_packages.py). It uses a shared synthetic prerelease version, the local NuGet cache for third-party packages and a temporary feed. Every Route66 package is the only Route66 package reference in at least one consumer. Additional consumers combine features and providers. The checks inspect the restored packages, versions, drivers, broker clients and hosting dependencies as well as the packaged assemblies, symbols and READMEs.
+After restoring the solution, run the [package smoke test](.github/scripts/smoke_packages.py). It uses a shared synthetic prerelease version, the local NuGet cache for third-party packages and a temporary feed. Every Route66 package is the only Route66 package reference in at least one consumer. Additional consumers combine features and providers. The checks inspect the restored packages, versions, drivers, broker clients and hosting dependencies as well as the packaged assemblies, symbols and READMEs.
 
 The test also runs a Direct application that sends a command, publishes an event and queries the result. It verifies that the application pulls in no optional Route66 features, broker clients, database drivers or hosting packages. No release tag is required and nothing is published.
 
 ```sh
-python -B build/smoke_packages.py
+python -B .github/scripts/smoke_packages.py
 ```
 
 To rehearse the exact release locally in PowerShell, use a fresh directory. These commands do not create a Git tag, run a workflow or publish anything.
 
 ```powershell
 $tag = 'v1.0.0-pre'
-$lines = python -B build/release.py plan $tag
+$lines = python -B .github/scripts/release.py plan $tag
 if ($LASTEXITCODE -ne 0) { throw ($lines -join [Environment]::NewLine) }
 $release = ConvertFrom-StringData -StringData ($lines -join [Environment]::NewLine)
 $output = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())) -ErrorAction Stop
@@ -1953,7 +1961,7 @@ foreach ($project in $release.projects.Split(' ')) {
     dotnet pack $project --configuration Release "-p:Version=$($release.version)" --output $output.FullName
     if ($LASTEXITCODE -ne 0) { throw "Pack failed for $project" }
 }
-python -B build/release.py verify $tag $output.FullName
+python -B .github/scripts/release.py verify $tag $output.FullName
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
 ```
 
@@ -1968,7 +1976,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
 
 ## Licence
 
-Route66 is distributed under the [MIT licence](LICENSE). Every NuGet package declares the `MIT` licence expression and includes the full licence text. The [package smoke test](build/smoke_packages.py) checks both against the packaged files.
+Route66 is distributed under the [MIT licence](LICENSE). Every NuGet package declares the `MIT` licence expression and includes the full licence text. The [package smoke test](.github/scripts/smoke_packages.py) checks both against the packaged files.
 
 ## Project structure
 
@@ -1993,12 +2001,12 @@ For example, a new Inbox provider implements `IInboxStore` and exposes `Use…St
 
 For new execution behaviour, start with the [public extension points](src/Late4dTrain.Route66.Extensions.Microsoft.DependencyInjection/README.md#execution-and-persistence-extensions). One policy can own the transaction around the complete handler group. Independent recovery participants run in registration order. Keep outgoing capture separate so that a committed receipt can skip ordinary work while pending sends still recover.
 
-The [architecture tests](build/test_architecture.py) specify the allowed direct dependencies and release components independently of the project files. They also check which providers may compile each shared source file. The [release verifier](build/release.py) compares packed dependencies with project references, and the [consumer builds](build/smoke_packages.py) check the dependencies NuGet actually installs. Run all three checks when a dependency changes.
+The [architecture tests](.github/scripts/tests/test_architecture.py) specify the allowed direct dependencies and release components independently of the project files. They also check which providers may compile each shared source file. The [release verifier](.github/scripts/release.py) compares packed dependencies with project references, and the [consumer builds](.github/scripts/smoke_packages.py) check the dependencies NuGet actually installs. Run all three checks when a dependency changes.
 
 **Before merging a boundary change**
 
 1. Review the project references and the resulting NuGet dependencies. Keep production `InternalsVisibleTo` access within a single release component. Use public contracts across components.
-2. Add a boundary test in [`build/test_architecture.py`](build/test_architecture.py) for any new dependency rule. For a new feature, cover both enabled and absent cases, including a check that unselected handlers never resolve its store.
+2. Add a boundary test in [`.github/scripts/tests/test_architecture.py`](.github/scripts/tests/test_architecture.py) for any new dependency rule. For a new feature, cover both enabled and absent cases, including a check that unselected handlers never resolve its store.
 3. Add new projects to the solution and assign their release components. Run [the package checks](#verifying-packages-locally) and verify that a clean consumer installs only the selected provider's driver. Update the diagram and installation examples with the same change.
 
 ### Source layout
@@ -2178,11 +2186,11 @@ Late4dTrain.Route66.Sagas.{SqlServer,PostgreSql,MongoDb,AzureTableStorage}/
 Outside `src`:
 
 ```
-build/release.py                          Checks the graph, plans a release and verifies packages
-build/release_gate.py                     Checks merged PR and Component tests evidence before release
-build/smoke_packages.py                   Builds a local prerelease and isolated consumers
-build/verify_azure_test_results.py        Verifies enabled integration suites in TRX files
-build/container_tests.py                  Disposable full-suite and Azure SQL container runs
+.github/scripts/release.py                          Checks the graph, plans a release and verifies packages
+.github/scripts/release_gate.py                     Checks merged PR and Component tests evidence before release
+.github/scripts/smoke_packages.py                   Builds a local prerelease and isolated consumers
+.github/scripts/verify_azure_test_results.py        Verifies enabled integration suites in TRX files
+.github/scripts/container_tests.py                  Disposable full-suite and Azure SQL container runs
 .github/workflows/component-tests.yml     Component, package and container checks for PRs and main
 .github/workflows/terraform-azure-plan.yml   Offline Terraform validation for PRs
 .github/workflows/terraform-azure-destroy.yml   Manual and scheduled recovery of recorded deployments

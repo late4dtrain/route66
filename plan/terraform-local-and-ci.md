@@ -93,7 +93,7 @@ For existing local state, back it up securely, select a unique destination and u
 
 ## Implementation verification
 
-- `python -m unittest discover -s build -p test_verify_azure_test_results.py -v`: three result-checker tests passed.
+- `python -m unittest discover -s .github/scripts -p test_verify_azure_test_results.py -v`: three result-checker tests passed.
 - `bash -n deploy/azure/terraform/init-ci.sh` and `git diff --check`: passed.
 - `dotnet test src/Route66.slnx --configuration Release`: failed on `SagaRegistrationTests.Add_WhenTheSagaHasNoStartingMessage_Throws` and `SagaTests.CancelsWith_WhenTheHandlerReturns_ClearsTheSagaStateAndPublishesItsEvent`; real Azure and other service-dependent tests were skipped without their services.
 - Terraform, Azure CLI and actionlint were unavailable. Terraform formatting/validation, workflow linting, and all Azure/OIDC/state/recovery acceptance criteria remain unverified. No Azure deployment or resource changes were performed.

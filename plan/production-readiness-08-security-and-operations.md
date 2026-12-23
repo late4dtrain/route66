@@ -26,7 +26,7 @@ Remove the known dependency exposure, make unsafe broker configuration detectabl
 
 - [x] Reproduce the audited graph from a clean restore and a locally packed [Azure Tables provider](../src/Late4dTrain.Route66.Sagas.AzureTableStorage/Late4dTrain.Route66.Sagas.AzureTableStorage.csproj). At review, `Azure.Data.Tables` 12.13.0 led a .NET Standard 2.1 consumer to `System.Text.Json` 10.0.10. The .NET 10 executable loaded its platform copy at 10.0.16. Keep the two results separate.
 - [x] Recheck [CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) and [CVE-2026-136570](https://github.com/advisories/GHSA-mr7c-36pq-2g89) and any newer advisories. The original fixes begin at 10.0.16 for the 10.x line. Prefer a compatible upstream dependency upgrade. If the vulnerable minimum remains, declare an explicit patched dependency in the affected provider and verify it flows through its NuGet metadata. Avoid raising unrelated packages' version floors.
-- [x] Extend [package smoke tests](../build/smoke_packages.py) with a minimal `netstandard2.1` compile consumer and `net10.0` executable using the packed provider. Inspect the generated dependency metadata and restored assets. Record the runtime assembly actually loaded. Include a consumer combining storage, message serialization, Sagas and Outbox. Verify lower framework targets, no downgrades and no unwanted provider drivers.
+- [x] Extend [package smoke tests](../.github/scripts/smoke_packages.py) with a minimal `netstandard2.1` compile consumer and `net10.0` executable using the packed provider. Inspect the generated dependency metadata and restored assets. Record the runtime assembly actually loaded. Include a consumer combining storage, message serialization, Sagas and Outbox. Verify lower framework targets, no downgrades and no unwanted provider drivers.
 - [x] Add a machine-readable audit to [component CI](../.github/workflows/component-tests.yml). Cover direct and transitive packages in the solution and clean package consumers. Evaluate severity explicitly. A successful CLI exit alone is insufficient. Document the SDK, feed, timestamp, project, target, package, dependency path and advisory IDs. Test a synthetic vulnerable graph, a fixed graph, missing projects, malformed output and an unavailable feed.
 - [x] Fail the online release-readiness check for unresolved high or critical findings or an incomplete audit. Keep the offline release graph and consumer checks usable without a feed. Preserve the last audit result separately from offline checks. Update the package version table. Carry the audit into the release workflow only in 9B if that workflow needs edits.
 
@@ -39,10 +39,10 @@ Remove the known dependency exposure, make unsafe broker configuration detectabl
 
 ### 3. Verify the intended broker topology
 
-- [x] Extend the [manifest and verifier](../build/verify_broker_routes.py) with a versioned detailed queue description. Continue to parse the existing version 1 name lists as presence checks. State which properties were checked. Reject duplicate or conflicting declarations, unsupported versions and invalid combinations before any request.
+- [x] Extend the [manifest and verifier](../.github/scripts/verify_broker_routes.py) with a versioned detailed queue description. Continue to parse the existing version 1 name lists as presence checks. State which properties were checked. Reject duplicate or conflicting declarations, unsupported versions and invalid combinations before any request.
 - [x] For RabbitMQ verify exact virtual host, queue name, durability, auto-delete, queue type, effective dead-letter exchange and routing key when required. Check exchange type, binding pattern and dead-letter destination. Reconcile explicit arguments with effective broker policies. Treat unobservable required settings as unverified. Require quorum where the selected scheduling or delivery policy depends on it.
 - [x] For Service Bus verify entity identity, active status, queue session mode for answer queues, required subscription sessions and type, alias and subject rules. Include negative fixtures for a mismatched namespace, disabled queue, missing filter, incomplete page and sessionless answer queue. Use sanitised offline snapshots exclusively for Azure management responses.
-- [x] Extend [verifier tests](../build/test_verify_broker_routes.py), [example manifests](../build/fixtures/broker_routes) and the [deployment guide](../build/broker-routes.md). Reproduce the previously accepted non-durable auto-delete classic queue without a dead-letter exchange. Cover policy-supplied settings and denied reads. Keep the verifier read-only. Put synthetic publishing in the separate Phase 9 exercise.
+- [x] Extend [verifier tests](../.github/scripts/tests/test_verify_broker_routes.py), [example manifests](../build/fixtures/broker_routes) and the [deployment guide](../build/broker-routes.md). Reproduce the previously accepted non-durable auto-delete classic queue without a dead-letter exchange. Cover policy-supplied settings and denied reads. Keep the verifier read-only. Put synthetic publishing in the separate Phase 9 exercise.
 
 ### 4. Distinguish a running receiver from a healthy receive path
 
@@ -85,9 +85,9 @@ Run the [common local checks](production-readiness-07-reliability-hardening.md#c
 ```sh
 dotnet nuget why src/Route66.slnx System.Text.Json
 dotnet list src/Route66.slnx package --vulnerable --include-transitive --no-restore --format json
-python -B build/verify_broker_routes.py build/fixtures/broker_routes/required.json --snapshot build/fixtures/broker_routes/observed.json
-python -B build/verify_broker_routes.py build/fixtures/broker_routes/required-v2.json --snapshot build/fixtures/broker_routes/observed-v2.json
-python -B -m unittest discover -s build -p "test_verify_broker_routes.py"
+python -B .github/scripts/verify_broker_routes.py build/fixtures/broker_routes/required.json --snapshot build/fixtures/broker_routes/observed.json
+python -B .github/scripts/verify_broker_routes.py build/fixtures/broker_routes/required-v2.json --snapshot build/fixtures/broker_routes/observed-v2.json
+python -B -m unittest discover -s .github/scripts -p "test_verify_broker_routes.py"
 ```
 
 Check both snapshot versions and run the negative fixtures in the Python suite. Record the verified graph, redacted audit summary, probe timing, query plans and incident outcomes. Never upload raw management responses, credentials, token values or payloads.
@@ -96,7 +96,7 @@ Check both snapshot versions and run the negative fixtures in the Python suite. 
 
 The implementation branch `feature/production-readiness-08-security-and-operations` starts at [f49c0f6](https://github.com/late4dtrain/route66/commit/f49c0f652036af6546442903fdc8232bfb0fdaed), the merge of [Phase 7](https://github.com/late4dtrain/route66/pull/54). The following checks ran locally on 18 December 2026 with .NET SDK 10.0.405.
 
-Debug and Release builds had zero warnings and errors. The component run excluded integration tests. The full run repeated those tests and added the cases in the integration column. The [TRX verifier](../build/verify_azure_test_results.py) confirmed all 126 required checks against local SQL Server, PostgreSQL, replica-set MongoDB, RabbitMQ, Azurite and the Service Bus simulator.
+Debug and Release builds had zero warnings and errors. The component run excluded integration tests. The full run repeated those tests and added the cases in the integration column. The [TRX verifier](../.github/scripts/verify_azure_test_results.py) confirmed all 126 required checks against local SQL Server, PostgreSQL, replica-set MongoDB, RabbitMQ, Azurite and the Service Bus simulator.
 
 | Test assembly | Component | Integration | Full run passed | Failed | Skipped |
 |---|---:|---:|---:|---:|---:|
@@ -133,11 +133,11 @@ Reviewed the tracked changes and new files against [f49c0f6](https://github.com/
 - **Medium.** [Saga paging](../src/Late4dTrain.Route66.Sagas.Tests/SagaPagingTests.cs) now limits keys examined under the in-memory lock even on empty pages. SQL Server ignores incomplete UTF-16 keys and MongoDB excludes documents that would fail a point read. The integration verifier requires each provider regression individually.
 - **Medium.** [Endpoint paging](../src/Late4dTrain.Route66.Recovery.Tests/EndpointPageFixture.cs) now distinguishes padded SQL Server endpoint IDs and prevents duplicate MongoDB owner/key projections. Explicit JSON constructors preserve round-tripping of recovery metadata for custom stores. [Concurrent repair tests](../src/Late4dTrain.Route66.Operations.Tests/Management/IncidentTests.cs) synchronise both writers at the conditional write.
 - **Medium.** [Readiness](../src/Late4dTrain.Route66.Operations/OperationsMonitor.cs) now grants grace when both persistence conditions are met and recognises recovery between polls even when the next observation is paused. Prometheus `promtool` validated all ten rules. Synthetic samples confirmed the one-minute fault hold, idle and optional receiver behaviour, and the missing exporter alert.
-- **Medium.** The [broker verifier](../build/verify_broker_routes.py) now reconciles quorum delivery limits with the effective policy and rejects contradictory observations. The [dependency audit](../build/dependency_audit.py) rejects incomplete restore graphs, ambiguous target records and project diagnostics that previously looked clean.
+- **Medium.** The [broker verifier](../.github/scripts/verify_broker_routes.py) now reconciles quorum delivery limits with the effective policy and rejects contradictory observations. The [dependency audit](../.github/scripts/dependency_audit.py) rejects incomplete restore graphs, ambiguous target records and project diagnostics that previously looked clean.
 
 ## Rollout, rollback and open decisions
 
-- [x] Verify new boundaries in [architecture tests](../build/test_architecture.py). Update solution metadata, component versions, dependency diagram and consumer examples together if adding adapters.
+- [x] Verify new boundaries in [architecture tests](../.github/scripts/tests/test_architecture.py). Update solution metadata, component versions, dependency diagram and consumer examples together if adding adapters.
 - [x] Review the full diff against the Phase 7 merge, including new files, before opening a PR.
 - [ ] Introduce detailed checks in reporting mode, fix drift and then make required checks blocking. Observe health transitions before connecting readiness to routing. Enable inspection first and writes only after the incident exercise succeeds.
 - [ ] If repair controls fail, remove write routes, preserve accepted decisions and reconcile outstanding work. Revert probe thresholds independently. Never fall back to an affected dependency or relax reply policy on an untrusted route to restore service.

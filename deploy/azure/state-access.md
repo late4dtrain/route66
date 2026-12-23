@@ -1,11 +1,11 @@
 # Review access to the shared state container
 
-**Leave live access disabled.** This is an offline preparation step for the [CI backend](terraform/README.md). It grants nothing. Keep the existing private state container, its coordinates and all review files outside the repository. The [independent identity administrator](bootstrap/README.md) uses the same existing private container with a separate identity and keys outside the CI prefix. No new group, account or container is required. A test identity, PR checkout or test runner must never receive backend access.
+**Leave live access disabled.** This is an offline preparation step for the [CI backend](terraform/README.md). It grants nothing. Keep the existing private state container, its coordinates and all review files outside the repository. [Direct IAM](bootstrap/README.md) needs no administrator state. No new group, account or container is required. A test identity, PR checkout or test runner must never receive backend access.
 
 | Prefix inside the existing container | Access and retained records |
 |---|---|
 | `route66/<lowercase-subscription-id>/` | Main and release provisioning principals. Each deployment has its own state key, active and completed [records](terraform/README.md#state-and-prerequisites) and identity reuse guards under `records/guards/`. Both principals must see the same history so main can recover releases. |
-| `route66-admin/<lowercase-subscription-id>/` | Administrator only. Use `bootstrap.tfstate`, `access-main.tfstate` and `access-release.tfstate` for the [identity](bootstrap/README.md) and [access](access/README.md) roots. Keep these keys and their versions inaccessible to CI. |
+| `route66-admin/<lowercase-subscription-id>/` | Reserved denial boundary for legacy state and synthetic tests. Do not create administrator state for direct IAM. |
 
 These paths are independent because the CI condition includes the slash after `route66`. Private container visibility alone cannot protect either prefix against a broader grant. Protect versions and retain the guard history. Exclude both prefixes from automatic expiration. Missing history or ambiguous ownership blocks activation and requires reconciliation.
 
@@ -28,11 +28,11 @@ These paths are independent because the CI condition includes the slash after `r
 With `PRIVATE` set to the directory's absolute path, run from the repository root in a POSIX shell.
 
 ```bash
-python3 -B build/state_access.py --prepare-review \
+python3 -B .github/scripts/state_access.py --prepare-review \
   --input "$PRIVATE/backend.json" --output "$PRIVATE/state-review.json"
 ```
 
-The [generator](../../build/state_access.py) makes no Azure calls, reads no credentials and refuses an existing destination. It produces one private review file with the ARM resource ID and request body for a [custom role definition](https://learn.microsoft.com/en-us/azure/role-based-access-control/custom-roles#rest-api) and a [conditional assignment](https://learn.microsoft.com/en-us/rest/api/authorization/role-assignments/create?view=rest-authorization-2022-04-01). Verify the tenant, principal, permissions and endpoints independently. Review the complete pair together. Never submit an incomplete or unconditioned assignment.
+The [generator](../../.github/scripts/state_access.py) makes no Azure calls, reads no credentials and refuses an existing destination. It produces one private review file with the ARM resource ID and request body for a [custom role definition](https://learn.microsoft.com/en-us/azure/role-based-access-control/custom-roles#rest-api) and a [conditional assignment](https://learn.microsoft.com/en-us/rest/api/authorization/role-assignments/create?view=rest-authorization-2022-04-01). Verify the tenant, principal, permissions and endpoints independently. Review the complete pair together. Never submit an incomplete or unconditioned assignment.
 
 ## Review before any grant
 
@@ -48,7 +48,7 @@ After separate approval of the conditional grant, storage requests and retained 
 
 Run `sha256sum "$PRIVATE/state-review.json"` on the independently reviewed, unmodified file generated above. Enter only its 64 lowercase hex digits in `review_sha256`, leave `drill_sha256` empty for the small test, select the confirmation box and start a fresh run. Never paste the file contents or its path into GitHub. Before contacting Blob Storage, the job reconstructs the proposed grant from the token's service principal and configured backend and compares the digest. This catches the wrong principal or target. Verify the assigned role and condition in Azure separately.
 
-The [probe](../../build/state_probe.py) creates one small marker under `route66/<subscription-id>/probes/ci-<run-id>-1.txt` only if absent, reads it back and checks the exact listing. It requests at most one result per negative list. Broader lists and deletion of that exact marker must return a Blob permission denial. An unexpected success, network error or ambiguous response fails the check. Treat any unexpected access as a reason to stop and withdraw the trial grant.
+The [probe](../../.github/scripts/state_probe.py) creates one small marker under `route66/<subscription-id>/probes/ci-<run-id>-1.txt` only if absent, reads it back and checks the exact listing. It requests at most one result per negative list. Broader lists and deletion of that exact marker must return a Blob permission denial. An unexpected success, network error or ambiguous response fails the check. Treat any unexpected access as a reason to stop and withdraw the trial grant.
 
 The marker normally remains because CI must lack delete permission. The administrator should verify its path and contents and clean it up under the approved retention policy, including after interrupted runs. The check does not provision services or exercise Terraform locking, expiry or other-container writes. Complete the remaining checks below before activation.
 
@@ -60,10 +60,10 @@ Run the drill separately for each approved principal using trusted code on the a
 
 Use the same **Azure state permission check** workflow with the live switch off. It shares the live workflow's concurrency group. Drain any existing deployments first.
 
-1. As the administrator, generate a fresh 16-byte random nonce encoded as lowercase hex. Use [fixtures](../../build/state_drill.py) to derive the exact synthetic paths for this subscription, nonce and optional neighbouring container. Use `null` only if no other suitable container exists. Create each fixture only if absent. Confirm each corresponding `.new` sibling is absent. Save the quoted ETags in the returned order. Record the metadata and lease state privately.
+1. As the administrator, generate a fresh 16-byte random nonce encoded as lowercase hex. Use [fixtures](../../.github/scripts/state_drill.py) to derive the exact synthetic paths for this subscription, nonce and optional neighbouring container. Use `null` only if no other suitable container exists. Create each fixture only if absent. Confirm each corresponding `.new` sibling is absent. Save the quoted ETags in the returned order. Record the metadata and lease state privately.
 2. Independently enumerate the CI guard prefix. Hash the UTF-8 bytes of the full blob names sorted and joined by LF without a trailing newline. Use the SHA-256 of empty bytes for an empty list. Do not create fake guards.
 3. Prepare a small UTF-8 JSON object containing only `nonce`, `other` (the container name or null), `guards` (the lowercase SHA-256 above) and `etags` (the ordered array). Hash the exact file bytes with SHA-256. Upload it as `probes/<digest>.json` under the approved CI prefix using create-only conditions. Enter only this digest in `drill_sha256` alongside the role digest. Use a fresh dispatch and never retry a used run ID.
-4. The [extended check](../../build/state_drill.py) repeats the small test, verifies the inventory digest, exercises a finite lease, checks denials and lists the unused state key before running the [provider-free Terraform test](../../build/state_backend.py). The latter deliberately declines a pending output change after confirming another process cannot lock the same key. It removes the synthetic output through an inspected plan. No provider resources are in the configuration.
+4. The [extended check](../../.github/scripts/state_drill.py) repeats the small test, verifies the inventory digest, exercises a finite lease, checks denials and lists the unused state key before running the [provider-free Terraform test](../../.github/scripts/state_backend.py). The latter deliberately declines a pending output change after confirming another process cannot lock the same key. It removes the synthetic output through an inspected plan. No provider resources are in the configuration.
 5. Independently verify the original neighbouring fixtures and their metadata and ETags are unchanged, leases are available, and no `.new` paths exist. Confirm that only the expected test markers, proof, create-only `probes/<digest>.used` claim and empty Terraform state remain. Keep the claim and empty state for reconciliation. Remove disposable files only with separately approved, narrowly scoped access and exact conditions. A successful workflow alone cannot verify the operator's checks or release identity.
 
 After interruption inspect the exact drill key for a remaining lease. Stop if the lock owner or state is uncertain. Never force-unlock, overwrite a key or reuse the same inventory after failure.

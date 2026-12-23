@@ -1,5 +1,5 @@
 name: Validate Terraform
-description: Check the three candidate roots in separate offline containers using a pinned provider mirror.
+description: Check the workload root in an offline container using a pinned provider mirror.
 runs:
   using: composite
   steps:

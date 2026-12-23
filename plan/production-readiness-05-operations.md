@@ -77,7 +77,7 @@ Use one logical reporter per shared store or deduplicate identical owner-level s
 - [x] Provide example dashboards for end-to-end latency, consumer availability, handler versus settlement errors, oldest pending work, quarantine, saga conflicts, retries and cleanup. Include empty, unavailable and stale data examples. Document per-owner aggregation and a way to trace a delayed replay without retaining payloads.
 - [x] Define configurable alert rules. Page when all required replicas remain inactive beyond recovery grace or overdue age exceeds the service objective. Warn on sustained backlog growth, missed sweeps, repeated lease loss, expired receipts and new quarantines. Add recovery thresholds to avoid flapping. Document the owner and action for each alert.
 - [x] Walk through consumer loss, unknown contract, expired lease, scheduled backlog and poison-message incidents. For each, identify evidence, stabilisation, repair, preview, authorisation, resume, reconciliation and escalation. Use synthetic events in the [mixed demo](../demo/mixed/README.md). Keep operational credentials outside source control.
-- [x] Add proposed packages to [the solution](../src/Route66.slnx), release components, [dependency graph](../README.md#package-dependencies), [architecture checks](../build/test_architecture.py) and [package smoke tests](../build/smoke_packages.py). Compile minimal Direct, one transport, one provider with health checks, and the combined ASP.NET host. Keep production friend access within each component.
+- [x] Add proposed packages to [the solution](../src/Route66.slnx), release components, [dependency graph](../README.md#package-dependencies), [architecture checks](../.github/scripts/tests/test_architecture.py) and [package smoke tests](../.github/scripts/smoke_packages.py). Compile minimal Direct, one transport, one provider with health checks, and the combined ASP.NET host. Keep production friend access within each component.
 
 ## Acceptance criteria
 
@@ -98,9 +98,9 @@ Extend [meter tests](../src/Late4dTrain.Route66.Core.Tests/MetricInstrumentTests
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 Mark external tests `[Trait("Category", "Integration")]`. Run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results` in an isolated environment. Follow [CI result verification](../.github/workflows/integration-tests.yml) for each enabled suite. Check the incident exercise on both brokers and each supported durable recovery provider. Capture redacted telemetry, actual detection and recovery time, missing services and skipped cases.

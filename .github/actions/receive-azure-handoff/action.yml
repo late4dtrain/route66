@@ -20,7 +20,7 @@ runs:
     - name: Generate the setup recipient
       if: inputs.incoming == 'recipient'
       shell: bash
-      run: python3 -B build/azure_handoff.py setup
+      run: python3 -B .github/scripts/azure_handoff.py setup
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.incoming == 'recipient'
       with:
@@ -38,7 +38,7 @@ runs:
       shell: bash
       env:
         ARTIFACT_DIGEST: ${{ steps.setup.outputs.digest }}
-      run: python3 -B build/azure_handoff.py prepare
+      run: python3 -B .github/scripts/azure_handoff.py prepare
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.incoming == 'envelope'
       with:
@@ -55,4 +55,4 @@ runs:
       shell: bash
       env:
         ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}
-      run: python3 -B build/azure_handoff.py recipient
+      run: python3 -B .github/scripts/azure_handoff.py recipient

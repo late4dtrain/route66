@@ -96,7 +96,7 @@ runs:
     - name: Summarise test results without raw logs or attachments
       if: always() && steps.tests.outcome != 'skipped'
       shell: bash
-      run: python3 -B build/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
+      run: python3 -B .github/scripts/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
 
     - name: Check every enabled integration service ran successfully
       env:
@@ -105,4 +105,4 @@ runs:
       run: |
         checks=(--integration --azurite)
         if [[ "$SQL_SERVER" == true ]]; then checks+=(--sql-server); fi
-        python3 -B build/verify_azure_test_results.py test-results "${checks[@]}"
+        python3 -B .github/scripts/verify_azure_test_results.py test-results "${checks[@]}"

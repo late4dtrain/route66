@@ -36,8 +36,8 @@ jobs:
 
       - name: Check the package graph and release tooling offline
         run: |
-          python3 -B build/release.py check
-          python3 -B -m unittest discover -s build -p 'test_*.py' -v
+          python3 -B .github/scripts/release.py check
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: Run component tests
         id: tests
@@ -47,7 +47,7 @@ jobs:
           --logger trx --results-directory test-results
 
       - name: Smoke test packed consumers and audit both dependency graphs
-        run: python3 -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json
+        run: python3 -B .github/scripts/smoke_packages.py --audit-report artifacts/dependency-audit.json
 
       - name: Preserve the NuGet audit separately
         if: always()
@@ -59,7 +59,7 @@ jobs:
 
       - name: Summarise test results without raw logs or attachments
         if: always() && steps.tests.outcome != 'skipped'
-        run: python3 -B build/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
+        run: python3 -B .github/scripts/summarize_tests.py test-results >> "$GITHUB_STEP_SUMMARY"
 
   fork-components:
     if: github.event_name == 'pull_request' && !(github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
@@ -84,7 +84,7 @@ jobs:
           [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git -C control rev-parse HEAD)" = "$CONTROL_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
-          git -C candidate archive "$GITHUB_SHA" | bash control/build/fork_components.sh
+          git -C candidate archive "$GITHUB_SHA" | bash control/.github/scripts/fork_components.sh
 
   containers:
     name: Containers (${{ matrix.suite }})
@@ -135,7 +135,7 @@ jobs:
           test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
           echo "Testing $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           df -h / && free -h
-          python3 -B control/build/container_tests.py "$SUITE" "$LICENCE_OPTION" --candidate candidate | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -B control/.github/scripts/container_tests.py "$SUITE" "$LICENCE_OPTION" --candidate candidate | tee -a "$GITHUB_STEP_SUMMARY"
           df -h / && free -h
           # Distinct output names keep both results regardless of matrix completion order.
           echo "$SUITE=success" >> "$GITHUB_OUTPUT"

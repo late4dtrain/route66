@@ -99,9 +99,9 @@ Use xUnit theories, AutoFixture, Given/When/Then/And BDDfy fixtures and Shouldly
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 Mark external tests with `[Trait("Category", "Integration")]`. Run the [integration workflow](../.github/workflows/integration-tests.yml) against disposable brokers and stores, including SQL Server and an enabled Service Bus namespace. Exercise a real broker cancellation, channel loss, missing binding, filter mismatch and lock loss. Inspect Release TRX results and verify every enabled suite ran. Report skipped infrastructure explicitly. Confirm minimal, provider-only and combined consumers through the architecture and smoke checks.

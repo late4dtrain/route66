@@ -39,7 +39,7 @@ variable "deployment_id" {
 }
 
 locals {
-  # Mirror build/release.py. Only the three assembly components have a numeric upper bound.
+  # Mirror .github/scripts/release.py. Only the three assembly components have a numeric upper bound.
   number     = "(0|[1-9][0-9]*)"
   identifier = "(${local.number}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
   tag        = "^v${local.number}[.]${local.number}[.]${local.number}(-${local.identifier}([.]${local.identifier})*)?$"

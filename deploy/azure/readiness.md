@@ -9,7 +9,7 @@ Use a trusted checkout and a read-authorised GitHub CLI session. Grant read acce
 For a nonpublishing rehearsal on `main` run the manual audit.
 
 ```sh
-python3 -B build/azure_readiness.py --manual-only
+python3 -B .github/scripts/azure_readiness.py --manual-only
 ```
 
 It checks the [manual settings](terraform/README.md#github-actions-setup), repository identity, branch policy and immutable OIDC setting. It omits the release client, release SQL switch and both release environments. Keep release access off until the rehearsal succeeds. The manual audit cannot confirm that releases are disabled.
@@ -19,7 +19,7 @@ It checks the [manual settings](terraform/README.md#github-actions-setup), repos
 Through 22 January 2027 UTC, a sole maintainer can opt in for a manual, nonpublishing rehearsal only. Use the earliest approved end date. Without an independent reviewer, a mistake or a compromised administrator can affect Azure. Review the exact workflow changes and the latest test evidence before proceeding.
 
 ```sh
-python3 -B build/azure_readiness.py --manual-only --solo-until 2027-01-22
+python3 -B .github/scripts/azure_readiness.py --manual-only --solo-until 2027-01-22
 ```
 
 This alternative to the approval count requires a classic main PR rule with zero approvals, no bypass, resolved discussions, strict `PR and main checks` and `validate`, and no force pushes or deletion. A second, active main update ruleset must restrict merging to repository administrators via pull requests only. Inspect its bypass list with an existing authorised administrator session. GitHub [hides the list from callers without ruleset write access](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset). Missing evidence blocks the check.
@@ -31,10 +31,10 @@ Keep the release client and NuGet user out of repository and shared organisation
 For prereleases and stable releases run the full audit.
 
 ```sh
-python3 -B build/azure_readiness.py
+python3 -B .github/scripts/azure_readiness.py
 ```
 
-The [audit](../../build/azure_readiness.py) makes GitHub REST GET requests only. It checks the public, unarchived `late4dtrain/route66` repository, its immutable owner and repository IDs, default branch and fork status. It inspects repository secret **names**, variable values and, in full mode, the two release environments. It cannot inspect secret contents or prove Azure access. Exit code 1 blocks activation if any check fails or cannot be verified. Disabled activation switches are expected findings during preparation. Exit code 0 covers only the checks performed.
+The [audit](../../.github/scripts/azure_readiness.py) makes GitHub REST GET requests only. It checks the public, unarchived `late4dtrain/route66` repository, its immutable owner and repository IDs, default branch and fork status. It inspects repository secret **names**, variable values and, in full mode, the two release environments. It cannot inspect secret contents or prove Azure access. Exit code 1 blocks activation if any check fails or cannot be verified. Disabled activation switches are expected findings during preparation. Exit code 0 covers only the checks performed.
 
 Independently verify all of the following.
 
@@ -49,8 +49,8 @@ Use two concurrent, disposable GitHub-hosted `ubuntu-24.04` jobs. This path requ
 
 | Job | Command |
 |---|---|
-| Trusted setup | `python3 -B build/azure_readiness.py --runner setup` |
-| Isolated tests | `python3 -B build/azure_readiness.py --runner test` |
+| Trusted setup | `python3 -B .github/scripts/azure_readiness.py --runner setup` |
+| Isolated tests | `python3 -B .github/scripts/azure_readiness.py --runner test` |
 
 Both check the hosted Linux x64 runner context. Both also check local Docker, Linux x64, bridge networking and seccomp. Confirm that the candidate container cannot reach cloud metadata, the Docker socket, runner credentials, other jobs or private networks. Prove capacity for both jobs simultaneously, pinned images, package restore, TLS and the service endpoints.
 
