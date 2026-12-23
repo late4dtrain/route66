@@ -12,12 +12,12 @@ variables {
 run "prepare_has_no_trust_or_grants" {
   command = plan
   assert {
-    condition = length(azurerm_user_assigned_identity.live) == 6 && alltrue([
+    condition = length(azurerm_user_assigned_identity.live) == 3 && alltrue([
       for role, identity in azurerm_user_assigned_identity.live :
       identity.name == "r66-${substr(sha256("late4dtrain/route66:${var.subscription_id}:live"), 0, 20)}-${replace(role, "_", "-")}" &&
       identity.resource_group_name == "rg-identities"
     ])
-    error_message = "Use six deterministic reusable identities in the dedicated group."
+    error_message = "Use three deterministic reusable identities in the dedicated group."
   }
   assert {
     condition     = length(azurerm_role_assignment.live) == 0 && length(azurerm_role_definition.live) == 0 && length(azurerm_federated_identity_credential.live) == 0
@@ -31,7 +31,7 @@ run "activate_only_main" {
     approved_subjects = ["repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main"]
   }
   assert {
-    condition = length(azurerm_federated_identity_credential.live) == 6 && alltrue([
+    condition = length(azurerm_federated_identity_credential.live) == 3 && alltrue([
       for identity in azurerm_federated_identity_credential.live :
       identity.subject == "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main" &&
       identity.issuer == "https://token.actions.githubusercontent.com" &&
@@ -76,7 +76,7 @@ run "add_release_without_extra_rbac" {
     ]
   }
   assert {
-    condition = length(azurerm_role_assignment.live) == 3 && length(azurerm_federated_identity_credential.live) == 12 && alltrue([
+    condition = length(azurerm_role_assignment.live) == 3 && length(azurerm_federated_identity_credential.live) == 6 && alltrue([
       for role in local.roles :
       azurerm_federated_identity_credential.live["release-${role}"].subject == "repo:late4dtrain@52351969/route66@889549186:environment:azure-release" &&
       azurerm_federated_identity_credential.live["main-${role}"].subject == "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main"

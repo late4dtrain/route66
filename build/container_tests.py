@@ -33,11 +33,11 @@ FULL = {
 }
 
 
-def snapshot(archive, source=ROOT):
+def snapshot(archive, source=ROOT, extra=()):
     # Include local edits but never the Git directory, operator evidence, caches or CI control files.
     paths = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-         "src", "demo", "perf", "README.md", "LICENSE", "global.json", "NuGet.Config"],
+         "src", "demo", "perf", "README.md", "LICENSE", "global.json", "NuGet.Config", *extra],
         cwd=source, env=clean_env()).decode().split("\0")
     with tarfile.open(archive, "w") as tar:
         for name in filter(None, paths):
@@ -132,10 +132,10 @@ class Containers(Services):
         if cancelled:
             raise Cancelled("Container tests cancelled during cleanup")
 
-    def build(self, private, source=ROOT):
+    def build(self, private, source=ROOT, *, extra=()):
         # Build before starting the databases. No service credentials or host Docker socket at build time.
         archive = private / "source.tar"
-        snapshot(archive, source)
+        snapshot(archive, source, extra)
         user = f"{os.getuid()}:{os.getgid()}" if os.name == "posix" else "1000:1000"
         options = ("--init", "--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                    "--mount", f"type=bind,source={archive},target=/source.tar,readonly",

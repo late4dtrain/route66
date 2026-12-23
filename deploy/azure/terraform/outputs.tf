@@ -8,12 +8,9 @@ output "storage_account_id" {
   value = "${local.group_id}/providers/Microsoft.Storage/storageAccounts/${local.storage_name}"
 }
 
-output "sql_server_id" {
-  value = local.server_id
-}
-
-output "sql_database_id" {
-  value = "${local.server_id}/databases/${local.database_name}"
+# The orchestrator creates ACI via ARM so secure values never enter state.
+output "aci_id" {
+  value = "${local.group_id}/providers/Microsoft.ContainerInstance/containerGroups/${local.aci_name}"
 }
 
 output "servicebus_namespace" {
@@ -22,12 +19,4 @@ output "servicebus_namespace" {
 
 output "tables_endpoint" {
   value = "https://${local.storage_name}.table.core.windows.net"
-}
-
-output "sql_server" {
-  value = "${local.server_name}.database.windows.net"
-}
-
-output "sql_database" {
-  value = local.database_name
 }

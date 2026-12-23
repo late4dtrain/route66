@@ -37,9 +37,11 @@ run "only_the_disposable_group" {
   assert {
     condition = length(azurerm_role_definition.access) == 1 && alltrue([
       for role in azurerm_role_definition.access : length(role.assignable_scopes) == 1 && contains(role.assignable_scopes, role.scope)
-      ]) && try(length(one(azurerm_role_definition.access["provision"].permissions).data_actions), 0) == 0 && alltrue([
+      ]) && alltrue([
       for action in one(azurerm_role_definition.access["provision"].permissions).actions :
-      can(regex("^Microsoft[.](Authorization/(roleDefinitions|roleAssignments)/read|Resources/subscriptions/resourceGroups/(resources/)?read|(Storage/storageAccounts|ServiceBus/namespaces|Sql/servers(/firewallRules|/databases)?)/(read|write|delete)|Sql/servers/(administrators|azureADOnlyAuthentications|sqlVulnerabilityAssessments|connectionPolicies)/(read|write)|Sql/servers/(restorableDroppedDatabases|databases/(backup(Long|Short)TermRetentionPolicies|geoBackupPolicies|securityAlertPolicies|transparentDataEncryption))/read)$", action))
+      can(regex("^Microsoft[.](Authorization/(roleDefinitions|roleAssignments)/read|Resources/subscriptions/resourceGroups/(resources/)?read|(Storage/storageAccounts|ServiceBus/namespaces|ContainerInstance/containerGroups)/(read|write|delete)|Storage/storageAccounts/blobServices/(generateUserDelegationKey/action|containers/(read|write)))$", action))
+      ]) && toset(one(azurerm_role_definition.access["provision"].permissions).data_actions) == toset([
+      for verb in ["read", "write", "delete"] : "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/${verb}"
     ])
     error_message = "Unexpected management permission or assignable scope."
   }

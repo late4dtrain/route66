@@ -49,35 +49,26 @@ class AccessTests(unittest.TestCase):
                         GITHUB_EVENT_NAME="workflow_dispatch", CANDIDATE_SHA="a" * 40,
                         GITHUB_WORKFLOW_SHA="a" * 40, GITHUB_WORKFLOW_REF=WORKFLOW + "integration-tests.yml@" + MAIN,
                         RUNNER_ENVIRONMENT="github-hosted", ORIGINAL_DEPLOYMENT=self.deployment,
-                        ROUTE66_AZURE_IDENTITIES=json.dumps(self.identities), AZURE_SQL_SETUP_IPV4="8.8.8.8",
-                        AZURE_SQL_TEST_IPV4="9.9.9.9", TERRAFORM_DEADLINE=str(self.now + 1000),
+                        ROUTE66_AZURE_IDENTITIES=json.dumps(self.identities),
+                        TERRAFORM_DEADLINE=str(self.now + 1000),
                         ACTIONS_ID_TOKEN_REQUEST_URL="https://example.actions.githubusercontent.com/oidc?api-version=2.0",
                         ACTIONS_ID_TOKEN_REQUEST_TOKEN="test-marker")
         self.enterContext(patch.dict(os.environ, self.env))
         self.record = dict(deployment=self.deployment, candidate=self.env["CANDIDATE_SHA"], release="manual",
                            resources=self.scope.targets(self.deployment, "manual"), expires=self.now + 7200,
-                           phase="ready", reuse_after=self.now + 8100,
-                           sql_setup_ipv4="8.8.8.8", sql_test_ipv4="9.9.9.9",
-                           sql_admin_id=self.identities["sql_setup"]["principal"],
-                           sql_admin_login=self.identities["sql_setup"]["name"])
+                           phase="ready", reuse_after=self.now + 8100)
         self.outputs = endpoints(self.record["resources"])
         self.fetch = self.enterContext(patch.object(access, "fetch", return_value=b"8.8.8.8\n"))
-        self.capture = self.enterContext(patch.object(access, "capture"))
         self.verify = self.enterContext(patch.object(access, "verify_assignments"))
-        self.address = self.enterContext(patch("azure_handoff.test_ipv4", return_value="9.9.9.9"))
         self.encrypt = self.enterContext(patch("azure_handoff.encrypt"))
 
     def test_prepare_verifies_baseline_before_apply_and_after_cleanup(self):
         access.prepare_settings(self.scope, self.deployment)
-        self.assertEqual(self.record["sql_admin_id"], os.environ["AZURE_SQL_ADMIN_ID"])
-        self.assertEqual(self.record["sql_admin_login"], os.environ["AZURE_SQL_ADMIN_LOGIN"])
-        self.assertEqual(self.record["sql_test_ipv4"], os.environ["AZURE_SQL_TEST_IPV4"])
-        self.address.assert_called_once_with()
         self.verify.assert_called_once_with(self.scope, self.identities)
         access.before_apply(self.record)
         self.assertEqual(2, self.verify.call_count)
         self.fetch.reset_mock()
-        with patch.dict(os.environ, GITHUB_RUN_ID="456", AZURE_SQL_SETUP_IPV4=""):
+        with patch.dict(os.environ, GITHUB_RUN_ID="456"):
             access.verify_clean(self.record)
             access.verify_clean(None)
         self.assertEqual(4, self.verify.call_count)
@@ -89,27 +80,11 @@ class AccessTests(unittest.TestCase):
             with self.subTest(check=check.__name__), self.assertRaisesRegex(ValueError, "Unapproved grant"):
                 check(self.record)
 
-    def test_network_requires_agreement_and_two_distinct_valid_public_sources(self):
-        for invalid in ("0.0.0.0", "127.0.0.1", "169.254.169.254", "10.0.0.1", "224.0.0.1",
-                        "192.0.2.1", "::1", "8.8.8.8/32", "8.8.8.8\n9.9.9.9", "8.8.8.8 ", ""):
-            with self.subTest(value=invalid), self.assertRaises(ValueError):
-                access.public_address(invalid)
-        for value in ("8.8.8.8", "10.0.0.1"):
-            self.address.return_value = value
-            with self.assertRaises(ValueError):
-                access.prepare_settings(self.scope, self.deployment)
-        self.fetch.side_effect = [b"8.8.8.8", b"8.8.4.4", b"8.8.4.4", b"8.8.4.4"]
-        with self.assertRaisesRegex(ValueError, "disagree"):
-            access.prepare_settings(self.scope, self.deployment)
-        with self.assertRaisesRegex(ValueError, "changed"):
-            access.before_apply(self.record)
-        self.verify.assert_not_called()
-
     def test_rejects_duplicate_malformed_or_reused_inventory_before_remote_verification(self):
         for role, key, value in (("bus", "principal", self.identities["tables"]["client"]),
-                                 ("tables", "client", self.scope.client), ("sql_runtime", "principal", identifier(0)),
-                                 ("bus_admin", "name", "another-namespace"), ("sql_setup", "extra", "unapproved"),
-                                 ("sql_setup", "principal", identifier(42)), ("bus", "client", None)):
+                                 ("tables", "client", self.scope.client), ("bus", "principal", identifier(0)),
+                                 ("bus_admin", "name", "another-namespace"), ("tables", "extra", "unapproved"),
+                                 ("tables", "principal", self.scope.tenant), ("bus", "client", None)):
             bad = copy.deepcopy(self.identities)
             bad[role][key] = value
             with self.subTest(role=role, key=key), patch.dict(
@@ -221,41 +196,30 @@ class AccessTests(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     access.exchange("bus", self.scope.tenant, identity)
 
-    def test_probes_are_isolated_and_admin_token_never_reaches_the_candidate_or_logs(self):
+    def test_only_native_grants_reach_the_candidate_and_never_the_log(self):
         log = io.StringIO()
         with redirect_stdout(log), redirect_stderr(log), patch.object(access, "exchange", side_effect=self.grant):
             access.authorize(self.record, self.outputs)
         self.assertEqual("", log.getvalue())
         self.assertEqual(2, self.verify.call_count)
-        probes = self.capture.call_args_list
-        self.assertEqual(["setup", "runtime", "schema"], [p.args[-1] for p in probes])
-        for probe in probes:
-            env = probe.kwargs["env"]
-            self.assertEqual(("dotnet", str(access.SQL_PROBE)), probe.args[:-1])
-            self.assertEqual(["ROUTE66_LIVE_SQL_TOKEN"], [k for k in env if k.endswith("_TOKEN")])
-            self.assertNotIn("ROUTE66_AZURE_IDENTITIES", env)
-            self.assertEqual("8.8.8.8", env["ROUTE66_LIVE_SQL_EXPECTED_IPV4"])
-            self.assertEqual(self.identities["sql_" + probe.args[-1]]["client"], env["ROUTE66_LIVE_SQL_CLIENT_ID"])
         record, manifest = self.encrypt.call_args.args
         self.assertEqual(self.record, record)
         validate_manifest(manifest, self.deployment)
         self.assertEqual(CANDIDATE, set(manifest["grants"]))
-        self.assertNotIn(probes[0].kwargs["env"]["ROUTE66_LIVE_SQL_TOKEN"], json.dumps(manifest))
+        self.assertEqual(set(manifest["grants"]), {"bus_admin", "bus", "tables"})
 
     def test_replaced_target_or_changed_role_baseline_stops_handoff(self):
         with patch.object(access, "exchange", side_effect=self.grant) as exchange:
-            for change in (dict(sql_server="invalid"), dict(storage_account_id="invalid"), dict(extra="value")):
+            for change in (dict(servicebus_namespace="invalid"), dict(storage_account_id="invalid"), dict(extra="value")):
                 with self.assertRaises(ValueError):
                     access.authorize(self.record, self.outputs | change)
-            for change in (dict(candidate="c" * 40), dict(deployment="ci-234-1"), dict(sql_setup_ipv4="9.9.9.9"),
-                           dict(sql_test_ipv4="1.1.1.1"), dict(resources={}), dict(sql_admin_id=identifier(42))):
+            for change in (dict(candidate="c" * 40), dict(deployment="ci-234-1"), dict(resources={})):
                 with self.assertRaises(ValueError):
                     access.authorize(self.record | change, self.outputs)
             exchange.assert_not_called()
             self.verify.side_effect = [None, ValueError("Unapproved grant")]
             with self.assertRaisesRegex(ValueError, "Unapproved grant"):
                 access.authorize(self.record, self.outputs)
-        self.assertEqual(3, self.capture.call_count)
         self.encrypt.assert_not_called()
 
     def test_reservation_and_job_deadline_are_checked_before_any_issuance(self):
@@ -269,8 +233,8 @@ class AccessTests(unittest.TestCase):
             exchange.assert_not_called()
         self.encrypt.assert_not_called()
 
-    def test_expiring_budget_blocks_each_new_exchange_and_probe(self):
-        for stop_after in range(1, 8):
+    def test_expiring_budget_blocks_each_new_exchange(self):
+        for stop_after in range(1, 4):
             calls = []
 
             def slow_exchange(*args):
@@ -279,13 +243,11 @@ class AccessTests(unittest.TestCase):
                     self.clock.return_value = self.now + 580
                 return self.grant(*args)
 
-            self.capture.reset_mock()
             self.clock.return_value = self.now
             with self.subTest(stop_after=stop_after), patch.object(access, "exchange", side_effect=slow_exchange):
                 with self.assertRaisesRegex(ValueError, "issuance window"):
                     access.authorize(self.record, self.outputs)
                 self.assertEqual(stop_after, len(calls))
-                self.assertEqual(min(stop_after - 1, 3), self.capture.call_count)
         self.encrypt.assert_not_called()
 
     def test_grant_beyond_reservation_or_stale_before_encryption_is_never_forwarded(self):
@@ -294,7 +256,6 @@ class AccessTests(unittest.TestCase):
 
         with patch.object(access, "exchange", side_effect=invalid), self.assertRaisesRegex(ValueError, "reservation"):
             access.authorize(self.record, self.outputs)
-        self.capture.assert_not_called()
 
         def short(*args):
             grant = self.grant(*args)

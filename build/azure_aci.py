@@ -1,0 +1,203 @@
+"""Run the isolated provider partition. No credential-bearing request passes through Terraform."""
+
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import time
+import zipfile
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, quote
+
+import container_sql
+from azure_plan import ACI_API, tags
+from azure_scope import ARM, capture, require, timestamp, utc
+from container_tests import Containers, FULL, check_reports
+from run_live_tests import verify
+
+CONTAINER = "route66-aci"
+LIMIT = 32 * 1024 * 1024
+# Shared loopback, no published ports, persistent storage or managed identity.
+SIZES = {"sql": (2, 4), "mongo": (1, 2), "postgres": (1, 1.5), "rabbit": (1, 1.5), "sdk": (2, 4)}
+START = """set -eu
+mkdir /tmp/suite
+cd /tmp/suite
+curl --fail --silent --max-time 240 "$BUNDLE_URL" -o suite.tar.gz
+unset BUNDLE_URL
+echo "$BUNDLE_HASH  suite.tar.gz" | sha256sum -c - >/dev/null
+tar -xzf suite.tar.gz
+exec dotnet runner/AciRunner.dll"""
+
+
+def build_bundle(directory):
+    services = Containers(False)
+    services.images = {"sdk": FULL["sdk"]}
+    results = directory / "results"
+    results.mkdir(mode=0o700)
+    with services.running():
+        services.build(directory, extra=("build/aci-runner",))
+        services.dotnet("publish", "build/aci-runner/AciRunner.csproj", "-c", "Release", "-o", "runner")
+        services.docker("exec", services.created["sdk"], "sh", "-ec",
+                        "tar -czf /results/suite.tar.gz README.md runner src/Route66.slnx "
+                        "src/*.Tests/bin/Release/net10.0 perf/*.Tests/bin/Release/net10.0", timeout=240)
+    bundle, = results.iterdir()
+    require(bundle.name == "suite.tar.gz" and not bundle.is_symlink() and bundle.is_file()
+            and bundle.stat().st_nlink == 1 and 0 < bundle.stat().st_size < 1024**3, "Invalid test bundle")
+    return bundle
+
+
+def specification(record, download, upload, digest, binding):
+    password = secrets.token_hex(20) + "aZ9"
+    variables = {
+        "sql": {"ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": password, "MSSQL_PID": "Developer"},
+        "postgres": {"POSTGRES_USER": "route66", "POSTGRES_PASSWORD": password, "POSTGRES_DB": "route66"},
+        "rabbit": {"RABBITMQ_DEFAULT_USER": "route66", "RABBITMQ_DEFAULT_PASS": password},
+        "mongo": {},
+        "sdk": {"BUNDLE_URL": download, "BUNDLE_HASH": digest, "RESULT_URL": upload, "EVIDENCE": binding,
+                "TEST_PASSWORD": password, "DOTNET_PROCESSOR_COUNT": "2", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"},
+    }
+    containers = []
+    for name, (cpu, memory) in SIZES.items():
+        image = FULL[name]
+        if name in ("mongo", "postgres", "rabbit"):
+            image = "docker.io/library/" + image
+        props = dict(image=image, resources={"requests": dict(cpu=cpu, memoryInGB=memory)},
+                     environmentVariables=[dict(name=k, secureValue=v) for k, v in variables[name].items()])
+        if name == "mongo":
+            props["command"] = ["mongod", "--replSet", "route66", "--bind_ip", "127.0.0.1"]
+        elif name == "sdk":
+            props["command"] = ["/bin/sh", "-c", START]
+        containers.append(dict(name=name, properties=props))
+    ownership = tags(record["deployment"], record["candidate"], timestamp(record["created"]),
+                     timestamp(record["expires"]), record["release"])
+    return dict(location=record["location"], tags=ownership,
+                properties=dict(osType="Linux", restartPolicy="Never", containers=containers))
+
+
+def verify_archive(path, binding, since):
+    results = path.parent / "checked"
+    results.mkdir(mode=0o700)
+    require(path.stat().st_size <= LIMIT, "Oversized result")
+    with zipfile.ZipFile(path) as archive:
+        files = archive.infolist()
+        require(1 < len(files) <= 100 and sum(f.file_size for f in files) <= LIMIT
+                and files[0].filename == "binding" and archive.read(files[0]) == binding.encode(),
+                "Unbound ACI evidence")
+        for i, item in enumerate(files[1:]):
+            require(item.filename == f"{i}.trx" and 0 < item.file_size <= LIMIT // 4, "Invalid ACI entry")
+            (results / item.filename).write_bytes(archive.read(item))
+    check_reports(results)
+    summary = verify(results, since, "aci")
+    container_sql.verify(results, since, full=True)
+    print("ACI provider checks:", summary, flush=True)
+
+
+def blob(account, operation, *args):
+    return capture("az", "storage", "blob", operation, "--account-name", account, "--auth-mode", "login",
+                   "--container-name", CONTAINER, "--only-show-errors", *args, timeout=160)
+
+
+def capability(account, name, permission, deadline):
+    expiry = datetime.fromtimestamp(deadline, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    require((name, permission) in (("suite", "r"), ("results", "c")), "Unexpected transfer request")
+    token = blob(account, "generate-sas", "--as-user", "--https-only", "--permissions", permission,
+                 "--name", name, "--expiry", expiry, "-o", "tsv").decode().strip()
+    fields = parse_qs(token, strict_parsing=True)
+    require(fields.get("sp") == [permission] and fields.get("sr") == ["b"] and fields.get("skoid")
+            and fields.get("spr") == ["https"] and fields.get("sig"), "Unexpected transfer capability")
+    return f"https://{account}.blob.core.windows.net/{CONTAINER}/{name}?{token}"
+
+
+def mutate(scope, target, spec=None):
+    # Never retry a write after a transport failure. The recovery inventory
+    # checks the exact ARM ID and ownership tags before attempting deletion.
+    token = json.loads(capture("az", "account", "get-access-token", "--resource",
+                               "https://management.azure.com/", "-o", "json"))
+    require(token["subscription"].lower() == scope.subscription and token["tenant"].lower() == scope.tenant,
+            "Unexpected ARM context")
+    connection = http.client.HTTPSConnection(ARM, timeout=60)
+    try:
+        connection.request("PUT" if spec else "DELETE", quote(target, safe="/") + "?api-version=" + ACI_API,
+                           json.dumps(spec).encode() if spec else None,
+                           {"Authorization": "Bearer " + token["accessToken"], "Content-Type": "application/json"})
+        response = connection.getresponse()
+        require(response.status in ((200, 201, 202) if spec else (200, 202, 204)), "ACI operation failed")
+    finally:
+        connection.close()
+
+
+def remove(scope, record):
+    if "aci" in scope.inventory(record):
+        mutate(scope, record["resources"]["aci"])
+        for _ in range(36):
+            time.sleep(5)
+            if "aci" not in scope.inventory(record):
+                return
+        raise TimeoutError("Container group still present")
+
+
+def monitor(scope, record, deadline):
+    while utc() < deadline:
+        time.sleep(10)
+        group = scope.management(record["resources"]["aci"], ACI_API)
+        props = group["properties"]
+        require(group["location"].replace(" ", "").lower() == record["location"]
+                and group["tags"].get("run") == record["deployment"] and group["tags"].get("revision") == record["candidate"]
+                and props["osType"] == "Linux" and not props.get("initContainers")
+                and group["id"].lower() == record["resources"]["aci"].lower()
+                and props.get("provisioningState") not in ("Failed", "Canceled", "Deleting")
+                and not group.get("identity") and not props.get("ipAddress") and not props.get("volumes")
+                and props["restartPolicy"] == "Never", "Unexpected ACI configuration")
+        for item in props["containers"]:
+            service = item["properties"]
+            cpu, memory = SIZES[item["name"]]
+            image = service["image"].removeprefix("docker.io/library/")
+            require(image == FULL[item["name"]] and not service.get("ports")
+                    and service["resources"]["requests"] == dict(cpu=cpu, memoryInGB=memory),
+                    "Unexpected image, port or resource allocation")
+        states = {item["name"]: item["properties"].get("instanceView", {}).get("currentState", {})
+                  for item in props["containers"]}
+        require(states.keys() == SIZES.keys() and len(props["containers"]) == len(states)
+                and all(status.get("state") != "Terminated" for name, status in states.items() if name != "sdk"),
+                "An ACI service stopped")
+        if states["sdk"].get("state") == "Terminated":
+            require(states["sdk"].get("exitCode") == 0, "ACI tests failed")
+            return
+    raise TimeoutError("ACI deadline exceeded")
+
+
+def run(scope, record, bundle):
+    deadline = min(int(os.environ["TERRAFORM_DEADLINE"]) - 240, record["expires"] - 1800, utc() + 1200)
+    require(deadline > utc() + 420, "Insufficient ACI budget")
+    account = record["resources"]["storage"].split("/")[-1]
+    require(scope.inventory(record) == {"storage", "namespace"} and account != scope.account,
+            "ACI requires a fresh workload account")
+    with bundle.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    binding = ":".join((record["deployment"], record["candidate"], digest, secrets.token_hex(16)))
+    print("Preparing private, single-attempt ACI transfer.", flush=True)
+    created = capture("az", "storage", "container", "create", "--name", CONTAINER, "--account-name", account,
+                      "--auth-mode", "login", "--public-access", "off", "--only-show-errors", "-o", "json")
+    require(json.loads(created)["created"] is True, "Transfer container already exists")
+    blob(account, "upload", "--name", "suite", "--file", str(bundle), "--overwrite", "false", "--no-progress")
+    spec = specification(record, capability(account, "suite", "r", deadline),
+                         capability(account, "results", "c", deadline), digest, binding)
+    require(scope.inventory(record) == {"storage", "namespace"}, "Unexpected inventory before ACI")
+    require(deadline - utc() >= 300, "Too little time left to launch ACI")
+    since = timestamp(utc())
+    print("Starting isolated ACI provider tests.", flush=True)
+    try:
+        mutate(scope, record["resources"]["aci"], spec)
+        print("Waiting for the ACI test process.", flush=True)
+        monitor(scope, record, deadline)
+    finally:
+        remove(scope, record)
+    print("Checking bound ACI results after group deletion.", flush=True)
+    path = bundle.parent / "evidence.zip"
+    size = int(blob(account, "show", "--name", "results", "--query", "properties.contentLength", "-o", "tsv"))
+    require(0 < size <= LIMIT, "Invalid result length")
+    blob(account, "download", "--name", "results", "--file", str(path), "--no-progress")
+    for name in ("suite", "results"):
+        blob(account, "delete", "--name", name)
+    verify_archive(path, binding, since)

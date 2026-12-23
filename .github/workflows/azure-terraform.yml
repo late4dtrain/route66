@@ -87,16 +87,12 @@ jobs:
           esac
       - name: Verify the hosted setup runner
         if: inputs.operation == 'provision'
-        run: python3 -B build/azure_readiness.py --runner setup
+        run: |
+          python3 -B build/azure_readiness.py --runner setup
+          sudo -n iptables -I DOCKER-USER 1 -d 169.254.0.0/16 -j REJECT
+          sudo -n iptables -C DOCKER-USER -d 169.254.0.0/16 -j REJECT
       - name: Require exact immutable identity before opening a deployment
         run: python3 -B build/azure_access.py issuer
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: inputs.operation == 'provision'
-        with:
-          dotnet-version: 10.0.x
-      - name: Compile the trusted SQL probe before acquiring data tokens
-        if: inputs.operation == 'provision'
-        run: dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release
       - uses: ./.github/actions/receive-azure-handoff
         if: inputs.operation == 'provision'
         id: handoff

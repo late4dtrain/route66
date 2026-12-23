@@ -4,10 +4,8 @@ locals {
   suffix         = substr(sha256("late4dtrain/route66:${var.subscription_id}:${var.deployment_id}:${var.release}"), 0, 20)
   namespace_name = "route66-sb-${local.release_label}-${local.suffix}"
   storage_name   = "r66t${local.suffix}"
-  server_name    = "route66-sql-${local.release_label}-${local.suffix}"
-  database_name  = "route66_tests"
+  aci_name       = "route66-aci-${local.release_label}-${local.suffix}"
   group_id       = "/subscriptions/${var.subscription_id}/resourceGroups/${var.resource_group}"
-  server_id      = "${local.group_id}/providers/Microsoft.Sql/servers/${local.server_name}"
   tags = {
     project    = "route66"
     purpose    = "route66-integration-tests"
@@ -65,49 +63,4 @@ resource "azapi_resource" "storage" {
       minimumTlsVersion        = "TLS1_2"
     }
   }
-}
-
-resource "azurerm_mssql_server" "tests" {
-  name                          = local.server_name
-  resource_group_name           = data.azurerm_resource_group.tests.name
-  location                      = var.location
-  version                       = "12.0"
-  minimum_tls_version           = "1.2"
-  public_network_access_enabled = true
-  tags                          = local.tags
-
-  azuread_administrator {
-    login_username              = var.sql_admin_login
-    object_id                   = var.sql_admin_id
-    tenant_id                   = var.tenant_id
-    azuread_authentication_only = true
-  }
-}
-
-resource "azurerm_mssql_database" "tests" {
-  name                 = local.database_name
-  server_id            = local.server_id
-  sku_name             = "Basic"
-  max_size_gb          = 2
-  storage_account_type = "Local"
-  tags                 = local.tags
-  depends_on           = [azurerm_mssql_server.tests]
-}
-
-# Use the two runners’ observed addresses for this attempt. Neither rule may
-# grant access to "all Azure services" or an entire address range.
-resource "azurerm_mssql_firewall_rule" "setup" {
-  name             = "route66-setup"
-  server_id        = local.server_id
-  start_ip_address = var.sql_setup_ipv4
-  end_ip_address   = var.sql_setup_ipv4
-  depends_on       = [azurerm_mssql_server.tests]
-}
-
-resource "azurerm_mssql_firewall_rule" "test" {
-  name             = "route66-test"
-  server_id        = local.server_id
-  start_ip_address = var.sql_test_ipv4
-  end_ip_address   = var.sql_test_ipv4
-  depends_on       = [azurerm_mssql_server.tests]
 }

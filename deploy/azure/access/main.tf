@@ -9,8 +9,7 @@ locals {
   tests  = "/subscriptions/${var.subscription_id}/resourceGroups/${var.test_group}"
   suffix = substr(sha256("${lower(local.tests)}:${local.subject}"), 0, 20)
 
-  # AzureRM 5.10.0 writes the connection and vulnerability assessment policies
-  # on server creation and reads the database policies during refresh.
+  # Only the disposable workload group. The state account is outside this scope.
   provision = [
     "Microsoft.Resources/subscriptions/resourceGroups/read",
     "Microsoft.Resources/subscriptions/resourceGroups/resources/read",
@@ -23,29 +22,12 @@ locals {
     "Microsoft.Storage/storageAccounts/read",
     "Microsoft.Storage/storageAccounts/write",
     "Microsoft.Storage/storageAccounts/delete",
-    "Microsoft.Sql/servers/read",
-    "Microsoft.Sql/servers/write",
-    "Microsoft.Sql/servers/delete",
-    "Microsoft.Sql/servers/administrators/read",
-    "Microsoft.Sql/servers/administrators/write",
-    "Microsoft.Sql/servers/azureADOnlyAuthentications/read",
-    "Microsoft.Sql/servers/azureADOnlyAuthentications/write",
-    "Microsoft.Sql/servers/connectionPolicies/read",
-    "Microsoft.Sql/servers/connectionPolicies/write",
-    "Microsoft.Sql/servers/sqlVulnerabilityAssessments/read",
-    "Microsoft.Sql/servers/sqlVulnerabilityAssessments/write",
-    "Microsoft.Sql/servers/restorableDroppedDatabases/read",
-    "Microsoft.Sql/servers/firewallRules/read",
-    "Microsoft.Sql/servers/firewallRules/write",
-    "Microsoft.Sql/servers/firewallRules/delete",
-    "Microsoft.Sql/servers/databases/read",
-    "Microsoft.Sql/servers/databases/write",
-    "Microsoft.Sql/servers/databases/delete",
-    "Microsoft.Sql/servers/databases/backupLongTermRetentionPolicies/read",
-    "Microsoft.Sql/servers/databases/backupShortTermRetentionPolicies/read",
-    "Microsoft.Sql/servers/databases/geoBackupPolicies/read",
-    "Microsoft.Sql/servers/databases/securityAlertPolicies/read",
-    "Microsoft.Sql/servers/databases/transparentDataEncryption/read",
+    "Microsoft.ContainerInstance/containerGroups/read",
+    "Microsoft.ContainerInstance/containerGroups/write",
+    "Microsoft.ContainerInstance/containerGroups/delete",
+    "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action",
+    "Microsoft.Storage/storageAccounts/blobServices/containers/read",
+    "Microsoft.Storage/storageAccounts/blobServices/containers/write",
   ]
   roles = var.enable_nonproduction_grants ? toset(["provision"]) : toset([])
 }
@@ -59,6 +41,11 @@ resource "azurerm_role_definition" "access" {
 
   permissions {
     actions = local.provision
+    data_actions = [
+      "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+      "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write",
+      "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete",
+    ]
   }
 }
 

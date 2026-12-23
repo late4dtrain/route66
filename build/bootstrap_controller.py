@@ -83,7 +83,7 @@ def check_definition(scope, role, definition):
 
 
 def verify_assignments(scope, identities, *, subscription_wide=False):
-    """Verify all six principals. The administrator additionally checks outside the test group."""
+    """Verify all three principals. The administrator additionally checks outside the test group."""
     check_inventory(scope.subscription, identities)
     root = "/subscriptions/" + scope.subscription if subscription_wide else scope.group_id
     for role, identity in identities.items():
@@ -189,7 +189,7 @@ def main(argv=None):
         identities = Operator(inputs).audit()
         with os.fdopen(os.open(output, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf8") as file:
             json.dump(identities, file, separators=(",", ":"), sort_keys=True)
-        print("Identity baseline verified. Keep the six-identity inventory private.")
+        print("Identity baseline verified. Keep the three-identity inventory private.")
         return 0
     except (OSError, ValueError, LookupError, AttributeError, TypeError, subprocess.SubprocessError):
         print("Baseline verification failed. Review the approved identities and Azure access privately.", file=sys.stderr)

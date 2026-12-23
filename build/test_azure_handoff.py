@@ -110,6 +110,44 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     handoff.wait_for(kind)
 
+    def test_stops_waiting_for_a_failed_provisioner_in_the_current_attempt(self):
+        for job_name in ("provision / main", "test / provision / release"):
+            for conclusion in ("failure", "cancelled", "timed_out"):
+                job = dict(name=job_name, run_id=91, run_attempt=1, status="completed", conclusion=conclusion)
+                with self.subTest(job=job_name, conclusion=conclusion), \
+                        patch.object(handoff, "artifact", return_value=None), \
+                        patch.object(handoff, "github", return_value={"jobs": [job]}) as api, \
+                        patch.object(handoff.time, "sleep", side_effect=AssertionError), \
+                        self.assertRaises(handoff.ProvisioningFailed):
+                    handoff.wait_for("envelope")
+                api.assert_called_once_with("actions/runs/91/attempts/1/jobs?per_page=100")
+
+    def test_job_status_cannot_replace_an_artifact_or_cancel_an_unrelated_attempt(self):
+        job = dict(name="provision / main", run_id=91, run_attempt=1, status="completed", conclusion="failure")
+        for change in (dict(name="cleanup / main"), dict(run_attempt=2), dict(run_id=92),
+                       dict(status="in_progress"), dict(conclusion="skipped"), dict(conclusion="success")):
+            with self.subTest(change=change), patch.object(handoff, "github", return_value={"jobs": [job | change]}):
+                self.assertFalse(handoff.provisioning_failed())
+
+    def test_optional_status_failure_does_not_block_a_valid_handoff(self):
+        output = self.root / "output"
+        with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), \
+                patch.object(handoff, "github", side_effect=subprocess.CalledProcessError(1, "gh")) as api, \
+                patch.object(handoff, "artifact", side_effect=[None, self.item("envelope")]), \
+                patch.object(handoff.time, "sleep") as sleep:
+            handoff.wait_for("envelope")
+        api.assert_called_once()
+        sleep.assert_called_once_with(12)
+        self.assertIn("id=56", output.read_text())
+
+    def test_preflight_waits_only_for_its_synthetic_artifact(self):
+        with patch.dict(os.environ, GITHUB_WORKFLOW_REF="late4dtrain/route66/.github/workflows/azure-preflight.yml@refs/heads/main",
+                        GITHUB_OUTPUT=str(self.root / "output")), \
+                patch.object(handoff, "github") as api, patch.object(handoff.time, "sleep"), \
+                patch.object(handoff, "artifact", side_effect=[None, self.item("envelope")]):
+            handoff.wait_for("envelope")
+        api.assert_not_called()
+
     def test_trusted_manual_or_release_caller_only(self):
         for changes in (dict(GITHUB_REPOSITORY_OWNER_ID="9"), dict(GITHUB_REPOSITORY_ID="8"),
                         dict(GITHUB_EVENT_NAME="pull_request"), dict(GITHUB_REF="refs/heads/feature"),
@@ -143,21 +181,20 @@ class HandoffTests(unittest.TestCase):
             handoff.send("setup", dict(key="replacement"))
         self.assertEqual(json.loads((self.root / handoff.name("setup")).read_bytes())["key"], "marker")
 
-    def test_request_is_bound_to_setup_identity_context_time_direction_and_one_public_address(self):
+    def test_request_is_bound_to_setup_identity_context_time_direction_and_one_recipient(self):
         (self.root / handoff.name("setup")).write_bytes(b"setup")
         packet = dict(setup=handoff.digest(b"setup"), key="age1pq1" + "a" * 1952, kind="recipient",
-                      context=handoff.binding(), issued=self.now, expires=self.now + 1000, ipv4="1.1.1.1")
+                      context=handoff.binding(), issued=self.now, expires=self.now + 1000)
         self.deliver("recipient", b"encrypted")
         with patch.object(handoff, "capture", return_value=json.dumps(packet)):
-            self.assertEqual(handoff.test_ipv4(), "1.1.1.1")
+            self.assertEqual(handoff.request(initial=True), packet)
         for change in (dict(key="-r other"), dict(setup="other"), dict(kind="envelope"),
                        dict(context={}), dict(issued=self.now - 421), dict(expires=self.now),
                        dict(issued=self.now + 16), dict(expires=self.now + 1501), dict(extra=True),
-                       *(dict(ipv4=value) for value in ("10.0.0.1", "8.8.8.8/32", "224.0.0.1", "0.0.0.0",
-                                                       "192.0.2.1", "127.0.0.1", "::1", "8.8.8.08", 1234))):
+                       dict(ipv4="1.1.1.1")):
             with self.subTest(change=change), patch.object(handoff, "capture", return_value=json.dumps(packet | change)), \
                     self.assertRaises(ValueError):
-                handoff.test_ipv4()
+                handoff.request(initial=True)
 
     def test_decryption_failure_discards_the_key(self):
         handoff.identity().touch()
@@ -170,9 +207,9 @@ class HandoffTests(unittest.TestCase):
     def test_no_stale_cross_run_or_readdressed_credentials(self):
         (self.root / handoff.name("recipient")).write_bytes(b"request")
         observation = dict(context=handoff.binding(), kind="recipient", issued=self.now - 120,
-                           expires=self.now + 500, ipv4="1.1.1.1", setup="digest", key="key")
+                           expires=self.now + 500, setup="digest", key="key")
         packet = dict(context=handoff.binding(), kind="envelope", manifest=synthetic(self.now), issued=self.now,
-                      expires=self.now + 300, request=handoff.digest(b"request"), ipv4="1.1.1.1")
+                      expires=self.now + 300, request=handoff.digest(b"request"))
         self.deliver("envelope", b"synthetic")
         for bad in (dict(expires=self.now), dict(expires=self.now + 900), dict(kind="setup"), dict(ipv4="8.8.8.8"),
                     dict(context=packet["context"] | dict(CANDIDATE_SHA="d" * 40)),
@@ -181,14 +218,6 @@ class HandoffTests(unittest.TestCase):
             with self.subTest(changes=bad), patch.object(handoff, "capture", side_effect=[
                     json.dumps(packet | bad), json.dumps(observation)]), self.assertRaises(ValueError):
                 handoff.decrypt()
-
-    def test_drift_blocks_candidate_before_receiving_any_grant_and_clears_address(self):
-        with patch.object(handoff, "decrypt", return_value=({}, "1.1.1.1")), \
-                patch.object(handoff.azure_access, "observe_egress", return_value="8.8.8.8"), \
-                patch("run_live_tests.run") as run, self.assertRaises(ValueError):
-            handoff.execute()
-        run.assert_not_called()
-        self.assertNotIn(handoff.IP_SETTING, os.environ)
 
     @unittest.skipUnless(shutil.which("age-keygen") and shutil.which("age"), "Install pinned age for the real round trip")
     def test_encrypted_deferral_stops_the_matching_test_runner_without_grants(self):
@@ -202,18 +231,16 @@ class HandoffTests(unittest.TestCase):
 
         handoff.setup()
         transfer(setup, test, "setup")
-        with patch.object(handoff.azure_access, "observe_egress", return_value="1.1.1.1"):
-            handoff.prepare()
+        handoff.prepare()
         transfer(test, setup, "recipient")
         handoff.defer()
         envelope = transfer(setup, test, "envelope")
         self.assertTrue(envelope.read_bytes().startswith(b"age-encryption.org/v1"))
         self.assertNotIn(b"1.1.1.1", envelope.read_bytes())
-        with patch.object(handoff.azure_access, "check_egress") as check, patch("run_live_tests.run") as run, \
+        with patch("run_live_tests.run") as run, \
                 patch.object(handoff, "validate_manifest") as grant, self.assertRaises(handoff.Deferred):
             handoff.execute()
         run.assert_not_called()
-        check.assert_not_called()
         grant.assert_not_called()
         self.assertFalse((setup / "identity").exists())
         self.assertFalse((test / "identity").exists())

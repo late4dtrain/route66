@@ -1,5 +1,5 @@
 name: Receive Azure handoff
-description: Exchange a setup public key, encrypted test address and encrypted grant envelope on trusted runners.
+description: Exchange a setup public key, encrypted reply key and encrypted grant envelope on trusted runners.
 inputs:
   incoming:
     description: Either recipient on the provisioning runner or envelope on the isolated test runner
@@ -33,7 +33,7 @@ runs:
       id: setup
       with:
         incoming: setup
-    - name: Measure test egress and encrypt the observation and return recipient
+    - name: Encrypt and bind the return recipient
       if: inputs.incoming == 'envelope'
       shell: bash
       env:

@@ -174,7 +174,7 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
-      - name: Verify the original address, current egress and synthetic data
+      - name: Verify the encrypted reply and synthetic data
         if: matrix.incoming == 'envelope'
         env:
           ARTIFACT_DIGEST: ${{ steps.artifact.outputs.digest }}

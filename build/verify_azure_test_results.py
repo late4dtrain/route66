@@ -15,7 +15,10 @@ runs = parser.add_mutually_exclusive_group()
 runs.add_argument("--local-since", help="require a complete local certification run begun after this UTC timestamp")
 runs.add_argument("--live-since", help="require a complete isolated run after the launcher's live endpoint checks")
 parser.add_argument("--evidence", type=Path, help="write sanitised local coverage and hashes to a new file")
+parser.add_argument("--partition", choices=("native", "aci"))
 options = parser.parse_args()
+if options.partition and not options.live_since:
+    parser.error("Only live runs can use partitions")
 if options.evidence and not options.local_since:
     parser.error("--evidence requires --local-since")
 strict = options.local_since is not None or options.live_since is not None
@@ -25,7 +28,13 @@ if strict:
     import local_results
     try:
         since = options.live_since if options.live_since is not None else options.local_since
-        inventory = local_results.validate(options.directory, local_results.utc(since), live=options.live_since is not None)
+        expected = local_results.assemblies()
+        if options.partition == "native":
+            expected = {"late4dtrain.route66.azureservicebus.tests.dll", "late4dtrain.route66.sagas.tests.dll"}
+        elif options.partition == "aci":
+            expected.remove("late4dtrain.route66.azureservicebus.tests.dll")
+        inventory = local_results.validate(options.directory, local_results.utc(since), expected,
+                                           live=options.live_since is not None)
     except (ValueError, OSError, LookupError, OverflowError, ET.ParseError) as error:
         sys.exit(f"Invalid certification results ({type(error).__name__})")
 
@@ -319,6 +328,11 @@ for suite, methods in scenarios.items():
         for _, suffix in variants.get(scenario, variants.get(name, [("", "")])):
             required[scenario + suffix] = []
 
+if options.partition:
+    native = options.partition == "native"
+    required = {key: rows for key, rows in required.items()
+                if key.startswith(("ServiceBus", "AzureTable")) == native}
+
 for path in options.directory.glob("*.trx"):
     root = ET.parse(path).getroot()
     definitions = {}
@@ -326,6 +340,11 @@ for path in options.directory.glob("*.trx"):
         method = test.find("{*}TestMethod")
         if method is not None:
             suite = method.get("className", "").split(",", 1)[0]
+            if options.partition:
+                cloud = suite.startswith(("Late4dTrain.Route66.AzureServiceBus.Tests.",
+                                          "Late4dTrain.Route66.Sagas.Tests.AzureTable"))
+                if cloud != native:
+                    sys.exit("Test executed in the wrong live partition")
             name = suite.split(".")[-1]
             case = method.get("name", "").partition("(")[0]
             scenario = name + "/" + case if case in scenarios.get(suite, ()) else None

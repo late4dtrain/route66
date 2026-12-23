@@ -318,12 +318,14 @@ class ReadinessTests(unittest.TestCase):
         self.command.return_value = subprocess.CompletedProcess([], 0, b'[{"total_count":1,"secrets":[]}]')
         self.assertIn("Unavailable", self.run_audit())
 
-    def test_hosted_setup_has_no_network_or_repository_queries(self):
-        with patch.dict(audit.os.environ, self.hosted, clear=True):
-            self.run_audit("--runner", "setup", expected=0)
-        for change in (dict(RUNNER_ENVIRONMENT="self-hosted"), dict(RUNNER_OS="Windows"), dict(RUNNER_ARCH="ARM64")):
-            with self.subTest(change=change), patch.dict(audit.os.environ, self.hosted | change):
-                self.assertIn("GitHub-hosted", self.run_audit("--runner", "setup"))
+    def test_hosted_setup_requires_docker_and_makes_no_repository_queries(self):
+        with patch.object(audit, "docker", return_value=[]) as engine:
+            with patch.dict(audit.os.environ, self.hosted, clear=True):
+                self.run_audit("--runner", "setup", expected=0)
+            engine.assert_called_once()
+            for change in (dict(RUNNER_ENVIRONMENT="self-hosted"), dict(RUNNER_OS="Windows"), dict(RUNNER_ARCH="ARM64")):
+                with self.subTest(change=change), patch.dict(audit.os.environ, self.hosted | change):
+                    self.assertIn("GitHub-hosted", self.run_audit("--runner", "setup"))
         self.command.assert_not_called()
 
     def test_test_runner_checks_local_linux_x64_docker_without_writes(self):

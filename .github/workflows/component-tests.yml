@@ -31,8 +31,8 @@ jobs:
 
       - uses: ./.github/actions/setup-age
 
-      - name: Build the trusted SQL probe without Azure credentials
-        run: dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release
+      - name: Build the isolated ACI test runner without Azure credentials
+        run: dotnet build build/aci-runner/AciRunner.csproj --configuration Release
 
       - name: Check the package graph and release tooling offline
         run: |
