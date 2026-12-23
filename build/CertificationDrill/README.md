@@ -1,12 +1,12 @@
 # Local recovery and upgrade drill
 
-Use the [local certification runner](../certify_local.py) from the repository root with the simulator profile supplied privately. The runner creates a private package feed, checks the packages and starts disposable RabbitMQ and PostgreSQL services. Run the command below only after accepting the SQL Server container terms.
+Use the [local certification runner](../../.github/scripts/certify_local.py) from the repository root with the simulator profile supplied privately. The runner creates a private package feed, checks the packages and starts disposable RabbitMQ and PostgreSQL services. Run the command below only after accepting the SQL Server container terms.
 
 ```sh
-python -B build/certify_local.py --accept-sql-server-eula
+python -B .github/scripts/certify_local.py --accept-sql-server-eula
 ```
 
-The [controller](../certification_drills.py) builds two .NET 10 Release applications from this directory. It verifies the restored Route66 package hashes against the feed. Each publication, dispatch, subscriber and observation runs in a separate process. The controller accepts only the runner's generated loopback settings. The PostgreSQL role must be able to create isolated databases. The runner owns the disposable containers and removes them at the end.
+The [controller](../../.github/scripts/certification_drills.py) builds two .NET 10 Release applications from this directory. It verifies the restored Route66 package hashes against the feed. Each publication, dispatch, subscriber and observation runs in a separate process. The controller accepts only the runner's generated loopback settings. The PostgreSQL role must be able to create isolated databases. The runner owns the disposable containers and removes them at the end.
 
 ## Expected behaviour
 
@@ -19,8 +19,8 @@ The [controller](../certification_drills.py) builds two .NET 10 Release applicat
 
 Under the run's `recovery/` directory, `ledger.jsonl` records offered inputs before staging, original message identity hashes, stream positions, expected subscribers, settlements, duplicate receipts and verified effects. `result.json` contains the reconciled cases, ledger and worker hashes. Elapsed times for crash cases run from detection of the injected exit through reconciliation, including process startup. Other cases start after staging and verifying the pending operation, and finish after reconciliation. The upgrade includes stale queue and reader setup. Backup and rollback include the snapshot, restore and both drains. Restored effects are separate from the live totals.
 
-A pass requires seven live inputs, fourteen protected effects and no unexplained rows, deliveries, leases or settlements. Before reporting success the controller checks the saved ledger against all seven cases in order, each with offered, staged and reconciled entries. A partial ledger or a missing result leaves the run incomplete. The [negative tests](../test_certification_drills.py) run without Docker.
+A pass requires seven live inputs, fourteen protected effects and no unexplained rows, deliveries, leases or settlements. Before reporting success the controller checks the saved ledger against all seven cases in order, each with offered, staged and reconciled entries. A partial ledger or a missing result leaves the run incomplete. The [negative tests](../../.github/scripts/tests/test_certification_drills.py) run without Docker.
 
 ```sh
-python -B -m unittest discover -s build -p test_certification_drills.py
+python -B -m unittest discover -s .github/scripts -p test_certification_drills.py
 ```

@@ -69,7 +69,7 @@ An operator may resume quarantined work using its current revision, an operation
 
 - [x] Add broker-owned adapters for an explicitly configured RabbitMQ dead-letter queue and a Service Bus queue or subscription dead-letter source. Use a bounded, explicit import that durably quarantines before acknowledging the source. A failed handoff leaves the source recoverable. Validate original destination mapping and prevent loops. Park unreadable records for inspection with a bounded opaque reference if their identity is unavailable.
 - [x] Expose paged summaries, conditional resume, preview and audit outcomes in the owning packages. Emit bounded reason codes, attempt counts, oldest due age and lost leases. Supply a recovery runbook covering missing routes, invalid contracts, outages and reconciliation of effects before replay.
-- [x] Add projects and `Route66Component` metadata to the [solution](../src/Route66.slnx). Extend [architecture checks](../build/test_architecture.py), [consumer builds](../build/smoke_packages.py), [integration verification](../build/verify_azure_test_results.py) and package diagrams. Check minimal Direct, one recovery provider and combined broker, receipts and sagas. Preserve existing targets and production friend boundaries.
+- [x] Add projects and `Route66Component` metadata to the [solution](../src/Route66.slnx). Extend [architecture checks](../.github/scripts/tests/test_architecture.py), [consumer builds](../.github/scripts/smoke_packages.py), [integration verification](../.github/scripts/verify_azure_test_results.py) and package diagrams. Check minimal Direct, one recovery provider and combined broker, receipts and sagas. Preserve existing targets and production friend boundaries.
 
 ## Acceptance criteria
 
@@ -90,9 +90,9 @@ Extend [Direct re-entry tests](../src/Late4dTrain.Route66.Sagas.Tests/SagaDirect
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 Mark external tests `[Trait("Category", "Integration")]`. On isolated infrastructure run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results`. Follow the [integration workflow](../.github/workflows/integration-tests.yml) to verify each enabled suite ran, including both brokers, provider restarts and two replicas. Record executed, failed and skipped counts. Ordinary tests need no credentials.

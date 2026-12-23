@@ -50,14 +50,14 @@ jobs:
 
       - name: Plan all packages at the tag version
         id: plan
-        run: python3 -B build/release.py plan "$GITHUB_REF_NAME"
+        run: python3 -B .github/scripts/release.py plan "$GITHUB_REF_NAME"
 
       - name: Require successful PR checks and the main build of the exact tagged commit
         id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
           PUSH_SHA: ${{ github.event.after }}
-        run: python3 -B build/release_gate.py
+        run: python3 -B .github/scripts/release_gate.py
 
   test:
     needs: plan
@@ -126,7 +126,7 @@ jobs:
           for project in "${projects[@]}"; do
             dotnet pack "$project" --configuration Release -p:Version="$VERSION" --output artifacts/packages
           done
-          python3 -B build/release.py verify "$GITHUB_REF_NAME" artifacts/packages
+          python3 -B .github/scripts/release.py verify "$GITHUB_REF_NAME" artifacts/packages
 
       - name: Preserve the verified packages and symbols
         id: upload
@@ -170,7 +170,7 @@ jobs:
           PACKAGE_IDS: ${{ needs.plan.outputs.package_ids }}
         run: |
           git merge-base --is-ancestor HEAD origin/main
-          python3 -B build/release_gate.py --packages verified-packages
+          python3 -B .github/scripts/release_gate.py --packages verified-packages
 
   publish:
     needs: [plan, pack, recheck]

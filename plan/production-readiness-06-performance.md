@@ -72,7 +72,7 @@ The [Inbox defaults](../src/Late4dTrain.Route66.Inbox.Extensions.Microsoft.Depen
 ### 6. Validate and document the supported operating range
 
 - [x] Update transport, provider and tuning guides with measured curves, memory and connection budgets, lock and lease sizing, fallback settings and known limits. Preserve library targets and [project separation](../README.md#project-separation). Update the solution, component metadata and dependency diagram for any project changes. Keep the load driver out of published packages.
-- [x] Extend [architecture checks](../build/test_architecture.py) and [package smoke tests](../build/smoke_packages.py) for changed boundaries. Build minimal, broker-specific and combined consumers. Confirm custom transports without batching still compile.
+- [x] Extend [architecture checks](../.github/scripts/tests/test_architecture.py) and [package smoke tests](../.github/scripts/smoke_packages.py) for changed boundaries. Build minimal, broker-specific and combined consumers. Confirm custom transports without batching still compile.
 
 ## Acceptance criteria
 
@@ -97,9 +97,9 @@ Use xUnit theories, AutoFixture, BDDfy Given/When/Then/And fixtures and Shouldly
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 Mark external tests with `[Trait("Category", "Integration")]`. Follow [Running the tests](../README.md#running-the-tests) on isolated infrastructure. Run `dotnet test src/Route66.slnx --configuration Release --logger trx` and verify executed, failed and skipped counts for each enabled suite. Run the load driver separately and publish sanitised results, including failed runs and resource limits.

@@ -144,7 +144,7 @@ jobs:
           persist-credentials: false
       - name: Verify the hosted test runner and isolate containers from link-local metadata
         run: |
-          python3 -B build/azure_readiness.py --runner test
+          python3 -B .github/scripts/azure_readiness.py --runner test
           sudo -n iptables -I DOCKER-USER 1 -d 169.254.0.0/16 -j REJECT
           sudo -n iptables -C DOCKER-USER -d 169.254.0.0/16 -j REJECT
       - uses: ./.github/actions/receive-azure-handoff
@@ -163,10 +163,10 @@ jobs:
         env:
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
           SQL_ACCEPTED: ${{ inputs.sql_server }}
-        run: python3 -B build/azure_handoff.py execute
+        run: python3 -B .github/scripts/azure_handoff.py execute
       - name: Remove the recipient key even if provisioning or handoff failed
         if: always()
-        run: python3 -B build/azure_handoff.py dispose
+        run: python3 -B .github/scripts/azure_handoff.py dispose
 
   cleanup:
     needs: [validate, provision, live]
@@ -229,7 +229,7 @@ jobs:
         env:
           ORIGINAL_DEPLOYMENT: ${{ needs.validate.outputs.deployment }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B build/azure_handoff.py purge-all
+        run: python3 -B .github/scripts/azure_handoff.py purge-all
 
   result:
     needs: [validate, offline, provision, live, cleanup, cleanup-partial, purge]

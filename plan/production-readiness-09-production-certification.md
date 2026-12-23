@@ -34,7 +34,7 @@ Follow the [Phase 9B implementation plan](phase-9b-temporary-azure-pr-tests.md) 
 - [x] Add a certification guide and a local runner under `build/` or `perf/`. Separate service setup, restore, execution, result checks and cleanup. Use an isolated run ID, fresh TRX and ledger directories, explicit loopback endpoints and health checks. Refuse nonlocal service targets. Avoid ambient cloud credentials. Stop only the resources created by this run, including on failure.
 - [x] Run the [Phase 7 common checks](production-readiness-07-reliability-hardening.md#common-local-checks), Phase 8 dependency audit and topology fixtures. Repeat a clean restore and Release build. Pack into a private local feed, run the existing consumer matrix, inspect actual versions and verify package contents and MIT metadata. Record every required test assembly and provider variation.
 - [x] Include Direct, RabbitMQ, a [local Service Bus simulator](../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator), SQL Server, PostgreSQL, a transaction-capable MongoDB replica set and Azurite. Use the supported provider combinations for each feature. Tables covers saga state only. Verify simulator TLS and management support, sessions, lock expiry and dead-letter subqueues. Disclose any unsupported cases.
-- [x] Extend [TRX verification](../build/verify_azure_test_results.py) and [its tests](../build/test_verify_azure_test_results.py) for new required scenarios. Fail a full run on a missing assembly, skipped required variation, stale results, failure or an unaccounted input. Keep the quick infrastructure-free CI lane intact.
+- [x] Extend [TRX verification](../.github/scripts/verify_azure_test_results.py) and [its tests](../.github/scripts/tests/test_verify_azure_test_results.py) for new required scenarios. Fail a full run on a missing assembly, skipped required variation, stale results, failure or an unaccounted input. Keep the quick infrastructure-free CI lane intact.
 
 Use the [local runner](../build/local-certification.md#choose-the-profile) for certification. To recheck just the unfiltered Release suite against the same isolated services, capture the UTC start and write to a fresh directory.
 
@@ -43,7 +43,7 @@ started=$(date -u +%FT%TZ)
 results=artifacts/phase9a-local-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p artifacts && mkdir "$results" &&
 dotnet test src/Route66.slnx --configuration Release --no-build --logger trx --results-directory "$results" &&
-python -B build/verify_azure_test_results.py "$results" --integration --sql-server --local-since "$started"
+python -B .github/scripts/verify_azure_test_results.py "$results" --integration --sql-server --local-since "$started"
 ```
 
 The verifier reads saved test results only. Strict local verification requires Service Bus. Only the full runner compares every component test ID and theory row count against the unfiltered results. A reduced run with `--azurite` cannot certify the local matrix. The merged Phase 6 reference passed 1,965 tests with 103 required checks. Reconcile the new test inventory instead of hard-coding those totals.

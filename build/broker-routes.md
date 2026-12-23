@@ -1,6 +1,6 @@
 # Verify required broker destinations
 
-Run [verify_broker_routes.py](verify_broker_routes.py) after provisioning and before enabling publishers. The deployment job issues HTTPS GET requests for the resources named in a reviewed manifest. It never provisions resources, sends messages, edits custom rules or starts consumers. Keep management access in the deployment job. Applications continue to use their ordinary transport credentials.
+Run [verify_broker_routes.py](../.github/scripts/verify_broker_routes.py) after provisioning and before enabling publishers. The deployment job issues HTTPS GET requests for the resources named in a reviewed manifest. It never provisions resources, sends messages, edits custom rules or starts consumers. Keep management access in the deployment job. Applications continue to use their ordinary transport credentials.
 
 ## Define the required destinations
 
@@ -35,7 +35,7 @@ The verifier checks the full combination of current names, aliases and subjects 
 Use [the version 2 manifest](fixtures/broker_routes/required-v2.json) with [the sanitised snapshot](fixtures/broker_routes/observed-v2.json) to require more than queue presence. Versions 1 and 2 use the same exchange map, bindings and subscription filters. Version 1 accepts queue name lists. Version 2 requires queue objects. Mixing formats, duplicate declarations and contradictory requirements fail before any request.
 
 ```sh
-python3 -B build/verify_broker_routes.py build/fixtures/broker_routes/required-v2.json --snapshot build/fixtures/broker_routes/observed-v2.json
+python3 -B .github/scripts/verify_broker_routes.py build/fixtures/broker_routes/required-v2.json --snapshot build/fixtures/broker_routes/observed-v2.json
 ```
 
 ### RabbitMQ queues
@@ -64,7 +64,7 @@ Provide these settings privately in the deployment environment only for the tran
 Run from the repository root using the deployment manifest path. Treat every nonzero exit code as a failed deployment check. Exit 1 indicates at least one failed resource check, including unavailable credentials or an unreadable response. Exit 2 indicates a CLI or input error.
 
 ```sh
-python3 -B build/verify_broker_routes.py required.json --live
+python3 -B .github/scripts/verify_broker_routes.py required.json --live
 ```
 
 ## Check fixtures offline
@@ -72,6 +72,6 @@ python3 -B build/verify_broker_routes.py required.json --live
 The [sample snapshot](fixtures/broker_routes/observed.json) maps URL paths to sanitised GET response bodies. Azure keys start at `/namespaces/` and omit the API version. A snapshot is only evidence about its captured data. Use the live check to gate a deployment. Never commit a credential, broker connection string or raw management export.
 
 ```sh
-python3 -B build/verify_broker_routes.py build/fixtures/broker_routes/required.json --snapshot build/fixtures/broker_routes/observed.json
-python3 -B -m unittest discover -s build -p "test_verify_broker_routes.py"
+python3 -B .github/scripts/verify_broker_routes.py build/fixtures/broker_routes/required.json --snapshot build/fixtures/broker_routes/observed.json
+python3 -B -m unittest discover -s .github/scripts -p "test_verify_broker_routes.py"
 ```

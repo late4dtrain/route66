@@ -36,7 +36,7 @@ Omit the filter for the full project. The [namespace theory](Fixtures/ServiceBus
 
 ## Live managed identities
 
-The [live launcher](../../build/run_live_tests.py) runs [namespace setup](ServiceBusIdentityTests.cs) in a separate process with a short-lived entity-management credential for the disposable namespace. Setup runs `EnsureCreated` and verifies the subscription filter and session queue settings. The full suite receives only the sender and receiver credential for that namespace. It verifies that queue creation is denied and exercises delivery using the entities created by setup. The processes agree on entity names because the namespace belongs to a single run. Teardown removes the entire namespace.
+The [live launcher](../../.github/scripts/run_live_tests.py) runs [namespace setup](ServiceBusIdentityTests.cs) in a separate process with a short-lived entity-management credential for the disposable namespace. Setup runs `EnsureCreated` and verifies the subscription filter and session queue settings. The full suite receives only the sender and receiver credential for that namespace. It verifies that queue creation is denied and exercises delivery using the entities created by setup. The processes agree on entity names because the namespace belongs to a single run. Teardown removes the entire namespace.
 
 ## Test against a local simulator
 

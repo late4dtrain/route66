@@ -90,22 +90,22 @@ Use xUnit theories, AutoFixture, BDDfy Given/When/Then/And fixtures and Shouldly
 
 ### Common local checks
 
-Run from the repository root. Reuse this sequence in Phases 8 and 9A. Run package checks after restore. Extend [architecture checks](../build/test_architecture.py) and [smoke builds](../build/smoke_packages.py) for any new boundaries. Include minimal, custom, provider and combined consumers.
+Run from the repository root. Reuse this sequence in Phases 8 and 9A. Run package checks after restore. Extend [architecture checks](../.github/scripts/tests/test_architecture.py) and [smoke builds](../.github/scripts/smoke_packages.py) for any new boundaries. Include minimal, custom, provider and combined consumers.
 
 ```sh
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --no-build --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 For the full local matrix follow [test setup](../README.md#running-the-tests). Supply only disposable RabbitMQ, SQL Server, PostgreSQL, replica-set MongoDB, Azurite and a [compatible local Service Bus simulator](../src/Late4dTrain.Route66.AzureServiceBus.Tests/README.md#test-against-a-local-simulator) through private process settings. Check endpoints resolve locally before starting. Use a fresh results directory for every run.
 
 ```sh
 dotnet test src/Route66.slnx --configuration Release --no-build --logger trx --results-directory artifacts/phase7-local
-python -B build/verify_azure_test_results.py artifacts/phase7-local --integration --sql-server
+python -B .github/scripts/verify_azure_test_results.py artifacts/phase7-local --integration --sql-server
 ```
 
 The verifier reads local TRX files. Leave off `--azurite` when testing Service Bus locally because that flag removes the namespace requirements. Record executed, failed and skipped totals per assembly and verify every enabled provider scenario. Add required cases to the verifier and its tests. Treat missing infrastructure as incomplete coverage.
@@ -149,7 +149,7 @@ The review covered the complete working tree against `d8f6f7d`, including untrac
 - **High.** The [deadline maintenance index](../src/Late4dTrain.Route66.Sagas/SagaHistory.cs) now defers competing timer claims and cleanup for a key while its lease is active. The [Outbox dispatcher](../src/Late4dTrain.Route66.Outbox/OutboxDispatcher.cs) now includes saved-contract conversion in the delivery budget and checks cancellation before publication. [Service Bus answer startup](../src/Late4dTrain.Route66.AzureServiceBus/ServiceBusAnswerReceiver.cs) runs independently so the first caller can cancel even when the SDK blocks synchronously.
 - **Medium.** Receipt lookup honours cancellation. Removing the last optional subscriber preserves historical duplicate detection without reserving fresh events. Tests cover failed acknowledgements with a throwing listener on each broker. The query timer now respects the remaining budget and a late response cannot replace the caller's measured outcome.
 - **Medium.** Malformed Unicode cannot collapse into a replacement character in storage keys or operator audit text. A corrupt producer ledger cannot prove a commit. The saga worker preserves caller cancellation during renewal and rejects a zero-attempt quarantine before writing a resume audit.
-- **Verification.** The [integration verifier](../build/verify_azure_test_results.py) requires all eight single-connection PostgreSQL serializer cases individually. A missing command or event case for either receipt store fails the check.
+- **Verification.** The [integration verifier](../.github/scripts/verify_azure_test_results.py) requires all eight single-connection PostgreSQL serializer cases individually. A missing command or event case for either receipt store fails the check.
 
 ## Rollout, rollback and risks
 

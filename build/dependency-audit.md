@@ -6,9 +6,9 @@ Run from the repository root with Python 3.11 or later and the .NET 10 SDK. Rest
 
 ```sh
 dotnet restore src/Route66.slnx
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 After restore, the smoke test uses the global package cache as a local feed for external dependencies. It builds all Route66 packages at the same temporary prerelease version, checks their NuGet metadata and restores consumers into a new packages directory. It verifies that every direct and transitive Route66 package resolves to that version and checks for unrequested sibling providers, broker clients and drivers. The Direct executable runs without a broker. The Tables consumers compile their registration code without connecting to a storage account.
@@ -16,7 +16,7 @@ After restore, the smoke test uses the global package cache as a local feed for 
 ## Online release-readiness check
 
 ```sh
-python -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json
+python -B .github/scripts/smoke_packages.py --audit-report artifacts/dependency-audit.json
 ```
 
 The [component workflow](../.github/workflows/component-tests.yml) runs this command in both fast-check paths. The standard job uploads the `dependency-audit` JSON artifact when available on pushes to `main` and manual runs. On PRs this job requires a non-empty head repository ID matching the base repository and human accounts for both the PR author and the event sender.
@@ -25,7 +25,7 @@ For [all other PRs](local-certification.md#fork-and-bot-isolation), the isolated
 
 Offline runs leave any existing report untouched. Each online attempt starts with an incomplete result to prevent a stale success from masking a build failure. A complete run records UTC time, SDK, source, project names, targets, resolved package counts, runtime information and findings with the dependency path, severity and advisory. Keep any retained report with the tested commit. The output excludes credentials, local paths and raw responses.
 
-The [audit](dependency_audit.py) uses a fresh HTTP cache and the [NuGet advisory feed](https://api.nuget.org/v3/index.json). It checks every project in both solutions against restored assets and reads direct and transitive vulnerability results from the CLI. A clean project can lack a frameworks collection in the vulnerability report. Its installed targets are still recorded from the assets file.
+The [audit](../.github/scripts/dependency_audit.py) uses a fresh HTTP cache and the [NuGet advisory feed](https://api.nuget.org/v3/index.json). It checks every project in both solutions against restored assets and reads direct and transitive vulnerability results from the CLI. A clean project can lack a frameworks collection in the vulnerability report. Its installed targets are still recorded from the assets file.
 
 | Status | Exit | Action |
 |---|---|---|

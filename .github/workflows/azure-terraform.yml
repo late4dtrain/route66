@@ -91,11 +91,11 @@ jobs:
       - name: Verify the hosted setup runner
         if: inputs.operation == 'provision'
         run: |
-          python3 -B build/azure_readiness.py --runner setup
+          python3 -B .github/scripts/azure_readiness.py --runner setup
           sudo -n iptables -I DOCKER-USER 1 -d 169.254.0.0/16 -j REJECT
           sudo -n iptables -C DOCKER-USER -d 169.254.0.0/16 -j REJECT
       - name: Require exact immutable identity before opening a deployment
-        run: python3 -B build/azure_access.py issuer
+        run: python3 -B .github/scripts/azure_access.py issuer
       - uses: ./.github/actions/receive-azure-handoff
         if: inputs.operation == 'provision'
         id: handoff
@@ -130,7 +130,7 @@ jobs:
           TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
           TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
           TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
-        run: python3 -B build/azure_deployment.py "$OPERATION"
+        run: python3 -B .github/scripts/azure_deployment.py "$OPERATION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.operation == 'provision'
         with:
@@ -152,10 +152,10 @@ jobs:
           TERRAFORM_STATE_RESOURCE_GROUP_NAME: ${{ secrets.TERRAFORM_STATE_RESOURCE_GROUP_NAME }}
           TERRAFORM_STATE_STORAGE_ACCOUNT_NAME: ${{ secrets.TERRAFORM_STATE_STORAGE_ACCOUNT_NAME }}
           TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
-        run: python3 -B build/azure_deployment.py aci
+        run: python3 -B .github/scripts/azure_deployment.py aci
       - name: Remove the ephemeral setup key
         if: always() && inputs.operation == 'provision'
-        run: python3 -B build/azure_handoff.py dispose
+        run: python3 -B .github/scripts/azure_handoff.py dispose
       - name: Escalate unverified cleanup
         if: failure() && (inputs.operation == 'cleanup' || inputs.operation == 'destroy' || inputs.operation == 'sweep')
         run: echo "::error::Check the original run and recover outstanding Azure resources immediately. New deployments are blocked by any open record."

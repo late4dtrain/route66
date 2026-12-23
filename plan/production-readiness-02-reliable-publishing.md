@@ -71,7 +71,7 @@ Use the store clock to claim due work and round upward to the provider's time pr
 
 - [x] Add an optional `Late4dTrain.Route66.Outbox.EntityFrameworkCore` adapter with its own `outbox-efcore` release component. Use `net10.0` for this new project and validate EF Core Relational compatibility by restoring and compiling a public consumer. Preserve every existing target in [Directory.Build.props](../src/Directory.Build.props). Reference the public Outbox staging API. Keep EF packages and database drivers out of Core and base Outbox.
 - [x] Exercise retries of the entire database transaction with a fresh context and stable operation key. Include an explicit EF example, an API submission, a recurring job with a distinct key per occurrence and a handler scheduling example in the [outbox guide](../src/Late4dTrain.Route66.Outbox/README.md).
-- [x] Update [the solution](../src/Route66.slnx), release metadata, [package diagram](../README.md#package-dependencies), [architecture tests](../build/test_architecture.py) and [package smoke tests](../build/smoke_packages.py). Check the adapter's assembly and symbols at its declared target while retaining existing target checks. Compile Direct-only, each provider, EF with each relational provider, and combined feature consumers. Keep production friend access within one component.
+- [x] Update [the solution](../src/Route66.slnx), release metadata, [package diagram](../README.md#package-dependencies), [architecture tests](../.github/scripts/tests/test_architecture.py) and [package smoke tests](../.github/scripts/smoke_packages.py). Check the adapter's assembly and symbols at its declared target while retaining existing target checks. Compile Direct-only, each provider, EF with each relational provider, and combined feature consumers. Keep production friend access within one component.
 
 ## Acceptance criteria
 
@@ -92,9 +92,9 @@ Run from the repository root after implementation. Use xUnit theories, AutoFixtu
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 Mark external cases with `[Trait("Category", "Integration")]`. Use [isolated provider fixtures](../src/Late4dTrain.Route66.Outbox.Tests/README.md) for both SQL engines and a transactional MongoDB deployment. Exercise actual restarts and broker confirmation gaps. Run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results` and verify every enabled suite executed in fresh results. Record skips, failures and environment limits.

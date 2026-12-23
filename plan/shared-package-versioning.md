@@ -35,8 +35,8 @@ The local implementation covers the release planner, SDK version, package verifi
 
 The local checks require the .NET 10 SDK, Python and restored dependencies. Use fresh package directories for each version.
 
-1. Restore the solution. Run `python -B build/release.py check` and `python -B -m unittest discover -s build -p "test_*.py"`. Include rejected tags, dependency ordering, wrong or incomplete packages and mixed versions.
-2. Run `python -B build/smoke_packages.py` and inspect the minimal, provider and combined consumers. Run Release component tests excluding integration suites and lint the workflow.
+1. Restore the solution. Run `python -B .github/scripts/release.py check` and `python -B -m unittest discover -s .github/scripts -p "test_*.py"`. Include rejected tags, dependency ordering, wrong or incomplete packages and mixed versions.
+2. Run `python -B .github/scripts/smoke_packages.py` and inspect the minimal, provider and combined consumers. Run Release component tests excluding integration suites and lint the workflow.
 3. Plan `v1.0.0-pre` and `v1.0.0-beta.1` locally without creating a tag. For each tag, pack the planned projects into a fresh directory with the shared version and run `verify`. Inspect all 35 packages and their symbols. Repeat for a stable example. Do not sign in or publish.
 4. Later, on separate approval, review the PR and ensure checks pass, merge, verify the exact main commit and confirm live Azure prerequisites, NuGet policy status and environment restrictions before tagging. Confirm the complete version is available on NuGet after publishing.
 

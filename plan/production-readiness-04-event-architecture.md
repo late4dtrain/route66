@@ -93,9 +93,9 @@ Use xUnit theories, AutoFixture, Given/When/Then/And BDDfy fixtures and Shouldly
 dotnet build src/Route66.slnx --configuration Release
 dotnet test src/Route66.slnx --configuration Release --filter "Category!=Integration"
 dotnet format src/Route66.slnx --verify-no-changes --no-restore
-python -B build/release.py check
-python -B -m unittest discover -s build -p "test_*.py"
-python -B build/smoke_packages.py
+python -B .github/scripts/release.py check
+python -B -m unittest discover -s .github/scripts -p "test_*.py"
+python -B .github/scripts/smoke_packages.py
 ```
 
 Mark live tests `[Trait("Category", "Integration")]`. On isolated brokers and stores run `dotnet test src/Route66.slnx --configuration Release --logger trx --results-directory test-results`. Verify every enabled suite and the new cross-version and ordering cases in the [integration results](../.github/workflows/integration-tests.yml). Unit tests require no Azure credentials.
