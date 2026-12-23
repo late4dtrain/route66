@@ -10,15 +10,17 @@ import subprocess
 import sys
 
 from azure_access import check_egress
-from azure_scope import GUID, REPOSITORY
+from azure_scope import GUID, REPOSITORY, is_route66_repository
 from local_services import Services, clean_env
 
-SECRETS = (
-    "AZURE_CLIENT_ID", "AZURE_RELEASE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+MANUAL_SECRETS = (
+    "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
     "AZURE_TEST_RESOURCE_GROUP", "TERRAFORM_STATE_RESOURCE_GROUP_NAME",
     "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "TERRAFORM_STATE_CONTAINER_NAME",
 )
-SWITCHES = ("AZURE_RECOVERY_ENABLED", "CI_SQL_SERVER", "AZURE_ENABLED", "RELEASE_SQL_SERVER")
+SECRETS = MANUAL_SECRETS + ("AZURE_RELEASE_CLIENT_ID",)
+MANUAL_SWITCHES = ("AZURE_RECOVERY_ENABLED", "CI_SQL_SERVER", "AZURE_ENABLED")
+SWITCHES = MANUAL_SWITCHES + ("RELEASE_SQL_SERVER",)
 # Only the aggregate runs unconditionally across the internal and isolated
 # component paths. Terraform validation runs on PRs, independently of Azure.
 CHECKS = {"PR and main checks", "validate"}
@@ -59,30 +61,35 @@ def valid_ip(value):
 def runner(value):
     return (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}", value)
             and not value.lower().startswith(("ubuntu-", "windows-", "macos-"))
-            and value.lower() not in ("self-hosted", "linux", "x64", "arm64"))
+            and value.lower() not in ("self-hosted", "linux", "windows", "macos", "x64", "arm", "arm64"))
 
 
-def settings():
+def runner_labels(values):
+    names = ("ROUTE66_AZURE_SETUP_RUNNER", "ROUTE66_AZURE_TEST_RUNNER")
+    problems = ["Missing or invalid " + name for name in names if not runner(values.get(name, ""))]
+    if not problems and values[names[0]].lower() == values[names[1]].lower():
+        problems.append("Use separate setup and test runner labels")
+    return problems
+
+
+def settings(manual_only=False):
     values = inventory("variables")
     validators = {
         "BOOTSTRAP_ACCOUNT": lambda v: re.fullmatch("[a-z0-9]{3,24}", v),
         "BOOTSTRAP_CONTAINER": lambda v: "--" not in v and re.fullmatch("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", v),
         "PLAN_SQL_ADMIN_ID": lambda v: re.fullmatch(GUID, v) and v.strip("0-"),
         "PLAN_SQL_ADMIN_LOGIN": lambda v: re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}", v),
-        "AZURE_SETUP_RUNNER": runner, "AZURE_TEST_RUNNER": runner,
         "SQL_SETUP_IPV4": valid_ip, "SQL_TEST_IPV4": valid_ip,
     }
-    problems = []
+    problems = runner_labels(values)
     if not re.fullmatch("[a-z][a-z0-9]{1,30}", values.get("ROUTE66_AZURE_LOCATION") or "westeurope"):
         problems.append("Invalid ROUTE66_AZURE_LOCATION")
     for suffix, valid in validators.items():
         name = "ROUTE66_" + suffix
         if not valid(values.get(name, "")):
             problems.append("Missing or invalid " + name)
-    setup_label = values.get("ROUTE66_AZURE_SETUP_RUNNER", "")
-    if setup_label and setup_label.lower() == values.get("ROUTE66_AZURE_TEST_RUNNER", "").lower():
-        problems.append("Use separate setup and test runner labels")
-    for suffix in SWITCHES:
+    switches = MANUAL_SWITCHES if manual_only else SWITCHES
+    for suffix in switches:
         name = "ROUTE66_" + suffix
         if values.get(name) != "true":
             problems.append("Activation pending or noncanonical " + name)
@@ -136,16 +143,15 @@ def oidc():
     return ["Verify the OIDC subject template and the trusted main preflight"]
 
 
-def secrets():
+def secrets(manual_only=False):
     present = inventory("secrets")
-    return ["Missing repository secret " + name for name in SECRETS if name not in present]
+    required = MANUAL_SECRETS if manual_only else SECRETS
+    return ["Missing repository secret " + name for name in required if name not in present]
 
 
 def repository():
-    repo = get("")
-    if (repo["full_name"] != REPOSITORY or repo["private"] is not True or repo["visibility"] != "private"
-            or repo["default_branch"] != "main" or repo["archived"] is not False or repo["fork"] is not False):
-        return ["Expected the private Route66 repository with default branch main"]
+    if not is_route66_repository(get("")):
+        return ["Expected the public Route66 repository with verified IDs and default branch main"]
     return []
 
 
@@ -162,9 +168,14 @@ def docker():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runner", choices=("setup", "test"), help="Check only this runner, without GitHub API calls")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--manual-only", action="store_true", help="Audit GitHub prerequisites for a manual trial only")
+    mode.add_argument("--runner-labels", action="store_true", help="Check only the two runner labels in the environment")
+    mode.add_argument("--runner", choices=("setup", "test"), help="Check only this runner, without GitHub API calls")
     args = parser.parse_args(argv)
-    if args.runner:
+    if args.runner_labels:
+        checks = [("Dedicated setup and test labels", lambda: runner_labels(os.environ))]
+    elif args.runner:
         def egress():
             check_egress("AZURE_SQL_" + args.runner.upper() + "_IPV4")
             return []
@@ -172,8 +183,11 @@ def main(argv=None):
         if args.runner == "test":
             checks.append(("Local Docker", docker))
     else:
-        checks = [("Private repository", repository), ("Branch safeguards", protection), ("OIDC settings", oidc),
-                  ("Repository secret names", secrets), ("Repository variables and activation", settings)]
+        if args.manual_only:
+            print("Manual trial only. Release credentials and activation are outside this audit.")
+        checks = [("Public repository", repository), ("Branch safeguards", protection), ("OIDC settings", oidc),
+                  ("Repository secret names", lambda: secrets(args.manual_only)),
+                  ("Repository variables and activation", lambda: settings(args.manual_only))]
     blocked = False
     for title, check in checks:
         try:

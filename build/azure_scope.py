@@ -34,8 +34,26 @@ SHA = r"[a-f0-9]{40}"
 NUMBER = r"[1-9][0-9]{0,19}"
 DEPLOYMENT = rf"ci-{NUMBER}-{NUMBER}"
 REPOSITORY = "late4dtrain/route66"
+# Pin public GitHub metadata so a transfer or name reuse requires fresh approval.
+OWNER_ID = 52351969
+REPOSITORY_ID = 889549186
 ARM = "management.azure.com"
 SQL_API = "2023-08-01"
+
+
+def is_route66_repository(repo):
+    return (isinstance(repo, dict) and repo.get("full_name") == REPOSITORY
+            and repo.get("visibility") == "public" and repo.get("private") is False
+            and repo.get("default_branch") == "main" and repo.get("archived") is False
+            and repo.get("fork") is False and isinstance(repo.get("owner"), dict)
+            and type(repo.get("id")) is int and repo["id"] == REPOSITORY_ID
+            and type(repo["owner"].get("id")) is int and repo["owner"]["id"] == OWNER_ID)
+
+
+def require_route66_job():
+    require(os.environ.get("GITHUB_REPOSITORY") == REPOSITORY and
+            os.environ.get("GITHUB_REPOSITORY_OWNER_ID") == str(OWNER_ID) and
+            os.environ.get("GITHUB_REPOSITORY_ID") == str(REPOSITORY_ID), "Unexpected repository identity")
 
 
 def utc():
@@ -52,16 +70,17 @@ def github(path):
 
 class Scope:
     def __init__(self):
-        require(os.environ["GITHUB_REPOSITORY"] == REPOSITORY, "Unexpected source repository")
+        require_route66_job()
         self.subscription = setting("ARM_SUBSCRIPTION_ID", GUID).lower()
         self.client = setting("ARM_CLIENT_ID", GUID).lower()
         self.tenant = setting("ARM_TENANT_ID", GUID).lower()
-        self.repo_id = setting("GITHUB_REPOSITORY_ID", NUMBER)
+        self.repo_id = str(REPOSITORY_ID)
         self.region = setting("AZURE_TEST_LOCATION", "[a-z][a-z0-9]{1,30}")
         self.group = setting("AZURE_TEST_RESOURCE_GROUP", r"[-a-zA-Z0-9_().]{1,90}")
         backend_group = setting("TERRAFORM_STATE_RESOURCE_GROUP_NAME", r"[-a-zA-Z0-9_().]{1,90}")
         self.account = setting("TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "[a-z0-9]{3,24}")
         self.container = setting("TERRAFORM_STATE_CONTAINER_NAME", "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
+        require("--" not in self.container, "Invalid state container")
         require(self.group.lower() != backend_group.lower(), "Test and backend groups must differ")
         require(all(os.environ[key] == expected for key, expected in
                     [("ARM_USE_CLI", "false"), ("ARM_USE_OIDC", "true"), ("ARM_USE_AZUREAD", "true")]),

@@ -31,8 +31,32 @@ on:
 permissions: {}
 
 jobs:
+  labels:
+    # Standalone plan and apply also call this workflow without integration admission.
+    if: inputs.operation == 'provision' || inputs.operation == 'apply' || inputs.operation == 'plan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: build
+      - name: Require dedicated labels before scheduling privileged setup
+        env:
+          ROUTE66_AZURE_SETUP_RUNNER: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER }}
+          ROUTE66_AZURE_TEST_RUNNER: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}
+        run: python3 -B build/azure_readiness.py --runner-labels
+
   terraform:
-    runs-on: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER || 'ubuntu-24.04' }}
+    needs: labels
+    # Preserve emergency recovery even if the live runner settings have been removed.
+    if: >-
+      always() && (inputs.operation == 'cleanup' || inputs.operation == 'destroy' || inputs.operation == 'sweep' ||
+      (needs.labels.result == 'success' && !cancelled()))
+    runs-on: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER || (needs.labels.result == 'skipped' && 'ubuntu-24.04') }}
     timeout-minutes: 30
     permissions:
       contents: read

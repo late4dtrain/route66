@@ -1,6 +1,6 @@
 # Temporary Azure test infrastructure
 
-Use this runbook for [temporary Azure integration tests](../../../plan/phase-9b-temporary-azure-pr-tests.md). **PRs and ordinary pushes to main do not provision Azure resources.** Keep the repository private. Independent review and the [required checks](#pr-execution-and-the-merge-check) still apply.
+Use this runbook for [temporary Azure integration tests](../../../plan/phase-9b-temporary-azure-pr-tests.md). **PRs and ordinary pushes to main do not provision Azure resources.** For this public repository, verify [runner isolation](../readiness.md#choose-a-fixed-network-path), independent review and the [required checks](#pr-execution-and-the-merge-check) before enabling live access.
 
 | Trigger | Required checks and outcome |
 |---|---|
@@ -59,7 +59,7 @@ Configure the following **repository secrets** outside source control. Restrict 
 
 Keep the sign-in proof app and its settings separate. Configure `NUGET_USER` only in the publishing environment as described in [release setup](../../../README.md#one-time-setup). Neither an Azure trial nor a PR needs publishing credentials.
 
-Configure these **repository variables**. Keep flags off until their prerequisites are verified.
+Treat **repository variables** as public. Workflows can read them and [GitHub leaves their values visible in logs by default](https://docs.github.com/en/actions/concepts/workflows-and-actions/variables). Keep flags off until their prerequisites are verified.
 
 | Variable | Value or activation condition |
 |---|---|
@@ -67,7 +67,7 @@ Configure these **repository variables**. Keep flags off until their prerequisit
 | `ROUTE66_BOOTSTRAP_ACCOUNT`, `ROUTE66_BOOTSTRAP_CONTAINER` | Separate administrator-managed account and shared attestation container |
 | `ROUTE66_AZURE_SETUP_RUNNER`, `ROUTE66_AZURE_TEST_RUNNER` | Labels of isolated, disposable Linux runners with independently approved static egress. The default `ubuntu-24.04` label provides no egress guarantee. |
 | `ROUTE66_SQL_SETUP_IPV4`, `ROUTE66_SQL_TEST_IPV4` | Approved public IPv4 addresses of those runners. Match the independent operator settings. The runner checks its address against both `api.ipify.org` and `checkip.amazonaws.com`. |
-| `ROUTE66_PLAN_SQL_ADMIN_ID`, `ROUTE66_PLAN_SQL_ADMIN_LOGIN` | Entra object ID and login for manual plan validation. Apply and live provisioning obtain the real administrator from the independent preparation record. |
+| `ROUTE66_PLAN_SQL_ADMIN_ID`, `ROUTE66_PLAN_SQL_ADMIN_LOGIN` | Use a synthetic nonzero UUID and a placeholder such as `route66-plan-only` for manual plan validation. Keep personal email addresses and real administrator identities out of these variables. Apply and live provisioning obtain the real administrator from the independent preparation record. |
 | `ROUTE66_AZURE_RECOVERY_ENABLED` | Set to `true` first for manual destruction and scheduled reconciliation. Keep enabled during rollback. |
 | `ROUTE66_AZURE_ENABLED` | Set to `true` for approved new deployments including live releases. |
 | `ROUTE66_CI_SQL_SERVER` | Set to `true` only with approval for the [SQL Server container terms](https://go.microsoft.com/fwlink/?linkid=857698). Required for every live test. |
@@ -134,7 +134,7 @@ Require the following two strict checks on the latest proposed merge into `main`
 1. [Component tests](../../../.github/workflows/component-tests.yml) must report **PR and main checks**. Human-authored, human-triggered changes in the same repository run `test`. Forks, bots and uncertain origins run `fork-components` in isolation. Only the unselected component path should skip. Require both `Containers (full)` and `Containers (azure-sql)` with verified results and cleanup.
 2. [Terraform validation](../../../.github/workflows/terraform-azure-plan.yml) must report **validate**. It checks the disposable, bootstrap and access roots using mocked providers without backend access. This workflow is PR-only. Manual cloud planning has a separate entry point.
 
-Immediately before merge, run the [evidence check](../../../build/release_gate.py) from a clean, trusted checkout of the current `main` using a read-authorised GitHub CLI session. Set `PR_NUMBER` to the open PR number.
+Immediately before merge, run the [evidence check](../../../build/release_gate.py) from a clean, trusted checkout of the current `main` using a read-authorised GitHub CLI session. Set `PR_NUMBER` to the open PR number. If the PR introduces this check and the base lacks `--pr`, independently review and pin the checker and its imported release helper first. Keep those reviewed files in an isolated directory outside the PR checkout. Invoke that copy by absolute path from the clean base checkout so the Git revision check still uses the real base. Never pass operator credentials to an unreviewed PR script.
 
 ```sh
 export GITHUB_REPOSITORY=late4dtrain/route66

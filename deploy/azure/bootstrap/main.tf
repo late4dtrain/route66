@@ -46,15 +46,15 @@ variable "candidate" {
 variable "owner_id" {
   type = string
   validation {
-    condition     = can(regex("^[1-9][0-9]{0,19}$", var.owner_id))
-    error_message = "Specify the immutable owner ID."
+    condition     = var.owner_id == "52351969"
+    error_message = "Specify the immutable late4dtrain owner ID."
   }
 }
 variable "repository_id" {
   type = string
   validation {
-    condition     = can(regex("^[1-9][0-9]{0,19}$", var.repository_id))
-    error_message = "Specify the immutable repository ID."
+    condition     = var.repository_id == "889549186"
+    error_message = "Specify the immutable Route66 repository ID."
   }
 }
 variable "trusted_ref" {

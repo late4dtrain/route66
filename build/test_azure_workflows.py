@@ -101,6 +101,33 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [plan, verify-live]", job("release", "pack"))
         self.assertIn("needs: [plan, pack, recheck]", job("release", "publish"))
 
+    def test_live_labels_are_checked_on_hosted_jobs_before_scheduling_both_runners(self):
+        admission = job("integration-tests", "validate")
+        labels = job("azure-terraform", "labels")
+        for body in (admission, labels):
+            self.assertIn("runs-on: ubuntu-24.04", body)
+            self.assertNotRegex(body, r"secrets\.|id-token:|: write|continue-on-error|azure/login")
+            self.assertIn("ref: ${{ github.sha }}", body)
+            self.assertIn("persist-credentials: false", body)
+            for role in ("SETUP", "TEST"):
+                name = f"ROUTE66_AZURE_{role}_RUNNER"
+                self.assertIn(name + ": ${{ vars." + name + " }}", body)
+            self.assertIn("run: python3 -B build/azure_readiness.py --runner-labels", body)
+        checkout, check = admission.split("uses: actions/checkout@")
+        self.assertIn("if [[ \"$LIVE\" == true ]]", checkout)
+        self.assertEqual(2, check.count("if: inputs.azure"))
+        for name in ("provision", "live"):
+            self.assertIn("needs: validate", job("integration-tests", name))
+        self.assertIn("runs-on: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}", job("integration-tests", "live"))
+        self.assertIn("if: inputs.operation == 'provision' || inputs.operation == 'apply' || inputs.operation == 'plan'",
+                      labels)
+        lifecycle = job("azure-terraform", "terraform")
+        self.assertIn("needs: labels", lifecycle)
+        self.assertIn("needs.labels.result == 'success' && !cancelled()", lifecycle)
+        self.assertIn("vars.ROUTE66_AZURE_SETUP_RUNNER || (needs.labels.result == 'skipped' && 'ubuntu-24.04')", lifecycle)
+        self.assertIn("always() && (inputs.operation == 'cleanup' || inputs.operation == 'destroy' || "
+                      "inputs.operation == 'sweep' ||", lifecycle)
+
     def test_cleanup_and_purge_are_independent_of_test_success(self):
         for name in ("cleanup", "cleanup-partial", "purge"):
             body = job("integration-tests", name)

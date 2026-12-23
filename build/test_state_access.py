@@ -56,6 +56,19 @@ class StateAccessTests(unittest.TestCase):
         self.assertIn("AND " + path, write)
         self.assertIn("AND " + prefix, listing)
 
+    def test_changing_container_requires_a_new_role_and_assignment(self):
+        original = state_access.review(**SETTINGS)
+        changed = state_access.review(**(SETTINGS | dict(container="different-state")))
+        for key in ("roleDefinition", "roleAssignment"):
+            self.assertNotEqual(original[key]["id"], changed[key]["id"])
+        definition = changed["roleDefinition"]
+        scope = SCOPE.replace("shared-state", "different-state")
+        self.assertEqual([scope], definition["body"]["properties"]["assignableScopes"])
+        grant = changed["roleAssignment"]["body"]["properties"]
+        self.assertEqual(definition["id"], grant["roleDefinitionId"])
+        self.assertEqual(3, grant["condition"].count("StringEquals 'different-state'"))
+        self.assertNotIn("shared-state", json.dumps(changed))
+
     def test_no_caller_supplied_condition_role_prefix_or_fallback(self):
         for change in (dict(subscription_id=SUBSCRIPTION.upper()), dict(subscription_id=SUBSCRIPTION + "/"),
                        dict(principal_id=SUBSCRIPTION), dict(principal_id="00000000-0000-0000-0000-000000000000"),

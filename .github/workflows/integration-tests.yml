@@ -53,7 +53,8 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       deployment: ${{ steps.target.outputs.deployment }}
     steps:
@@ -81,6 +82,18 @@ jobs:
             [[ "$ENABLED" == true && "$RECOVERY" == true && "$SQL" == true && "$CI_SQL" == true ]]
             echo "deployment=ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.azure
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: build
+      - name: Check both runner labels before scheduling either live job
+        if: inputs.azure
+        env:
+          ROUTE66_AZURE_SETUP_RUNNER: ${{ vars.ROUTE66_AZURE_SETUP_RUNNER }}
+          ROUTE66_AZURE_TEST_RUNNER: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}
+        run: python3 -B build/azure_readiness.py --runner-labels
 
   offline:
     needs: validate
@@ -123,7 +136,7 @@ jobs:
   live:
     needs: validate
     if: inputs.azure
-    runs-on: ${{ vars.ROUTE66_AZURE_TEST_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.ROUTE66_AZURE_TEST_RUNNER }}
     timeout-minutes: 60
     permissions:
       contents: read

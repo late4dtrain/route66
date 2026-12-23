@@ -6,7 +6,6 @@ locals {
   tag        = "^refs/tags/v${local.number}[.]${local.number}[.]${local.number}(-${local.identifier}([.]${local.identifier})*)?$"
 
   groups         = [var.identity_group, var.attestation_group, var.ci_state_group]
-  github_ids     = [var.owner_id, var.repository_id]
   required_ids   = [var.tenant_id, var.subscription_id, var.main_principal_id]
   release_ids    = [var.release_client_id, var.release_principal_id]
   no_release     = var.release_client_id == null && var.release_principal_id == null
@@ -61,12 +60,12 @@ variable "main_client_id" {
   type = string
   validation {
     condition = (
-      alltrue([for id in local.github_ids : can(regex("^[1-9][0-9]{0,19}$", id))]) &&
+      var.owner_id == "52351969" && var.repository_id == "889549186" &&
       (local.main || !local.no_release) &&
       length(distinct(concat([var.main_client_id], local.identities))) == length(local.identities) + 1 &&
       alltrue([for id in concat([var.main_client_id], local.identities) : can(regex(local.uuid, id)) && id != "00000000-0000-0000-0000-000000000000"])
     )
-    error_message = "Supply numeric immutable IDs and distinct lowercase UUIDs. A release requires a separate app and principal."
+    error_message = "Supply the verified Route66 owner and repository IDs and distinct lowercase UUIDs. A release requires a separate app and principal."
   }
 }
 variable "test_group" {
@@ -76,11 +75,11 @@ variable "test_group" {
       local.valid_accounts && local.valid_containers &&
       alltrue([for group in concat([var.test_group], local.groups) : can(regex("^[-a-zA-Z0-9_().]{1,90}$", group)) && !endswith(group, ".")]) &&
       alltrue([for group in local.groups : lower(group) != lower(var.test_group)]) &&
-      lower(var.attestation_group) != lower(var.ci_state_group) &&
+      length(distinct([for group in local.groups : lower(group)])) == length(local.groups) &&
       var.attestation_account != var.ci_state_account &&
       var.attestation_container != var.operator_state_container
     )
-    error_message = "Use an isolated test group and operator-owned storage outside CI. Separate attestations from private state."
+    error_message = "Separate test, identity, operator storage and CI state groups. Separate attestations from private state."
   }
 }
 variable "approved_subject" {

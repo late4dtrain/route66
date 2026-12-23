@@ -23,32 +23,46 @@ python3 -B build/entra_federation.py prepare "$PRIVATE/access.tfvars.json" \
 
 Review the issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange` and [immutable GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims). Compare both numeric IDs with the repository and the [main preflight](../../.github/workflows/azure-preflight.yml). The preflight proves only the main ref. Compare the proposed release subject with the separately approved full tag ref and verify the actual claims during the authorised release. A synthetic payload alone cannot establish the actual subject. Do not create a tag to test sign-in. Never add a wildcard, pull request, development branch or name-only trust.
 
-## Check a new provisioning identity
+## Choose the audit for the current identity
 
-Use an independent operator authenticated to the intended subscription and tenant in Azure CLI and to the private repository in GitHub CLI. Run [readiness checks](readiness.md). The audit requests the repository and application metadata, enterprise application, memberships, API grants, federated credentials and visible role assignments. It prints no identifiers, tokens or private response bodies. It fails on incomplete access or unexpected results. Inspect separately any permissions outside this operator's visibility, including other subscriptions, management groups, delegated access and ownership of other applications.
+Use an independent operator authenticated to the intended subscription and tenant in Azure CLI and to GitHub.com in GitHub CLI. Run [readiness checks](readiness.md). Both the offline inputs and the public repository metadata must match the [pinned owner and repository IDs](../../build/azure_scope.py). All modes verify the single-tenant application and enterprise application, reject alternate credentials, redirects, API permission requests, [transitive memberships](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-list-transitivememberof), app role assignments and delegated grants, and inspect federation. The helper never changes settings or prints the private response bodies.
+
+| Mode | Expected federation | Visible Azure role assignments |
+|---|---|---|
+| `audit-empty` | No credential. Use only before adding a new trust or after complete revocation. | Must be empty |
+| `audit-before-grants` | Exactly the approved credential. Use before granting the first role, including backend access. | Must be empty |
+| `audit-trust` | Exactly the approved credential. Use to recheck federation once access is in place. | Not queried. Review grants separately. |
+
+**Existing main trust.** If the CI registration already has `route66-main` and no grants, run the following check. Skip credential creation. If the check fails, investigate with the owner before proceeding. Never add another credential or remove existing access to make the audit pass.
+
+```sh
+python3 -B build/entra_federation.py audit-before-grants "$PRIVATE/access.tfvars.json"
+```
+
+The two pre-grant checks use the service principal object ID and an [explicit subscription with child and inherited assignments](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-list-cli). They reject unexpected results and failed reads. An empty list covers only what this operator can see. Review management groups, other subscriptions, directory roles, privileged eligibility, ownership, delegated access and service-specific permissions separately. Record any gaps and resolve them before enabling access. A successful sign-in does not establish the scope of resource permissions.
+
+## New credential only
+
+When creating a trust for the first time, start with an app that has no federated credentials or grants.
 
 ```sh
 python3 -B build/entra_federation.py audit-empty "$PRIVATE/access.tfvars.json"
 ```
 
-A new app must have no alternate credentials, redirects, API permission requests, [transitive memberships](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-list-transitivememberof), app role assignments or delegated grants. If the portal supplied a default permission or the app already has access, stop and review with its owner. The helper never removes existing settings.
-
-## Add only after separate approval
-
-After a reviewer confirms the exact subject, identity and safeguards, the administrator can use **Certificates & secrets → Federated credentials → Add credential → Other issuer** and copy the fields from the private JSON. Alternatively the administrator can use the following command with the **application registration object ID** independently checked against the client ID. The application object differs from the enterprise application object. Only this command changes federation.
+Only after the empty audit passes and a reviewer confirms the exact subject, identity and safeguards, the administrator can use **Certificates & secrets → Federated credentials → Add credential → Other issuer** and copy the fields from the private JSON. Alternatively the administrator can use the following command with the **application registration object ID** independently checked against the client ID. The application object differs from the enterprise application object. Use one method only.
 
 ```sh
 az ad app federated-credential create --id "$APPLICATION_OBJECT_ID" \
   --parameters "$PRIVATE/federation.json" --output none
 ```
 
-Allow propagation, then check the trust without changing any access.
+Allow propagation, then check the new trust and absence of visible role assignments.
 
 ```sh
-python3 -B build/entra_federation.py audit-trust "$PRIVATE/access.tfvars.json"
+python3 -B build/entra_federation.py audit-before-grants "$PRIVATE/access.tfvars.json"
 ```
 
-Require one exact credential with the approved name, issuer, subject and audience. The trust audit does not certify Azure RBAC. Review [provisioning access](access/README.md) and [state access](state-access.md) separately. Test subject restrictions, allowed scope, denied neighbouring scope, revocation and cancellation during the approved manual trial before enabling releases.
+Require one exact credential with the approved name, issuer, subject and audience. Review [provisioning access](access/README.md) and [state access](state-access.md) separately. Test subject restrictions, allowed scope, denied neighbouring scope, revocation and cancellation during the approved manual trial before enabling releases.
 
 ## Revoke
 

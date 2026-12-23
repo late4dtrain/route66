@@ -16,8 +16,8 @@ PRIVATE = "must-not-reach-output"
 
 class ReadinessTests(unittest.TestCase):
     def setUp(self):
-        self.repo = dict(full_name=audit.REPOSITORY, private=True, visibility="private", default_branch="main",
-                         archived=False, fork=False)
+        self.repo = dict(full_name="late4dtrain/route66", private=False, visibility="public", default_branch="main",
+                         archived=False, fork=False, id=889549186, owner=dict(id=52351969))
         self.variables = {
             "BOOTSTRAP_ACCOUNT": "bootstrap", "BOOTSTRAP_CONTAINER": "public",
             "PLAN_SQL_ADMIN_ID": "11111111-1111-1111-1111-111111111111", "PLAN_SQL_ADMIN_LOGIN": PRIVATE,
@@ -67,6 +67,40 @@ class ReadinessTests(unittest.TestCase):
         self.run_audit(expected=0)
         self.assertEqual(self.command.call_count, 6)
 
+    def test_manual_only_omits_only_release_requirements(self):
+        self.names.remove("AZURE_RELEASE_CLIENT_ID")
+        del self.variables["RELEASE_SQL_SERVER"]
+        self.assertIn("Manual trial only", self.run_audit("--manual-only", expected=0))
+        self.variables["RELEASE_SQL_SERVER"] = "false"
+        self.run_audit("--manual-only", expected=0)
+        full = self.run_audit()
+        self.assertIn("AZURE_RELEASE_CLIENT_ID", full)
+        self.assertIn("ROUTE66_RELEASE_SQL_SERVER", full)
+        for name in set(audit.SECRETS) - {"AZURE_RELEASE_CLIENT_ID"}:
+            with self.subTest(missing=name), patch.object(self, "names", [n for n in self.names if n != name]):
+                self.assertIn(name, self.run_audit("--manual-only"))
+        for switch in set(audit.SWITCHES) - {"RELEASE_SQL_SERVER"}:
+            with self.subTest(disabled=switch), patch.dict(self.variables, {switch: "false"}):
+                self.assertIn("ROUTE66_" + switch, self.run_audit("--manual-only"))
+        self.classic["required_pull_request_reviews"]["required_approving_review_count"] = 0
+        self.template.pop("use_immutable_subject")
+        self.repo["fork"] = True
+        blocked = self.run_audit("--manual-only")
+        for finding in ("current approvals", "unconfirmed", "public Route66"):
+            self.assertIn(finding, blocked)
+
+    def test_only_the_public_original_repository_is_eligible(self):
+        for change in (dict(private=True), dict(visibility="private"), dict(visibility="internal"),
+                       dict(archived=True), dict(fork=True), dict(full_name="another/route66"),
+                       dict(default_branch="develop"), dict(id=889549187), dict(owner=dict(id=52351970)),
+                       dict(id=889549186.0), dict(owner=dict(id="52351969")), dict(owner=None)):
+            with self.subTest(change=change), patch.dict(self.repo, change):
+                self.assertIn("public Route66", self.run_audit())
+        for field in self.repo.copy():
+            with self.subTest(missing=field), patch.dict(self.repo, {}):
+                del self.repo[field]
+                self.assertIn("public Route66", self.run_audit())
+
     def test_inventory_covers_live_workflow_settings_and_excludes_publishing_secrets(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
         live = "\n".join(path.read_text(encoding="utf-8") for path in workflows.glob("*.yml")
@@ -107,10 +141,7 @@ class ReadinessTests(unittest.TestCase):
                 self.classic["required_status_checks"]["contexts"] = list(audit.CHECKS - {context})
                 self.assertIn("strict", self.run_audit())
         self.branch.update(protected=False)
-        self.repo.update(private=False)
-        text = self.run_audit()
-        self.assertIn("Protect main", text)
-        self.assertIn("private Route66", text)
+        self.assertIn("Protect main", self.run_audit())
 
     def test_individual_job_names_cannot_replace_the_component_aggregate(self):
         self.classic["required_status_checks"]["contexts"] = [
@@ -135,6 +166,25 @@ class ReadinessTests(unittest.TestCase):
     def test_setup_and_test_labels_cannot_point_to_the_same_runner_pool(self):
         self.variables["AZURE_TEST_RUNNER"] = self.variables["AZURE_SETUP_RUNNER"].upper()
         self.assertIn("separate setup and test runner labels", self.run_audit())
+
+    @patch.object(audit, "check_egress")
+    def test_workflow_label_admission_is_local_and_uses_the_same_rules(self, check):
+        labels = {"ROUTE66_AZURE_SETUP_RUNNER": "setup-group", "ROUTE66_AZURE_TEST_RUNNER": "test-group"}
+        with patch.dict(audit.os.environ, labels, clear=True):
+            self.run_audit("--runner-labels", expected=0)
+        for name, label in labels.items():
+            with self.subTest(missing=name), patch.dict(audit.os.environ, {name: label}, clear=True):
+                self.assertIn("Missing or invalid", self.run_audit("--runner-labels"))
+            for value in ("", "ubuntu-latest", "Windows-2025", "macos-15", "SELF-HOSTED", "Linux",
+                          "ARM64", "x64", "windows", "macos", "arm", PRIVATE + "\n", "a" * 101):
+                with self.subTest(name=name, value=value), patch.dict(audit.os.environ, labels):
+                    audit.os.environ[name] = value
+                    self.assertIn(name, self.run_audit("--runner-labels"))
+        for test in ("setup-group", "SETUP-group"):
+            with patch.dict(audit.os.environ, dict(labels, ROUTE66_AZURE_TEST_RUNNER=test)):
+                self.assertIn("separate setup and test runner labels", self.run_audit("--runner-labels"))
+        self.command.assert_not_called()
+        check.assert_not_called()
 
     def test_ruleset_can_supply_protection_when_classic_unavailable(self):
         self.classic.clear()

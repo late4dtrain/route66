@@ -7,6 +7,7 @@ This [Terraform root](main.tf) owns six user-assigned managed identities for one
 Use an independently reviewed, pinned checkout on an administrator-controlled machine. Use an interactive Azure CLI user in the approved tenant and subscription. Keep that user's login, Terraform state, grant authority and access to private records outside Route66 Actions and the disposable group. Never run the helper or this root in a PR checkout. Never federate the operator to a Route66 subject.
 
 - Use an existing dedicated identity group separate from the test and state groups. The routine provisioner must have no grant authority, identity administration or operator storage write access.
+- Confirm the operator can read role assignments throughout the selected subscription. Keep this access with the operator. Independently check group membership, grants outside the subscription and permissions outside Azure RBAC. The helper can verify only the assignments visible to its caller for each principal.
 - Use a separate private storage account for administrative records. Put state and approvals in one container. Put only the read-only attestations needed by [the trusted workflow](../../../build/azure_access.py) in another. Use Entra Blob authentication, versioning and restricted network access. Grant the trusted workflow only read access to the attestation paths it needs. Grant the candidate no access to either container.
 - Verify the immutable repository and owner IDs, the exact issuer, audience and subject from the reviewed preflight, and the source of the request independently. Confirm the exact main or release tag ref and candidate SHA. A tag needs separate authorization. An exact subject identifies a ref, so all workflows with permission to obtain an assertion on that ref need review. Keep activation blocked when those write paths cannot be controlled.
 - Confirm spending permission, location, approved fixed setup and test egress, owner, expiry and an independent recovery operator before starting. Register required resource providers through the administrator process. Confirm no old job, token exchange or Terraform operation is still running.
@@ -21,7 +22,7 @@ Create `$PRIVATE/approval.tfvars.json` with these **string** fields only. The he
 |---|---|
 | `subscription_id`, `tenant_id` | Independently approved lowercase UUIDs |
 | `identity_group`, `test_group`, `location` | The separate identity and test groups and approved Azure region |
-| `owner_id`, `repository_id` | Verified numeric GitHub IDs expressed as strings |
+| `owner_id`, `repository_id` | Exactly `"52351969"` and `"889549186"`, the verified immutable GitHub IDs for late4dtrain and Route66 |
 | `trusted_ref` | `refs/heads/main` or one explicitly approved `refs/tags/v…` |
 | `candidate`, `deployment` | Exact 40-character candidate SHA and `ci-<run-id>-<original-attempt>` |
 
@@ -52,6 +53,8 @@ python3 -B build/bootstrap_controller.py prepared "$INPUT"
 ```
 
 The helper compares the private backend output, `terraform output -json attestation` and independent ARM observations. It records the state lineage and actual principal and client IDs privately and writes `prepared` to the shared current record. The trusted provisioner can now configure the separate SQL setup identity as the Entra administrator on the disposable server. This identity never reaches the candidate.
+
+Before publishing `prepared` and before authorizing grants, the helper queries ARM at subscription scope for each of the six principal IDs. All six lists must be empty. At activation they must match the four assignments below exactly, including their scopes, principal IDs and role definitions. A failed, malformed or paginated response blocks the handoff. Investigate unexpected access before retrying.
 
 ### 2. Verify the disposable targets and grant access
 
@@ -96,5 +99,7 @@ python3 -B build/bootstrap_controller.py clean "$INPUT"
 ```
 
 The helper requires empty operator state and checks the actual identities and all expected role IDs independently. A missing parent identity also removes its child federation. A reservation interrupted before any state was created can be closed only after those checks. The helper conditionally writes `records/<deployment>.json` followed by `active.json` with verified absence and empty identities and grants. A conflict, active lease or unexpected response blocks completion. A failed final write can be retried with the original approval after investigating the failure.
+
+Preserve the private `prepared/<deployment>.json` checkpoint. Once identities have been recorded, cleanup uses those principal IDs to verify the assignment lists are empty even after identity deletion. For a partial apply interrupted before this checkpoint, record any created principal IDs privately and check their assignments independently before and after removal. Escalate any unexpected assignment to the subscription administrator before changing it.
 
 Revocation cannot recall a token already received by a test. Ensure the independent [resource cleanup](../terraform/README.md) also completes and removes the database, server and other temporary targets. Confirm absence and that prior-run tokens cannot access later targets. Review retained records, alert on orphans and block new spending until both cleanup records reconcile.

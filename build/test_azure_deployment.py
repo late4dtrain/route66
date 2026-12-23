@@ -22,7 +22,8 @@ SETTINGS = dict(ARM_CLIENT_ID=GUID, ARM_TENANT_ID=GUID, ARM_SUBSCRIPTION_ID=GUID
                 ARM_USE_OIDC="true", ARM_USE_CLI="false", ARM_USE_AZUREAD="true",
                 AZURE_TEST_LOCATION="westeurope", AZURE_TEST_RESOURCE_GROUP="tests",
                 TERRAFORM_STATE_RESOURCE_GROUP_NAME="persistent", TERRAFORM_STATE_STORAGE_ACCOUNT_NAME="persistent",
-                TERRAFORM_STATE_CONTAINER_NAME="backend", GITHUB_REPOSITORY_ID="123",
+                TERRAFORM_STATE_CONTAINER_NAME="backend", GITHUB_REPOSITORY_ID="889549186",
+                GITHUB_REPOSITORY_OWNER_ID="52351969",
                 GITHUB_REPOSITORY="late4dtrain/route66", GITHUB_SHA=SHA, GITHUB_EVENT_NAME="workflow_dispatch",
                 GITHUB_REF="refs/heads/main", GITHUB_RUN_ID="55", GITHUB_RUN_ATTEMPT="1",
                 CANDIDATE_SHA=SHA, ORIGINAL_DEPLOYMENT=TARGET,
@@ -111,6 +112,8 @@ class DeploymentTests(unittest.TestCase):
     def test_approved_target_and_occupied_state(self):
         self.assertEqual(self.scope.prefix, f"/backend/route66/{GUID}/")
         for key, value in (("ARM_USE_CLI", "true"), ("ARM_USE_AZUREAD", "false"), ("ARM_USE_OIDC", "false"),
+                           ("GITHUB_REPOSITORY_OWNER_ID", "52351970"), ("GITHUB_REPOSITORY_ID", "889549187"),
+                           ("TERRAFORM_STATE_CONTAINER_NAME", "bad--container"),
                            ("AZURE_TEST_RESOURCE_GROUP", "PERSISTENT"), ("TERRAFORM_STATE_STORAGE_ACCOUNT_NAME", "a.b")):
             with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
                 azure_scope.Scope()
@@ -301,6 +304,17 @@ class DeploymentTests(unittest.TestCase):
                 deploy.Deployment(self.scope).recover("cleanup", ".")
         self.assertEqual(self.tf.apply.call_count, 1)
 
+    def test_recovery_rejects_a_copied_record_after_a_backend_change(self):
+        self.deployment.reserve()
+        for name in ("TERRAFORM_STATE_CONTAINER_NAME", "TERRAFORM_STATE_STORAGE_ACCOUNT_NAME",
+                     "TERRAFORM_STATE_RESOURCE_GROUP_NAME"):
+            with self.subTest(setting=name), patch.dict(os.environ, {name: "different"}):
+                changed = Storage()
+                changed.data, changed.etags = self.scope.data, self.scope.etags
+                with self.assertRaisesRegex(ValueError, "approved scope"):
+                    deploy.Deployment(changed)
+        self.tf.apply.assert_not_called()
+
     def test_unconfirmed_deletion_blocks_new_work(self):
         self.deployment.create("apply", ".")
         with self.assertRaises(ValueError):
@@ -311,7 +325,7 @@ class DeploymentTests(unittest.TestCase):
 
     def test_sweeper_never_interferes_with_a_live_run_or_an_unknown_revision(self):
         self.deployment.reserve()
-        run = dict(id=55, repository=dict(id=123), status="completed", head_sha=SHA)
+        run = dict(id=55, repository=dict(id=889549186), status="completed", head_sha=SHA)
         with patch.object(deploy, "github") as api:
             self.deployment.recover("sweep", ".")
             api.assert_not_called()

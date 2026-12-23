@@ -7,9 +7,11 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from azure_plan import API_VERSIONS, resource_ids, validate_sql
-from azure_scope import DEPLOYMENT, GUID, NUMBER, SHA, Scope, capture, require, setting, utc
+from azure_scope import (ARM, DEPLOYMENT, GUID, OWNER_ID, REPOSITORY_ID, SHA,
+                         Scope, capture, require, setting, utc)
 from live_identity import AUDIENCES
 
 
@@ -30,7 +32,7 @@ def approval(inputs):
     group = r"[-a-zA-Z0-9_().]{1,90}"
     patterns = dict(subscription_id=GUID, tenant_id=GUID, test_group=group, identity_group=group,
                     deployment=DEPLOYMENT, candidate=SHA, location="[a-z][a-z0-9]{1,30}",
-                    owner_id=NUMBER, repository_id=NUMBER,
+                    owner_id=str(OWNER_ID), repository_id=str(REPOSITORY_ID),
                     trusted_ref=r"refs/heads/main|refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
     require(set(inputs) == set(patterns) and
             all(re.fullmatch(pattern, inputs[k]) for k, pattern in patterns.items()), "Invalid approved inputs")
@@ -92,6 +94,18 @@ class Operator(Scope):
     def output(self):
         return json.loads(capture("terraform", "output", "-json", "attestation", cwd=ROOT))
 
+    def assignments(self, principal):
+        # A principal filter includes inherited and child scopes. Even the bus
+        # identity has only two allowed grants, so reject any truncated result.
+        query = quote(f"principalId eq '{principal}'", safe="")
+        path = (f"/subscriptions/{self.subscription}/providers/Microsoft.Authorization/roleAssignments"
+                f"?api-version={ROLE_API}&$filter={query}")
+        data, _ = self.request(ARM, path)
+        result = json.loads(data)
+        require(isinstance(result, dict) and isinstance(result.get("value"), list) and result.get("nextLink") is None,
+                "Incomplete role assignment inventory")
+        return result["value"]
+
     def check_targets(self, principal):
         resources = self.policy["resources"]
         inputs = self.policy["inputs"]
@@ -142,14 +156,18 @@ def observe(operator, phase):
         if phase != "active":
             require(item is None, "Grant remains")
             continue
-        props = item["properties"]
-        definition = "/providers/microsoft.authorization/roledefinitions/" + grant["definition"]
-        require(item["id"].lower() == grant["id"].lower() and props["scope"].lower() == grant["scope"].lower()
-                and props["roleDefinitionId"].lower() in (definition, "/subscriptions/" + inputs["subscription_id"] + definition)
-                and props["principalId"].lower() == roles[grant["role"]]["principal"]
-                and props["principalType"] == "ServicePrincipal" and not props.get("condition"),
-                "Grant differs from approval")
+        check_grant(item, grant, roles[grant["role"]]["principal"], inputs["subscription_id"])
     return roles
+
+
+def check_grant(item, grant, principal, subscription):
+    props = item["properties"]
+    definition = "/providers/microsoft.authorization/roledefinitions/" + grant["definition"]
+    require(item["id"].lower() == grant["id"].lower() and props["scope"].lower() == grant["scope"].lower()
+            and props["roleDefinitionId"].lower() in (definition, "/subscriptions/" + subscription + definition)
+            and props["principalId"].lower() == principal
+            and props["principalType"] == "ServicePrincipal" and not props.get("condition"),
+            "Grant differs from approval")
 
 
 def immutable(operator, key, item, *, public=False):
@@ -158,6 +176,23 @@ def immutable(operator, key, item, *, public=False):
         operator.blob(key, item, public=public)
     else:
         require(previous == item, "Conflicting operator history")
+
+
+def check_assignments(operator, identities, *, active=False):
+    """Check for other assignments as well as the exact grant IDs examined by observe()."""
+    require(set(identities) == set(AUDIENCES), "Incomplete identity checkpoint")
+    principals = {item["principal"] for item in identities.values()}
+    require(len(principals) == len(identities) and
+            all(re.fullmatch(GUID, p) and p.lower() == p and uuid.UUID(p).int for p in principals),
+            "Invalid principal checkpoint")
+    for role, identity in identities.items():
+        principal = identity["principal"]
+        expected = {g["id"].lower(): g for g in operator.policy["grants"].values() if active and g["role"] == role}
+        for assignment in operator.assignments(principal):
+            rid = assignment["id"].lower()
+            require(rid in expected, "Unexpected role assignment for deployment identity")
+            check_grant(assignment, expected.pop(rid), principal, operator.subscription)
+        require(not expected, "Approved role assignment missing from inventory")
 
 
 def check_state(policy, state, phase):
@@ -198,12 +233,19 @@ def execute(operator, action):
         return
     require(etag and all(current.get(k) == v for k, v in ref.items()) and operator.blob(intent)[0] == policy,
             "Use the original approval and deployment")
-    prior = operator.blob(f"prepared/{deployment}.json")[0]
-    require(not prior or state and state["lineage"] == prior["lineage"], "Bootstrap state lineage changed")
+    prior, prior_etag = operator.blob(f"prepared/{deployment}.json")
+    if prior_etag is None:
+        require(current == reservation, "Missing identity checkpoint")
+    else:
+        require(prior and state and state["lineage"] == prior["lineage"], "Bootstrap state lineage changed")
     if action == "clean":
         require((state is not None and state["version"] == 4 and not state["resources"] and not state["outputs"])
                 or (version is None and current == reservation), "Recover bootstrap Terraform state first")
         observe(operator, "clean")
+        if prior:
+            # The identities no longer exist. Use the original private object IDs
+            # to detect any orphan grants before publishing verified absence.
+            check_assignments(operator, prior["identities"])
         clean = dict(ref, phase="clean", identities={}, grants={}, verified_absent=True)
         immutable(operator, history, clean, public=True)
         operator.blob("active.json", clean, etag, public=True)
@@ -226,10 +268,12 @@ def execute(operator, action):
     if action == "prepared":
         require(current == reservation or current == item, "Unexpected phase")
         immutable(operator, f"prepared/{deployment}.json", checkpoint)
+        check_assignments(operator, roles)
     else:
         require(prior == checkpoint and (current == dict(item, phase="prepared", grants={})
                                          or action == "active" and current == item), "Identity rotation or stale approval")
         operator.check_targets(roles["sql_setup"]["principal"])
+        check_assignments(operator, roles, active=action == "active")
         if action == "authorize":
             immutable(operator, f"authorized/{deployment}.json", checkpoint)
             return

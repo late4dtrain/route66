@@ -12,7 +12,7 @@ import bootstrap_controller as controller
 
 INPUTS = dict(subscription_id=str(uuid.UUID(int=1)), tenant_id=str(uuid.UUID(int=2)), test_group="test",
               identity_group="identity", deployment="ci-34-1", candidate="a" * 40, location="westeurope",
-              owner_id="123", repository_id="456", trusted_ref="refs/heads/main")
+              owner_id="52351969", repository_id="889549186", trusted_ref="refs/heads/main")
 STATE = INPUTS["deployment"] + ".tfstate"
 
 
@@ -44,6 +44,10 @@ class Operator:
 
     def output(self):
         return self.data[STATE]["outputs"]["attestation"]["value"]
+
+    def assignments(self, principal):
+        return [item for rid, item in self.arm.items() if "/providers/Microsoft.Authorization/roleAssignments/" in rid
+                and item["properties"]["principalId"] == principal]
 
     def applied(self, phase):
         self.arm.clear()
@@ -97,7 +101,8 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(op.policy, op.data["approvals/ci-34-1.json"])
         self.prepared()
         record = dict(deployment=INPUTS["deployment"], candidate=INPUTS["candidate"], resources=op.policy["resources"])
-        with patch.object(azure_access, "subject", return_value="repo:late4dtrain@123/route66@456:ref:refs/heads/main"):
+        subject = "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main"
+        with patch.object(azure_access, "subject", return_value=subject):
             self.assertEqual(op.roles, azure_access.validate(op, record, op.shared["active.json"], "prepared"))
             controller.execute(op, "authorize")
             op.applied("active")
@@ -114,6 +119,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_no_role_creation_without_exact_approved_subject_and_administrator(self):
         for change in (dict(trusted_ref="refs/pull/9/merge"), dict(trusted_ref="refs/tags/v*"),
+                       dict(owner_id="52351970"), dict(repository_id="889549187"),
                        dict(identity_group="TEST"), dict(owner_id=""), dict(enable_grants=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 controller.approval(INPUTS | change)
@@ -158,6 +164,72 @@ class ControllerTests(unittest.TestCase):
                     op.check_targets.side_effect = ValueError("expired")
                 controller.execute(op, "active")
         self.assertEqual("prepared", op.shared["active.json"]["phase"])
+
+    def test_principal_inventory_rejects_unapproved_grants_even_after_identity_removal(self):
+        op = self.operator
+        extra = f"/subscriptions/{op.subscription}/providers/Microsoft.Authorization/roleAssignments/{uuid.uuid4()}"
+        principal = op.roles["sql_runtime"]["principal"]
+        for action in ("prepared", "authorize", "active", "clean"):
+            with self.subTest(action=action):
+                if action in ("prepared", "active"):
+                    op.applied(action)
+                elif action == "clean":
+                    op.arm.clear()
+                    op.data[STATE].update(outputs={}, resources=[])
+                op.arm[extra] = dict(id=extra, properties=dict(principalId=principal))
+                before = copy.deepcopy(op.shared)
+                with self.assertRaisesRegex(ValueError, "Unexpected role assignment"):
+                    controller.execute(op, action)
+                self.assertEqual(before, op.shared)
+                if action == "authorize":
+                    self.assertNotIn("authorized/ci-34-1.json", op.data)
+                del op.arm[extra]
+                controller.execute(op, action)
+
+    def test_active_requires_complete_consistent_inventory(self):
+        op = self.operator
+        self.prepared()
+        controller.execute(op, "authorize")
+        op.applied("active")
+        principal = op.roles["bus"]["principal"]
+        items = op.assignments(principal)
+        wrong = copy.deepcopy(items)
+        wrong[0]["properties"]["principalId"] = op.roles["tables"]["principal"]
+        for listed in (items[:1], items + items[:1], wrong):
+            with self.subTest(listed=listed), patch.object(op, "assignments", wraps=op.assignments) as read:
+                read.side_effect = lambda p: listed if p == principal else Operator.assignments(op, p)
+                with self.assertRaises(ValueError):
+                    controller.execute(op, "active")
+                self.assertEqual("prepared", op.shared["active.json"]["phase"])
+
+    def test_assignment_inventory_uses_subscription_and_principal_filter_and_rejects_partial_results(self):
+        operator = object.__new__(controller.Operator)
+        operator.subscription = self.operator.subscription
+        principal = self.operator.roles["sql_setup"]["principal"]
+        operator.request = Mock(return_value=(b'{"value":[]}', None))
+        self.assertEqual([], operator.assignments(principal))
+        operator.request.assert_called_once_with(
+            controller.ARM, f"/subscriptions/{operator.subscription}/providers/Microsoft.Authorization/roleAssignments"
+            f"?api-version={controller.ROLE_API}&$filter=principalId%20eq%20%27{principal}%27")
+        for body in (b'{"value":[],"nextLink":"https://example.org/second-page"}', b'{"value":{}}', b'{}', b'[]'):
+            operator.request = Mock(return_value=(body, None))
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                operator.assignments(principal)
+            operator.request.assert_called_once()
+
+    def test_clean_requires_checkpoint_after_preparation_but_allows_an_unused_reservation(self):
+        unused = Operator()
+        controller.execute(unused, "reserve")
+        controller.execute(unused, "clean")
+        self.assertEqual("clean", unused.shared["active.json"]["phase"])
+        self.prepared()
+        op = self.operator
+        op.arm.clear()
+        op.data[STATE].update(outputs={}, resources=[])
+        del op.data["prepared/ci-34-1.json"]
+        with self.assertRaisesRegex(ValueError, "Missing identity checkpoint"):
+            controller.execute(op, "clean")
+        self.assertNotIn("records/ci-34-1.json", op.shared)
 
     def test_active_requires_preapproval(self):
         self.prepared()

@@ -23,8 +23,8 @@ def unsigned(**fields):
 
 class AccessTests(unittest.TestCase):
     def setUp(self):
-        self.env = dict(GITHUB_REPOSITORY=access.REPOSITORY, GITHUB_REPOSITORY_OWNER_ID="11",
-                        GITHUB_REPOSITORY_ID="12", GITHUB_SHA="a" * 40, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
+        self.env = dict(GITHUB_REPOSITORY=access.REPOSITORY, GITHUB_REPOSITORY_OWNER_ID="52351969",
+                        GITHUB_REPOSITORY_ID="889549186", GITHUB_SHA="a" * 40, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch", CANDIDATE_SHA="b" * 40,
                         AZURE_BOOTSTRAP_ACCOUNT="examplecontrol", AZURE_BOOTSTRAP_CONTAINER="proof",
                         AZURE_SQL_SETUP_IPV4="8.8.8.8",
@@ -48,7 +48,7 @@ class AccessTests(unittest.TestCase):
         self.clean = dict(deployment=self.deployment, candidate=self.record["candidate"], phase="clean",
                           identities={}, grants={}, verified_absent=True)
         self.prepared = dict(deployment=self.deployment, candidate=self.record["candidate"],
-                             subject="repo:late4dtrain@11/route66@12:ref:refs/heads/main", phase="prepared",
+                             subject="repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main", phase="prepared",
                              tenant=self.scope.tenant, subscription=self.scope.subscription,
                              identities=self.identities, grants={})
         grants = {role: self.resources[target] + "/providers/Microsoft.Authorization/roleAssignments/"
@@ -107,9 +107,16 @@ class AccessTests(unittest.TestCase):
             with self.subTest(role=role), self.assertRaises(ValueError):
                 access.validate(self.scope, self.record, item, "active")
 
+    def test_replaced_repository_is_rejected_before_token_request(self):
+        for change in (dict(GITHUB_REPOSITORY="other/route66"), dict(GITHUB_REPOSITORY_OWNER_ID="52351970"),
+                       dict(GITHUB_REPOSITORY_ID="889549187")):
+            with self.subTest(change=change), patch.dict(os.environ, **change), self.assertRaises(ValueError):
+                access.assertion()
+        self.fetch.assert_not_called()
+
     def test_issuer_is_bound_to_this_immutable_workflow_attempt(self):
         claim = dict(iss=access.ISSUER, aud=access.EXCHANGE, sub=self.prepared["subject"],
-                     repository=access.REPOSITORY, repository_id="12", repository_owner_id="11",
+                     repository=access.REPOSITORY, repository_id="889549186", repository_owner_id="52351969",
                      ref="refs/heads/main", sha="a" * 40, event_name="workflow_dispatch", run_id="123",
                      run_attempt="1", exp=access.utc() + 300)
         self.fetch.return_value = json.dumps(dict(value=unsigned(**claim)))
@@ -199,7 +206,7 @@ class AccessTests(unittest.TestCase):
                                  client=identifier(n + 100), principal=identifier(n + 200))
                       for n, role in enumerate(AUDIENCES)}
         prepared = dict(self.prepared, deployment=deployment, candidate="c" * 40, identities=identities,
-                        subject="repo:late4dtrain@11/route66@12:ref:refs/tags/v1.0.0-pre.1")
+                        subject="repo:late4dtrain@52351969/route66@889549186:ref:refs/tags/v1.0.0-pre.1")
         with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(
                 access, "control", side_effect=[prepared, None, self.clean, prepared]):
             access.revoke(self.record)

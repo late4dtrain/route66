@@ -12,7 +12,8 @@ import uuid
 from contextlib import closing
 from urllib.parse import urlencode, urlsplit
 
-from azure_scope import DEPLOYMENT, GUID, NUMBER, REPOSITORY, SHA, Scope, capture, require, setting, utc
+from azure_scope import (DEPLOYMENT, GUID, NUMBER, OWNER_ID, REPOSITORY, REPOSITORY_ID, SHA,
+                         Scope, capture, require, require_route66_job, setting, utc)
 from live_identity import AUDIENCES, CANDIDATE, claims, environment, targets, validate_grant
 from local_services import clean_env
 
@@ -22,15 +23,17 @@ SCOPES = {"sender": "namespace", "receiver": "namespace", "setup": "namespace", 
 TRUSTED_REF = r"refs/heads/main|refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?"
 
 
+def subject_prefix():
+    require_route66_job()
+    return f"repo:late4dtrain@{OWNER_ID}/route66@{REPOSITORY_ID}:ref:"
+
+
 def subject():
-    owner = setting("GITHUB_REPOSITORY_OWNER_ID", NUMBER)
-    repo = setting("GITHUB_REPOSITORY_ID", NUMBER)
     ref = setting("GITHUB_REF", TRUSTED_REF)
-    require(os.environ["GITHUB_REPOSITORY"] == REPOSITORY and
-            ((ref == "refs/heads/main" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
-             or (ref.startswith("refs/tags/") and os.environ["GITHUB_EVENT_NAME"] == "push")),
+    require((ref == "refs/heads/main" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+            or (ref.startswith("refs/tags/") and os.environ["GITHUB_EVENT_NAME"] == "push"),
             "Unapproved trust boundary")
-    return f"repo:late4dtrain@{owner}/route66@{repo}:ref:{ref}"
+    return subject_prefix() + ref
 
 
 def fetch(host, path, headers=None, body=None):
@@ -53,13 +56,14 @@ def check_egress(name):
 
 
 def assertion():
+    expected_subject = subject()
     url = urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
     require(url.scheme == "https" and url.hostname.endswith(".actions.githubusercontent.com")
             and url.port in (None, 443) and not url.username, "Unexpected OIDC issuer endpoint")
     path = url.path + "?" + "&".join(filter(None, (url.query, urlencode({"audience": EXCHANGE}))))
     header = {"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}
     token = json.loads(fetch(url.hostname, path, header))["value"]
-    expected = dict(iss=ISSUER, aud=EXCHANGE, sub=subject(), repository=REPOSITORY,
+    expected = dict(iss=ISSUER, aud=EXCHANGE, sub=expected_subject, repository=REPOSITORY,
                     repository_id=os.environ["GITHUB_REPOSITORY_ID"],
                     repository_owner_id=os.environ["GITHUB_REPOSITORY_OWNER_ID"], ref=os.environ["GITHUB_REF"],
                     sha=setting("GITHUB_SHA", SHA), event_name=os.environ["GITHUB_EVENT_NAME"],
@@ -248,9 +252,7 @@ def check_successor(scope, record, item):
     elif item["phase"] == "prepared":
         # Recovery can run on scheduled main after a tag. The new subject
         # must still belong to this repository and an eligible ref.
-        owner = setting("GITHUB_REPOSITORY_OWNER_ID", NUMBER)
-        repo = setting("GITHUB_REPOSITORY_ID", NUMBER)
-        prefix = f"repo:late4dtrain@{owner}/route66@{repo}:ref:"
+        prefix = subject_prefix()
         _, roles = check_identities(scope, item)
         require(item["subject"].startswith(prefix) and re.fullmatch(TRUSTED_REF, item["subject"][len(prefix):])
                 and item["grants"] == {} and record["sql_admin_id"] not in {role["principal"] for role in roles.values()},

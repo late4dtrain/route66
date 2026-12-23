@@ -11,7 +11,7 @@ Prepare `$PRIVATE/access.tfvars.json` with the following string fields. Keep the
 | Fields | Required values |
 |---|---|
 | `subscription_id`, `tenant_id` | Lowercase UUIDs for the shared subscription and its directory |
-| `owner_id`, `repository_id` | Numeric strings independently checked against the private `late4dtrain/route66` repository and the [immutable subject preflight](../../../.github/workflows/azure-preflight.yml) |
+| `owner_id`, `repository_id` | Numeric strings independently checked against the public `late4dtrain/route66` repository, the [pinned GitHub IDs](../../../build/azure_scope.py) and the [immutable subject preflight](../../../.github/workflows/azure-preflight.yml) |
 | `trusted_ref` | `refs/heads/main` or one separately reviewed exact version tag such as `refs/tags/v1.0.0-pre.1` |
 | `main_client_id`, `main_principal_id` | Existing single-tenant `route66-github-azure-ci` application ID and its enterprise application's service principal object ID, both lowercase UUIDs |
 | `release_client_id`, `release_principal_id` | Separate `route66-github-azure-release` IDs, required for a tag. Omit both when preparing main without the release app. |
@@ -24,22 +24,28 @@ Verify real scopes and names independently. A wrong private input can point at t
 
 ## Review trust before granting access
 
-From the repository root use Terraform 1.16.6 with the committed AzureRM 5.10.0 lock, Python 3.11+, GitHub CLI and Azure CLI. The first command after variable setup produces a **local** credential specification. The remaining checks require separately authorised read access and backend initialization.
+From the repository root use Terraform 1.16.6 with the committed AzureRM 5.10.0 lock, Python 3.11+, GitHub CLI and Azure CLI. Keep app management outside this Terraform root. For an app with no federated credential, complete the [new credential procedure](../federation.md#new-credential-only) first. For an existing `route66-main` trust, leave the credential intact and use the following read-only check before the first Azure role assignment, including any CI backend grant.
 
 ```sh
 set -eu
 umask 077
 ROOT=deploy/azure/access
 INPUT="$PRIVATE/access.tfvars.json"
-python3 -B build/entra_federation.py prepare "$INPUT" --output "$PRIVATE/credential.json"
-python3 -B build/entra_federation.py audit-empty "$INPUT"
+python3 -B build/entra_federation.py audit-before-grants "$INPUT"
+```
+
+This checks the registered application, service principal, public repository identity and sole approved credential. It requires zero visible Azure role assignments in the selected subscription, including child and inherited scopes. Independently verify privileged eligibility, directory roles, group memberships and access across subscriptions and management groups. Stop on unexpected access or incomplete visibility. Keep the proof app unchanged.
+
+Compare the exact [GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) with the reviewed preflight and private credential specification. The issuer is `https://token.actions.githubusercontent.com`, the audience is `api://AzureADTokenExchange` and the subject is `repo:late4dtrain@<owner-id>/route66@<repository-id>:ref:<trusted-ref>`. Review all workflows and write paths that can request tokens on this ref. Keep access disabled if they cannot be secured.
+
+Only after separate authorisation for the operator backend, initialize the new key and inspect the disabled plan.
+
+```sh
 terraform -chdir="$ROOT" init -reconfigure -input=false -lockfile=readonly -backend-config="$PRIVATE/access.hcl"
 terraform -chdir="$ROOT" plan -input=false -var-file="$INPUT"
 ```
 
-On first use require zero managed resources. On an existing key a plan without activation inputs **revokes** existing grants. Stop on unexpected state. The [operator helper](../../../build/entra_federation.py) audits the dedicated app, principal and private repository. Independently verify direct and inherited roles, group memberships, privileged eligibility and access across subscriptions and management groups. Azure permissions accumulate across assignments. Stop on unexpected access or incomplete visibility. Keep the proof app unchanged.
-
-Compare the exact [GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) with the reviewed preflight and private credential specification. The issuer is `https://token.actions.githubusercontent.com`, the audience is `api://AzureADTokenExchange` and the subject is `repo:late4dtrain@<owner-id>/route66@<repository-id>:ref:<trusted-ref>`. Review all workflows and write paths that can request tokens on this ref. Keep access disabled if they cannot be secured. After separate approval, the directory operator adds only that exact federated credential to the existing app. Leave app management outside this Terraform root. Check it with `python3 -B build/entra_federation.py audit-trust "$INPUT"`.
+Require zero managed resources on first use. On an existing key, applying a plan without activation inputs **revokes** existing grants. Stop on unexpected state. If separately approved roles already exist, recheck federation with `python3 -B build/entra_federation.py audit-trust "$INPUT"` and compare every actual assignment with the approved inventory. That mode skips Azure RBAC and cannot replace the initial check.
 
 ## Grant, prove and revoke
 

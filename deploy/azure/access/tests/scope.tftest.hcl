@@ -5,8 +5,8 @@ variables {
   subscription_id          = "00000000-0000-0000-0000-000000000002"
   main_client_id           = "00000000-0000-0000-0000-000000000003"
   main_principal_id        = "00000000-0000-0000-0000-000000000004"
-  owner_id                 = "124"
-  repository_id            = "987"
+  owner_id                 = "52351969"
+  repository_id            = "889549186"
   trusted_ref              = "refs/heads/main"
   test_group               = "rg-tests"
   identity_group           = "rg-identities"
@@ -21,7 +21,7 @@ variables {
 run "prepare_without_permissions" {
   command = plan
   assert {
-    condition     = length(azurerm_role_definition.access) == 0 && length(azurerm_role_assignment.access) == 0 && output.provisioning_access.subject == "repo:late4dtrain@124/route66@987:ref:refs/heads/main"
+    condition     = length(azurerm_role_definition.access) == 0 && length(azurerm_role_assignment.access) == 0 && output.provisioning_access.subject == "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main"
     error_message = "No access may be granted by default."
   }
 }
@@ -30,7 +30,7 @@ run "only_two_exact_assignments" {
   command = apply
   variables {
     enable_nonproduction_grants = true
-    approved_subject            = "repo:late4dtrain@124/route66@987:ref:refs/heads/main"
+    approved_subject            = "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main"
   }
 
   assert {
@@ -76,7 +76,7 @@ run "exact_release_identity" {
   variables {
     enable_nonproduction_grants = true
     trusted_ref                 = "refs/tags/v1.0.0-pre.1"
-    approved_subject            = "repo:late4dtrain@124/route66@987:ref:refs/tags/v1.0.0-pre.1"
+    approved_subject            = "repo:late4dtrain@52351969/route66@889549186:ref:refs/tags/v1.0.0-pre.1"
     release_client_id           = "00000000-0000-0000-0000-000000000005"
     release_principal_id        = "00000000-0000-0000-0000-000000000006"
   }
@@ -138,5 +138,33 @@ run "reject_private_container" {
 run "reject_control_group" {
   command = plan
   variables { test_group = "RG-IDENTITIES" }
+  expect_failures = [var.test_group]
+}
+
+run "reject_changed_owner_with_matching_subject" {
+  command = plan
+  variables {
+    enable_nonproduction_grants = true
+    owner_id                    = "52351970"
+    approved_subject            = "repo:late4dtrain@52351970/route66@889549186:ref:refs/heads/main"
+  }
+  expect_failures = [var.main_client_id]
+}
+
+run "reject_recreated_repository" {
+  command = plan
+  variables { repository_id = "889549187" }
+  expect_failures = [var.main_client_id]
+}
+
+run "reject_identity_group_in_ci_state" {
+  command = plan
+  variables { identity_group = "RG-STATE" }
+  expect_failures = [var.test_group]
+}
+
+run "reject_identity_group_in_operator_storage" {
+  command = plan
+  variables { identity_group = "RG-OPERATOR" }
   expect_failures = [var.test_group]
 }

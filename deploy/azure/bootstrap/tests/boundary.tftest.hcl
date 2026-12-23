@@ -8,8 +8,8 @@ variables {
   deployment      = "ci-34-1"
   candidate       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   location        = "westeurope"
-  owner_id        = "124"
-  repository_id   = "987"
+  owner_id        = "52351969"
+  repository_id   = "889549186"
   trusted_ref     = "refs/heads/main"
 }
 
@@ -27,7 +27,7 @@ run "activate_only_on_exact_targets" {
   variables { enable_grants = true }
   assert {
     condition = length(azurerm_role_assignment.run) == 4 && length(azurerm_federated_identity_credential.run) == 6 && alltrue([
-      for identity in azurerm_federated_identity_credential.run : identity.subject == "repo:late4dtrain@124/route66@987:ref:refs/heads/main" && identity.issuer == "https://token.actions.githubusercontent.com"
+      for identity in azurerm_federated_identity_credential.run : identity.subject == "repo:late4dtrain@52351969/route66@889549186:ref:refs/heads/main" && identity.issuer == "https://token.actions.githubusercontent.com"
       ]) && alltrue([
       for name, role in azurerm_role_assignment.run : role.scope == (name == "tables" ? local.storage : local.bus)
     ]) && azurerm_role_assignment.run["sender"].role_definition_name == "Azure Service Bus Data Sender" && azurerm_role_assignment.run["receiver"].role_definition_name == "Azure Service Bus Data Receiver"
@@ -39,6 +39,18 @@ run "reject_shared_boundary" {
   command = plan
   variables { identity_group = "RG-TEST" }
   expect_failures = [azurerm_user_assigned_identity.run]
+}
+
+run "reject_replaced_owner" {
+  command = plan
+  variables { owner_id = "52351970" }
+  expect_failures = [var.owner_id]
+}
+
+run "reject_replaced_repository" {
+  command = plan
+  variables { repository_id = "889549187" }
+  expect_failures = [var.repository_id]
 }
 
 run "reject_pr" {
@@ -60,7 +72,7 @@ run "tag_has_distinct_trust" {
     enable_grants = true
   }
   assert {
-    condition     = azurerm_federated_identity_credential.run["sql_schema"].subject == "repo:late4dtrain@124/route66@987:ref:refs/tags/v1.0.0-pre"
+    condition     = azurerm_federated_identity_credential.run["sql_schema"].subject == "repo:late4dtrain@52351969/route66@889549186:ref:refs/tags/v1.0.0-pre"
     error_message = "Use the precise approved tag."
   }
 }

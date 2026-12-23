@@ -11,12 +11,13 @@ import uuid
 from pathlib import Path
 
 from azure_access import EXCHANGE, ISSUER
-from azure_scope import GUID, NUMBER, REPOSITORY, capture, require
+from azure_scope import GUID, OWNER_ID, REPOSITORY, REPOSITORY_ID, capture, is_route66_repository, require
 from release import ReleaseError, release_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = "refs/heads/main"
+AUDITS = ("audit-empty", "audit-before-grants", "audit-trust")
 
 
 def guid(value):
@@ -27,7 +28,7 @@ def guid(value):
 
 def expected(settings):
     owner, repo = (settings[key] for key in ("owner_id", "repository_id"))
-    require(re.fullmatch(NUMBER, owner) and re.fullmatch(NUMBER, repo), "Invalid immutable IDs")
+    require(owner == str(OWNER_ID) and repo == str(REPOSITORY_ID), "Unexpected immutable IDs")
     ref = settings["trusted_ref"]
     if ref == MAIN:
         purpose, name = "main", "route66-main"
@@ -59,15 +60,14 @@ def read(*args):
     return json.loads(capture(*args))
 
 
-def audit(settings, *, configured):
+def audit(settings, *, action):
+    require(action in AUDITS, "Unknown audit mode")
     require(not any(key in os.environ for key in ("GITHUB_ACTIONS", "ACTIONS_ID_TOKEN_REQUEST_URL",
                                                  "ARM_CLIENT_ID", "ARM_USE_OIDC")), "Independent operator required")
     purpose, trust = expected(settings)
     client, principal = (settings[purpose + "_" + field] for field in ("client_id", "principal_id"))
-    repository = read("gh", "api", "--method", "GET", f"repos/{REPOSITORY}")
-    require(repository["full_name"] == REPOSITORY and repository["private"] is True
-            and repository["default_branch"] == "main" and str(repository["id"]) == settings["repository_id"]
-            and str(repository["owner"]["id"]) == settings["owner_id"], "Wrong repository")
+    repository = read("gh", "api", "--hostname", "github.com", "--method", "GET", f"repos/{REPOSITORY}")
+    require(is_route66_repository(repository), "Wrong repository")
     account = read("az", "account", "show", "-o", "json")
     require(account["environmentName"] == "AzureCloud" and account["user"]["type"] == "user"
             and account["tenantId"].lower() == settings["tenant_id"]
@@ -81,19 +81,21 @@ def audit(settings, *, configured):
             and app["signInAudience"] == "AzureADMyOrg", "Unexpected app or service principal")
     for obj in (app, sp):
         require(obj["keyCredentials"] == [] and obj["passwordCredentials"] == [], "Remove alternate credentials")
-    require(not app["requiredResourceAccess"] and all(
+    require(app["requiredResourceAccess"] == [] and all(
         app[platform]["redirectUris"] == [] for platform in ("web", "spa", "publicClient")),
         "Unexpected API permission requests or redirects")
     for relationship in ("transitiveMemberOf", "appRoleAssignments", "oauth2PermissionGrants"):
         result = read("az", "rest", "--method", "get", "--url",
                       f"https://graph.microsoft.com/v1.0/servicePrincipals/{principal}/{relationship}", "-o", "json")
         require(result["value"] == [] and "@odata.nextLink" not in result, "Unexpected inherited or API access")
-    if not configured:
-        roles = read("az", "role", "assignment", "list", "--assignee-object-id", principal,
-                     "--all", "--include-inherited", "--fill-principal-name", "false", "-o", "json")
-        require(roles == [], "Initial provisioning app already has Azure access")
+    if action != "audit-trust":
+        # Pin the subscription explicitly. Include descendants as well as inherited assignments.
+        roles = read("az", "role", "assignment", "list", "--subscription", settings["subscription_id"],
+                     "--assignee-object-id", principal, "--all", "--include-inherited",
+                     "--fill-principal-name", "false", "--fill-role-definition-name", "false", "-o", "json")
+        require(roles == [], "Expected zero visible role assignments in the selected subscription")
     credentials = read("az", "ad", "app", "federated-credential", "list", "--id", guid(app["id"]), "-o", "json")
-    if configured:
+    if action != "audit-empty":
         credential, = credentials
         require(all(credential[k] == v for k, v in trust.items()) and not credential.get("claimsMatchingExpression"),
                 "Trust differs from the approved explicit subject")
@@ -103,7 +105,7 @@ def audit(settings, *, configured):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "audit-empty", "audit-trust"))
+    parser.add_argument("action", choices=("prepare", *AUDITS))
     parser.add_argument("inputs", type=Path, help="Private access root tfvars JSON")
     parser.add_argument("--output", type=Path, help="New absolute JSON path outside the repository for prepare")
     args = parser.parse_args(argv)
@@ -115,8 +117,12 @@ def main(argv=None):
             print("Prepared an explicit credential for private review. No account changes.")
         else:
             require(args.output is None, "Audit is read-only")
-            audit(settings, configured=args.action == "audit-trust")
+            audit(settings, action=args.action)
             print("Verified repository and application identity and expected federation state.")
+            if args.action == "audit-trust":
+                print("This trust check does not inspect Azure RBAC.")
+            else:
+                print("No visible role assignments in the selected subscription, including child and inherited scopes.")
     except (OSError, ValueError, AttributeError, KeyError, TypeError, ReleaseError, subprocess.SubprocessError):
         print("Federation check failed. Review operator permissions, identity and private inputs.", file=sys.stderr)
         return 1
