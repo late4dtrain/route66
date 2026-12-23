@@ -5,15 +5,12 @@ import json
 import os
 import sys
 from contextlib import closing
-from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from azure_plan import public_address
 from azure_scope import (DEPLOYMENT, NUMBER, OWNER_ID, REPOSITORY, REPOSITORY_ID, SHA,
-                         Scope, capture, release_label, require, require_route66_job, setting, utc)
+                         Scope, release_label, require, require_route66_job, setting, utc)
 from bootstrap_controller import check_inventory, verify_assignments
-from live_identity import AUDIENCES, CANDIDATE, claims, environment, targets, validate_grant
-from local_services import clean_env
+from live_identity import AUDIENCES, CANDIDATE, claims, targets, validate_grant
 
 ISSUER = "https://token.actions.githubusercontent.com"
 EXCHANGE = "api://AzureADTokenExchange"
@@ -21,7 +18,6 @@ REPO_SUBJECT = f"repo:late4dtrain@{OWNER_ID}/route66@{REPOSITORY_ID}"
 RELEASE_ENVIRONMENT = "azure-release"
 MAX_LIFETIME = 7200
 CLOCK_MARGIN = 300
-SQL_PROBE = Path(__file__).resolve().parent / "live-sql-probe/bin/Release/net10.0/LiveSqlProbe.dll"
 
 
 def subject():
@@ -41,18 +37,6 @@ def fetch(host, path, headers=None, body=None):
         data = response.read(32769)
         require(len(data) <= 32768, "Response too large")
         return data
-
-
-def observe_egress():
-    observations = []
-    for host in ("api.ipify.org", "checkip.amazonaws.com"):
-        observations.append(public_address(fetch(host, "/").decode("ascii").rstrip("\r\n")))
-    require(observations[0] == observations[1], "Egress observations disagree")
-    return observations[0]
-
-
-def check_egress(name):
-    require(public_address(os.environ[name]) == observe_egress(), "Runner source address changed")
 
 
 def assertion():
@@ -137,35 +121,21 @@ def identities_for(scope):
 
 def verified_identities(scope, record=None):
     identities = identities_for(scope)
-    if record is not None:
-        admin = identities["sql_setup"]
-        require(admin["principal"] == record["sql_admin_id"] and admin["name"] == record["sql_admin_login"],
-                "Unexpected SQL administrator")
     verify_assignments(scope, identities)
     return identities
 
 
 def prepare_settings(scope, deployment):
-    from azure_handoff import test_ipv4
     expected = "ci-" + setting("GITHUB_RUN_ID", NUMBER) + "-" + setting("GITHUB_RUN_ATTEMPT", NUMBER)
     require(deployment == expected == setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT), "Wrong deployment")
-    setup = public_address(observe_egress())
-    test = public_address(test_ipv4())
-    require(test != setup, "Setup and tests must have distinct public addresses")
-    admin = verified_identities(scope)["sql_setup"]
-    os.environ.update(AZURE_SQL_SETUP_IPV4=setup, AZURE_SQL_TEST_IPV4=test,
-                      AZURE_SQL_ADMIN_ID=admin["principal"], AZURE_SQL_ADMIN_LOGIN=admin["name"])
+    verified_identities(scope)
 
 
 def check_target(scope, record):
     expected = "ci-" + setting("GITHUB_RUN_ID", NUMBER) + "-" + setting("GITHUB_RUN_ATTEMPT", NUMBER)
     require(record["deployment"] == expected == setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT)
             and record["candidate"] == setting("CANDIDATE_SHA", SHA) and record["release"] == release_label()
-            and record["resources"] == scope.targets(expected, record["release"])
-            and record["sql_setup_ipv4"] == public_address(os.environ["AZURE_SQL_SETUP_IPV4"])
-            and record["sql_test_ipv4"] == public_address(os.environ["AZURE_SQL_TEST_IPV4"])
-            and record["sql_setup_ipv4"] != record["sql_test_ipv4"], "Setup target changed")
-    check_egress("AZURE_SQL_SETUP_IPV4")
+            and record["resources"] == scope.targets(expected, record["release"]), "Setup target changed")
 
 
 def before_apply(record):
@@ -176,7 +146,7 @@ def before_apply(record):
 
 def verify_clean(record):
     # No per-run role writes. Verify that the expected baseline still matches
-    # after deletion. Never make cleanup depend on a new SQL route.
+    # after deletion.
     verified_identities(Scope(), record)
 
 
@@ -199,20 +169,6 @@ def issue(record, role, tenant, identities):
     return grant
 
 
-def probe_sql(tenant, identities, endpoints, *, record):
-    # Only this trusted, separately compiled tool can receive the setup identity.
-    for operation in ("setup", "runtime", "schema"):
-        role = "sql_" + operation
-        grant = issue(record, role, tenant, identities)
-        env = clean_env() | environment(role, tenant, endpoints, grant)
-        env["ROUTE66_LIVE_SQL_EXPECTED_IPV4"] = record["sql_setup_ipv4"]
-        if operation == "setup":
-            env.update(ROUTE66_LIVE_SQL_RUNTIME_CLIENT_ID=identities["sql_runtime"]["client"],
-                       ROUTE66_LIVE_SQL_SCHEMA_CLIENT_ID=identities["sql_schema"]["client"])
-        capture("dotnet", str(SQL_PROBE), operation, cwd=SQL_PROBE.parent,
-                env=env, timeout=min(195, issuance_budget(record)))
-
-
 def authorize(record, endpoints):
     from azure_handoff import encrypt
     scope = Scope()
@@ -220,18 +176,13 @@ def authorize(record, endpoints):
     deployment = record["deployment"]
     expected = targets(scope.subscription, deployment, record["release"])
     ids = {key: record["resources"][role] for key, role in
-           (("servicebus_namespace_id", "namespace"), ("storage_account_id", "storage"),
-            ("sql_server_id", "sql_server"), ("sql_database_id", "sql_database"))}
+           (("servicebus_namespace_id", "namespace"), ("storage_account_id", "storage"), ("aci_id", "aci"))}
     require(set(endpoints) == set(expected) | set(ids) and
             all(endpoints[k] == v for k, v in expected.items()) and
             all(endpoints[k].lower() == v.lower() for k, v in ids.items()), "Unexpected Terraform output")
     identities = verified_identities(scope, record)
-    # The SQL probe retries transient provisioning errors only. Never retry a permission,
-    # target or assertion failure by issuing a fresh set of credentials.
-    probe_sql(scope.tenant, identities, expected, record=record)
     grants = {role: issue(record, role, scope.tenant, identities) for role in sorted(CANDIDATE)}
     require(verified_identities(scope, record) == identities, "Identity baseline changed during verification")
-    check_egress("AZURE_SQL_SETUP_IPV4")
     issuance_budget(record)
     for role, grant in grants.items():
         validate_grant(role, scope.tenant, grant, minimum=900)

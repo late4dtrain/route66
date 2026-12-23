@@ -147,11 +147,6 @@ jobs:
           python3 -B build/azure_readiness.py --runner test
           sudo -n iptables -I DOCKER-USER 1 -d 169.254.0.0/16 -j REJECT
           sudo -n iptables -C DOCKER-USER -d 169.254.0.0/16 -j REJECT
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: 10.0.x
-      - name: Build the trusted test-network SQL probe
-        run: dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release
       - uses: ./.github/actions/receive-azure-handoff
         id: handoff
         with:
@@ -164,7 +159,7 @@ jobs:
           persist-credentials: false
       - name: Verify the candidate checkout
         run: test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - name: Run the full Release suite in isolation
+      - name: Run isolated Service Bus and Tables tests after ACI validation
         env:
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
           SQL_ACCEPTED: ${{ inputs.sql_server }}

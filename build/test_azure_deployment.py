@@ -19,8 +19,6 @@ SHA = "b" * 40
 TARGET = "ci-55-1"
 STATE = TARGET + ".tfstate"
 SETTINGS = dict(ARM_CLIENT_ID=GUID, ARM_TENANT_ID=GUID, ARM_SUBSCRIPTION_ID=GUID,
-                AZURE_SQL_ADMIN_ID="22222222-2222-2222-2222-222222222222", AZURE_SQL_ADMIN_LOGIN="test-admin",
-                AZURE_SQL_SETUP_IPV4="8.8.8.8", AZURE_SQL_TEST_IPV4="9.9.9.9",
                 ARM_USE_OIDC="true", ARM_USE_CLI="false", ARM_USE_AZUREAD="true",
                 AZURE_TEST_LOCATION="westeurope", AZURE_TEST_RESOURCE_GROUP="tests",
                 TERRAFORM_STATE_RESOURCE_GROUP_NAME="persistent", TERRAFORM_STATE_STORAGE_ACCOUNT_NAME="persistent",
@@ -77,6 +75,24 @@ class Storage(azure_scope.Scope):
 
 
 class TerraformTimeoutTests(unittest.TestCase):
+    def test_failure_emits_only_allowlisted_labels_and_preserves_the_exit_code(self):
+        for detail, label in (
+                (b"azapi_resource.storage for private-value: AuthorizationFailed",
+                 "storage, AuthorizationFailed"),
+                (b"private-value with azapi_resource.namespace: ProvisioningDisabled",
+                 "namespace, ProvisioningDisabled"),
+                (b"private-value\n::error::sensitive", "unknown target, unclassified failure")):
+            with self.subTest(label=label), patch.object(subprocess, "Popen") as popen, \
+                    patch.object(deploy, "utc", return_value=100), patch("builtins.print") as log:
+                process = popen.return_value.__enter__.return_value
+                process.communicate.return_value = b"private stdout", detail
+                process.returncode = 1
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    deploy.terraform_command("terraform", "apply", cwd=".", env={"TERRAFORM_DEADLINE": "145"}, timeout=780)
+                self.assertEqual(1, failure.exception.returncode)
+                self.assertIsNone(failure.exception.stderr)
+                log.assert_called_once_with(f"::warning::Terraform apply failed ({label}).", flush=True)
+
     def test_timeout_allows_a_single_graceful_shutdown_before_forced_termination(self):
         for hung in (False, True):
             timeout = subprocess.TimeoutExpired("terraform", 45)
@@ -101,6 +117,7 @@ class DeploymentTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, SETTINGS))
         self.enterContext(patch("builtins.print"))
         self.scope = Storage()
+        self.aci = self.enterContext(patch.object(deploy, "azure_aci", autospec=True))
         self.access = self.enterContext(patch.object(deploy, "azure_access", autospec=True))
         self.verify = self.enterContext(patch.object(self.scope, "verify_services"))
         self.deployment = deploy.Deployment(self.scope)
@@ -300,7 +317,7 @@ class DeploymentTests(unittest.TestCase):
             self.deployment.create(".")
         self.access.authorize.assert_not_called()
 
-    def test_recovery_from_main_uses_original_release_targets_and_recorded_addresses(self):
+    def test_recovery_from_main_uses_original_release_targets_and_aci(self):
         tag = "v0.0.1-pre.1"
         with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/" + tag), \
                 patch.object(deploy, "capture", return_value=SHA.encode()):
@@ -308,7 +325,7 @@ class DeploymentTests(unittest.TestCase):
         record = self.deployment.record
         self.assertEqual(tag, deploy.variables(self.scope, record)["release"])
         self.assertIn(tag.replace(".", "-"), record["resources"]["namespace"])
-        for changes in (dict(release="manual"), dict(naming=2), dict(reuse_after=0)):
+        for changes in (dict(release="manual"), dict(naming=3), dict(reuse_after=0)):
             with self.assertRaises(ValueError):
                 deploy.validate_record(self.scope, record | changes, TARGET)
         self.tf.apply.side_effect = lambda: self.scope.persist()
@@ -374,8 +391,32 @@ class DeploymentTests(unittest.TestCase):
         self.access.before_apply.assert_called_once_with(record)
         self.verify.assert_called_once_with(record)
         self.access.authorize.assert_called_once_with(record, endpoints(record["resources"]))
-        with patch.dict(os.environ, AZURE_SQL_TEST_IPV4="10.0.0.1"):
-            self.assertEqual("9.9.9.9", deploy.variables(self.scope, record)["sql_test_ipv4"])
+        self.aci.run.assert_called_once_with(self.scope, record, self.aci.build_bundle.return_value)
+
+    def test_failed_aci_never_issues_tokens_and_partial_teardown_is_possible(self):
+        self.aci.run.side_effect = TimeoutError("ACI timed out")
+        with self.assertRaises(TimeoutError):
+            self.deployment.create(".")
+        self.access.authorize.assert_not_called()
+        self.assertFalse(self.deployment.record["reuse_after"])
+        self.tf.apply.side_effect = lambda: self.scope.persist()
+        self.deployment.recover("cleanup", ".")
+        self.assertEqual(self.deployment.record["phase"], "clean")
+
+    def test_cutover_preserves_only_clean_sql_history_and_rejects_foreign_targets(self):
+        record = deploy.new_record(self.scope)
+        ids = record["resources"]
+        server = ids.pop("aci").replace("Microsoft.ContainerInstance/containerGroups/route66-aci-",
+                                        "Microsoft.Sql/servers/route66-sql-")
+        ids.update(sql_server=server, sql_database=server + "/databases/route66_tests",
+                   setup_firewall=server + "/firewallRules/route66-setup",
+                   test_firewall=server + "/firewallRules/route66-test")
+        record.update(naming=1, phase="clean")
+        deploy.validate_record(self.scope, record, TARGET)
+        with self.assertRaises(ValueError):
+            deploy.validate_record(self.scope, record | {"phase": "reserved"}, TARGET)
+        with self.assertRaises(ValueError):
+            deploy.validate_record(self.scope, record | {"resources": ids | {"sql_server": "other"}}, TARGET)
 
     def test_unverified_service_authentication_prevents_authorization(self):
         self.verify.side_effect = ValueError("Unexpected service authentication")
@@ -543,20 +584,16 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.tf.plan.call_count, 2)
         self.assertEqual(self.scope.data[deploy.ACTIVE]["phase"], "clean")
 
-    def test_sql_server_import_precedes_owned_children_and_verification_follows_removal(self):
+    def test_partial_aci_cleanup_precedes_storage_deletion(self):
         self.deployment.reserve()
         self.deployment.save("applying")
-        keys = ["sql_server", "sql_database", "setup_firewall"]
-        self.scope.found.update(keys)
-        self.tf.plan.return_value = set(keys)
-        self.tf.run.side_effect = lambda *args: self.scope.persist(*keys)
+        self.scope.persist(*ADDRESSES)
+        self.scope.found.add("aci")
+        self.aci.remove.side_effect = lambda *_: self.scope.found.remove("aci")
         self.tf.apply.side_effect = lambda: self.scope.persist()
-        self.access.verify_clean.side_effect = lambda _: self.assertFalse(self.scope.found)
         self.deployment.recover("cleanup", ".")
+        self.aci.remove.assert_called_once()
         self.access.verify_clean.assert_called()
-        self.assertEqual(self.tf.run.call_args_list, [
-            call("import", "-input=false", "-lock-timeout=90s", ADDRESSES[key], self.scope.targets(TARGET)[key])
-            for key in keys])
 
     def test_scope_drift_lineage_and_legacy_state_fail_closed(self):
         self.deployment.create(".")

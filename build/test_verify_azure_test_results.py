@@ -364,6 +364,31 @@ class LocalInventoryTests(unittest.TestCase):
             runpy.run_path(str(SCRIPT), run_name="__main__")
         return errors.getvalue()
 
+    def test_live_partitions_reject_wrong_provider_and_keep_complementary_requirements(self):
+        def missing(partition, suite):
+            fixture = self.trx.replace('className="Example"', f'className="Late4dTrain.Route66.{suite}"')
+            self.file.write_text(fixture)
+            argv = [str(SCRIPT), str(self.folder), "--live-since", self.since,
+                    "--integration", "--sql-server", "--partition", partition]
+            with (patch.object(sys, "argv", argv), patch.object(local_results, "validate", return_value={}),
+                  contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as failure):
+                runpy.run_path(str(SCRIPT), run_name="__main__")
+            return errors.getvalue() + str(failure.exception)
+
+        tables = "Sagas.Tests.AzureTableSagaStateStoreTests"
+        sql = "Sagas.Tests.SqlServerSagaStateStoreTests"
+        native = missing("native", tables)
+        provider = missing("aci", sql)
+        self.assertIn("ServiceBusIdentityTests/", native)
+        self.assertIn("AzureTableSagaStateStoreTests/", native)
+        self.assertNotIn("SqlServerSagaStateStoreTests", native)
+        self.assertIn("SqlServerSagaStateStoreTests", provider)
+        self.assertIn("RabbitMqBrokerTests", provider)
+        self.assertNotIn("AzureTableSagaStateStoreTests", provider)
+        self.assertNotIn("ServiceBusIdentityTests", provider)
+        self.assertIn("wrong live partition", missing("native", sql))
+        self.assertIn("wrong live partition", missing("aci", tables))
+
     def test_setup_requires_a_single_fresh_success_from_the_exact_identity_scenario(self):
         from run_live_tests import MANAGEMENT, verify_stage
         suite, method = MANAGEMENT.rsplit(".", 1)

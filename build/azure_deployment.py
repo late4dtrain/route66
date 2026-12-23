@@ -11,8 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import azure_access
+import azure_aci
 from azure_access import CLOCK_MARGIN, MAX_LIFETIME
-from azure_plan import ADDRESSES, API_VERSIONS, LOCATION, SQL_SETTINGS, endpoints, validate_plan, validate_sql
+from azure_plan import ADDRESSES, API_VERSIONS, LOCATION, endpoints, validate_plan
 from azure_scope import (DEPLOYMENT, NUMBER, REPOSITORY, SHA, Scope, capture, github, require,
                          release_label, setting, timestamp, utc)
 
@@ -52,18 +53,25 @@ def new_record(scope):
         deployment=deployment, repository=REPOSITORY, repository_id=scope.repo_id,
         candidate=setting("CANDIDATE_SHA", SHA), trusted=trusted,
         location=location, resources=scope.targets(deployment, release), fingerprint=scope.fingerprint_for(location),
-        release=release, naming=1, reuse_after=0, tenant_id=scope.tenant, sql_admin_id=os.environ["AZURE_SQL_ADMIN_ID"].lower(),
-        sql_admin_login=os.environ["AZURE_SQL_ADMIN_LOGIN"],
-        sql_setup_ipv4=os.environ["AZURE_SQL_SETUP_IPV4"], sql_test_ipv4=os.environ["AZURE_SQL_TEST_IPV4"],
+        release=release, naming=2, reuse_after=0, tenant_id=scope.tenant,
         created=created, expires=created + TTL, phase="reserved", apply_started=False, lineage=None)
     validate_record(scope, record, deployment)
     return record
 
 
 def validate_record(scope, record, deployment):
-    validate_sql(record)
+    expected = scope.targets(deployment, record["release"]).copy()
+    if record["naming"] == 1:
+        # Prior deployments must be drained under their original controller. Accept
+        # only completed history, preserving the exact old guard and state lineage.
+        require(record["phase"] == "clean", "Recover managed SQL with the prior workflow first")
+        server = expected.pop("aci").replace("Microsoft.ContainerInstance/containerGroups/route66-aci-",
+                                             "Microsoft.Sql/servers/route66-sql-")
+        expected.update(sql_server=server, sql_database=server + "/databases/route66_tests",
+                        setup_firewall=server + "/firewallRules/route66-setup",
+                        test_firewall=server + "/firewallRules/route66-test")
     require(re.fullmatch(DEPLOYMENT, deployment) and record["deployment"] == deployment and
-            record["naming"] == 1 and type(record["reuse_after"]) is int and
+            type(record["naming"]) is int and record["naming"] in (1, 2) and type(record["reuse_after"]) is int and
             (record["reuse_after"] == 0 or
              (record["apply_started"] and record["created"] + GUARD_DURATION <= record["reuse_after"]
               <= record["expires"] + GUARD_DURATION)) and
@@ -73,7 +81,7 @@ def validate_record(scope, record, deployment):
             (not record["apply_started"] or record["phase"] != "reserved") and
             (record["apply_started"] or record["phase"] not in ("applying", "ready")) and
             record["repository"] == REPOSITORY and record["repository_id"] == scope.repo_id and
-            record["resources"] == scope.targets(deployment, record["release"]) and
+            record["resources"] == expected and
             record["fingerprint"] == scope.fingerprint_for(record["location"]) and
             record["expires"] == record["created"] + TTL and
             re.fullmatch(SHA, record["trusted"]) and record["candidate"] == record["trusted"] and
@@ -87,7 +95,7 @@ def check_state(record, state):
         return set()
     require(state["version"] == 4 and state["lineage"] and record["lineage"] in (None, state["lineage"]),
             "Wrong state lineage")
-    approved = endpoints(record["resources"])
+    approved = endpoints(record["resources"]) if record["naming"] == 2 else {}
     for name, output in state.get("outputs", {}).items():
         require(name in approved and output["value"] == approved[name], "Unexpected state output")
     owned = set()
@@ -111,16 +119,28 @@ def variables(scope, record):
     return dict(subscription_id=scope.subscription, resource_group=scope.group, location=record["location"],
                 deployment_id=record["deployment"], release=record["release"], revision=record["candidate"],
                 created_at=timestamp(record["created"]), expires_at=timestamp(record["expires"]),
-                **{key: record[key] for key in SQL_SETTINGS})
+                tenant_id=scope.tenant)
+
+
+def terraform_failure(args, stderr):
+    """Emit only fixed labels. Provider text can contain credentials and private resource IDs."""
+    command = next((name for name in ("validate", "plan", "apply", "import", "show", "output")
+                    if args[:2] == ("terraform", name)), "initialization")
+    target = next((key for key, address in ADDRESSES.items() if address.encode() in stderr), "unknown target")
+    codes = ("AuthorizationFailed", "ProvisioningDisabled", "RequestDisallowedByPolicy",
+             "SubscriptionDoesNotHaveAccessToServer", "RegionDoesNotAllowProvisioning",
+             "MissingSubscriptionRegistration", "OperationInProgress", "Conflict", "TooManyRequests")
+    code = next((value for value in codes if value.encode() in stderr), "unclassified failure")
+    return f"Terraform {command} failed ({target}, {code})."
 
 
 def terraform_command(*args, cwd, env, timeout):
     # Reserve shutdown time inside the 30-minute job, including time already spent waiting for a runner.
     remaining = int(env["TERRAFORM_DEADLINE"]) - utc()
     require(remaining > 0, "Insufficient job time to start Terraform")
-    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         try:
-            output, _ = process.communicate(timeout=min(timeout, remaining))
+            output, diagnostic = process.communicate(timeout=min(timeout, remaining))
         except subprocess.TimeoutExpired:
             # One interrupt lets Terraform finish in-flight changes, persist state and release its Blob lease.
             process.send_signal(signal.SIGINT)
@@ -130,6 +150,7 @@ def terraform_command(*args, cwd, env, timeout):
                 process.kill()
             raise
         if process.returncode:
+            print("::warning::" + terraform_failure(args, diagnostic or b""), flush=True)
             raise subprocess.CalledProcessError(process.returncode, args[0])
         return output
 
@@ -238,6 +259,7 @@ class Deployment:
     def create(self, directory):
         self.reserve()
         record = self.record
+        bundle = azure_aci.build_bundle(Path(directory))
         tf = Terraform(self.scope, record, directory)
         require(not self.state(), "Expected fresh state")
         changes = tf.plan("create")
@@ -246,11 +268,16 @@ class Deployment:
         azure_access.before_apply(record)
         require(utc() < record["created"] + 1800, "Stale provisioning request")
         self.save("applying")
+        print("Applying the checked Terraform plan.", flush=True)
         tf.apply()
+        print("Verifying Terraform state and deployed resources.", flush=True)
         require(self.state() == changes and self.scope.inventory(record, complete=True) == changes,
                 "Incomplete provisioning")
+        print("Verifying Service Bus and Table authentication.", flush=True)
         self.scope.verify_services(record)
         targets = tf.endpoints(record)
+        azure_aci.run(self.scope, record, bundle)
+        print("Reserving the identity reuse deadline before handoff.", flush=True)
         self.reserve_issuance()
         azure_access.authorize(record, targets)
 
@@ -279,7 +306,8 @@ class Deployment:
         require(version and history == record, "Missing or inconsistent deployment history")
         azure_access.verify_clean(record)
         state, _ = self.scope.read(record["deployment"] + ".tfstate")
-        require(not check_state(record, state) and not self.scope.inventory(record),
+        current = dict(record, resources=self.scope.targets(record["deployment"], record["release"]))
+        require(not check_state(record, state) and not self.scope.inventory(current),
                 "Completed deployment has outstanding resources")
 
     def check_recovery(self):
@@ -336,6 +364,8 @@ class Deployment:
             self.finish()
             return
         require(record["apply_started"], "Unexpected resources before apply")
+        if "aci" in found:
+            azure_aci.remove(self.scope, record)
         tf = Terraform(self.scope, record, directory)
         for attempt in range(3):
             try:

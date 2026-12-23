@@ -12,10 +12,6 @@ mock_provider "azapi" {}
 
 variables {
   tenant_id       = "22222222-2222-2222-2222-222222222222"
-  sql_admin_id    = "33333333-3333-3333-3333-333333333333"
-  sql_admin_login = "test-administrator"
-  sql_setup_ipv4  = "8.8.8.8"
-  sql_test_ipv4   = "9.9.9.9"
   subscription_id = "11111111-1111-1111-1111-111111111111"
   resource_group  = "rg-tests"
   location        = "westeurope"
@@ -33,9 +29,7 @@ run "targets_match_the_run_record" {
     condition = (
       output.servicebus_namespace == "route66-sb-manual-a687a097b387d0443141.servicebus.windows.net" &&
       output.tables_endpoint == "https://r66ta687a097b387d0443141.table.core.windows.net" &&
-      output.sql_server == "route66-sql-manual-a687a097b387d0443141.database.windows.net" &&
-      output.sql_database == "route66_tests" &&
-      output.sql_database_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.Sql/servers/route66-sql-manual-a687a097b387d0443141/databases/route66_tests" &&
+      output.aci_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.ContainerInstance/containerGroups/route66-aci-manual-a687a097b387d0443141" &&
       output.servicebus_namespace_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.ServiceBus/namespaces/${azapi_resource.namespace.name}" &&
       output.storage_account_id == "${data.azurerm_resource_group.tests.id}/providers/Microsoft.Storage/storageAccounts/${azapi_resource.storage.name}"
     )
@@ -45,8 +39,6 @@ run "targets_match_the_run_record" {
   assert {
     condition = (
       azapi_resource.namespace.tags == azapi_resource.storage.tags &&
-      azapi_resource.namespace.tags == azurerm_mssql_server.tests.tags &&
-      azapi_resource.namespace.tags == azurerm_mssql_database.tests.tags &&
       azapi_resource.namespace.tags == tomap({
         project    = "route66"
         purpose    = "route66-integration-tests"
@@ -64,27 +56,9 @@ run "targets_match_the_run_record" {
     condition = (
       azapi_resource.namespace.body.properties.disableLocalAuth &&
       !azapi_resource.storage.body.properties.allowSharedKeyAccess &&
-      !azapi_resource.storage.body.properties.allowBlobPublicAccess &&
-      azurerm_mssql_server.tests.azuread_administrator[0].azuread_authentication_only &&
-      azurerm_mssql_server.tests.azuread_administrator[0].object_id == var.sql_admin_id &&
-      azurerm_mssql_server.tests.administrator_login_password == null &&
-      azurerm_mssql_database.tests.server_id == output.sql_server_id &&
-      azurerm_mssql_database.tests.sku_name == "Basic" &&
-      azurerm_mssql_database.tests.max_size_gb == 2
+      !azapi_resource.storage.body.properties.allowBlobPublicAccess
     )
-    error_message = "Only approved Entra resources and the test tier are allowed."
-  }
-
-  assert {
-    condition = (
-      azurerm_mssql_firewall_rule.setup.server_id == output.sql_server_id &&
-      azurerm_mssql_firewall_rule.test.server_id == output.sql_server_id &&
-      azurerm_mssql_firewall_rule.setup.start_ip_address == var.sql_setup_ipv4 &&
-      azurerm_mssql_firewall_rule.setup.end_ip_address == var.sql_setup_ipv4 &&
-      azurerm_mssql_firewall_rule.test.start_ip_address == var.sql_test_ipv4 &&
-      azurerm_mssql_firewall_rule.test.end_ip_address == var.sql_test_ipv4
-    )
-    error_message = "Only the two approved egress addresses are allowed."
+    error_message = "Only Entra authentication is allowed."
   }
 }
 
@@ -97,8 +71,8 @@ run "prerelease_matches_the_trusted_inventory" {
     condition = (
       output.servicebus_namespace == "route66-sb-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.servicebus.windows.net" &&
       output.tables_endpoint == "https://r66t2387bd7c7a12d3a0aba7.table.core.windows.net" &&
-      output.sql_server == "route66-sql-v0-0-1-pre-1-2387bd7c7a12d3a0aba7.database.windows.net" &&
-      azurerm_mssql_database.tests.tags.release == var.release
+      endswith(output.aci_id, "/route66-aci-v0-0-1-pre-1-2387bd7c7a12d3a0aba7") &&
+      azapi_resource.storage.tags.release == var.release
     )
     error_message = "The original release must bind every name and tag."
   }
@@ -154,14 +128,6 @@ run "oversize_azure_tag" {
   expect_failures = [var.release]
 }
 
-run "shared_runner_address" {
-  command = plan
-  variables {
-    sql_test_ipv4 = "8.8.8.8"
-  }
-  expect_failures = [var.sql_test_ipv4]
-}
-
 run "wrong_group" {
   command = plan
   variables {
@@ -180,10 +146,8 @@ run "workload_region_is_independent_of_group_metadata" {
       data.azurerm_resource_group.tests.location == "westeurope" &&
       azapi_resource.namespace.location == var.location &&
       azapi_resource.storage.location == var.location &&
-      azurerm_mssql_server.tests.location == var.location &&
       azapi_resource.namespace.parent_id == data.azurerm_resource_group.tests.id &&
-      azapi_resource.storage.parent_id == data.azurerm_resource_group.tests.id &&
-      azurerm_mssql_server.tests.resource_group_name == var.resource_group
+      azapi_resource.storage.parent_id == data.azurerm_resource_group.tests.id
     )
     error_message = "Place all temporary services in the requested region inside the approved group."
   }
@@ -205,38 +169,6 @@ run "excessive_lifetime" {
   expect_failures = [var.expires_at]
 }
 
-run "all_azure" {
-  command = plan
-  variables {
-    sql_setup_ipv4 = "0.0.0.0"
-  }
-  expect_failures = [var.sql_setup_ipv4]
-}
-
-run "subnet" {
-  command = plan
-  variables {
-    sql_test_ipv4 = "8.8.8.0/24"
-  }
-  expect_failures = [var.sql_test_ipv4]
-}
-
-run "internal" {
-  command = plan
-  variables {
-    sql_setup_ipv4 = "10.1.2.3"
-  }
-  expect_failures = [var.sql_setup_ipv4]
-}
-
-run "empty_admin" {
-  command = plan
-  variables {
-    sql_admin_id = "00000000-0000-0000-0000-000000000000"
-  }
-  expect_failures = [var.sql_admin_id]
-}
-
 run "invalid_deployment" {
   command = plan
   variables {
@@ -255,9 +187,7 @@ run "isolated_mock_apply" {
       azapi_resource.storage.response_export_values[0] == "id" &&
       output.servicebus_namespace_id == run.targets_match_the_run_record.servicebus_namespace_id &&
       output.storage_account_id == run.targets_match_the_run_record.storage_account_id &&
-      output.sql_database_id == run.targets_match_the_run_record.sql_database_id &&
-      azurerm_mssql_database.tests.server_id == run.targets_match_the_run_record.sql_server_id &&
-      azurerm_mssql_server.tests.azuread_administrator[0].azuread_authentication_only
+      output.aci_id == run.targets_match_the_run_record.aci_id
     )
     error_message = "Mock apply must retain the approved targets, parent and authentication settings."
   }

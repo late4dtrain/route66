@@ -44,7 +44,7 @@ variable "approved_subjects" {
 
 locals {
   other_groups = [var.identity_group, var.ci_state_group]
-  roles        = toset(["sql_setup", "sql_schema", "sql_runtime", "bus_admin", "bus", "tables"])
+  roles        = toset(["bus_admin", "bus", "tables"])
   suffix       = substr(sha256("late4dtrain/route66:${var.subscription_id}:live"), 0, 20)
   scope        = "/subscriptions/${var.subscription_id}/resourceGroups/${var.test_group}"
   subjects = {

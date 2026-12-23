@@ -1,18 +1,16 @@
-"""Exchange the test runner's address and return grants between two ephemeral GitHub runners."""
+"""Exchange the test runner's public key and return grants between two ephemeral GitHub runners."""
 
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-import azure_access
 import azure_scope
-from azure_plan import public_address as address
 from azure_scope import (DEPLOYMENT, NUMBER, REPOSITORY, SHA, capture, github, require,
                          require_route66_job, setting, utc)
 from live_identity import validate_manifest
@@ -21,11 +19,14 @@ LIMITS = {"setup": 8192, "recipient": 16384, "envelope": 65536}
 WAIT = {"setup": 420, "recipient": 420, "envelope": 1500}
 FRESH = 420
 SKEW = 15
-IP_SETTING = "AZURE_SQL_TEST_IPV4"
 
 
 class Deferred(ValueError):
     """The setup runner rejected admission without issuing a grant."""
+
+
+class ProvisioningFailed(RuntimeError):
+    """No test envelope can arrive from the failed setup job."""
 
 
 def binding():
@@ -99,14 +100,36 @@ def artifact(kind, attempt=None):
     return item
 
 
+def provisioning_failed():
+    """Use the current attempt only. Job status can stop a wait, never authorise a handoff."""
+    run = setting("GITHUB_RUN_ID", NUMBER)
+    attempt = setting("GITHUB_RUN_ATTEMPT", NUMBER)
+    try:
+        jobs = github(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+        return any(job.get("name") in ("provision / main", "test / provision / release")
+                   and job.get("run_id") == int(run) and job.get("run_attempt") == int(attempt)
+                   and job.get("status") == "completed"
+                   and job.get("conclusion") in ("failure", "cancelled", "timed_out")
+                   for job in jobs)
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, AttributeError, ValueError):
+        # The normal artifact deadline still applies if the optional status read fails.
+        return False
+
+
 def wait_for(kind):
     deadline = time.monotonic() + WAIT[kind]
+    check_status = kind == "envelope" and "azure-preflight.yml@" not in os.environ.get("GITHUB_WORKFLOW_REF", "")
+    next_check = 0
     while time.monotonic() < deadline:
         item = artifact(kind)
         if item:
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 print(f"id={item['id']}\ndigest={item['digest']}", file=output)
             return
+        if check_status and time.monotonic() >= next_check:
+            if provisioning_failed():
+                raise ProvisioningFailed()
+            next_check = time.monotonic() + 36
         time.sleep(12)
     raise TimeoutError("Missing handoff")
 
@@ -198,29 +221,20 @@ def setup():
 
 
 def prepare():
-    # Only the trusted test runner observes this address. Never write it to a workflow output.
     offer = receive("setup", {"key"}, FRESH)
     key = new_key()
-    ip = address(azure_access.observe_egress())
     now = utc()
-    # Encrypt to both ephemeral keys so the test runner can verify its own original
-    # observation after provisioning without keeping a plaintext address on disk.
-    send("recipient", dict(issued=now, expires=now + WAIT["envelope"], key=key, ipv4=ip,
+    send("recipient", dict(issued=now, expires=now + WAIT["envelope"], key=key,
                            setup=digest(read("setup"))), offer["key"], key)
 
 
 def request(*, initial):
-    # Require a fresh observation at admission. The same request stays valid during provisioning.
-    packet = receive("recipient", {"setup", "key", "ipv4"}, WAIT["envelope"])
+    # Require a fresh request at admission. The same request stays valid during provisioning.
+    packet = receive("recipient", {"setup", "key"}, WAIT["envelope"])
     require(packet["setup"] == digest((folder() / name("setup")).read_bytes())
             and (not initial or utc() - packet["issued"] <= FRESH), "Unbound or stale request")
     public_key(packet["key"])
-    address(packet["ipv4"])
     return packet
-
-
-def test_ipv4():
-    return request(initial=True)["ipv4"]
 
 
 def validate_recipient():
@@ -232,7 +246,7 @@ def reply(packet, manifest, deadline):
     expires = min(now + 600, deadline, packet["expires"])
     require(expires > now, "Deployment expired")
     send("envelope", dict(issued=now, expires=expires, request=digest(read("recipient")),
-                          ipv4=packet["ipv4"], manifest=manifest), packet["key"])
+                          manifest=manifest), packet["key"])
 
 
 def defer():
@@ -248,8 +262,6 @@ def encrypt(record, manifest):
                 and record["release"] == azure_scope.release_label(), "Unexpected release target")
         validate_manifest(manifest, deployment(), release=record["release"])
         packet = request(initial=False)
-        require(packet["ipv4"] == record["sql_test_ipv4"] != address(record["sql_setup_ipv4"]),
-                "Unexpected test address")
         reply(packet, manifest, record["expires"])
     finally:
         dispose()
@@ -257,35 +269,24 @@ def encrypt(record, manifest):
 
 def decrypt():
     try:
-        packet = receive("envelope", {"request", "ipv4", "manifest"}, 600)
+        packet = receive("envelope", {"request", "manifest"}, 600)
         original = (folder() / name("recipient")).read_bytes()
         require(packet["request"] == digest(original), "Wrong handoff request")
-        observation = receive("recipient", {"setup", "key", "ipv4"}, WAIT["envelope"], original)
-        require(packet["ipv4"] == observation["ipv4"] and packet["expires"] <= observation["expires"],
-                "Address or validity changed")
+        observation = receive("recipient", {"setup", "key"}, WAIT["envelope"], original)
+        require(packet["expires"] <= observation["expires"],
+                "Validity changed")
     finally:
         dispose()
     if packet["manifest"] == {"deferred": deployment()}:
         raise Deferred("Prior grants still active")
     validate_manifest(packet["manifest"], deployment(), release=azure_scope.release_label())
-    return packet["manifest"], address(packet["ipv4"])
-
-
-@contextmanager
-def verified_payload():
-    manifest, ip = decrypt()
-    os.environ[IP_SETTING] = ip
-    try:
-        azure_access.check_egress(IP_SETTING)
-        yield manifest
-    finally:
-        del os.environ[IP_SETTING]
+    return packet["manifest"]
 
 
 def execute():
     from run_live_tests import run
-    with verified_payload() as manifest:
-        result = run(Path("candidate").resolve(), manifest, os.environ["SQL_ACCEPTED"] == "true")
+    manifest = decrypt()
+    result = run(Path("candidate").resolve(), manifest, os.environ["SQL_ACCEPTED"] == "true")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(os.environ["CANDIDATE_SHA"], result, file=output)
 
@@ -302,5 +303,7 @@ if __name__ == "__main__":
              "dispose": dispose, "purge": purge}[operation]()
     except Deferred:
         sys.exit("::error::Deployment deferred. Check the setup job for the safe retry time.")
+    except ProvisioningFailed:
+        sys.exit("::error::Provisioning failed before handoff. Check the provisioning and cleanup jobs.")
     except Exception:
         sys.exit("::error::Live tests or confidential handoff failed. No private diagnostics were uploaded.")

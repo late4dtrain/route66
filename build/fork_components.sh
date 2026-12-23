@@ -29,7 +29,7 @@ docker run --rm -i --init --user 1654:1654 --cap-drop ALL --security-opt no-new-
     tar xf -
     python3 -B build/release.py check || exit 10
     python3 -B -m unittest discover -s build -p "test_*.py" || exit 11
-    dotnet build build/live-sql-probe/LiveSqlProbe.csproj --configuration Release || exit 15
+    dotnet build build/aci-runner/AciRunner.csproj --configuration Release || exit 15
     dotnet test src/Route66.slnx --configuration Release -m:2 --filter "Category!=Integration" --logger trx --results-directory test-results || exit 12
     python3 -B build/summarize_tests.py test-results || exit 13
     python3 -B build/smoke_packages.py --audit-report artifacts/dependency-audit.json || exit 14
@@ -40,7 +40,7 @@ case "$status" in
   11) echo "Python tests failed." ;;
   12|13) echo "Component tests or results check failed." ;;
   14) echo "Consumer smoke tests or dependency audit failed." ;;
-  15) echo "Trusted Azure SQL probe build failed." ;;
+  15) echo "ACI test launcher build failed." ;;
   *) echo "Isolated test setup or execution failed." ;;
 esac
 exit "$status"

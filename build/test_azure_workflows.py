@@ -50,7 +50,7 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("sha256sum -c -", installer)
         self.assertIn("uses: ./.github/actions/setup-age", HANDOFF)
         self.assertIn("uses: ./.github/actions/setup-age", job("component-tests", "test"))
-        self.assertIn("LiveSqlProbe.csproj", job("component-tests", "test"))
+        self.assertIn("AciRunner.csproj", job("component-tests", "test"))
         self.assertIn("azure_handoff.py setup", HANDOFF)
         self.assertLess(HANDOFF.index("incoming: setup"), HANDOFF.index("azure_handoff.py prepare"))
         self.assertEqual(2, HANDOFF.count("uses: ./.github/actions/fetch-azure-handoff"))
@@ -108,7 +108,7 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [plan, verify-live]", job("release", "pack"))
         self.assertIn("needs: [plan, pack, recheck]", job("release", "publish"))
 
-    def test_hosted_runners_exchange_addresses_before_checkout_and_use_separate_trusts(self):
+    def test_hosted_runners_exchange_keys_before_checkout_and_use_separate_trusts(self):
         main = job("azure-terraform", "main")
         tag = job("azure-terraform", "release")
         tests = job("integration-tests", "live")
@@ -125,7 +125,7 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", main)
         self.assertIn("secrets.ROUTE66_AZURE_IDENTITIES", job("release", "test"))
         self.assertNotRegex(tests, r"secrets\.|id-token:|azure/login|environment:|: write")
-        self.assertLess(tests.index("LiveSqlProbe.csproj"), tests.index("receive-azure-handoff"))
+        self.assertNotIn("LiveSqlProbe", tests)
         self.assertLess(tests.index("receive-azure-handoff"), tests.index("path: candidate"))
         self.assertLess(tests.index("path: candidate"), tests.index("azure_handoff.py execute"))
         self.assertIn("DOCKER-USER", tests)

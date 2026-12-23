@@ -12,7 +12,7 @@ from email.utils import formatdate
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree as ET
 
-from azure_plan import API_VERSIONS, LOCATION, resource_ids, tags
+from azure_plan import ACI_API, API_VERSIONS, LOCATION, resource_ids, tags
 
 
 def require(condition, message):
@@ -39,7 +39,6 @@ REPOSITORY = "late4dtrain/route66"
 OWNER_ID = 52351969
 REPOSITORY_ID = 889549186
 ARM = "management.azure.com"
-SQL_API = "2023-08-01"
 
 
 def is_route66_repository(repo):
@@ -149,7 +148,7 @@ class Scope:
                 code = json.loads(data)["error"]["code"] if host == ARM else response.getheader("x-ms-error-code")
                 if host == ARM:
                     absent = code in ("ResourceNotFound", "ParentResourceNotFound", "MessagingEntityNotFound",
-                                      "StorageAccountNotFound", "ServerNotFound")
+                                      "StorageAccountNotFound", "ContainerGroupNotFound")
                 else:
                     absent = code == "BlobNotFound"
                 require(absent, "Absence could not be established")
@@ -218,7 +217,7 @@ class Scope:
     def inventory(self, record, *, complete=False):
         for _ in range(6):
             found = self._inventory(record)
-            if found is not None and (not complete or found == record["resources"].keys()):
+            if found is not None and (not complete or found == set(API_VERSIONS)):
                 return found
             time.sleep(10)
         raise OSError("Inconsistent Azure inventory")
@@ -227,8 +226,6 @@ class Scope:
         expected = record["resources"]
         all_resources = self.management(self.group_id + "/resources", "2021-04-01")
         allowed = {rid.lower() for rid in expected.values()}
-        master = expected["sql_server"].lower() + "/databases/master"
-        allowed.add(master)
         require(not all_resources.get("nextLink") and
                 all(item["id"].lower() in allowed for item in all_resources["value"]),
                 "Unexpected resources in the dedicated group")
@@ -238,41 +235,17 @@ class Scope:
 
         def owned(key, resource):
             require(resource["id"].lower() == expected[key].lower(), "Azure resource ID mismatch")
-            if key.endswith("_firewall"):
-                props = resource["properties"]
-                address = record["sql_" + key.split("_")[0] + "_ipv4"]
-                require(props["startIpAddress"] == props["endIpAddress"] == address,
-                        "Unexpected SQL network access")
-            else:
-                # Policy may append cost or owner tags. Every recorded ownership tag must still match.
-                require(resource["location"].replace(" ", "").lower() == record["location"]
-                        and expected_tags.items() <= resource["tags"].items(),
-                        "Resource ownership or region mismatch")
+            require(resource["location"].replace(" ", "").lower() == record["location"]
+                    and expected_tags.items() <= resource["tags"].items(),
+                    "Resource ownership or region mismatch")
             found.add(key)
 
-        for key in ("namespace", "storage", "sql_server"):
-            resource = self.management(expected[key], API_VERSIONS.get(key, SQL_API), missing=True)
+        for key, version in (API_VERSIONS | {"aci": ACI_API}).items():
+            resource = self.management(expected[key], version, missing=True)
             if resource is not None:
                 owned(key, resource)
-        if "sql_server" in found:
-            # ARM's generic group listing may omit SQL children. Never cascade
-            # a server delete across an unrecognised database or firewall rule.
-            keys = {rid.lower(): key for key, rid in expected.items()}
-            for collection, allowed_children in (("databases", {"sql_database"}),
-                                                  ("firewallRules", {"setup_firewall", "test_firewall"})):
-                children = self.management(expected["sql_server"] + "/" + collection, SQL_API)
-                require(not children.get("nextLink"), "Incomplete SQL inventory")
-                for item in children["value"]:
-                    rid = item["id"].lower()
-                    if rid == master and collection == "databases":
-                        continue
-                    key = keys.get(rid)
-                    require(key in allowed_children and key not in found, "Unexpected SQL child")
-                    owned(key, item)
         # ARM's group listing can lag a successful delete. Never mistake that for confirmed absence.
         observed = {item["id"].lower() for item in all_resources["value"]}
-        if "sql_server" in found:
-            observed.discard(master)
         if observed <= {expected[k].lower() for k in found}:
             return found
         return None
@@ -285,12 +258,3 @@ class Scope:
                 tables["allowSharedKeyAccess"] is False and tables["allowBlobPublicAccess"] is False and
                 tables["supportsHttpsTrafficOnly"] is True and tables["minimumTlsVersion"] == "TLS1_2",
                 "Unexpected service authentication or transport settings")
-        server = ids["sql_server"]
-        sql = self.management(server, SQL_API)["properties"]
-        admin = self.management(server + "/administrators/ActiveDirectory", SQL_API)["properties"]
-        auth = self.management(server + "/azureADOnlyAuthentications/Default", SQL_API)["properties"]
-        db = self.management(ids["sql_database"], SQL_API)
-        require(auth["azureADOnlyAuthentication"] is True and sql["minimalTlsVersion"] == "1.2" and
-                admin["sid"].lower() == record["sql_admin_id"] and admin["tenantId"].lower() == self.tenant and
-                db["sku"]["tier"] == "Basic" and 0 < db["properties"]["maxSizeBytes"] <= 2 * 1024 ** 3,
-                "Unexpected SQL authentication, service tier or database size")

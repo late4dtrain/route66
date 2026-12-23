@@ -102,11 +102,11 @@ class BaselineTests(unittest.TestCase):
 
     def test_names_and_automatic_checks_are_scoped_to_the_test_group(self):
         self.verify()
-        self.assertEqual(9, len(self.requests))
+        self.assertEqual(6, len(self.requests))
         self.assertTrue(all(path.startswith(self.operator.group_id + "/providers/Microsoft.Authorization/")
                             for path in self.requests))
         self.assertEqual(1, self.cli.call_count)
-        self.assertEqual("r66-6c4439a210661959abf2-sql-setup", controller.identity_name(guid(1), "sql_setup"))
+        self.assertEqual("r66-6c4439a210661959abf2-tables", controller.identity_name(guid(1), "tables"))
         self.assertEqual([], self.permission("bus_admin")["actions"])
         self.assertEqual([], self.permission("bus")["actions"])
         self.assertEqual(2, len(self.permission("bus")["dataActions"]))
@@ -114,7 +114,7 @@ class BaselineTests(unittest.TestCase):
         for operation in self.permission("tables")["dataActions"]:
             self.assertIn("/tableServices/tables/entities/", operation)
 
-    def test_audit_checks_subscription_and_emits_only_six_identifier_records(self):
+    def test_audit_checks_subscription_and_emits_only_three_identifier_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp).resolve() / "baseline.json"
             output = source.with_name("inventory.json")
@@ -129,22 +129,22 @@ class BaselineTests(unittest.TestCase):
             with patch("sys.stderr", new_callable=io.StringIO):
                 self.assertEqual(1, controller.main(["audit", str(source), "--output", str(output)]))
             self.assertEqual(self.inventory, json.loads(output.read_bytes()))
-        self.assertEqual(6, len([q for q in self.requests if q.startswith(
+        self.assertEqual(3, len([q for q in self.requests if q.startswith(
             "/subscriptions/" + guid(1) + "/providers/Microsoft.Authorization/roleAssignments?")]))
 
     def test_reject_invalid_inventory_before_querying_azure(self):
         for change in (dict(client=guid(0)), dict(principal=guid(0)), dict(name="other"), dict(principal=None),
                        dict(client=guid(255).upper()),
                        dict(principal=self.inventory["bus"]["client"]),
-                       dict(client=self.inventory["sql_runtime"]["client"]), dict(token="private")):
+                       dict(client=self.inventory["bus_admin"]["client"]), dict(token="private")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 controller.check_inventory(guid(1), self.inventory | {"bus": self.inventory["bus"] | change})
-        self.inventory.pop("sql_setup")
+        self.inventory.pop("tables")
         with self.assertRaises(ValueError):
             self.verify()
         self.assertFalse(self.requests)
 
-    def test_reject_new_grants_on_any_identity_including_sql(self):
+    def test_reject_new_grants_on_any_identity(self):
         for role, item in self.inventory.items():
             extra = self.assignment(role)
             extra.append(dict(scope="widened"))

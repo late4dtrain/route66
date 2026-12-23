@@ -229,8 +229,7 @@ def main(argv=None):
                 return ["Use a standard GitHub-hosted Linux x64 runner"]
             return []
         checks = [("Hosted runner", hosted)]
-        if args.runner == "test":
-            checks.append(("Local Docker", docker))
+        checks.append(("Local Docker", docker))
     else:
         if solo:
             print(f"Solo rehearsal only through {args.solo_until} UTC. No release approval.")

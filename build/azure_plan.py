@@ -1,7 +1,6 @@
 """Limit a saved Terraform plan to the temporary Azure resources in one trusted run record."""
 
 import hashlib
-import ipaddress
 import re
 from datetime import datetime, timedelta
 
@@ -11,12 +10,8 @@ from release import ReleaseError, release_version
 ADDRESSES = {
     "namespace": "azapi_resource.namespace",
     "storage": "azapi_resource.storage",
-    "sql_server": "azurerm_mssql_server.tests",
-    "sql_database": "azurerm_mssql_database.tests",
-    "setup_firewall": "azurerm_mssql_firewall_rule.setup",
-    "test_firewall": "azurerm_mssql_firewall_rule.test",
 }
-SQL_CHILDREN = {"sql_database", "setup_firewall", "test_firewall"}
+ACI_API = "2023-05-01"
 API_VERSIONS = {"namespace": "2024-01-01", "storage": "2023-05-01"}
 LOCATION = r"[a-z][a-z0-9]{1,30}"
 _KEYS = {address: key for key, address in ADDRESSES.items()}
@@ -24,11 +19,10 @@ _GROUP = "data.azurerm_resource_group.tests"
 _AZURERM = "registry.terraform.io/hashicorp/azurerm"
 _AZAPI = "registry.terraform.io/azure/azapi"
 _GUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-SQL_SETTINGS = ("tenant_id", "sql_admin_id", "sql_admin_login", "sql_setup_ipv4", "sql_test_ipv4")
 _INPUTS = {
     "subscription_id", "resource_group", "location", "deployment_id",
     "revision", "created_at", "expires_at", "release",
-    *SQL_SETTINGS,
+    "tenant_id",
 }
 
 
@@ -55,52 +49,28 @@ def resource_names(subscription_id, deployment_id, release="manual"):
     label = release_slug(release)
     seed = f"late4dtrain/route66:{subscription_id}:{deployment_id}:{release}"
     suffix = hashlib.sha256(seed.encode()).hexdigest()[:20]
-    return f"route66-sb-{label}-{suffix}", f"r66t{suffix}", f"route66-sql-{label}-{suffix}"
+    return f"route66-sb-{label}-{suffix}", f"r66t{suffix}", f"route66-aci-{label}-{suffix}"
 
 
 def resource_ids(subscription_id, resource_group, deployment_id, release="manual"):
     """Derive the same targets as main.tf before any state or resource is created."""
     _require(re.fullmatch(r"[A-Za-z0-9_.()-]{1,90}", resource_group) and not resource_group.endswith("."))
-    namespace, storage, sql = resource_names(subscription_id, deployment_id, release)
+    namespace, storage, aci = resource_names(subscription_id, deployment_id, release)
     scope = f"/subscriptions/{subscription_id}/resourceGroups/{resource_group}/providers"
-    server = f"{scope}/Microsoft.Sql/servers/{sql}"
     return {
         "namespace": f"{scope}/Microsoft.ServiceBus/namespaces/{namespace}",
         "storage": f"{scope}/Microsoft.Storage/storageAccounts/{storage}",
-        "sql_server": server, "sql_database": f"{server}/databases/route66_tests",
-        "setup_firewall": f"{server}/firewallRules/route66-setup",
-        "test_firewall": f"{server}/firewallRules/route66-test",
+        "aci": f"{scope}/Microsoft.ContainerInstance/containerGroups/{aci}",
     }
 
 
 def endpoints(ids):
     return {
         "servicebus_namespace_id": ids["namespace"], "storage_account_id": ids["storage"],
-        "sql_server_id": ids["sql_server"], "sql_database_id": ids["sql_database"],
+        "aci_id": ids["aci"],
         "servicebus_namespace": ids["namespace"].split("/")[-1] + ".servicebus.windows.net",
         "tables_endpoint": "https://" + ids["storage"].split("/")[-1] + ".table.core.windows.net",
-        "sql_server": ids["sql_server"].split("/")[-1] + ".database.windows.net",
-        "sql_database": ids["sql_database"].split("/")[-1],
     }
-
-
-def public_address(value):
-    try:
-        ip = ipaddress.IPv4Address(value)
-    except ValueError:
-        raise ValueError("Invalid runner address") from None
-    _require(ip.is_global and not ip.is_multicast and not ip.is_reserved and str(ip) == value)
-    return value
-
-
-def validate_sql(settings):
-    for key in ("tenant_id", "sql_admin_id"):
-        value = settings[key]
-        _require(re.fullmatch(_GUID, value) and value != "00000000-0000-0000-0000-000000000000")
-    _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}", settings["sql_admin_login"]))
-    _require(settings["sql_setup_ipv4"] != settings["sql_test_ipv4"])
-    for key in ("sql_setup_ipv4", "sql_test_ipv4"):
-        public_address(settings[key])
 
 
 def tags(deployment_id, revision, created_at, expires_at, release="manual"):
@@ -141,11 +111,6 @@ def _configuration(config, outputs):
         provider = "azapi" if key in API_VERSIONS else "azurerm"
         _require(item["address"] in expected and item["provider_config_key"] == provider)
         _require(not item.get("provisioners"))
-        if key in SQL_CHILDREN:
-            _require(item["depends_on"] == [ADDRESSES["sql_server"]])
-        if key == "sql_server":
-            # Terraform omits write-only arguments from resource_changes.
-            _require(not any(name.startswith("administrator_login") for name in item["expressions"]))
         expected.remove(item["address"])
     _require(not expected and root["outputs"].keys() == outputs.keys())
     _require(not any(item.get("sensitive") for item in root["outputs"].values()))
@@ -171,22 +136,6 @@ def _settings(ids, variables):
                                "supportsHttpsTrafficOnly": True, "minimumTlsVersion": "TLS1_2"},
             },
         },
-        "sql_server": common | {
-            "resource_group_name": variables["resource_group"], "minimum_tls_version": "1.2",
-            "version": "12.0", "public_network_access_enabled": True,
-            "azuread_administrator": [{
-                "login_username": variables["sql_admin_login"], "object_id": variables["sql_admin_id"],
-                "tenant_id": variables["tenant_id"], "azuread_authentication_only": True,
-            }],
-        },
-        "sql_database": {
-            "server_id": ids["sql_server"], "sku_name": "Basic", "max_size_gb": 2,
-            "storage_account_type": "Local", "tags": ownership,
-        },
-        **{kind + "_firewall": {
-            "server_id": ids["sql_server"], "start_ip_address": variables[f"sql_{kind}_ipv4"],
-            "end_ip_address": variables[f"sql_{kind}_ipv4"],
-        } for kind in ("setup", "test")},
     }
 
 
@@ -202,15 +151,9 @@ def _target(item):
 def _ownership(values, resource_id, settings):
     _require(values["id"].lower() == resource_id.lower())
     _require(values["name"] == resource_id.rsplit("/", 1)[1])
-    for field in ("resource_group_name", "parent_id", "server_id"):
-        if field in settings:
-            _require(values[field].lower() == settings[field].lower())
-    if "location" in settings:
-        _require(values["location"] == settings["location"])
-    if "tags" in settings:
-        _require(settings["tags"].items() <= values["tags"].items())
-    else:
-        _require(values["start_ip_address"] == values["end_ip_address"] == settings["start_ip_address"])
+    _require(values["parent_id"].lower() == settings["parent_id"].lower())
+    _require(values["location"] == settings["location"])
+    _require(settings["tags"].items() <= values["tags"].items())
 
 
 def _unknown(value):
@@ -259,7 +202,7 @@ def _validate(plan, mode, variables):
     _require(plan["complete"] is True and plan["errored"] is False)
     _require(not plan.get("deferred_changes") and not plan.get("action_invocations"))
     _require(plan["variables"] == {key: {"value": value} for key, value in variables.items()})
-    validate_sql(variables)
+    _require(re.fullmatch(_GUID, variables["tenant_id"]) and int(variables["tenant_id"].replace("-", ""), 16))
     ids = resource_ids(variables["subscription_id"], variables["resource_group"], variables["deployment_id"],
                        variables["release"])
     outputs = endpoints(ids)
@@ -289,11 +232,6 @@ def _validate(plan, mode, variables):
                 _require(type(actual) is type(value) and actual == value and not _unknown(change["after_unknown"].get(field)))
             after = change["after"]
             _require(after.get("id") is None and not after.get("identity"))
-            _require(not any(value is not None and name.startswith("administrator_login")
-                             for name, value in after.items()))
-            if key == "sql_database":
-                _require(after.get("create_mode") in (None, "Default") and not after.get("import")
-                         and not after.get("elastic_pool_id") and not after.get("creation_source_database_id"))
         else:
             _require(change["actions"] == ["delete"] and change["after"] is None)
             _ownership(change["before"], ids[key], settings[key])
@@ -303,7 +241,6 @@ def _validate(plan, mode, variables):
         _require(affected == set(ADDRESSES))
     else:
         _require(affected == existing)
-        _require(not affected & SQL_CHILDREN or "sql_server" in affected)
     return affected
 
 
