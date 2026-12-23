@@ -171,6 +171,20 @@ class DeploymentTests(unittest.TestCase):
         self.tf.apply.assert_not_called()
         self.access.prepare_settings.assert_not_called()
 
+    def test_closed_history_preserves_previous_window_but_new_issuance_requires_full_day(self):
+        self.deployment.create(".")
+        record = self.deployment.record
+        self.assertEqual(87300, deploy.GUARD_DURATION)
+        old = record | dict(reuse_after=record["created"] + 8100)
+        with self.assertRaises(ValueError):
+            deploy.validate_record(self.scope, old, TARGET)
+        closed = old | dict(phase="clean")
+        deploy.validate_record(self.scope, closed, TARGET)
+        self.assertEqual(8100, deploy.guard_duration(closed))
+        for seconds in (8099, 15301, 87299):
+            with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                deploy.validate_record(self.scope, closed | dict(reuse_after=record["created"] + seconds), TARGET)
+
     def test_cleanup_does_not_wait_for_expiry_but_next_run_must(self):
         self.deployment.create(".")
         record = self.deployment.record

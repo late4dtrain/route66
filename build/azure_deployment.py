@@ -22,6 +22,7 @@ ACTIVE = "records/active.json"
 TTL = 7200
 ISSUANCE_WINDOW = 600
 GUARD_DURATION = ISSUANCE_WINDOW + MAX_LIFETIME + CLOCK_MARGIN
+PREVIOUS_GUARD_DURATION = ISSUANCE_WINDOW + 7200 + CLOCK_MARGIN
 TF_FILES = ("backend.tf", "main.tf", "outputs.tf", "providers.tf", "variables.tf", "versions.tf",
             ".terraform.lock.hcl", "init-ci.sh")
 
@@ -60,6 +61,14 @@ def new_record(scope):
     return record
 
 
+def guard_duration(record):
+    # Only completed history may use the previous, disjoint two-hour token window.
+    # Never reinterpret the start time of an old guard using the longer duration.
+    if record["phase"] == "clean" and record["reuse_after"] <= record["expires"] + PREVIOUS_GUARD_DURATION:
+        return PREVIOUS_GUARD_DURATION
+    return GUARD_DURATION
+
+
 def validate_record(scope, record, deployment):
     expected = scope.targets(deployment, record["release"]).copy()
     if record["naming"] == 1:
@@ -74,8 +83,8 @@ def validate_record(scope, record, deployment):
     require(re.fullmatch(DEPLOYMENT, deployment) and record["deployment"] == deployment and
             type(record["naming"]) is int and record["naming"] in (1, 2) and type(record["reuse_after"]) is int and
             (record["reuse_after"] == 0 or
-             (record["apply_started"] and record["created"] + GUARD_DURATION <= record["reuse_after"]
-              <= record["expires"] + GUARD_DURATION)) and
+             (record["apply_started"] and record["created"] + guard_duration(record) <= record["reuse_after"]
+              <= record["expires"] + guard_duration(record))) and
             (record["phase"] != "ready" or record["reuse_after"] > 0) and
             record["tenant_id"] == scope.tenant and
             type(record["apply_started"]) is bool and
@@ -283,7 +292,7 @@ class Deployment:
             if history["release"] != "manual":
                 return False
             if target != self.record["deployment"]:
-                require(deadline - GUARD_DURATION <= self.record["created"], "Unexpected newer reuse guard")
+                require(deadline - guard_duration(history) <= self.record["created"], "Unexpected newer reuse guard")
                 self.verify_clean(history)
             verify_manual_purge(history)
         return True

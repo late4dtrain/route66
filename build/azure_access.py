@@ -10,13 +10,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from azure_scope import (DEPLOYMENT, NUMBER, OWNER_ID, REPOSITORY, REPOSITORY_ID, SHA,
                          Scope, release_label, require, require_route66_job, setting, utc)
 from bootstrap_controller import check_inventory, verify_assignments
-from live_identity import AUDIENCES, CANDIDATE, GrantRejected, claims, targets, token_response, validate_grant
+from live_identity import AUDIENCES, CANDIDATE, MAX_LIFETIME, GrantRejected, claims, targets, token_response, validate_grant
 
 ISSUER = "https://token.actions.githubusercontent.com"
 EXCHANGE = "api://AzureADTokenExchange"
 REPO_SUBJECT = f"repo:late4dtrain@{OWNER_ID}/route66@{REPOSITORY_ID}"
 RELEASE_ENVIRONMENT = "azure-release"
-MAX_LIFETIME = 7200
 CLOCK_MARGIN = 300
 
 
