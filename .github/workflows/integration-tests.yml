@@ -159,7 +159,7 @@ jobs:
           persist-credentials: false
       - name: Verify the candidate checkout
         run: test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - name: Run isolated Service Bus and Tables tests after ACI validation
+      - name: Run isolated Service Bus and Tables tests in parallel with ACI
         env:
           ARTIFACT_DIGEST: ${{ steps.handoff.outputs.digest }}
           SQL_ACCEPTED: ${{ inputs.sql_server }}
@@ -191,7 +191,7 @@ jobs:
       TERRAFORM_STATE_CONTAINER_NAME: ${{ secrets.TERRAFORM_STATE_CONTAINER_NAME }}
 
   cleanup-partial:
-    needs: [validate, provision]
+    needs: [validate, provision, live]
     if: always() && inputs.azure && needs.validate.result == 'success' && needs.provision.result != 'success'
     uses: ./.github/workflows/azure-terraform.yml
     permissions:

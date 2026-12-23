@@ -1,5 +1,6 @@
 """Manage one temporary deployment at a time. Only run on the trusted checkout."""
 
+import hashlib
 import json
 import os
 import re
@@ -276,10 +277,19 @@ class Deployment:
         print("Verifying Service Bus and Table authentication.", flush=True)
         self.scope.verify_services(record)
         targets = tf.endpoints(record)
-        azure_aci.run(self.scope, record, bundle)
         print("Reserving the identity reuse deadline before handoff.", flush=True)
         self.reserve_issuance()
         azure_access.authorize(record, targets)
+        return bundle
+
+    def run_aci(self, bundle):
+        record = self.record
+        require(record and record["phase"] == "ready" and record["deployment"] == deployment_id()
+                and record["trusted"] == trusted_commit() and record["release"] == release_label()
+                and record["candidate"] == os.environ["CANDIDATE_SHA"] and record["lineage"]
+                and self.state() == set(ADDRESSES), "Unexpected ACI reservation")
+        self.verify_guard(record)
+        azure_aci.run(self.scope, record, bundle)
 
     def finish(self):
         require(not self.state() and not self.scope.inventory(self.record), "Deployment still owns resources")
@@ -395,11 +405,34 @@ class Deployment:
         raise ValueError("Resource absence was not confirmed")
 
 
+def staged_bundle():
+    return Path(os.environ["RUNNER_TEMP"]) / ("route66-aci-" + deployment_id()) / "suite.tar.gz"
+
+
+def stage_bundle(source):
+    path = staged_bundle()
+    path.parent.mkdir(mode=0o700)
+    source.rename(path)
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write(f"bundle={digest}\n")
+
+
+def checked_bundle():
+    path = staged_bundle()
+    require(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1, "Invalid staged bundle")
+    with path.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == setting("ACI_DIGEST", "[a-f0-9]{64}"),
+                "Staged bundle changed")
+    return path
+
+
 def main(mode):
-    require(mode in ("provision", "cleanup", "destroy", "sweep", "check"), "Unknown operation")
+    require(mode in ("provision", "aci", "cleanup", "destroy", "sweep", "check"), "Unknown operation")
     event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
     manual = event == "workflow_dispatch" and ref == "refs/heads/main"
-    live = mode in ("provision", "cleanup")
+    live = mode in ("provision", "aci", "cleanup")
     require(manual or (mode == "sweep" and event == "schedule" and ref == "refs/heads/main") or
             (live and event == "push" and ref.startswith("refs/tags/v")), "Unexpected Azure event")
     release_label()
@@ -410,16 +443,19 @@ def main(mode):
         require(os.environ["CONFIRMATION"] == mode.upper(), "Confirmation mismatch")
     scope = Scope()
     scope.verify()
-    with TemporaryDirectory() as directory:
+    with TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
         deployment = Deployment(scope)
         if mode == "check":
             deployment.check_recovery()
+        elif mode == "aci":
+            require(setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT) == deployment_id(), "Wrong ACI attempt")
+            deployment.run_aci(checked_bundle())
         elif mode == "provision":
             require(setting("ORIGINAL_DEPLOYMENT", DEPLOYMENT) == deployment_id(),
                     "Restart the full workflow to request a new deployment")
             require(os.environ["AZURE_ENABLED"] == "true", "New deployments are disabled")
             try:
-                deployment.create(directory)
+                stage_bundle(deployment.create(directory))
             except PriorGrantActive:
                 from azure_handoff import defer
                 require(setting("CANDIDATE_SHA", SHA) == trusted_commit(), "Untrusted deployment candidate")
@@ -437,5 +473,7 @@ if __name__ == "__main__":
         main(sys.argv[1])
     except Exception:
         # SDK, provider and API exceptions can contain state, SAS URLs or credentials.
+        if sys.argv[1:] == ["aci"]:
+            sys.exit("::error::ACI validation failed. Check the last reported stage and verify partial cleanup.")
         sys.exit("::error::Azure operation failed. Check scope, active record, lease and deployment ownership. "
                  "Treat unverified teardown as billable and follow the recovery guide.")

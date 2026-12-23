@@ -20,13 +20,22 @@ CONTAINER = "route66-aci"
 LIMIT = 32 * 1024 * 1024
 # Shared loopback, no published ports, persistent storage or managed identity.
 SIZES = {"sql": (2, 4), "mongo": (1, 2), "postgres": (1, 1.5), "rabbit": (1, 1.5), "sdk": (2, 4)}
+# Keep these in sync with the launcher. Never echo Azure messages, command output or signed URLs.
+FAILURES = {
+    50: "bundle download", 51: "bundle integrity", 52: "bundle extraction",
+    10: "launcher configuration", 11: "service readiness", 12: "test discovery",
+    20: "Core", 21: "Inbox", 22: "Operations", 23: "Outbox.EntityFrameworkCore", 24: "Outbox",
+    25: "Perf", 26: "Recovery", 27: "Sagas", 28: "Direct", 29: "RabbitMq", 30: "other test project",
+    40: "evidence packaging", 41: "evidence transport", 42: "upload forbidden",
+    43: "upload conflict", 44: "upload rejected", 137: "process killed", 143: "process terminated",
+}
 START = """set -eu
 mkdir /tmp/suite
 cd /tmp/suite
-curl --fail --silent --max-time 240 "$BUNDLE_URL" -o suite.tar.gz
+curl --fail --silent --max-time 240 "$BUNDLE_URL" -o suite.tar.gz || exit 50
 unset BUNDLE_URL
-echo "$BUNDLE_HASH  suite.tar.gz" | sha256sum -c - >/dev/null
-tar -xzf suite.tar.gz
+echo "$BUNDLE_HASH  suite.tar.gz" | sha256sum -c - >/dev/null || exit 51
+tar -xzf suite.tar.gz || exit 52
 exec dotnet runner/AciRunner.dll"""
 
 
@@ -147,15 +156,21 @@ def remove(scope, record):
 
 
 def monitor(scope, record, deadline):
+    previous = None
     while utc() < deadline:
         time.sleep(10)
-        group = scope.management(record["resources"]["aci"], ACI_API)
+        try:
+            group = scope.management(record["resources"]["aci"], ACI_API)
+        except Exception:
+            print("::error::Unable to read ACI process status.", flush=True)
+            raise
         props = group["properties"]
+        if props.get("provisioningState") in ("Failed", "Canceled", "Deleting"):
+            print("::error::ACI provisioning failed or was interrupted.", flush=True)
         require(group["location"].replace(" ", "").lower() == record["location"]
                 and group["tags"].get("run") == record["deployment"] and group["tags"].get("revision") == record["candidate"]
                 and props["osType"] == "Linux" and not props.get("initContainers")
                 and group["id"].lower() == record["resources"]["aci"].lower()
-                and props.get("provisioningState") not in ("Failed", "Canceled", "Deleting")
                 and not group.get("identity") and not props.get("ipAddress") and not props.get("volumes")
                 and props["restartPolicy"] == "Never", "Unexpected ACI configuration")
         for item in props["containers"]:
@@ -167,12 +182,28 @@ def monitor(scope, record, deadline):
                     "Unexpected image, port or resource allocation")
         states = {item["name"]: item["properties"].get("instanceView", {}).get("currentState", {})
                   for item in props["containers"]}
+        for name in SIZES:
+            status = states.get(name, {})
+            if status.get("state") == "Terminated" and (name != "sdk" or status.get("exitCode") != 0):
+                code = status.get("exitCode")
+                stage = FAILURES.get(code, "launcher startup") if name == "sdk" else "service stopped"
+                safe_code = code if type(code) is int and 0 <= code <= 255 else "unknown"
+                print(f"::error::ACI {name} failed at {stage} (exit {safe_code}).", flush=True)
+        require(props.get("provisioningState") not in ("Failed", "Canceled", "Deleting"),
+                "ACI provisioning interrupted")
         require(states.keys() == SIZES.keys() and len(props["containers"]) == len(states)
                 and all(status.get("state") != "Terminated" for name, status in states.items() if name != "sdk"),
                 "An ACI service stopped")
         if states["sdk"].get("state") == "Terminated":
-            require(states["sdk"].get("exitCode") == 0, "ACI tests failed")
+            code = states["sdk"].get("exitCode")
+            require(type(code) is int and code == 0, "ACI tests failed")
+            print("ACI launcher completed successfully.", flush=True)
             return
+        running = tuple(name for name in SIZES if states[name].get("state") == "Running")
+        if running != previous:
+            print("ACI running containers:", ", ".join(running) or "none yet", flush=True)
+            previous = running
+    print("::error::ACI exceeded its execution deadline.", flush=True)
     raise TimeoutError("ACI deadline exceeded")
 
 
@@ -201,6 +232,7 @@ def run(scope, record, bundle):
         print("Waiting for the ACI test process.", flush=True)
         monitor(scope, record, deadline)
     finally:
+        print("Removing the owned ACI group.", flush=True)
         remove(scope, record)
     print("Checking bound ACI results after group deletion.", flush=True)
     path = bundle.parent / "evidence.zip"
@@ -209,4 +241,5 @@ def run(scope, record, bundle):
     blob(account, "download", "--name", "results", "--file", str(path), "--no-progress")
     for name in ("suite", "results"):
         blob(account, "delete", "--name", name)
+    print("Validating ACI evidence and provider coverage.", flush=True)
     verify_archive(path, binding, since)

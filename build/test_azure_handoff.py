@@ -25,6 +25,7 @@ class HandoffTests(unittest.TestCase):
                                      GITHUB_WORKFLOW_REF="late4dtrain/route66/.github/workflows/integration-tests.yml@refs/heads/main",
                                      RUNNER_TEMP=str(self.root), ORIGINAL_DEPLOYMENT="ci-91-1", CANDIDATE_SHA="a" * 40,
                                      GITHUB_SHA="a" * 40, GITHUB_WORKFLOW_SHA="a" * 40))
+        self.enterContext(patch.object(handoff.time, "sleep"))
         self.now = handoff.utc()
         self.enterContext(patch.object(handoff, "utc", return_value=self.now))
 
@@ -82,7 +83,7 @@ class HandoffTests(unittest.TestCase):
             with self.subTest(previous=old_remaining), patch.dict(os.environ, GITHUB_RUN_ATTEMPT="3",
                     ORIGINAL_DEPLOYMENT="ci-91-3"), patch.object(handoff, "artifact") as find, \
                     patch.object(handoff, "capture") as remove:
-                find.side_effect = [{"id": 55}, old_remaining, None, None, None, None, None, None, None, {"id": 56}, None]
+                find.side_effect = [{"id": 55}, *([old_remaining] * (1 if old_remaining is None else 5)), *([None] * 7), {"id": 56}, None]
                 if old_remaining is None:
                     handoff.purge(all_attempts=True)
                 else:
@@ -90,16 +91,29 @@ class HandoffTests(unittest.TestCase):
                         handoff.purge(all_attempts=True)
                 self.assertEqual([c.args[-1] for c in remove.call_args_list],
                                  [f"repos/late4dtrain/route66/actions/artifacts/{i}" for i in (55, 56)])
-                self.assertEqual(find.call_args_list, [call("setup", "1")] + [
+                self.assertEqual(find.call_args_list, [call("setup", "1")] * (1 if old_remaining is None else 5) + [
                     call(kind, attempt) for attempt in ("1", "2", "3") for kind in ("setup", "recipient", "envelope")
                 ] + [call("envelope", "3")])
 
     def test_unconfirmed_artifact_deletion_still_attempts_the_other_two_and_fails(self):
-        with patch.object(handoff, "artifact", side_effect=[{"id": 5}, {"id": 5}, {"id": 6}, None, None]) as find, \
+        with patch.object(handoff, "artifact", side_effect=[{"id": 5}] * 6 + [{"id": 6}, None, None]) as find, \
                 patch.object(handoff, "capture") as remove, self.assertRaises(ValueError):
             handoff.purge()
-        self.assertEqual([c.args[0] for c in find.call_args_list], ["setup", "setup", "recipient", "recipient", "envelope"])
+        self.assertEqual([c.args[0] for c in find.call_args_list], ["setup"] * 6 + ["recipient", "recipient", "envelope"])
         self.assertEqual(remove.call_count, 2)
+
+    def test_delayed_visibility_and_lost_delete_response_need_confirmed_absence(self):
+        item = {"id": 55}
+        with patch.object(handoff, "artifact", side_effect=[item, item, OSError(), None]), \
+                patch.object(handoff, "capture", side_effect=OSError()) as delete:
+            handoff.remove_artifact("setup", "1")
+            delete.assert_called_once()
+
+    def test_replacement_is_never_deleted_or_treated_as_absent(self):
+        with patch.object(handoff, "artifact", side_effect=[{"id": 55}, {"id": 56}, None]), \
+                patch.object(handoff, "capture") as delete, self.assertRaises(ValueError):
+            handoff.remove_artifact("recipient", "1")
+        delete.assert_called_once()
 
     def test_rejects_duplicates_and_missing_artifacts(self):
         for kind in ("setup", "recipient", "envelope"):

@@ -385,23 +385,43 @@ class DeploymentTests(unittest.TestCase):
     def test_baseline_and_azure_checks_precede_data_tokens(self):
         self.access.before_apply.side_effect = lambda _: self.tf.apply.assert_not_called()
         self.verify.side_effect = lambda _: self.access.authorize.assert_not_called()
-        self.deployment.create(".")
+        bundle = self.deployment.create(".")
         record = self.deployment.record
         self.access.prepare_settings.assert_called_once_with(self.scope, TARGET)
         self.access.before_apply.assert_called_once_with(record)
         self.verify.assert_called_once_with(record)
         self.access.authorize.assert_called_once_with(record, endpoints(record["resources"]))
+        self.aci.run.assert_not_called()
+        deploy.Deployment(self.scope).run_aci(bundle)
         self.aci.run.assert_called_once_with(self.scope, record, self.aci.build_bundle.return_value)
 
-    def test_failed_aci_never_issues_tokens_and_partial_teardown_is_possible(self):
+    def test_failed_aci_retains_the_parallel_grant_guard_through_cleanup(self):
         self.aci.run.side_effect = TimeoutError("ACI timed out")
+        bundle = self.deployment.create(".")
         with self.assertRaises(TimeoutError):
-            self.deployment.create(".")
-        self.access.authorize.assert_not_called()
-        self.assertFalse(self.deployment.record["reuse_after"])
+            self.deployment.run_aci(bundle)
+        self.access.authorize.assert_called_once()
+        self.assertTrue(self.deployment.record["reuse_after"])
         self.tf.apply.side_effect = lambda: self.scope.persist()
         self.deployment.recover("cleanup", ".")
         self.assertEqual(self.deployment.record["phase"], "clean")
+        self.deployment.verify_guard(self.deployment.record)
+
+    def test_aci_requires_the_original_attempt_and_intact_bundle(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, RUNNER_TEMP=root,
+                GITHUB_OUTPUT=str(Path(root) / "output")):
+            source = Path(root) / "suite"
+            source.write_bytes(b"test")
+            deploy.stage_bundle(source)
+            digest = Path(os.environ["GITHUB_OUTPUT"]).read_text().strip().split("=")[1]
+            with patch.dict(os.environ, ACI_DIGEST=digest):
+                deploy.checked_bundle().write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    deploy.checked_bundle()
+        bundle = self.deployment.create(".")
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), self.assertRaises(ValueError):
+            self.deployment.run_aci(bundle)
+        self.aci.run.assert_not_called()
 
     def test_cutover_preserves_only_clean_sql_history_and_rejects_foreign_targets(self):
         record = deploy.new_record(self.scope)
