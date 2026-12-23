@@ -110,7 +110,8 @@ public class ServiceBusQueryLifetimeTests
         var asking = Task.Run(() => transport.QueryAsync<FindOrder, int>(new FindOrder(), caller.Token));
         try
         {
-            await processor.StartRequested.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            // Both caller and receiver queue work before the simulated SDK stall. Measure cancellation only after startup.
+            await processor.StartRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
             caller.Cancel();
             var error = await Assert.ThrowsAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(2)));
             error.CancellationToken.ShouldBe(caller.Token);
