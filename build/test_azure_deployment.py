@@ -534,6 +534,15 @@ class DeploymentTests(unittest.TestCase):
             scope.return_value.verify.assert_called_once_with()
             deployment.assert_called_once_with(scope.return_value)
             self.assertEqual([call.check_recovery()], deployment.return_value.method_calls)
+            self.access.check_exchanges.assert_not_called()
+            with patch.dict(os.environ, CHECK_EXCHANGES="true"):
+                deployment.return_value.check_recovery.side_effect = ValueError("open deployment")
+                with self.assertRaises(ValueError):
+                    deploy.main("check")
+                self.access.check_exchanges.assert_not_called()
+                deployment.return_value.check_recovery.side_effect = None
+                deploy.main("check")
+                self.access.check_exchanges.assert_called_once_with(scope.return_value)
 
     def test_recovery_check_requires_empty_group_and_no_guards_without_a_record(self):
         with patch.object(self.scope, "management", return_value={"value": []}) as resources, \

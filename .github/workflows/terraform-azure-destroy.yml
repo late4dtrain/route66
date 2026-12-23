@@ -13,6 +13,10 @@ on:
         options:
           - Check recovery
           - Destroy deployment
+      check_exchanges:
+        description: Also check Entra exchanges during Check recovery only (issues and discards test tokens)
+        type: boolean
+        default: false
       deployment_id:
         description: For destruction only, enter the original ci-<run>-<attempt>
         required: false
@@ -41,6 +45,7 @@ jobs:
       id-token: write
     with:
       operation: check
+      check_exchanges: ${{ inputs.check_exchanges }}
     secrets:
       ROUTE66_AZURE_IDENTITIES: ${{ secrets.ROUTE66_AZURE_IDENTITIES }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}

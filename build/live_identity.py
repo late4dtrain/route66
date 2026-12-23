@@ -57,12 +57,26 @@ def binding(role, tenant, grant):
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
+class GrantRejected(ValueError):
+    """Fixed public reason only. Never attach response data."""
+
+
 def token_response(role, tenant, identity, response, requested):
     # The trusted caller selects the tenant endpoint, scope and audited client. Azure owns
     # the access token format. Start the usable lifetime before the request, never at receipt.
+    if not isinstance(response, dict) or response.get("token_type") != "Bearer":
+        raise GrantRejected("missing or unexpected bearer type")
     lifetime = response.get("expires_in")
-    require(response.get("token_type") == "Bearer" and type(lifetime) is int and 900 < lifetime <= 7200,
-            "Invalid grant response or lifetime")
+    if type(lifetime) is not int:
+        raise GrantRejected("missing or non-integer expires_in")
+    if lifetime > 86400:
+        raise GrantRejected("expires_in exceeds one day and the two-hour reservation limit")
+    if lifetime > 7200:
+        raise GrantRejected("expires_in exceeds the two-hour reservation limit but is at most one day")
+    if lifetime <= 900 or requested + lifetime <= utc() + 900:
+        raise GrantRejected("less than the required usable lifetime remains")
+    if not isinstance(response.get("access_token"), str) or not re.fullmatch(r"[!-~]{1,8192}", response["access_token"]):
+        raise GrantRejected("missing, oversized or malformed bearer value")
     grant = dict(client=identity["client"], principal=identity["principal"], expires=requested + lifetime,
                  token=response["access_token"])
     grant["binding"] = binding(role, tenant, grant)

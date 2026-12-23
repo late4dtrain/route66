@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from azure_scope import (DEPLOYMENT, NUMBER, OWNER_ID, REPOSITORY, REPOSITORY_ID, SHA,
                          Scope, release_label, require, require_route66_job, setting, utc)
 from bootstrap_controller import check_inventory, verify_assignments
-from live_identity import AUDIENCES, CANDIDATE, claims, targets, token_response, validate_grant
+from live_identity import AUDIENCES, CANDIDATE, GrantRejected, claims, targets, token_response, validate_grant
 
 ISSUER = "https://token.actions.githubusercontent.com"
 EXCHANGE = "api://AzureADTokenExchange"
@@ -99,8 +99,11 @@ def exchange(role, tenant, identity):
         raise
     try:
         return token_response(role, tenant, identity, result, requested)
+    except GrantRejected as reason:
+        print(f"::error::Rejected {role} response: {reason}.", flush=True)
+        raise
     except Exception:
-        print(f"::error::Rejected {role} response metadata or remaining lifetime.", flush=True)
+        print(f"::error::Rejected {role} response during identity or binding validation.", flush=True)
         raise
 
 
@@ -126,6 +129,21 @@ def verified_identities(scope, record=None):
     identities = identities_for(scope)
     verify_assignments(scope, identities)
     return identities
+
+
+def check_exchanges(scope):
+    """Only on the empty, protected-main recovery check. No credential leaves this process."""
+    identities = verified_identities(scope)
+    failed = False
+    for role in sorted(CANDIDATE):
+        try:
+            exchange(role, scope.tenant, identities[role])
+        except Exception:
+            failed = True
+            print(f"::error::Exchange check failed for {role}.", flush=True)
+        else:
+            print(f"Verified {role} exchange and discarded the grant.", flush=True)
+    require(not failed, "One or more exchanges failed")
 
 
 def prepare_settings(scope, deployment):
